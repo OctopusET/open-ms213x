@@ -1,0 +1,2217 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! End-to-end MSCF offline patching, HID `0xA0`, RGB24 bypass, and UVC XU suite (`emu_cfg.py`).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use clap::Args;
+use ms213x_fwtool::map::parse_map_symbols_file;
+use ms213x_proto::cfg::{
+    V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN, crc16_ccitt_false,
+    find_mscf_magic_positions,
+};
+use ms213x_proto::image::{HEADER_LEN, MagicClass, V3_BANKED_CODE_LEN, compute_header_sum, sum16};
+
+use crate::EmuError;
+use crate::fixtures::{
+    CFG_DESC_RECOVERY, build_dirty_hdmi20_edid_256, expected_qtab_raster_row, expected_qtab_row,
+    gd, hid_get, hid_set, make_flash_with_serial, make_vs_probe_q, parse_tlv, r16, r16_be,
+    utf16_desc, uvc_get, uvc_set,
+};
+use crate::periph::{ChipModelConfig, HostStep, StepOutcome, WaitCond};
+use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
+
+/// CLI arguments for `ms213x-emu cfg`.
+#[derive(Debug, Clone, Args)]
+pub struct CfgArgs {
+    #[arg(long)]
+    pub v3: bool,
+    #[arg(long, value_parser = ["ms2130", "ms2131", "ms2130s", "ms2131s"])]
+    pub target: String,
+    pub code: PathBuf,
+    pub map: PathBuf,
+    pub bin: PathBuf,
+}
+
+const PU_SELECTORS: [u8; 4] = [0x02, 0x03, 0x06, 0x07];
+const UVC_XU_GUID: &[u8; 16] = b"MS213XCFGXU00001";
+const UVC_XU_ENTITY: u8 = 4;
+const UVC_XU_KEY_OFS: [usize; 6] = [0, 1, 2, 3, 5, 6];
+
+fn target_id(target: &str) -> Result<u8, EmuError> {
+    match target {
+        "ms2130" => Ok(0x30),
+        "ms2131" => Ok(0x31),
+        "ms2130s" => Ok(0x32),
+        "ms2131s" => Ok(0x33),
+        other => Err(EmuError::Assertion(format!("unknown target '{other}'"))),
+    }
+}
+
+fn sym_u16(syms: &BTreeMap<String, u32>, name: &str) -> Result<usize, EmuError> {
+    syms.get(name)
+        .map(|&v| (v & 0xFFFF) as usize)
+        .ok_or_else(|| EmuError::Assertion(format!("missing symbol '{name}' in .map")))
+}
+
+fn hex_str(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for &byte in b {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{byte:02x}");
+    }
+    s
+}
+
+fn find_mscf(code: &[u8], v3: bool) -> Result<usize, EmuError> {
+    let mut matches = find_mscf_magic_positions(code);
+    if v3 {
+        matches
+            .retain(|&m| !(V3_BANK0_MIRROR_DST..V3_BANK0_MIRROR_DST + V3_MIRROR_LEN).contains(&m));
+    }
+    if matches.len() != 1 {
+        return Err(EmuError::Assertion(format!(
+            "expected unique MSCF in CODE, found {matches:X?}"
+        )));
+    }
+    Ok(matches[0])
+}
+
+fn verify_container_checksums(bin_bytes: &[u8], v3: bool) -> Result<(), EmuError> {
+    if bin_bytes.len() < HEADER_LEN + 4 || &bin_bytes[0..2] != b"\x3C\xC3" {
+        return Err(EmuError::Assertion("bad container magic/length".into()));
+    }
+    let code_len_field = usize::from(r16_be(bin_bytes, 2));
+    let code_len = if v3 {
+        if code_len_field != 0x8000 {
+            return Err(EmuError::Assertion(format!(
+                "V3 code_len_field=0x{code_len_field:04X}, want 0x8000"
+            )));
+        }
+        V3_BANKED_CODE_LEN
+    } else {
+        code_len_field
+    };
+    let base_len = HEADER_LEN + code_len + 4;
+    if v3 && bin_bytes.len() == 0x1_C800 {
+        if !bin_bytes[base_len..0x1_A000].iter().all(|&b| b == 0xFF)
+            || !bin_bytes[0x1_C71A..0x1_C800].iter().all(|&b| b == 0xFF)
+        {
+            return Err(EmuError::Assertion(
+                "V3b OSD padding bytes are not 0xFF".into(),
+            ));
+        }
+    } else if bin_bytes.len() != base_len {
+        return Err(EmuError::Assertion(format!(
+            "container len {} != expected {base_len}",
+            bin_bytes.len()
+        )));
+    }
+
+    let hdr: &[u8; HEADER_LEN] = bin_bytes[..HEADER_LEN].try_into().expect("48-byte header");
+    let code = &bin_bytes[HEADER_LEN..HEADER_LEN + code_len];
+    if v3
+        && code[V3_BANK0_MIRROR_DST..V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+            != code[V3_COMMON_MIRROR_SRC..V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN]
+    {
+        return Err(EmuError::Assertion("V3 B0 mirror out of sync".into()));
+    }
+    let stored_hsum = r16_be(bin_bytes, HEADER_LEN + code_len);
+    let stored_csum = r16_be(bin_bytes, HEADER_LEN + code_len + 2);
+    let calc_hsum = compute_header_sum(MagicClass::SpiFlash3cC3, hdr);
+    let calc_csum = sum16(code);
+    if stored_hsum != calc_hsum {
+        return Err(EmuError::Assertion(format!(
+            "hsum mismatch: 0x{stored_hsum:04X} != 0x{calc_hsum:04X}"
+        )));
+    }
+    if stored_csum != calc_csum {
+        return Err(EmuError::Assertion(format!(
+            "csum mismatch: 0x{stored_csum:04X} != 0x{calc_csum:04X}"
+        )));
+    }
+    Ok(())
+}
+
+fn repack_container_checksums(bin_buf: &mut [u8], v3: bool) {
+    let code_len = if v3 {
+        V3_BANKED_CODE_LEN
+    } else {
+        usize::from(r16_be(bin_buf, 2))
+    };
+    if v3 {
+        let mut tmp = [0u8; V3_MIRROR_LEN];
+        tmp.copy_from_slice(
+            &bin_buf[HEADER_LEN + V3_COMMON_MIRROR_SRC
+                ..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+        );
+        bin_buf[HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+            .copy_from_slice(&tmp);
+    }
+    let hdr_arr: &[u8; HEADER_LEN] = bin_buf[..HEADER_LEN].try_into().expect("48-byte header");
+    let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, hdr_arr);
+    let csum = sum16(&bin_buf[HEADER_LEN..HEADER_LEN + code_len]);
+    let tr = HEADER_LEN + code_len;
+    bin_buf[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+    bin_buf[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+}
+
+fn hid_cfg_steps(name: &str, payload8: [u8; 8], numbered: bool, iface: u8) -> [HostStep; 2] {
+    if numbered {
+        let mut pkt = [0u8; 9];
+        pkt[0] = 0x01;
+        pkt[1..9].copy_from_slice(&payload8);
+        let (setup, data) = hid_set(0x0301, iface, &pkt);
+        [
+            HostStep::control_out(format!("s_{name}"), setup, data),
+            HostStep::control_in(format!("g_{name}"), hid_get(0x0301, iface, 9)),
+        ]
+    } else {
+        let (setup, data) = hid_set(0x0300, iface, &payload8);
+        [
+            HostStep::control_out(format!("s_{name}"), setup, data),
+            HostStep::control_in(format!("g_{name}"), hid_get(0x0300, iface, 8)),
+        ]
+    }
+}
+
+fn hid_cfg_reply<'a>(
+    res: &'a ProfileResult,
+    name: &str,
+    numbered: bool,
+) -> Result<&'a [u8], EmuError> {
+    let raw = res.first_bytes(&format!("g_{name}"))?;
+    if numbered {
+        if raw.len() != 9 || raw[0] != 0x01 {
+            return Err(EmuError::Assertion(format!(
+                "{name}: bad numbered HID reply {}",
+                hex_str(raw)
+            )));
+        }
+        Ok(&raw[1..])
+    } else {
+        if raw.len() != 8 {
+            return Err(EmuError::Assertion(format!(
+                "{name}: bad unnumbered HID reply {}",
+                hex_str(raw)
+            )));
+        }
+        Ok(raw)
+    }
+}
+
+fn uvc_set_step(
+    name: impl Into<String>,
+    cs: u8,
+    entity: u8,
+    iface: u8,
+    payload: &[u8],
+) -> HostStep {
+    let (setup, data) = uvc_set(cs, entity, iface, payload, 0);
+    HostStep::control_out(name, setup, data)
+}
+
+fn run_emu(
+    code: &[u8],
+    flash_bytes: &[u8],
+    script: Vec<HostStep>,
+    v3: bool,
+    speed: u8,
+    p2_pin_mask: u8,
+    max_insns: u64,
+) -> Result<ProfileResult, EmuError> {
+    let mut cfg = if v3 {
+        ChipModelConfig::v3(speed)
+    } else {
+        ChipModelConfig::v2(speed)
+    };
+    cfg.p2_pin_mask = p2_pin_mask;
+    cfg.track_sfr_writes = true;
+    let opts = ProfileOptions {
+        cfg,
+        max_insns: Some(max_insns),
+        x3f02_canary: v3,
+        ..ProfileOptions::default()
+    };
+    run_profile(code, flash_bytes, script, opts)
+}
+
+/// Verify every `EA=0` critical section inside `_cfg_apply_pending` in `cfg.asm` is <= 48 insns.
+fn check_cfg_apply_ea0_static(build_dir: &Path) -> Result<usize, EmuError> {
+    let asm_path = build_dir.join("cfg.asm");
+    let text = fs::read_to_string(&asm_path).map_err(|source| EmuError::IoPath {
+        path: asm_path.clone(),
+        source,
+    })?;
+    let mut in_fn = false;
+    let mut in_ea0 = false;
+    let mut cur = 0usize;
+    let mut max_insns = 0usize;
+    let mut sections = 0usize;
+
+    for raw in text.lines() {
+        let line = raw.split(';').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("_cfg_apply_pending:") {
+            in_fn = true;
+            continue;
+        }
+        if in_fn {
+            let is_new_fn = line.starts_with('_')
+                && line.contains(':')
+                && line
+                    .split(':')
+                    .next()
+                    .unwrap_or("")
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            let is_area =
+                line == ".area" || line.starts_with(".area ") || line.starts_with(".area\t");
+            if is_new_fn || is_area {
+                break;
+            }
+        }
+        if !in_fn {
+            continue;
+        }
+        if line.starts_with('.') {
+            continue;
+        }
+        if let Some(lbl) = line.strip_suffix(':')
+            && !lbl.is_empty()
+            && lbl
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+        {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let op = parts.next().unwrap_or("");
+        let arg = parts.next().unwrap_or("");
+        if op == "clr" && arg == "_EA" {
+            in_ea0 = true;
+            cur = 0;
+            sections += 1;
+            continue;
+        }
+        if op == "setb" && arg == "_EA" {
+            if in_ea0 {
+                max_insns = max_insns.max(cur);
+                in_ea0 = false;
+            }
+            continue;
+        }
+        if in_ea0 {
+            cur += 1;
+        }
+    }
+
+    if in_ea0 {
+        return Err(EmuError::Assertion(
+            "unclosed clr _EA in _cfg_apply_pending".into(),
+        ));
+    }
+    if sections == 0 {
+        return Err(EmuError::Assertion(
+            "no EA=0 section found in _cfg_apply_pending".into(),
+        ));
+    }
+    if max_insns > 48 {
+        return Err(EmuError::Assertion(format!(
+            "_cfg_apply_pending EA=0 section is {max_insns} insns (> 48)"
+        )));
+    }
+    Ok(max_insns)
+}
+
+fn read_24b_body(res: &ProfileResult, prefix: &str, numbered: bool) -> Result<[u8; 24], EmuError> {
+    let mut out = [0u8; 24];
+    for ofs in (0..24usize).step_by(4) {
+        let rep = hid_cfg_reply(res, &format!("{prefix}_{ofs}"), numbered)?;
+        if rep[0] != 0xA0 || usize::from(rep[2]) != ofs || rep[7] != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{prefix}_{ofs}: {}",
+                hex_str(rep)
+            )));
+        }
+        out[ofs..ofs + 4].copy_from_slice(&rep[3..7]);
+    }
+    Ok(out)
+}
+
+fn check_offline_patch_and_fallback(
+    bin_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+) -> Result<(Vec<u8>, u8, u8), EmuError> {
+    verify_container_checksums(bin_bytes, v3)?;
+    let code_len = if v3 {
+        V3_BANKED_CODE_LEN
+    } else {
+        usize::from(r16_be(bin_bytes, 2))
+    };
+    let orig_code = &bin_bytes[HEADER_LEN..HEADER_LEN + code_len];
+    let mscf_off = find_mscf(orig_code, v3)?;
+    let orig_blob = &orig_code[mscf_off..mscf_off + 48];
+
+    let exp_tid = target_id(target)?;
+    if orig_blob[4] != 1 || orig_blob[5] != 48 || orig_blob[6] != exp_tid {
+        return Err(EmuError::Assertion(format!(
+            "unexpected MSCF header bytes: {:02X?}",
+            &orig_blob[4..8]
+        )));
+    }
+    let cap_flags = orig_blob[7];
+    if &orig_blob[8..11] != b"\x00\x01\x00" || orig_blob[11] != 22 {
+        return Err(EmuError::Assertion(
+            "unexpected MSCF fw_ver/policy_ofs".into(),
+        ));
+    }
+    let edid_addr = usize::from(r16(orig_blob, 12));
+    let edid_len = r16(orig_blob, 14);
+    let sym_edid = sym_u16(syms, "_fallback_edid")?;
+    if edid_len != 256 || edid_addr != sym_edid {
+        return Err(EmuError::Assertion(format!(
+            "MSCF edid_addr/len mismatch: 0x{edid_addr:04X}/{edid_len} vs 0x{sym_edid:04X}/256"
+        )));
+    }
+    let orig_crc = r16(orig_blob, 46);
+    if orig_crc != crc16_ccitt_false(&orig_blob[..46]) {
+        return Err(EmuError::Assertion("original MSCF CRC16 mismatch".into()));
+    }
+
+    let has_tx = (cap_flags & 0x01) != 0;
+    let has_spdif = (cap_flags & 0x02) != 0;
+    if has_tx != matches!(target, "ms2131" | "ms2131s") {
+        return Err(EmuError::Assertion(format!(
+            "has_tx={has_tx} mismatch for {target}"
+        )));
+    }
+    if target != "ms2131s" && (cap_flags & 0x04) != 0 {
+        return Err(EmuError::Assertion(format!(
+            "unexpected CAP_EXT_CODEC on {target}"
+        )));
+    }
+    if ((cap_flags & 0x20) != 0) != v3 {
+        return Err(EmuError::Assertion(format!(
+            "CAP_S_SERIES mismatch on {target}"
+        )));
+    }
+
+    // Build offline-patched .bin: mutate MSCF fields + fallback_edid byte + checksums.
+    let mut patched_bin = bin_bytes.to_vec();
+    let p_mscf = HEADER_LEN + mscf_off;
+    let mut new_body = [0u8; 24];
+    new_body[0] = 1; // nosig_mode = hold_stream
+    new_body[1] = 3; // raw_bypass_mode = 3
+    new_body[2] = 1; // sharpness = 1
+    new_body[3] = 2; // mjpeg_q_default = 2 (fixed row 1)
+    new_body[4] = 1; // mjpeg_vehc_mode = 1 (stock midpoint)
+    new_body[5] = u8::from(has_spdif);
+    new_body[6] = 1; // edid_mode = 1 (force fallback EDID)
+    new_body[7..11].copy_from_slice(&[60, 40, 55, 45]);
+    new_body[11..19].copy_from_slice(b"20260105");
+
+    patched_bin[p_mscf + 22..p_mscf + 46].copy_from_slice(&new_body);
+    let new_crc = crc16_ccitt_false(&patched_bin[p_mscf..p_mscf + 46]);
+    patched_bin[p_mscf + 46..p_mscf + 48].copy_from_slice(&new_crc.to_le_bytes());
+
+    // Mutate fallback_edid monitor name ('O' -> 'P' at offset 102) and fix Block 0 checksum.
+    let p_edid = HEADER_LEN + edid_addr;
+    let mut edid_mut = patched_bin[p_edid..p_edid + 256].to_vec();
+    if edid_mut[102] != b'O' {
+        return Err(EmuError::Assertion(format!(
+            "unexpected EDID byte 102: 0x{:02X}",
+            edid_mut[102]
+        )));
+    }
+    edid_mut[102] = b'P';
+    let s0: u8 = edid_mut[..127]
+        .iter()
+        .fold(0u8, |acc, &b| acc.wrapping_add(b));
+    edid_mut[127] = 0u8.wrapping_sub(s0);
+    if edid_mut[..128].iter().fold(0u8, |a, &b| a.wrapping_add(b)) != 0
+        || edid_mut[128..256]
+            .iter()
+            .fold(0u8, |a, &b| a.wrapping_add(b))
+            != 0
+    {
+        return Err(EmuError::Assertion("mutated EDID checksum invalid".into()));
+    }
+    patched_bin[p_edid..p_edid + 256].copy_from_slice(&edid_mut);
+
+    repack_container_checksums(&mut patched_bin, v3);
+    verify_container_checksums(&patched_bin, v3)?;
+    if v3
+        && bin_bytes.len() == 0x1_C800
+        && patched_bin[0x1_8034..0x1_C800] != bin_bytes[0x1_8034..0x1_C800]
+    {
+        return Err(EmuError::Assertion(
+            "V3b OSD tail 0x18034..0x1C7FF altered by offline patch".into(),
+        ));
+    }
+
+    let patched_code = patched_bin[HEADER_LEN..HEADER_LEN + code_len].to_vec();
+    let flash_bytes = make_flash_with_serial(v3);
+    let numbered = v3;
+    let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
+    let iso_ctl: usize = if v3 { 0xF720 } else { 0xF120 };
+    let iso_pkt: usize = if v3 { 0xF72A } else { 0xF12A };
+
+    // 1A. SS boot of patched .bin
+    let mut script_ss = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(80_000),
+    ];
+    if has_tx {
+        script_ss.push(HostStep::sink_hpd(
+            true,
+            Some(build_dirty_hdmi20_edid_256()),
+        ));
+        script_ss.push(HostStep::wait(250_000));
+    }
+    script_ss.push(HostStep::snapshot("boot_patched"));
+    script_ss.extend(hid_cfg_steps(
+        "info",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    for ofs in (0..24u8).step_by(4) {
+        script_ss.extend(hid_cfg_steps(
+            &format!("live_{ofs}"),
+            [0xA0, 0x01, ofs, 0, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+        script_ss.extend(hid_cfg_steps(
+            &format!("def_{ofs}"),
+            [0xA0, 0x02, ofs, 0, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+    }
+    for (idx, &sel) in PU_SELECTORS.iter().enumerate() {
+        script_ss.push(HostStep::control_in(
+            format!("pu_def_{idx}"),
+            uvc_get(0x87, sel, 2, 0, 2, 0),
+        ));
+        script_ss.push(HostStep::control_in(
+            format!("pu_cur_{idx}"),
+            uvc_get(0x81, sel, 2, 0, 2, 0),
+        ));
+    }
+
+    script_ss.extend(hid_cfg_steps(
+        "raw0",
+        [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script_ss.push(HostStep::wait(40_000));
+    script_ss.push(HostStep::snapshot("after_raw0"));
+
+    script_ss.extend(hid_cfg_steps(
+        "nosig0",
+        [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    for k in 7..=10u8 {
+        script_ss.extend(hid_cfg_steps(
+            &format!("pu50_{k}"),
+            [0xA0, 0x03, k, 50, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+    }
+    script_ss.push(HostStep::wait(60_000));
+    script_ss.push(uvc_set_step(
+        "c_mjpg",
+        2,
+        0,
+        1,
+        &make_vs_probe_q(2, 1, 166_666, 0),
+    ));
+    script_ss.push(HostStep::ep7_in(500_000));
+    script_ss.push(HostStep::wait(150_000));
+    script_ss.push(HostStep::snapshot("mjpg_stock_vehc"));
+
+    let res = run_emu(
+        &patched_code,
+        &flash_bytes,
+        script_ss,
+        v3,
+        4,
+        0xFF,
+        16_000_000,
+    )?;
+    if res.first_bytes("str3")? != utf16_desc("20260105").as_slice() {
+        return Err(EmuError::Assertion("SS serial_override mismatch".into()));
+    }
+    let info = hid_cfg_reply(&res, "info", numbered)?;
+    let exp_info = [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 1];
+    if info != exp_info {
+        return Err(EmuError::Assertion(format!(
+            "patched GET_INFO={}",
+            hex_str(info)
+        )));
+    }
+    if read_24b_body(&res, "live", numbered)? != new_body {
+        return Err(EmuError::Assertion("patched GET_LIVE mismatch".into()));
+    }
+    if read_24b_body(&res, "def", numbered)? != new_body {
+        return Err(EmuError::Assertion("patched GET_DEFAULT mismatch".into()));
+    }
+
+    for (idx, exp_val) in [60u16, 40, 55, 45].into_iter().enumerate() {
+        let got_def = r16(res.first_bytes(&format!("pu_def_{idx}"))?, 0);
+        let got_cur = r16(res.first_bytes(&format!("pu_cur_{idx}"))?, 0);
+        if got_def != exp_val || got_cur != exp_val {
+            return Err(EmuError::Assertion(format!(
+                "PU[{idx}] def={got_def} cur={got_cur} want {exp_val}"
+            )));
+        }
+    }
+
+    let snap_boot = res.snapshot("boot_patched")?;
+    let xb = &snap_boot.x;
+    if xb[sym_u16(syms, "_nosig_mode")?] != 1
+        || xb[sym_u16(syms, "_raw_bypass_mode")?] != 3
+        || xb[sym_u16(syms, "_mjpeg_qtab_row")?] != 1
+    {
+        return Err(EmuError::Assertion(
+            "patched runtime RAM globals mismatch".into(),
+        ));
+    }
+    if xb[iso_ctl] != 0x80 || xb[iso_pkt] != 0x80 {
+        return Err(EmuError::Assertion(format!(
+            "patched ISO_CTL/PKT mismatch: 0x{:02X}/0x{:02X}",
+            xb[iso_ctl], xb[iso_pkt]
+        )));
+    }
+    let ep7_starts_boot = res
+        .model
+        .ep7_cmds
+        .iter()
+        .filter(|c| c.op == 6 && c.ic <= snap_boot.ic)
+        .count();
+    if ep7_starts_boot != 0 {
+        return Err(EmuError::Assertion(format!(
+            "patched nosig_mode=1 started EP7 ({ep7_starts_boot})"
+        )));
+    }
+    if xb[vehc_base + 0x0E] != 0x11 || xb[vehc_base + 0x0F] != 0x11 {
+        return Err(EmuError::Assertion(
+            "patched raw_bypass=3 VEHC bypass bits not set".into(),
+        ));
+    }
+    if !v3 && (xb[0xF600] & 0x80) != 0x80 {
+        return Err(EmuError::Assertion(
+            "patched raw_bypass=3 did not set 0xF600[7]".into(),
+        ));
+    }
+    if has_spdif && (xb[0xD090] & 0x01) != 0x01 {
+        return Err(EmuError::Assertion(
+            "patched spdif_out_mode=1 did not enable ASP 0xD090[0]".into(),
+        ));
+    }
+
+    let qtabs = if v3 {
+        &res.model.s_mjpeg_qtabs
+    } else {
+        &res.model.mjpeg_qtabs
+    };
+    let exp_q1 = if target == "ms2130s" {
+        expected_qtab_raster_row(1)
+    } else {
+        expected_qtab_row(55)
+    };
+    if qtabs.first().map(Vec::as_slice) != Some(exp_q1.as_slice()) {
+        return Err(EmuError::Assertion(
+            "patched mjpeg_q_default=2 did not load row 1 at boot".into(),
+        ));
+    }
+    if res.model.edid_ram.as_slice() != edid_mut.as_slice() {
+        return Err(EmuError::Assertion(
+            "patched fallback_edid not loaded into EDID RAM".into(),
+        ));
+    }
+    if has_tx {
+        if res.model.ddc_bursts != 0 {
+            return Err(EmuError::Assertion(format!(
+                "patched edid_mode=1 still ran DDC ({} bursts)",
+                res.model.ddc_bursts
+            )));
+        }
+        if xb[sym_u16(syms, "_edid_fsm_state")?] != 0 {
+            return Err(EmuError::Assertion("edid_fsm_state != 0".into()));
+        }
+    }
+
+    let xr0 = &res.snapshot("after_raw0")?.x;
+    if (xr0[vehc_base] & 0x01) != 0x01
+        || xr0[vehc_base + 0x0E] != 0x00
+        || xr0[vehc_base + 0x0F] != 0x00
+    {
+        return Err(EmuError::Assertion(
+            "patched sharpness=1 after raw0 mismatch".into(),
+        ));
+    }
+
+    let xm = &res.snapshot("mjpg_stock_vehc")?.x;
+    if xm[vehc_base + 0x10] != 245
+        || xm[vehc_base + 0x11] != 148
+        || xm[vehc_base + 0x13] != 0
+        || xm[vehc_base + 0x12] != 180
+        || xm[vehc_base + 0x0E] != 0
+        || xm[vehc_base + 0x0F] != 0
+        || (xm[vehc_base] & 0x01) != 0
+        || xm[sym_u16(syms, "_mjpeg_qtab_row")?] != 1
+    {
+        return Err(EmuError::Assertion(
+            "mjpg_stock_vehc register parity mismatch".into(),
+        ));
+    }
+
+    // 1B. HS boot of patched .bin: verify V2 reversed-8 vs S forward-8 serial convention!
+    let res_hs = run_emu(
+        &patched_code,
+        &flash_bytes,
+        vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
+        ],
+        v3,
+        0,
+        0xFF,
+        6_000_000,
+    )?;
+    let exp_hs_serial = if v3 { "20260105" } else { "50106202" };
+    if res_hs.first_bytes("str3")? != utf16_desc(exp_hs_serial).as_slice() {
+        return Err(EmuError::Assertion(format!(
+            "HS serial_override mismatch (want {exp_hs_serial})"
+        )));
+    }
+
+    // 1C. Corrupt MSCF CRC -> safe hard fallback (cfg_source = 2), RESET_RAM stays on 2.
+    let mut bad_bin = patched_bin;
+    bad_bin[p_mscf + 46] ^= 0x01;
+    repack_container_checksums(&mut bad_bin, v3);
+    let bad_code = &bad_bin[HEADER_LEN..HEADER_LEN + code_len];
+    let mut script_bad = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ];
+    script_bad.extend(hid_cfg_steps(
+        "info0",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    for ofs in (0..24u8).step_by(4) {
+        script_bad.extend(hid_cfg_steps(
+            &format!("live_{ofs}"),
+            [0xA0, 0x01, ofs, 0, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+        script_bad.extend(hid_cfg_steps(
+            &format!("def_{ofs}"),
+            [0xA0, 0x02, ofs, 0, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+    }
+    script_bad.extend(hid_cfg_steps(
+        "set0",
+        [0xA0, 0x03, 0, 1, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script_bad.extend(hid_cfg_steps(
+        "info1",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script_bad.extend(hid_cfg_steps(
+        "rst",
+        [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script_bad.extend(hid_cfg_steps(
+        "info2",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+
+    let res_bad = run_emu(bad_code, &flash_bytes, script_bad, v3, 4, 0xFF, 8_000_000)?;
+    let hard_def: [u8; 24] = [
+        0, 0, 0, 0, 0, 0, 0, 50, 50, 50, 50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0,
+        0, 0, 0,
+    ];
+    if hid_cfg_reply(&res_bad, "info0", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 2, 0, 1]
+        || read_24b_body(&res_bad, "live", numbered)? != hard_def
+        || read_24b_body(&res_bad, "def", numbered)? != hard_def
+        || hid_cfg_reply(&res_bad, "set0", numbered)? != [0xA0, 0x83, 0, 1, 0, 0, 0, 0]
+        || hid_cfg_reply(&res_bad, "info1", numbered)?[5] != 1
+        || hid_cfg_reply(&res_bad, "rst", numbered)? != [0xA0, 0x84, 0, 0, 0, 0, 0, 0]
+        || hid_cfg_reply(&res_bad, "info2", numbered)?[5] != 2
+    {
+        return Err(EmuError::Assertion(
+            "corrupt MSCF CRC fallback verification failed".into(),
+        ));
+    }
+
+    Ok((patched_code, exp_tid, cap_flags))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_hid_0xa0_and_recovery(
+    code: &[u8],
+    patched_code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+    exp_tid: u8,
+    cap_flags: u8,
+) -> Result<(), EmuError> {
+    let mscf_off = find_mscf(code, v3)?;
+    let compiled_body: [u8; 24] = code[mscf_off + 22..mscf_off + 46]
+        .try_into()
+        .expect("24-byte body");
+    let has_tx = (cap_flags & 0x01) != 0;
+    let has_spdif = (cap_flags & 0x02) != 0;
+    let numbered = v3;
+    let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
+    let flash_bytes = make_flash_with_serial(v3);
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+        HostStep::snapshot("before_a0"),
+    ];
+    // 1. GET_INFO + GET_LIVE + GET_DEFAULT + tail padding (ofs=22) + out-of-range (ofs=24)
+    script.extend(hid_cfg_steps(
+        "info0",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    for ofs in (0..24u8).step_by(4) {
+        script.extend(hid_cfg_steps(
+            &format!("live0_{ofs}"),
+            [0xA0, 0x01, ofs, 0, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+        script.extend(hid_cfg_steps(
+            &format!("def0_{ofs}"),
+            [0xA0, 0x02, ofs, 0, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+    }
+    script.extend(hid_cfg_steps(
+        "live_tail",
+        [0xA0, 0x01, 22, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "live_oob",
+        [0xA0, 0x01, 24, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "def_oob",
+        [0xA0, 0x02, 24, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+
+    // 2. Invalid subcommands, bad keys, out-of-range values, unsupported SPDIF
+    script.extend(hid_cfg_steps(
+        "sub_bad",
+        [0xA0, 0x05, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "sub_7f",
+        [0xA0, 0x7F, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "key_11",
+        [0xA0, 0x03, 11, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "key_ff",
+        [0xA0, 0x03, 0xFF, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    for (k, bad_v) in [
+        (0u8, 2u8),
+        (1, 4),
+        (2, 2),
+        (3, 5),
+        (4, 2),
+        (5, 2),
+        (6, 2),
+        (7, 101),
+        (10, 255),
+    ] {
+        script.extend(hid_cfg_steps(
+            &format!("oor_{k}"),
+            [0xA0, 0x03, k, bad_v, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+    }
+    script.extend(hid_cfg_steps(
+        "spdif_1",
+        [0xA0, 0x03, 5, 1, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "spdif_0",
+        [0xA0, 0x03, 5, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    if has_spdif {
+        script.push(HostStep::wait(40_000));
+        script.push(HostStep::snapshot("spdif_off"));
+        script.extend(hid_cfg_steps(
+            "spdif_on",
+            [0xA0, 0x03, 5, 1, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+        script.push(HostStep::wait(40_000));
+        script.push(HostStep::snapshot("spdif_on"));
+    }
+
+    // 3. Valid SET_KEY runtime HW side effects
+    script.extend(hid_cfg_steps(
+        "set_raw0",
+        [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_sharp1",
+        [0xA0, 0x03, 2, 1, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_mjpg3",
+        [0xA0, 0x03, 3, 3, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_pu0_70",
+        [0xA0, 0x03, 7, 70, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_nosig1",
+        [0xA0, 0x03, 0, 1, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.push(HostStep::wait(60_000));
+    script.push(HostStep::control_in(
+        "pu0_def_70",
+        uvc_get(0x87, 0x02, 2, 0, 2, 0),
+    ));
+    script.push(HostStep::control_in(
+        "pu0_cur_70",
+        uvc_get(0x81, 0x02, 2, 0, 2, 0),
+    ));
+    script.push(HostStep::snapshot("after_sets"));
+    script.extend(hid_cfg_steps(
+        "info_ram",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+
+    // TX chip runtime edid_mode toggle (0 -> sink EDID -> 1 -> fallback EDID)
+    let edid_cap: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    if has_tx {
+        let fsm_addr = sym_u16(syms, "_edid_fsm_state")?;
+        let cap_sink = Arc::clone(&edid_cap);
+        let cap_fb = Arc::clone(&edid_cap);
+
+        script.extend(hid_cfg_steps(
+            "edid_auto",
+            [0xA0, 0x03, 6, 0, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+        script.push(HostStep::sink_hpd(
+            true,
+            Some(build_dirty_hdmi20_edid_256()),
+        ));
+        script.push(HostStep::hdmi_wait_cond(
+            "sink_act",
+            WaitCond::new(move |c, m| {
+                if c.x[fsm_addr] == 3 {
+                    cap_sink
+                        .lock()
+                        .expect("lock")
+                        .insert("sink".into(), m.edid_ram.to_vec());
+                    true
+                } else {
+                    false
+                }
+            }),
+            2_500_000,
+        ));
+        script.push(HostStep::snapshot("edid_sink_active"));
+
+        script.extend(hid_cfg_steps(
+            "edid_fb",
+            [0xA0, 0x03, 6, 1, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+        script.push(HostStep::hdmi_wait_cond(
+            "fb_back",
+            WaitCond::new(move |c, m| {
+                if c.x[fsm_addr] == 0 {
+                    cap_fb
+                        .lock()
+                        .expect("lock")
+                        .insert("fb".into(), m.edid_ram.to_vec());
+                    true
+                } else {
+                    false
+                }
+            }),
+            2_500_000,
+        ));
+        script.push(HostStep::snapshot("edid_forced_fb"));
+        script.push(HostStep::sink_hpd(false, None));
+    }
+
+    // 4. RESET_RAM restores compiled defaults and cfg_source == 0
+    script.extend(hid_cfg_steps(
+        "reset",
+        [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::control_in(
+        "pu0_def_rst",
+        uvc_get(0x87, 0x02, 2, 0, 2, 0),
+    ));
+    script.push(HostStep::snapshot("after_reset"));
+    script.extend(hid_cfg_steps(
+        "info_rst",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    for ofs in (0..24u8).step_by(4) {
+        script.extend(hid_cfg_steps(
+            &format!("live1_{ofs}"),
+            [0xA0, 0x01, ofs, 0, 0, 0, 0, 0],
+            numbered,
+            4,
+        ));
+    }
+
+    let res = run_emu(code, &flash_bytes, script, v3, 4, 0xFF, 20_000_000)?;
+    let ic0 = res.snapshot("before_a0")?.ic;
+    let spi_wr: Vec<_> = res
+        .model
+        .sfr_writes
+        .iter()
+        .filter(|&&(ic, s, _)| ic >= ic0 && (s == 0xC8 || s == 0xC9))
+        .collect();
+    if !spi_wr.is_empty() {
+        return Err(EmuError::Assertion(format!(
+            "HID 0xA0 triggered SPI writes: {:?}",
+            &spi_wr[..spi_wr.len().min(8)]
+        )));
+    }
+
+    if hid_cfg_reply(&res, "info0", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 1]
+        || read_24b_body(&res, "live0", numbered)? != compiled_body
+        || read_24b_body(&res, "def0", numbered)? != compiled_body
+        || hid_cfg_reply(&res, "live_tail", numbered)?
+            != [
+                0xA0,
+                0x81,
+                22,
+                compiled_body[22],
+                compiled_body[23],
+                0,
+                0,
+                0,
+            ]
+        || hid_cfg_reply(&res, "live_oob", numbered)? != [0xA0, 0x81, 24, 0, 0, 0, 0, 2]
+        || hid_cfg_reply(&res, "def_oob", numbered)? != [0xA0, 0x82, 24, 0, 0, 0, 0, 2]
+        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x85, 0, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "key_ff", numbered)? != [0xA0, 0x83, 0xFF, 0, 0, 0, 0, 1]
+    {
+        return Err(EmuError::Assertion(
+            "HID 0xA0 read/error reply mismatch".into(),
+        ));
+    }
+    for k in [0u8, 1, 2, 3, 4, 5, 6, 7, 10] {
+        let rep = hid_cfg_reply(&res, &format!("oor_{k}"), numbered)?;
+        if rep != [0xA0, 0x83, k, 0, 0, 0, 0, 2] {
+            return Err(EmuError::Assertion(format!("oor_{k}: {}", hex_str(rep))));
+        }
+    }
+
+    let rep_sp1 = hid_cfg_reply(&res, "spdif_1", numbered)?;
+    if has_spdif {
+        if rep_sp1 != [0xA0, 0x83, 5, 1, 0, 0, 0, 0]
+            || hid_cfg_reply(&res, "spdif_0", numbered)? != [0xA0, 0x83, 5, 0, 0, 0, 0, 0]
+        {
+            return Err(EmuError::Assertion("SPDIF SET_KEY reply mismatch".into()));
+        }
+        let xoff = &res.snapshot("spdif_off")?.x;
+        let xon = &res.snapshot("spdif_on")?.x;
+        if (xoff[0xD090] & 0x01) != 0
+            || xoff[0xD0AA] != 0
+            || (xon[0xD090] & 0x01) != 1
+            || !res.model.asp_d097_writes.is_empty()
+            || (xoff[0xF01F] & 0x10) != 0x10
+        {
+            return Err(EmuError::Assertion(
+                "SPDIF runtime HW state mismatch".into(),
+            ));
+        }
+    } else {
+        if rep_sp1 != [0xA0, 0x83, 5, 0, 0, 0, 0, 3]
+            || hid_cfg_reply(&res, "spdif_0", numbered)? != [0xA0, 0x83, 5, 0, 0, 0, 0, 0]
+        {
+            return Err(EmuError::Assertion(format!(
+                "unsupported SPDIF got {}",
+                hex_str(rep_sp1)
+            )));
+        }
+        if target == "ms2130s" && !res.model.asp_non_mute_writes.is_empty() {
+            return Err(EmuError::Assertion(
+                "ms2130s wrote ASP non-mute regs".into(),
+            ));
+        }
+    }
+
+    if hid_cfg_reply(&res, "info_ram", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 1, 0, 1] {
+        return Err(EmuError::Assertion("info_ram mismatch".into()));
+    }
+    let xs = &res.snapshot("after_sets")?.x;
+    if xs[sym_u16(syms, "_nosig_mode")?] != 1
+        || (xs[vehc_base] & 0x01) != 0x01
+        || xs[sym_u16(syms, "_mjpeg_qtab_row")?] != 2
+        || r16(res.first_bytes("pu0_def_70")?, 0) != 70
+        || r16(res.first_bytes("pu0_cur_70")?, 0) != 70
+        || xs[vehc_base + 0x0E] != 0
+        || xs[vehc_base + 0x0F] != 0
+    {
+        return Err(EmuError::Assertion("after_sets HW state mismatch".into()));
+    }
+
+    if has_tx {
+        let fb_addr = sym_u16(syms, "_fallback_edid")?;
+        let fb_ref = &code[fb_addr..fb_addr + 256];
+        let caps = edid_cap.lock().expect("lock");
+        if res.snapshot("edid_sink_active")?.x[sym_u16(syms, "_edid_fsm_state")?] != 3
+            || caps.get("sink").map(|v| &v[8..10]) != Some(b"\x52\x74".as_slice())
+            || res.snapshot("edid_forced_fb")?.x[sym_u16(syms, "_edid_fsm_state")?] != 0
+            || caps.get("fb").map(Vec::as_slice) != Some(fb_ref)
+        {
+            return Err(EmuError::Assertion(
+                "TX runtime edid_mode toggle verification failed".into(),
+            ));
+        }
+    }
+
+    if hid_cfg_reply(&res, "reset", numbered)? != [0xA0, 0x84, 0, 0, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "info_rst", numbered)?
+            != [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 1]
+        || read_24b_body(&res, "live1", numbered)? != compiled_body
+        || r16(res.first_bytes("pu0_def_rst")?, 0) != u16::from(compiled_body[7])
+    {
+        return Err(EmuError::Assertion("RESET_RAM verification failed".into()));
+    }
+
+    // 5. P2.1==0 boots normal, then 0xFC 0x01 enters 345f:0001 HID-only on OFFLINE-PATCHED image
+    let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
+    let fc_payload: Vec<u8> = if v3 {
+        vec![1, 0xFC, 0x01, 0, 0, 0, 0, 0, 0]
+    } else {
+        vec![0xFC, 0x01, 0, 0, 0, 0, 0, 0]
+    };
+    let (fc_setup, fc_data) = hid_set(norm_wval, 4, &fc_payload);
+    let mut script_rec = vec![
+        HostStep::control_in("str3_boot", gd(3, 3, 255, 0x0409)),
+        HostStep::control_in(
+            "set_addr_b",
+            [0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "set_cfg_b",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_out("fc_enter", fc_setup, fc_data),
+        HostStep::wait_reenum(2),
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("cfg", gd(2, 0, 64, 0)),
+        HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::snapshot("rec_a0_start"),
+    ];
+    script_rec.extend(hid_cfg_steps(
+        "info",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    script_rec.extend(hid_cfg_steps(
+        "live0",
+        [0xA0, 0x01, 0, 0, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    script_rec.extend(hid_cfg_steps(
+        "set0",
+        [0xA0, 0x03, 0, 1, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    script_rec.extend(hid_cfg_steps(
+        "rst",
+        [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    script_rec.push(HostStep::snapshot("rec_a0_end"));
+
+    let res_rec = run_flash_profile(
+        patched_code,
+        &flash_bytes,
+        script_rec,
+        v3,
+        if v3 { 0x3F02 } else { 0x7F02 },
+        4,
+        0xFD,
+        20_000_000,
+    )?;
+    if res_rec.first_bytes("str3_boot")? != utf16_desc("20260105").as_slice() {
+        return Err(EmuError::Assertion(
+            "P2.1==0 must boot normal with patched serial".into(),
+        ));
+    }
+    if res_rec.first_bytes("cfg")? != CFG_DESC_RECOVERY {
+        return Err(EmuError::Assertion("recovery CFG mismatch".into()));
+    }
+    if res_rec.first_bytes("str3")? == utf16_desc("20260105").as_slice() {
+        return Err(EmuError::Assertion(
+            "HID-only mode must ignore serial_override".into(),
+        ));
+    }
+    if hid_cfg_reply(&res_rec, "info", true)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 3, 0, 1]
+        || hid_cfg_reply(&res_rec, "live0", true)? != [0xA0, 0x81, 0, 0, 0, 0, 0, 0]
+        || hid_cfg_reply(&res_rec, "set0", true)? != [0xA0, 0x83, 0, 0, 0, 0, 0, 4]
+        || hid_cfg_reply(&res_rec, "rst", true)? != [0xA0, 0x84, 0, 0, 0, 0, 0, 4]
+    {
+        return Err(EmuError::Assertion(
+            "HID-only 0xA0 recovery reply mismatch".into(),
+        ));
+    }
+    if v3 {
+        let bw0 = &res_rec.snapshot("rec_a0_start")?.bank_writes;
+        let bw1 = &res_rec.snapshot("rec_a0_end")?.bank_writes;
+        if bw0 != bw1 {
+            return Err(EmuError::Assertion(format!(
+                "HID-only 0xA0 switched banks: {bw0:?} -> {bw1:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Regressions for M1 (auto RGB24 bypass VEHC), M2 (idle PLL3 / YCbCr restart), M3 (raw_bypass=2).
+fn check_s_rgb24_bypass_regressions(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let vrun_addr = sym_u16(syms, "_video_running")?;
+    let flash_bytes = make_flash_with_serial(true);
+    let f620_marks: Arc<Mutex<BTreeMap<String, usize>>> = Arc::new(Mutex::new(BTreeMap::new()));
+
+    let is_locked = WaitCond::new(move |c, _m| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xFCB9] & 1) == 0
+    });
+    let is_unplugged = WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+    let mark_f620 = |tag: &'static str| {
+        let marks = Arc::clone(&f620_marks);
+        WaitCond::new(move |_c, m| {
+            marks
+                .lock()
+                .expect("lock")
+                .insert(tag.into(), m.f620_strobes);
+            true
+        })
+    };
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ];
+    script.extend(hid_cfg_steps(
+        "init_nosig0",
+        [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "init_raw0",
+        [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "init_sh0",
+        [0xA0, 0x03, 2, 0, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.push(HostStep::wait(60_000));
+    script.push(HostStep::ep7_in(500_000));
+
+    // M1: Lock 1080p60_rgb, commit RGB24 1080p -> auto bypass PATH=0x20.
+    script.push(HostStep::hdmi_mode("1080p60_rgb", false));
+    script.push(HostStep::hdmi_wait_cond(
+        "lock_rgb",
+        is_locked.clone(),
+        3_000_000,
+    ));
+    script.push(uvc_set_step(
+        "c_rgb_1080",
+        2,
+        0,
+        1,
+        &make_vs_probe_q(4, 1, 166_666, 0),
+    ));
+    script.push(HostStep::wait(150_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "m1_pre_f620",
+        mark_f620("m1_before"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("m1_before"));
+    script.extend(hid_cfg_steps(
+        "m1_sh1",
+        [0xA0, 0x03, 2, 1, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "m1_vehc1",
+        [0xA0, 0x03, 4, 1, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "m1_post_f620",
+        mark_f620("m1_after"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("m1_after"));
+    script.extend(hid_cfg_steps(
+        "m1_pu60",
+        [0xA0, 0x03, 7, 60, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::snapshot("m1_pu_exit"));
+    script.extend(hid_cfg_steps(
+        "m1_pu50",
+        [0xA0, 0x03, 7, 50, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::snapshot("m1_pu_reenter"));
+
+    // M3: Scaled RGB24 720p (PATH=0x02) + raw_bypass_mode=2 + sharpness=1
+    script.push(uvc_set_step(
+        "c_rgb_720",
+        2,
+        0,
+        1,
+        &make_vs_probe_q(4, 2, 166_666, 0),
+    ));
+    script.push(HostStep::wait(150_000));
+    script.extend(hid_cfg_steps(
+        "m3_raw2",
+        [0xA0, 0x03, 1, 2, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::snapshot("m3_raw2"));
+    script.extend(hid_cfg_steps(
+        "m3_raw0",
+        [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::snapshot("m3_raw0"));
+
+    // M2(b): Non-bypassable live RGB24 on 4k30_y444 (30->60Hz slow path 0x01)
+    script.push(HostStep::hdmi_unplug());
+    script.push(HostStep::hdmi_wait_cond("u_y444", is_unplugged, 1_500_000));
+    script.push(uvc_set_step(
+        "c_rgb_1080b",
+        2,
+        0,
+        1,
+        &make_vs_probe_q(4, 1, 166_666, 0),
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::hdmi_mode("4k30_y444", false));
+    script.push(HostStep::hdmi_wait_cond("lock_y444", is_locked, 3_000_000));
+    script.push(HostStep::wait(100_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "m2b_pre",
+        mark_f620("m2b_before"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("m2b_before"));
+    script.extend(hid_cfg_steps(
+        "m2b_sh0",
+        [0xA0, 0x03, 2, 0, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "m2b_sh1",
+        [0xA0, 0x03, 2, 1, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "m2b_pu60",
+        [0xA0, 0x03, 7, 60, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "m2b_pu50",
+        [0xA0, 0x03, 7, 50, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "m2b_post",
+        mark_f620("m2b_after"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("m2b_after"));
+
+    // M2(a): Idle RGB24 (CLEAR_FEATURE(HALT, 0x83) -> video_running=0)
+    script.push(HostStep::control_in(
+        "vs_stop",
+        [0x02, 0x01, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00],
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "m2a_pre",
+        mark_f620("m2a_before"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("m2a_idle_before"));
+    script.extend(hid_cfg_steps(
+        "m2a_sh0",
+        [0xA0, 0x03, 2, 0, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "m2a_sh1",
+        [0xA0, 0x03, 2, 1, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "m2a_pu60",
+        [0xA0, 0x03, 7, 60, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "m2a_pu50",
+        [0xA0, 0x03, 7, 50, 0, 0, 0, 0],
+        true,
+        4,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "m2a_post",
+        mark_f620("m2a_after"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("m2a_idle_after"));
+
+    let res = run_emu(code, &flash_bytes, script, true, 4, 0xFF, 26_000_000)?;
+    let marks = f620_marks.lock().expect("lock");
+
+    // Verify M1
+    let xm1_pre = &res.snapshot("m1_before")?.x;
+    let xm1_post = &res.snapshot("m1_after")?.x;
+    if xm1_pre[0x1F00] != 0x20
+        || xm1_pre[0xF136] != 0x0C
+        || xm1_pre[0xFC80] != 0x00
+        || xm1_pre[0xFC8E] != 0x11
+        || xm1_pre[0xFC8F] != 0x11
+        || xm1_post[0x1F00] != 0x20
+        || xm1_post[0xFC80] != 0x00
+        || xm1_post[0xFC8E] != 0x11
+        || xm1_post[0xFC8F] != 0x11
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} M1 regression: LUMA=0x{:02X} CHROMA=0x{:02X}",
+            xm1_post[0xFC8E], xm1_post[0xFC8F]
+        )));
+    }
+    if marks.get("m1_after") != marks.get("m1_before") {
+        return Err(EmuError::Assertion(format!(
+            "{target} M1 spurious f620 strobe: {:?} -> {:?}",
+            marks.get("m1_before"),
+            marks.get("m1_after")
+        )));
+    }
+    let xpe = &res.snapshot("m1_pu_exit")?.x;
+    let xpr = &res.snapshot("m1_pu_reenter")?.x;
+    if xpe[0x1F00] != 0x02
+        || xpe[0xFC8E] != 0x00
+        || xpe[0xFC8F] != 0x00
+        || xpe[0xFC80] != 0x01
+        || xpr[0x1F00] != 0x20
+        || xpr[0xFC8E] != 0x11
+        || xpr[0xFC8F] != 0x11
+        || xpr[0xFC80] != 0x00
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} M1 PU exit/reenter mismatch"
+        )));
+    }
+
+    // Verify M3
+    let xm3 = &res.snapshot("m3_raw2")?.x;
+    let xm3_off = &res.snapshot("m3_raw0")?.x;
+    if xm3[0x1F00] != 0x02
+        || xm3[0xF136] != 0x0C
+        || xm3[0xFC80] != 0x00
+        || xm3[0xFC8E] != 0x11
+        || xm3[0xFC8F] != 0x11
+        || xm3_off[0xF136] != 0x08
+        || xm3_off[0xFC80] != 0x01
+    {
+        return Err(EmuError::Assertion(format!("{target} M3 regression")));
+    }
+
+    // Verify M2(b)
+    let xm2b = &res.snapshot("m2b_after")?.x;
+    if xm2b[vrun_addr] != 1
+        || xm2b[0x1F00] != 0x01
+        || marks.get("m2b_after") != marks.get("m2b_before")
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} M2(b) spurious restart on YCbCr RGB24"
+        )));
+    }
+
+    // Verify M2(a) + C6
+    let xm2a_pre = &res.snapshot("m2a_idle_before")?.x;
+    let xm2a_post = &res.snapshot("m2a_idle_after")?.x;
+    if xm2a_pre[vrun_addr] != 0
+        || (xm2a_pre[0xF04C] & 0x07) != 0x00
+        || (xm2a_pre[0xF050] & 0x01) != 0x01
+        || (xm2a_pre[0xD180] & 0x07) != 0x00
+        || (xm2a_pre[0xD1C0] & 0x07) != 0x00
+        || (xm2a_pre[0xF00E] & 0x08) != 0x08
+        || xm2a_post[vrun_addr] != 0
+        || (xm2a_post[0xF04C] & 0x07) != 0x00
+        || (xm2a_post[0xF050] & 0x01) != 0x01
+        || marks.get("m2a_after") != marks.get("m2a_before")
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} M2(a) idle capture regression"
+        )));
+    }
+    Ok(())
+}
+
+fn audit_xu_cfg_descriptor(
+    cfg: &[u8],
+    hid_desc: &[u8],
+    exp_len: usize,
+    exp_hid_ofs: usize,
+    buf_cap: usize,
+    label: &str,
+) -> Result<(), EmuError> {
+    if cfg.len() != exp_len || exp_len > buf_cap || usize::from(r16(cfg, 2)) != exp_len {
+        return Err(EmuError::Assertion(format!(
+            "{label}: cfg len={} want {exp_len} (cap={buf_cap})",
+            cfg.len()
+        )));
+    }
+    if hid_desc != &cfg[exp_hid_ofs..exp_hid_ofs + 9] {
+        return Err(EmuError::Assertion(format!(
+            "{label}: HID_DT_HID offset mismatch"
+        )));
+    }
+    let tlvs = parse_tlv(cfg).map_err(|e| EmuError::Assertion(format!("{label}: {e}")))?;
+    let mut cur_if: i16 = -1;
+    let mut if0: Vec<&[u8]> = Vec::new();
+    for (_pos, d) in &tlvs {
+        if d[1] == 0x04 {
+            cur_if = i16::from(d[2]);
+        }
+        if cur_if == 0 {
+            if0.push(d.as_slice());
+        }
+    }
+    let vc_hdr: Vec<_> = if0
+        .iter()
+        .copied()
+        .filter(|d| d[1] == 0x24 && d[2] == 0x01)
+        .collect();
+    let it_list: Vec<_> = if0
+        .iter()
+        .copied()
+        .filter(|d| d[1] == 0x24 && d[2] == 0x02)
+        .collect();
+    let pu_list: Vec<_> = if0
+        .iter()
+        .copied()
+        .filter(|d| d[1] == 0x24 && d[2] == 0x05)
+        .collect();
+    let xu_list: Vec<_> = if0
+        .iter()
+        .copied()
+        .filter(|d| d[1] == 0x24 && d[2] == 0x06)
+        .collect();
+    let ot_list: Vec<_> = if0
+        .iter()
+        .copied()
+        .filter(|d| d[1] == 0x24 && d[2] == 0x03)
+        .collect();
+
+    if vc_hdr.len() != 1 || r16(vc_hdr[0], 5) != 77 {
+        return Err(EmuError::Assertion(format!(
+            "{label}: VC header wTotalLength != 77"
+        )));
+    }
+    if it_list.len() != 1 || it_list[0][3] != 1 {
+        return Err(EmuError::Assertion(format!("{label}: bad IT descriptor")));
+    }
+    if pu_list.len() != 1 || pu_list[0][3] != 2 || pu_list[0][4] != 1 {
+        return Err(EmuError::Assertion(format!("{label}: bad PU descriptor")));
+    }
+    if xu_list.len() != 1 {
+        return Err(EmuError::Assertion(format!(
+            "{label}: missing VC_EXTENSION_UNIT"
+        )));
+    }
+    let xu = xu_list[0];
+    if xu.len() != 26
+        || xu[0] != 26
+        || xu[1] != 0x24
+        || xu[2] != 0x06
+        || xu[3] != UVC_XU_ENTITY
+        || &xu[4..20] != UVC_XU_GUID
+        || xu[20] != 6
+        || xu[21] != 1
+        || xu[22] != 2
+        || xu[23] != 1
+        || xu[24] != 0x3F
+        || xu[25] != 0
+    {
+        return Err(EmuError::Assertion(format!(
+            "{label}: malformed VC_EXTENSION_UNIT descriptor"
+        )));
+    }
+    if ot_list.len() != 1 || ot_list[0][3] != 3 || ot_list[0][7] != UVC_XU_ENTITY {
+        return Err(EmuError::Assertion(format!(
+            "{label}: OT 3 bSourceID != {UVC_XU_ENTITY}"
+        )));
+    }
+    Ok(())
+}
+
+/// Verify optional UVC 1.0 Extension Unit (`bUnitID=4`) when `MS_CAP_UVC_XU` (`0x08`) is set.
+fn check_uvc_xu(
+    code: &[u8],
+    patched_code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+    cap_flags: u8,
+) -> Result<bool, EmuError> {
+    if (cap_flags & 0x08) == 0 {
+        return Ok(false);
+    }
+
+    let has_tx = (cap_flags & 0x01) != 0;
+    let has_spdif = (cap_flags & 0x02) != 0;
+    let numbered = v3;
+    let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
+    let buf_cap: usize = if v3 { 2048 } else { 768 };
+    let exp_ss_len: usize = if v3 { 1520 } else { 716 };
+    let exp_hs_len: usize = if v3 { 1176 } else { 678 };
+    let exp_ss_hid: usize = if v3 { 1498 } else { 694 };
+    let exp_hs_hid: usize = if v3 { 1160 } else { 662 };
+
+    let mscf_off = find_mscf(code, v3)?;
+    let compiled_body = &code[mscf_off + 22..mscf_off + 46];
+    let exp_max: [u8; 6] = [1, 3, 1, 4, u8::from(has_spdif), 1];
+    let mut exp_def = [0u8; 6];
+    for (i, &k) in UVC_XU_KEY_OFS.iter().enumerate() {
+        exp_def[i] = if k == 5 && !has_spdif {
+            0
+        } else {
+            compiled_body[k]
+        };
+    }
+    let flash_bytes = make_flash_with_serial(v3);
+
+    // 1. HS descriptor & OTHER_SPEED_CONFIG TLV + DMA_EP0_IN_BUF headroom audit.
+    let res_hs = run_emu(
+        code,
+        &flash_bytes,
+        vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("cfg", gd(2, 0, buf_cap as u16, 0)),
+            HostStep::control_in("osc", gd(7, 0, buf_cap as u16, 0)),
+            HostStep::control_in("hid_desc", [0x81, 0x06, 0x00, 0x21, 0x04, 0x00, 0x09, 0x00]),
+        ],
+        v3,
+        0,
+        0xFF,
+        6_000_000,
+    )?;
+    let hs_cfg = res_hs.first_bytes("cfg")?;
+    let hs_osc = res_hs.first_bytes("osc")?;
+    audit_xu_cfg_descriptor(
+        hs_cfg,
+        res_hs.first_bytes("hid_desc")?,
+        exp_hs_len,
+        exp_hs_hid,
+        buf_cap,
+        &format!("{target}_HS"),
+    )?;
+    if hs_osc[0] != 9 || hs_osc[1] != 7 || hs_osc[2..] != hs_cfg[2..] {
+        return Err(EmuError::Assertion("OTHER_SPEED_CONFIG mismatch".into()));
+    }
+    if v3 {
+        for &(bpl, sz) in &res_hs.model.ep0_in_trbs {
+            if bpl != 0xF000 || bpl + sz > 0xF800 {
+                return Err(EmuError::Assertion(format!(
+                    "HS EP0 IN TRB out of bounds: bpl=0x{bpl:04X} sz={sz}"
+                )));
+            }
+        }
+    }
+
+    // 2. SS descriptor + all 8 UVC requests across CS 1..6 + live HW effect + STALLs + 0 SPI writes
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("cfg", gd(2, 0, buf_cap as u16, 0)),
+        HostStep::control_in("hid_desc", [0x81, 0x06, 0x00, 0x21, 0x04, 0x00, 0x09, 0x00]),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(40_000),
+        HostStep::snapshot("before_cfg_live"),
+        HostStep::control_in("cfg_live", gd(2, 0, buf_cap as u16, 0)),
+        HostStep::snapshot("before_xu"),
+    ];
+    for cs in 1..=6u8 {
+        script.push(HostStep::control_in(
+            format!("len_{cs}"),
+            uvc_get(0x85, cs, UVC_XU_ENTITY, 0, 2, 0),
+        ));
+        script.push(HostStep::control_in(
+            format!("info_{cs}"),
+            uvc_get(0x86, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+        script.push(HostStep::control_in(
+            format!("min_{cs}"),
+            uvc_get(0x82, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+        script.push(HostStep::control_in(
+            format!("max_{cs}"),
+            uvc_get(0x83, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+        script.push(HostStep::control_in(
+            format!("res_{cs}"),
+            uvc_get(0x84, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+        script.push(HostStep::control_in(
+            format!("def_{cs}"),
+            uvc_get(0x87, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+        script.push(HostStep::control_in(
+            format!("cur0_{cs}"),
+            uvc_get(0x81, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+    }
+
+    script.push(uvc_set_step("set_cs2_0", 2, UVC_XU_ENTITY, 0, &[0]));
+    script.push(uvc_set_step("set_cs3_1", 3, UVC_XU_ENTITY, 0, &[1]));
+    script.push(uvc_set_step("set_cs4_3", 4, UVC_XU_ENTITY, 0, &[3]));
+    script.push(uvc_set_step("set_cs1_1", 1, UVC_XU_ENTITY, 0, &[1]));
+    script.push(uvc_set_step("set_cs5_0", 5, UVC_XU_ENTITY, 0, &[0]));
+    script.push(uvc_set_step("set_cs6_1", 6, UVC_XU_ENTITY, 0, &[1]));
+    script.push(HostStep::wait(60_000));
+    script.push(HostStep::snapshot("xu_hw_1"));
+
+    for cs in 1..=6u8 {
+        script.push(HostStep::control_in(
+            format!("cur1_{cs}"),
+            uvc_get(0x81, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+        script.push(HostStep::control_in(
+            format!("def1_{cs}"),
+            uvc_get(0x87, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+    }
+    script.extend(hid_cfg_steps(
+        "info_after_xu",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+
+    script.push(uvc_set_step("set_cs2_3", 2, UVC_XU_ENTITY, 0, &[3]));
+    script.push(HostStep::wait(60_000));
+    script.push(HostStep::snapshot("xu_raw3"));
+
+    script.push(uvc_set_step("set_cs5_1", 5, UVC_XU_ENTITY, 0, &[1]));
+    if has_spdif {
+        script.push(HostStep::wait(50_000));
+        script.push(HostStep::snapshot("xu_spdif1"));
+    } else {
+        script.push(HostStep::control_in(
+            "err_cs5_1",
+            uvc_get(0x81, 0x02, 0, 0, 1, 0),
+        ));
+    }
+
+    let edid_cap: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    if has_tx {
+        let fsm_addr = sym_u16(syms, "_edid_fsm_state")?;
+        let cap_sink = Arc::clone(&edid_cap);
+        let cap_fb = Arc::clone(&edid_cap);
+        script.push(uvc_set_step("set_cs6_0", 6, UVC_XU_ENTITY, 0, &[0]));
+        script.push(HostStep::wait(40_000));
+        script.push(HostStep::sink_hpd(
+            true,
+            Some(build_dirty_hdmi20_edid_256()),
+        ));
+        script.push(HostStep::hdmi_wait_cond(
+            "xu_sink",
+            WaitCond::new(move |c, m| {
+                if c.x[fsm_addr] == 3 {
+                    cap_sink
+                        .lock()
+                        .expect("lock")
+                        .insert("sink".into(), m.edid_ram.to_vec());
+                    true
+                } else {
+                    false
+                }
+            }),
+            2_500_000,
+        ));
+        script.push(uvc_set_step("set_cs6_1b", 6, UVC_XU_ENTITY, 0, &[1]));
+        script.push(HostStep::hdmi_wait_cond(
+            "xu_fb",
+            WaitCond::new(move |c, m| {
+                if c.x[fsm_addr] == 0 {
+                    cap_fb
+                        .lock()
+                        .expect("lock")
+                        .insert("fb".into(), m.edid_ram.to_vec());
+                    true
+                } else {
+                    false
+                }
+            }),
+            2_500_000,
+        ));
+        script.push(HostStep::sink_hpd(false, None));
+    }
+
+    // Negative STALL checks
+    script.extend([
+        HostStep::control_in("bad_unit5", uvc_get(0x81, 1, 5, 0, 1, 0)),
+        HostStep::control_in("err_unit5", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_in("bad_cs0", uvc_get(0x81, 0, UVC_XU_ENTITY, 0, 1, 0)),
+        HostStep::control_in("err_cs0", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_in("bad_cs7", uvc_get(0x81, 7, UVC_XU_ENTITY, 0, 1, 0)),
+        HostStep::control_in("err_cs7", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_in("bad_wlo", uvc_get(0x81, 1, UVC_XU_ENTITY, 0, 1, 1)),
+        HostStep::control_in("err_wlo", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_in("bad_len1", uvc_get(0x85, 1, UVC_XU_ENTITY, 0, 1, 0)),
+        HostStep::control_in("err_len1", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        uvc_set_step("bad_set2", 1, UVC_XU_ENTITY, 0, &[0, 0]),
+        HostStep::control_in("err_set2", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_in(
+            "bad_set0",
+            [0x21, 0x01, 0x00, 0x01, 0x00, UVC_XU_ENTITY, 0x00, 0x00],
+        ),
+        HostStep::control_in("err_set0", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+    ]);
+    for (cs, bad_v) in [(1u8, 2u8), (2, 4), (3, 2), (4, 5), (5, 2), (6, 2)] {
+        script.push(uvc_set_step(
+            format!("oor_cs{cs}"),
+            cs,
+            UVC_XU_ENTITY,
+            0,
+            &[bad_v],
+        ));
+        script.push(HostStep::control_in(
+            format!("err_oor_cs{cs}"),
+            uvc_get(0x81, 0x02, 0, 0, 1, 0),
+        ));
+    }
+
+    // HID 0xA0 RESET_RAM reverts XU GET_CUR back to compiled defaults
+    script.extend(hid_cfg_steps(
+        "xu_reset",
+        [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.push(HostStep::wait(50_000));
+    for cs in 1..=6u8 {
+        script.push(HostStep::control_in(
+            format!("cur_rst_{cs}"),
+            uvc_get(0x81, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+    }
+
+    let res = run_emu(code, &flash_bytes, script, v3, 4, 0xFF, 22_000_000)?;
+    let ss_cfg = res.first_bytes("cfg")?;
+    audit_xu_cfg_descriptor(
+        ss_cfg,
+        res.first_bytes("hid_desc")?,
+        exp_ss_len,
+        exp_ss_hid,
+        buf_cap,
+        &format!("{target}_SS"),
+    )?;
+    if res.first_bytes("cfg_live")? != ss_cfg {
+        return Err(EmuError::Assertion("cfg_live != cfg".into()));
+    }
+    if v3 {
+        for &(bpl, sz) in &res.model.ep0_in_trbs {
+            if bpl != 0xF000 || bpl + sz > 0xF800 {
+                return Err(EmuError::Assertion(format!(
+                    "SS EP0 IN TRB out of bounds: bpl=0x{bpl:04X} sz={sz}"
+                )));
+            }
+        }
+        if res.snapshot("before_xu")?.bm_video_a_head
+            != res.snapshot("before_cfg_live")?.bm_video_a_head
+        {
+            return Err(EmuError::Assertion("cfg_live clobbered DMA_VIDEO_A".into()));
+        }
+    } else if res.snapshot("before_xu")?.bm_hdr_a != res.snapshot("before_cfg_live")?.bm_hdr_a {
+        return Err(EmuError::Assertion("cfg_live clobbered bm_hdr_a".into()));
+    }
+
+    let ic0 = res.snapshot("before_xu")?.ic;
+    let spi_wr: Vec<_> = res
+        .model
+        .sfr_writes
+        .iter()
+        .filter(|&&(ic, s, _)| ic >= ic0 && (s == 0xC8 || s == 0xC9))
+        .collect();
+    if !spi_wr.is_empty() {
+        return Err(EmuError::Assertion(format!(
+            "UVC XU triggered SPI writes: {:?}",
+            &spi_wr[..spi_wr.len().min(8)]
+        )));
+    }
+
+    for (i, cs) in (1..=6u8).enumerate() {
+        if res.first_bytes(&format!("len_{cs}"))? != [0x01, 0x00]
+            || res.first_bytes(&format!("info_{cs}"))? != [0x03]
+            || res.first_bytes(&format!("min_{cs}"))? != [0x00]
+            || res.first_bytes(&format!("max_{cs}"))? != [exp_max[i]]
+            || res.first_bytes(&format!("res_{cs}"))? != [0x01]
+            || res.first_bytes(&format!("def_{cs}"))? != [exp_def[i]]
+            || res.first_bytes(&format!("cur0_{cs}"))? != [exp_def[i]]
+        {
+            return Err(EmuError::Assertion(format!(
+                "XU CS {cs} GET_* metadata mismatch"
+            )));
+        }
+    }
+    for (cs, want_v) in [(1u8, 1u8), (2, 0), (3, 1), (4, 3), (5, 0), (6, 1)] {
+        if res.first_bytes(&format!("cur1_{cs}"))? != [want_v]
+            || res.first_bytes(&format!("def1_{cs}"))? != [exp_def[usize::from(cs - 1)]]
+        {
+            return Err(EmuError::Assertion(format!(
+                "XU CS {cs} after SET_CUR mismatch"
+            )));
+        }
+    }
+    if hid_cfg_reply(&res, "info_after_xu", numbered)?[5] != 1 {
+        return Err(EmuError::Assertion(
+            "XU SET_CUR did not set cfg_source=1".into(),
+        ));
+    }
+    let xh1 = &res.snapshot("xu_hw_1")?.x;
+    if xh1[sym_u16(syms, "_nosig_mode")?] != 1
+        || (xh1[vehc_base] & 0x01) != 0x01
+        || xh1[sym_u16(syms, "_mjpeg_qtab_row")?] != 2
+    {
+        return Err(EmuError::Assertion("xu_hw_1 HW state mismatch".into()));
+    }
+    let xr3 = &res.snapshot("xu_raw3")?.x;
+    if xr3[vehc_base + 0x0E] != 0x11
+        || xr3[vehc_base + 0x0F] != 0x11
+        || (xr3[vehc_base] & 0x01) != 0
+        || (!v3 && (xr3[0xF600] & 0x80) != 0x80)
+    {
+        return Err(EmuError::Assertion("xu_raw3 HW state mismatch".into()));
+    }
+    if has_spdif {
+        if res.first("set_cs5_1")?.outcome != StepOutcome::Ok
+            || (res.snapshot("xu_spdif1")?.x[0xD090] & 0x01) != 0x01
+        {
+            return Err(EmuError::Assertion("XU CS 5 SPDIF enable failed".into()));
+        }
+    } else if res.first("set_cs5_1")?.outcome != StepOutcome::Stall
+        || res.first_bytes("err_cs5_1")? != [0x04]
+    {
+        return Err(EmuError::Assertion(
+            "XU CS 5 unsupported SPDIF did not STALL/0x04".into(),
+        ));
+    }
+
+    if has_tx {
+        let fb_addr = sym_u16(syms, "_fallback_edid")?;
+        let fb_ref = &code[fb_addr..fb_addr + 256];
+        let caps = edid_cap.lock().expect("lock");
+        if caps.get("sink").map(|v| &v[8..10]) != Some(b"\x52\x74".as_slice())
+            || caps.get("fb").map(Vec::as_slice) != Some(fb_ref)
+        {
+            return Err(EmuError::Assertion(
+                "XU CS 6 edid_mode toggle verification failed".into(),
+            ));
+        }
+    }
+
+    for (name, err_name, exp_err) in [
+        ("bad_unit5", "err_unit5", 0x05u8),
+        ("bad_cs0", "err_cs0", 0x06),
+        ("bad_cs7", "err_cs7", 0x06),
+        ("bad_wlo", "err_wlo", 0x06),
+        ("bad_len1", "err_len1", 0x07),
+        ("bad_set2", "err_set2", 0x04),
+        ("bad_set0", "err_set0", 0x04),
+    ] {
+        if res.first(name)?.outcome != StepOutcome::Stall || res.first_bytes(err_name)? != [exp_err]
+        {
+            return Err(EmuError::Assertion(format!(
+                "{name}/{err_name} did not STALL/0x{exp_err:02X}"
+            )));
+        }
+    }
+    for cs in 1..=6u8 {
+        if res.first(&format!("oor_cs{cs}"))?.outcome != StepOutcome::Stall
+            || res.first_bytes(&format!("err_oor_cs{cs}"))? != [0x04]
+        {
+            return Err(EmuError::Assertion(format!(
+                "oor_cs{cs} did not STALL/0x04"
+            )));
+        }
+        if res.first_bytes(&format!("cur_rst_{cs}"))? != [exp_def[usize::from(cs - 1)]] {
+            return Err(EmuError::Assertion(format!(
+                "cur_rst_{cs} did not revert after RESET_RAM"
+            )));
+        }
+    }
+
+    // 3. Offline-patched GET_DEF verification + P2.1==0 recovery STALL check
+    let patched_def: [u8; 6] = [1, 3, 1, 2, u8::from(has_spdif), 1];
+    let mut script_pdef = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ];
+    for cs in 1..=6u8 {
+        script_pdef.push(HostStep::control_in(
+            format!("pdef_{cs}"),
+            uvc_get(0x87, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+    }
+    let res_pdef = run_emu(
+        patched_code,
+        &flash_bytes,
+        script_pdef,
+        v3,
+        4,
+        0xFF,
+        6_000_000,
+    )?;
+    for (i, cs) in (1..=6u8).enumerate() {
+        if res_pdef.first_bytes(&format!("pdef_{cs}"))? != [patched_def[i]] {
+            return Err(EmuError::Assertion(format!(
+                "patched GET_DEF CS {cs} mismatch"
+            )));
+        }
+    }
+
+    let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
+    let fc_payload: Vec<u8> = if v3 {
+        vec![1, 0xFC, 0x01, 0, 0, 0, 0, 0, 0]
+    } else {
+        vec![0xFC, 0x01, 0, 0, 0, 0, 0, 0]
+    };
+    let (fc_setup, fc_data) = hid_set(norm_wval, 4, &fc_payload);
+    let script_rec_xu = vec![
+        HostStep::control_in("dev_b", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr_b",
+            [0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "set_cfg_b",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_out("fc_enter", fc_setup, fc_data),
+        HostStep::wait_reenum(2),
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("xu_rec_get", uvc_get(0x81, 1, UVC_XU_ENTITY, 0, 1, 0)),
+        uvc_set_step("xu_rec_set", 1, UVC_XU_ENTITY, 0, &[1]),
+    ];
+    let res_rec = run_flash_profile(
+        patched_code,
+        &flash_bytes,
+        script_rec_xu,
+        v3,
+        if v3 { 0x3F02 } else { 0x7F02 },
+        4,
+        0xFD,
+        20_000_000,
+    )?;
+    if res_rec.first("xu_rec_get")?.outcome != StepOutcome::Stall
+        || res_rec.first("xu_rec_set")?.outcome != StepOutcome::Stall
+    {
+        return Err(EmuError::Assertion(
+            "UVC XU did not STALL in recovery mode".into(),
+        ));
+    }
+    Ok(true)
+}
+
+/// Run the MSCF + HID `0xA0` + UVC XU end-to-end suite.
+pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
+    if crc16_ccitt_false(b"123456789") != 0x29B1 {
+        return Err(EmuError::Assertion(
+            "CRC-16/CCITT-FALSE self-test failed".into(),
+        ));
+    }
+
+    let code = fs::read(&args.code).map_err(|source| EmuError::IoPath {
+        path: args.code.clone(),
+        source,
+    })?;
+    let bin_bytes = fs::read(&args.bin).map_err(|source| EmuError::IoPath {
+        path: args.bin.clone(),
+        source,
+    })?;
+    let syms = parse_map_symbols_file(&args.map)?;
+
+    let build_dir = args.map.parent().unwrap_or_else(|| Path::new("."));
+    let ea0_insns = check_cfg_apply_ea0_static(build_dir)?;
+    let (patched_code, exp_tid, cap_flags) =
+        check_offline_patch_and_fallback(&bin_bytes, &syms, &args.target, args.v3)?;
+    check_hid_0xa0_and_recovery(
+        &code,
+        &patched_code,
+        &syms,
+        &args.target,
+        args.v3,
+        exp_tid,
+        cap_flags,
+    )?;
+    if args.v3 {
+        check_s_rgb24_bypass_regressions(&code, &syms, &args.target)?;
+    }
+    let xu_ok = check_uvc_xu(
+        &code,
+        &patched_code,
+        &syms,
+        &args.target,
+        args.v3,
+        cap_flags,
+    )?;
+
+    let mut extra = String::new();
+    if args.v3 {
+        extra.push_str(", s_rgb24(M1/M2/M3)=OK");
+    }
+    if xu_ok {
+        extra.push_str(", uvc_xu(SS/HS+8reqs+HW+STALLs)=OK");
+    }
+    println!(
+        "PASS MSCF + HID 0xA0 E2E ({}, tgt=0x{:02X}, cap=0x{:02X}): offline_patch(9fields+EDID+serial)=OK, corrupt_crc_fallback=OK, 0xA0(INFO/LIVE/DEF/SET/RESET+errs+0_SPI_wr)=OK, recovery(src=3,err=4)=OK, cfg_apply_EA0={}<=48{}",
+        args.target, exp_tid, cap_flags, ea0_insns, extra
+    );
+    Ok(())
+}

@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use serde::Serialize;
+
+use ms213x_chip::Device;
+use ms213x_hid::{DeviceSelector, UnifiedTransport};
+use ms213x_proto::wire::sfr_info;
+
+use crate::{CliError, PeekSpace, output};
+
+#[derive(Debug, Serialize)]
+struct PeekOutput {
+    space: &'static str,
+    addr: u16,
+    len: usize,
+    sfr_name: Option<&'static str>,
+    bytes: Vec<u8>,
+}
+
+pub fn run(
+    selector: &DeviceSelector,
+    space: PeekSpace,
+    addr: u16,
+    len: Option<usize>,
+    json: bool,
+) -> Result<(), CliError> {
+    let transport = UnifiedTransport::open(selector)?;
+    let mut dev = Device::probe(transport)?;
+
+    let (space_name, bytes, sfr_name) = match space {
+        PeekSpace::Xdata => {
+            let count = len.unwrap_or(16);
+            if count == 0 {
+                return Err(CliError::usage("length must be >= 1"));
+            }
+            ("xdata", dev.read_xdata(addr, count)?, None)
+        }
+        PeekSpace::Idata => {
+            if addr > 0xFF {
+                return Err(CliError::usage(format!(
+                    "IDATA address 0x{addr:04X} out of range 0x00..=0xFF"
+                )));
+            }
+            let count = len.unwrap_or(16);
+            if count == 0 {
+                return Err(CliError::usage("length must be >= 1"));
+            }
+            ("idata", dev.read_idata(addr as u8, count)?, None)
+        }
+        PeekSpace::Sfr => {
+            if addr > 0xFF {
+                return Err(CliError::usage(format!(
+                    "SFR address 0x{addr:04X} out of range 0x80..=0xFE"
+                )));
+            }
+            if len.is_some_and(|l| l != 1) {
+                return Err(CliError::usage("SFR peek reads exactly 1 byte at a time"));
+            }
+            let sfr = addr as u8;
+            let val = dev.read_sfr(sfr)?;
+            let name = sfr_info(dev.info().family, sfr).map(|s| s.name);
+            ("sfr", vec![val], name)
+        }
+    };
+
+    if json {
+        output::print_json(&PeekOutput {
+            space: space_name,
+            addr,
+            len: bytes.len(),
+            sfr_name,
+            bytes,
+        })?;
+    } else if space == PeekSpace::Sfr {
+        println!(
+            "SFR 0x{:02X} ({}): 0x{:02X} ({})",
+            addr,
+            sfr_name.unwrap_or("unknown"),
+            bytes[0],
+            bytes[0]
+        );
+    } else {
+        output::print_hex_dump(addr, &bytes);
+    }
+
+    Ok(())
+}

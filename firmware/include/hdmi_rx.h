@@ -1,0 +1,80 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef HDMI_RX_H
+#define HDMI_RX_H
+
+#include <stdint.h>
+
+/* Compile-time default for raw/bypass capture mode (bit 0: VEHC/1:1, bit 1: raw 4:2:2) */
+#ifndef MS_RAW_BYPASS_DEFAULT
+#define MS_RAW_BYPASS_DEFAULT   0U
+#endif
+
+#define RAW_BYPASS_VEHC_BIT     0x01U
+#define RAW_BYPASS_422_BIT      0x02U
+
+/* AVI InfoFrame color space (Y1:Y0) */
+#define HDMI_RGB                0U
+#define HDMI_YCBCR422           1U
+#define HDMI_YCBCR444           2U
+#define HDMI_YUV420             3U
+
+/* Input staging CSC code (IN_FORMAT_B[1:0], swaps 4:4:4 and 4:2:2 vs AVI Y) */
+#define CSC_RGB                 0U
+#define CSC_YCBCR444            1U
+#define CSC_YCBCR422            2U
+#define CSC_BYPASS              3U
+
+/* Non-blocking 10 ms tick HDMI RX lock FSM states */
+#define RX_ST_NO_SIGNAL         0U
+#define RX_ST_CLK_SETTLE        1U
+#define RX_ST_PHY_BRINGUP       2U
+#define RX_ST_MDT_DEBOUNCE      3U
+#define RX_ST_LOCKED            4U
+
+struct hdmi_info {
+    uint8_t  hdmi_flag;
+    uint8_t  vic;
+    uint16_t video_clk;
+    uint8_t  clk_rpt;
+    uint8_t  scan_info;
+    uint8_t  aspect_ratio;
+    uint8_t  color_space;
+    uint8_t  color_depth;
+    uint8_t  colorimetry;
+    uint8_t  avi_q_yq;
+    uint8_t  avi_it_content;
+    uint8_t  video_format;
+    uint8_t  hdmi_vic;
+    uint8_t  structure_3d;
+};
+
+/* Exported HDMI RX runtime state */
+extern __xdata uint8_t rx_state;
+extern __xdata uint8_t av_muted;
+extern __xdata uint8_t raw_bypass_mode;
+extern __xdata uint16_t locked_tmds;
+extern __xdata struct hdmi_info rx_info;
+
+/* Explicit ascending byte-lane 32-bit LE DWC HDMI RX MMIO helpers */
+uint32_t hdmi_rx_read32(uint16_t addr);
+void hdmi_rx_write32(uint16_t addr, uint32_t v);
+void hdmi_rx_modify32(uint16_t addr, uint32_t mask, uint32_t val);
+void hdmi_rx_set_bits32(uint16_t addr, uint32_t mask);
+void hdmi_rx_clear_bits32(uint16_t addr, uint32_t mask);
+void hdmi_rx_modify_bool32(uint16_t addr, uint32_t mask, uint8_t on);
+
+/* HDMI RX core, PHY Gen3, analog EQ sweep, and non-blocking FSM */
+void hdmirx_init(uint32_t clk_hz);
+uint8_t source_scan(void);
+void hdmi_rx_poll(void);
+void hdmi_rx_reapply_raw_bypass(void);
+
+/* Fallback EDID RAM load and non-blocking HPD/SCDC control */
+extern const __code uint8_t fallback_edid[256];
+void edid_load_fallback_ram(void);
+void edid_init(void);
+void edid_poll_hpd(void);
+void edid_sync_src_det(uint8_t src_det);
+void hdmi_rx_hpd_set(uint8_t ready);
+
+#endif /* HDMI_RX_H */

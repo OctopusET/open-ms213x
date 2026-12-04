@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[package]
+name = "ms213x-emu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../../README.md"
+description = "8051 CPU emulator, MS213x/MS213xS peripheral models, and offline firmware regression runner"
+keywords = ["ms2130", "ms2131", "ms213x", "8051", "emulator"]
+categories = ["emulators", "development-tools::testing"]
+
+[[bin]]
+name = "ms213x-emu"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ms213x-fwtool.workspace = true
+ms213x-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

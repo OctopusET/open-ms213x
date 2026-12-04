@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[package]
+name = "ms213x"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../../README.md"
+description = "Diagnostic, firmware inspection, offline MSCF patching, and volatile config CLI for MacroSilicon MS213x devices"
+keywords = ["ms2130", "ms2131", "ms213x", "macrosilicon", "firmware"]
+categories = ["command-line-utilities", "hardware-support", "multimedia::video"]
+
+[[bin]]
+name = "ms213x"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ms213x-chip.workspace = true
+ms213x-hid.workspace = true
+ms213x-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

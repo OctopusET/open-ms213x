@@ -1,0 +1,138 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "ms213x.h"
+#include "irq.h"
+#include "board.h"
+#include "cfg.h"
+#include "spi.h"
+#include "dwc3.h"
+#include "usb.h"
+#include "hid.h"
+#include "uvc.h"
+#include "uac.h"
+#include "audio.h"
+#include "video.h"
+#include "hdmi_rx.h"
+#if MS_IS_S_SERIES && MS_ENABLE_OSD
+#include "osd.h"
+#endif
+
+#define REG_USB_REENUM_F21E     0xF21EU
+
+/* Embedded C51-style compile date string recognized by ms213x inspect. */
+const __code char fw_compile_date[] = __DATE__;
+
+static void usb_reenumerate(void) MS_NONBANKED
+{
+    uint8_t wait = 50U;
+
+    /* Let EP0 status stage complete before dropping off the bus. */
+    while (wait != 0U && dwc.ep0state != EP0_SETUP_PHASE) {
+        spin2(1U);
+        wait--;
+    }
+    spin2(5U);
+
+    EA = 0;
+    reenum_pending = 0;
+    XBYTE[XRAM_REENUM_FLAG] = 0U;
+    dwc3_disconnect();
+    if (!recovery_mode) {
+        uac_on_reset();
+        uvc_on_reset();
+    }
+    recovery_mode = hid_only;
+    EA = 1;
+
+    /* Hold pull-up off long enough for host xHCI to detect disconnect. */
+    spin2(100U);
+    XBYTE[REG_USB_REENUM_F21E] = 0x58U;
+
+    EA = 0;
+    hid_reset_xfer();
+    cfg_init();
+    usb_descriptors_init();
+    (void)dwc3_init();
+    usb_idle_elapsed = 0U;
+    EA = 1;
+}
+
+void main(void)
+{
+    __bit idle_dropped = 0;
+    uint16_t elapsed;
+    uint16_t now_tick;
+    uint16_t last_rx_tick = 0U;
+
+    board_init_clocks_timers();
+    board_init_gpio_strap();
+    cfg_init();
+    uac_init();
+    video_init();
+#if MS_IS_S_SERIES && MS_ENABLE_OSD
+    osd_init();
+#endif
+    board_init_usb_pll();
+    spi_init();
+    hid_init();
+    uvc_init();
+    usb_descriptors_init();
+    (void)dwc3_init();
+
+    /* Level-triggered INT0 for DWC3 event ring. */
+    IT0 = 0;
+    EX0 = 1;
+    EA = 1;
+
+    for (;;) {
+        if (reenum_pending) {
+#if MS_IS_S_SERIES && MS_ENABLE_OSD
+            if (hid_only) {
+                if (video_running != 0U) {
+                    video_running = 0U;
+                    video_path_stop();
+                } else {
+                    osd_logo_exit();
+                }
+            }
+#endif
+            usb_reenumerate();
+            idle_dropped = 0;
+            continue;
+        }
+        if (erase_pending) {
+            spi_ensure_ready();
+            (void)spi_erase_chip();
+            erase_pending = 0;
+        }
+        if (!recovery_mode) {
+            if (cfg_dirty != 0U)
+                cfg_apply_pending();
+            EA = 0;
+            now_tick = tick_count;
+            EA = 1;
+            if ((uint16_t)(now_tick - last_rx_tick) >= 2U) {
+                last_rx_tick = now_tick;
+                hdmi_rx_poll();
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+                audio_codec_poll();
+#endif
+            }
+            stream_state_sync();
+#if !MS_IS_S_SERIES
+            video_housekeeping_poll();
+#endif
+#if MS_IS_S_SERIES && MS_ENABLE_OSD
+            osd_logo_task(now_tick);
+#endif
+        }
+        if (!idle_dropped && usb_idle_timeout != 0U) {
+            EA = 0;
+            elapsed = usb_idle_elapsed;
+            EA = 1;
+            if (elapsed >= usb_idle_timeout) {
+                XBYTE[REG_USB_STARTUP_WIN] = 0x3CU;
+                idle_dropped = 1;
+            }
+        }
+    }
+}

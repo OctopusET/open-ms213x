@@ -1,0 +1,1627 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! Deterministic offline hardware emulator (`MockTransport`) and multi-device backend
+//! (`MockBackend` / `MockHandle`) implementing `Transport` and `DeviceBackend`.
+//!
+//! Models real MS213x / MS213xS firmware quirks so tests catch protocol and safety regressions:
+//! - Refuses Report ID 0 on S-series / `345f:0001` PIDs (flash-write trap guard).
+//! - Permanently refuses chip-erase opcodes (`0xFE`, `0xFF`) and non-whitelisted opcodes.
+//! - Poisons trailing bytes `d1..d3` with `0xEE` in 1-byte double-read windows and unaligned `0xExxx`.
+//! - Models V2 `0xF800..=0xF83F` 1-transfer pipeline lag (`last_f8_byte` returned on 1st read, true byte on 2nd).
+//! - Models V2 (`p[2..6]`) vs V3 (`p[1..5]`) `0xF4` reply shift.
+//! - Models exact 23-SFR (V2) / 27-SFR (V3) read and 23-SFR (V2) / 26-SFR (V3) write whitelists.
+//! - Models NOR flash AND-mask programming (`flash[pos] &= val`), 4 KiB sector erase (`0xFB`),
+//!   4B (`0x34`) / 1B (`0xF6`) / bulk Report 3 writes, `0xFC` HID-only re-enumeration, stock
+//!   non-S `345f:0001` unshifted Report 1 replies + `0xE7`+Report 1 8B reads, `P2`/`P3`/`SPIM_*`/
+//!   `PIN_MUX` enforcement, stock RAM descriptor restore, and fault injection.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ms213x_proto::ProtoError;
+use ms213x_proto::cfg::{
+    CAP_SPDIF_OUT, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, validate_cfg_key_value,
+};
+use ms213x_proto::chip::{
+    ChipFamily, ChipModel, is_hid_only_pid, is_s_series_pid, lookup_known_device,
+};
+use ms213x_proto::regs::{
+    PIN_MUX_SPI_BIT, REG_PIN_MUX, SFR_P3, SFR_SPIM_CFG, SPIM_CFG_ENABLE_MASK,
+};
+use ms213x_proto::wire::{
+    BULK_REPORT_ID, BULK_REPORT_LEN, FEATURE_REPORT_LEN, FLASH_BURST_MAX, Framing,
+    OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR, OP_FLASH_SIZE, OP_HID_ONLY_SET,
+    OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA,
+    OP_WRITE_FLASH_1, OP_WRITE_FLASH_4, OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT,
+    OPEN_CFG_SUB_GET_INFO, OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY,
+    PAYLOAD_LEN, SECTOR_SIZE, classify_report_descriptor, is_sfr_readable, is_sfr_writable,
+    validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
+};
+
+use crate::hid::{filter_candidates, select_single_device};
+use crate::transport::{
+    DeviceBackend, DeviceInfo, DeviceSelector, Transport, TransportError, TransportKind,
+    phys_port_prefix,
+};
+use crate::usbfs::{normalize_feature_reply, validate_raw_device_feature};
+
+/// Poison byte filled into stale payload lanes (`d1..d3`) on 1-byte double-read windows.
+pub const DOUBLE_READ_POISON: u8 = 0xEE;
+
+/// Optional open-firmware HID `0xA0` volatile RAM config responder state for `MockTransport`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MockOpenCfg {
+    pub schema_ver: u8,
+    pub target_id: u8,
+    pub cap_flags: u8,
+    pub fw_major: u8,
+    pub fw_minor: u8,
+    pub recovery: bool,
+    pub hard_fallback: bool,
+    pub default_body: [u8; MSCF_BODY_LEN],
+    pub live_body: [u8; MSCF_BODY_LEN],
+}
+
+impl MockOpenCfg {
+    /// Construct an open-firmware responder initialized from `default_body`.
+    pub fn new(
+        target_id: u8,
+        cap_flags: u8,
+        fw_major: u8,
+        fw_minor: u8,
+        default_body: &MscfBody,
+    ) -> Self {
+        let raw = default_body
+            .to_bytes()
+            .expect("valid default MscfBody for MockOpenCfg");
+        Self {
+            schema_ver: MSCF_SCHEMA_VER,
+            target_id,
+            cap_flags,
+            fw_major,
+            fw_minor,
+            recovery: false,
+            hard_fallback: false,
+            default_body: raw,
+            live_body: raw,
+        }
+    }
+
+    pub fn with_recovery(mut self, recovery: bool) -> Self {
+        self.recovery = recovery;
+        self
+    }
+
+    pub fn with_hard_fallback(mut self, hard_fallback: bool) -> Self {
+        self.hard_fallback = hard_fallback;
+        self
+    }
+
+    pub fn cfg_source_raw(&self) -> u8 {
+        if self.recovery {
+            3
+        } else if self.hard_fallback {
+            2
+        } else if self.live_body != self.default_body {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+/// Offline mock MS213x device implementing `Transport`.
+#[derive(Debug, Clone)]
+pub struct MockTransport {
+    family: ChipFamily,
+    framing: Framing,
+    has_bulk_report3: bool,
+    info: DeviceInfo,
+    normal_vid: u16,
+    normal_pid: u16,
+    hid_only_vid: u16,
+    hid_only_pid: u16,
+    hid_only: bool,
+    unshifted_report1: bool,
+    unshifted_report1_in_hid_only: bool,
+    xdata: Vec<u8>,
+    idata: [u8; 256],
+    sfrs: [u8; 256],
+    flash: Vec<u8>,
+    flash_size_override: Option<u32>,
+    enforce_pin_mux: bool,
+    enforce_spim_cfg: bool,
+    enforce_p3_cs: bool,
+    fail_bulk_report3: bool,
+    fail_bulk_write: bool,
+    corrupt_bulk_report3: bool,
+    disable_0x34_write: bool,
+    corrupt_write_offset: Option<usize>,
+    readonly_stub: bool,
+    ignore_0xfc: bool,
+    stall_unknown_opcode: bool,
+    open_cfg: Option<MockOpenCfg>,
+    burst_buf: [u8; 4096],
+    hid_spi_adr: u32,
+    hid_spi_todo: u16,
+    last_f8_byte: u8,
+    reenum_count: usize,
+    erased_sectors: Vec<u32>,
+    raw_device_writes: Vec<(u8, u16, [u8; FEATURE_REPORT_LEN])>,
+    tx_log: Vec<[u8; FEATURE_REPORT_LEN]>,
+}
+
+impl MockTransport {
+    /// Construct a mock device for a given VID:PID and silicon family.
+    pub fn new(vid: u16, pid: u16, family: ChipFamily, framing: Framing) -> Self {
+        let known = lookup_known_device(vid, pid);
+        let mut xdata = vec![0u8; 65536];
+        match family {
+            ChipFamily::V2 => {
+                xdata[0xFF00..0xFF03].copy_from_slice(&[0xA7, 0x13, 0x0A]);
+            }
+            ChipFamily::V3 => {
+                xdata[0xFF00..0xFF03].copy_from_slice(&[0xC7, 0x13, 0x0A]);
+            }
+            ChipFamily::V1 => {
+                xdata[0xF800..0xF803].copy_from_slice(&[0xA7, 0x10, 0x9A]);
+            }
+        }
+        let has_bulk = framing == Framing::NumberedReport1;
+        let hid_only = is_hid_only_pid(vid, pid);
+        let iface = known.map_or(if hid_only { 0 } else { 4 }, |k| k.default_interface);
+        let (hid_only_vid, hid_only_pid) = if hid_only {
+            (vid, pid)
+        } else {
+            (0x345F, 0x0001)
+        };
+        let info = DeviceInfo {
+            vid,
+            pid,
+            model_guess: known.and_then(|k| k.model),
+            family_guess: known.and_then(|k| k.family_hint),
+            is_s_series_pid: is_s_series_pid(vid, pid),
+            is_hid_only: hid_only,
+            transport_kind: TransportKind::Mock,
+            manufacturer: Some("MACROSILICON".into()),
+            product: Some(known.map_or("Mock MS213x", |k| k.name).into()),
+            serial: Some("MOCK0001".into()),
+            interface_number: iface,
+            usage_page: 0xFF00,
+            usage: 1,
+            path: format!("mock://{vid:04x}:{pid:04x}"),
+            busnum: Some(1),
+            devnum: Some(2),
+            usb_port: Some("1-1".into()),
+            hid_phys: Some(format!("usb-0000:00:14.0-1/input{iface}")),
+            descriptor_len: Some(if has_bulk { 54 } else { 23 }),
+            framing: Some(framing),
+            has_bulk_report3: Some(has_bulk),
+            descriptor_error: None,
+        };
+
+        Self {
+            family,
+            framing,
+            has_bulk_report3: has_bulk,
+            info,
+            normal_vid: vid,
+            normal_pid: pid,
+            hid_only_vid,
+            hid_only_pid,
+            hid_only,
+            unshifted_report1: false,
+            unshifted_report1_in_hid_only: false,
+            xdata,
+            idata: [0u8; 256],
+            sfrs: [0u8; 256],
+            flash: Vec::new(),
+            flash_size_override: None,
+            enforce_pin_mux: false,
+            enforce_spim_cfg: false,
+            enforce_p3_cs: false,
+            fail_bulk_report3: false,
+            fail_bulk_write: false,
+            corrupt_bulk_report3: false,
+            disable_0x34_write: false,
+            corrupt_write_offset: None,
+            readonly_stub: false,
+            ignore_0xfc: false,
+            stall_unknown_opcode: false,
+            open_cfg: None,
+            burst_buf: [0u8; 4096],
+            hid_spi_adr: 0,
+            hid_spi_todo: 0,
+            last_f8_byte: 0,
+            reenum_count: 0,
+            erased_sectors: Vec::new(),
+            raw_device_writes: Vec::new(),
+            tx_log: Vec::new(),
+        }
+    }
+
+    /// Create a mock device while validating a raw HID report descriptor through the real guard.
+    pub fn open_with_descriptor(
+        vid: u16,
+        pid: u16,
+        family: ChipFamily,
+        descriptor: &[u8],
+    ) -> Result<Self, TransportError> {
+        let dinfo = classify_report_descriptor(descriptor, vid, pid)?;
+        let mut mock = Self::new(vid, pid, family, dinfo.framing);
+        mock.has_bulk_report3 = dinfo.has_bulk_report3;
+        mock.info.descriptor_len = Some(dinfo.len);
+        mock.info.has_bulk_report3 = Some(dinfo.has_bulk_report3);
+        Ok(mock)
+    }
+
+    /// Convenience constructor for a model using its default VID:PID and framing.
+    pub fn for_model(model: ChipModel) -> Self {
+        let (vid, pid, framing) = match model {
+            ChipModel::Ms2109 => (0x534D, 0x2109, Framing::UnnumberedReport0),
+            ChipModel::Ms2130 => (0x345F, 0x2130, Framing::UnnumberedReport0),
+            ChipModel::Ms2131 => (0x345F, 0x2131, Framing::UnnumberedReport0),
+            ChipModel::Ms2130s => (0x345F, 0x2132, Framing::NumberedReport1),
+            ChipModel::Ms2131s | ChipModel::Ms2131sZ6 => (0x345F, 0x2133, Framing::NumberedReport1),
+            ChipModel::Ms213xRomV2 => (0x534D, 0x2130, Framing::NumberedReport1),
+            ChipModel::Ms213xRomV3 => (0x345F, 0x0001, Framing::NumberedReport1),
+            ChipModel::UnknownV2 => (0x345F, 0x2130, Framing::UnnumberedReport0),
+            ChipModel::UnknownV3 => (0x345F, 0x2132, Framing::NumberedReport1),
+        };
+        Self::new(vid, pid, model.family(), framing)
+    }
+
+    /// Configure mock USB bus/devnum/port/phys topology for multi-device re-enumeration tests.
+    pub fn with_topology(
+        mut self,
+        busnum: u8,
+        devnum: u8,
+        usb_port: impl Into<String>,
+        hid_phys_prefix: impl Into<String>,
+    ) -> Self {
+        let prefix = hid_phys_prefix.into();
+        let iface = self.info.interface_number;
+        self.info.busnum = Some(busnum);
+        self.info.devnum = Some(devnum);
+        self.info.usb_port = Some(usb_port.into());
+        self.info.hid_phys = if prefix.is_empty() {
+            None
+        } else {
+            Some(format!("{prefix}/input{iface}"))
+        };
+        self.info.path = if self.hid_only {
+            format!("/dev/bus/usb/{busnum:03}/{devnum:03}")
+        } else {
+            format!("/dev/mock_hidraw{devnum}")
+        };
+        self
+    }
+
+    /// Override mock serial number string.
+    pub fn with_serial(mut self, serial: Option<String>) -> Self {
+        self.info.serial = serial;
+        self
+    }
+
+    /// Override mock device path.
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.info.path = path.into();
+        self
+    }
+
+    /// Override mock `TransportKind`.
+    pub fn with_transport_kind(mut self, kind: TransportKind) -> Self {
+        self.info.transport_kind = kind;
+        self
+    }
+
+    /// Override the VID:PID assumed after entering HID-only mode (`0xFC 0x01`).
+    pub fn with_hid_only_ids(mut self, vid: u16, pid: u16) -> Self {
+        self.hid_only_vid = vid;
+        self.hid_only_pid = pid;
+        self
+    }
+
+    /// Load an XDATA slice at `base_addr` (e.g. `0x0000` for 64 KiB dumps, `0xE000` for HDMI).
+    pub fn with_xdata_slice(mut self, base_addr: u16, bytes: &[u8]) -> Self {
+        let start = usize::from(base_addr);
+        let copy_len = bytes.len().min(self.xdata.len().saturating_sub(start));
+        self.xdata[start..start + copy_len].copy_from_slice(&bytes[..copy_len]);
+        self
+    }
+
+    /// Load IDATA (up to 256 bytes).
+    pub fn with_idata(mut self, bytes: &[u8]) -> Self {
+        let n = bytes.len().min(256);
+        self.idata[..n].copy_from_slice(&bytes[..n]);
+        self
+    }
+
+    /// Set a single SFR register value.
+    pub fn with_sfr(mut self, sfr: u8, val: u8) -> Self {
+        self.sfrs[usize::from(sfr)] = val;
+        self
+    }
+
+    /// Load SPI flash contents (e.g. from a firmware `.bin` file).
+    pub fn with_flash(mut self, bytes: Vec<u8>) -> Self {
+        self.flash = bytes;
+        self
+    }
+
+    /// Override the size reported by `0xF4` (`FLASH_SIZE`).
+    pub fn with_flash_size(mut self, size: u32) -> Self {
+        self.flash_size_override = Some(size);
+        self
+    }
+
+    /// When enabled, flash queries return size 0 and `0xFF` bytes unless `XDATA[0xF01F]` bit 4 is set.
+    pub fn with_enforce_pin_mux(mut self, enforce: bool) -> Self {
+        self.enforce_pin_mux = enforce;
+        self
+    }
+
+    /// When enabled, SPI opcodes (`0xF4`/`0xF5`/`0xF7`/`0xE7`/`0xFB`/`0x34`/`0xF6`) fail loudly
+    /// unless `SFR[0xC7] & 0xD0 == 0xD0`, modeling the live `MS2130S` `while (!SPIM_DONE)` hang.
+    pub fn with_enforce_spim_cfg(mut self, enforce: bool) -> Self {
+        self.enforce_spim_cfg = enforce;
+        self
+    }
+
+    /// When enabled, SPI flash operations require `SFR[P3]` bit 2 (`CS#` output latch) cleared.
+    pub fn with_enforce_p3_cs(mut self, enforce: bool) -> Self {
+        self.enforce_p3_cs = enforce;
+        self
+    }
+
+    /// Simulate stock non-S `345f:0001` unshifted Report 1 replies (`cmd_buf[0]` clobbered with `0x01`).
+    pub fn with_unshifted_report1_in_hid_only(mut self, enabled: bool) -> Self {
+        self.unshifted_report1_in_hid_only = enabled;
+        self
+    }
+
+    /// Force Report 3 bulk flash reads to fail so fallback to `0xF7`/`0xF5`/`0xE7+Report1` can be verified.
+    pub fn with_fail_bulk_report3(mut self, fail: bool) -> Self {
+        self.fail_bulk_report3 = fail;
+        self
+    }
+
+    /// Force Report 3 bulk flash writes to fail so fallback to `0x34`/`0xF6` can be verified.
+    pub fn with_fail_bulk_write(mut self, fail: bool) -> Self {
+        self.fail_bulk_write = fail;
+        self
+    }
+
+    /// Return corrupted data on Report 3 reads so `0xE7` vs `0xF5` cross-check fallback can be verified.
+    pub fn with_corrupt_bulk_report3(mut self, corrupt: bool) -> Self {
+        self.corrupt_bulk_report3 = corrupt;
+        self
+    }
+
+    /// Make `0x34` 4-byte flash writes silently no-op so `0xF6` 1-byte fallback can be verified.
+    pub fn with_disable_0x34_write(mut self, disable: bool) -> Self {
+        self.disable_0x34_write = disable;
+        self
+    }
+
+    /// Flip bit 0 when programming `offset` so post-flash readback verification failure can be tested.
+    pub fn with_corrupt_write_offset(mut self, offset: Option<usize>) -> Self {
+        self.corrupt_write_offset = offset;
+        self
+    }
+
+    /// Simulate read-only open firmware that ignores write/erase/0xFC/0xB6/0xC6 and STALLs Report 3.
+    pub fn with_readonly_stub(mut self, enabled: bool) -> Self {
+        self.readonly_stub = enabled;
+        self
+    }
+
+    /// Ignore `0xFC` HID-only switch so re-enumeration timeout handling can be verified.
+    pub fn with_ignore_0xfc(mut self, ignore: bool) -> Self {
+        self.ignore_0xfc = ignore;
+        self
+    }
+
+    /// Simulate stock firmware that STALLs unknown HID opcodes (such as `0xA0`) instead of echoing.
+    pub fn with_stall_unknown_opcode(mut self, stall: bool) -> Self {
+        self.stall_unknown_opcode = stall;
+        self
+    }
+
+    /// Enable the open-firmware HID `0xA0` volatile RAM config responder on this mock device.
+    pub fn with_open_cfg(mut self, open_cfg: MockOpenCfg) -> Self {
+        self.open_cfg = Some(open_cfg);
+        self
+    }
+
+    /// Inspect mock open-firmware config state when enabled.
+    pub fn open_cfg(&self) -> Option<&MockOpenCfg> {
+        self.open_cfg.as_ref()
+    }
+
+    /// Inspect current SPI flash buffer.
+    pub fn flash(&self) -> &[u8] {
+        &self.flash
+    }
+
+    /// Inspect current XDATA memory.
+    pub fn xdata(&self) -> &[u8] {
+        &self.xdata
+    }
+
+    /// Mutable access to XDATA for test setup.
+    pub fn xdata_mut(&mut self) -> &mut [u8] {
+        &mut self.xdata
+    }
+
+    /// Read current mock SFR value.
+    pub fn sfr(&self, sfr: u8) -> u8 {
+        self.sfrs[usize::from(sfr)]
+    }
+
+    /// Sector base addresses erased via `0xFB`.
+    pub fn erased_sectors(&self) -> &[u32] {
+        &self.erased_sectors
+    }
+
+    /// Recorded raw device-recipient EP0 writes `(req_type, w_index, report)`.
+    pub fn raw_device_writes(&self) -> &[(u8, u16, [u8; FEATURE_REPORT_LEN])] {
+        &self.raw_device_writes
+    }
+
+    /// Number of simulated USB re-enumerations (`0xFC 0x01` or `0xB6 DD FF 5A`).
+    pub fn reenum_count(&self) -> usize {
+        self.reenum_count
+    }
+
+    /// True if the mock device is currently in HID-only mode.
+    pub fn is_hid_only(&self) -> bool {
+        self.hid_only
+    }
+
+    /// Recorded 9-byte feature reports sent to this mock.
+    pub fn tx_log(&self) -> &[[u8; FEATURE_REPORT_LEN]] {
+        &self.tx_log
+    }
+
+    fn spi_hw_ready(&self) -> bool {
+        let mux_ok =
+            !self.enforce_pin_mux || (self.xdata[usize::from(REG_PIN_MUX)] & PIN_MUX_SPI_BIT) != 0;
+        let cs_ok = !self.enforce_p3_cs || (self.sfrs[usize::from(SFR_P3)] & 0x04) == 0;
+        mux_ok && cs_ok
+    }
+
+    fn check_spim_cfg_enabled(&self) -> Result<(), TransportError> {
+        if self.enforce_spim_cfg
+            && (self.sfrs[usize::from(SFR_SPIM_CFG)] & SPIM_CFG_ENABLE_MASK) != SPIM_CFG_ENABLE_MASK
+        {
+            return Err(TransportError::Hid(
+                "mock trap: SPI opcode sent while SPIM_CFG (SFR 0xC7) is disabled".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_flash_byte(&self, addr: u32) -> u8 {
+        if !self.spi_hw_ready() {
+            return 0xFF;
+        }
+        self.flash.get(addr as usize).copied().unwrap_or(0xFF)
+    }
+
+    fn reported_flash_size(&self) -> u32 {
+        if !self.spi_hw_ready() {
+            return 0;
+        }
+        if let Some(sz) = self.flash_size_override {
+            return sz;
+        }
+        if self.flash.is_empty() {
+            return 0;
+        }
+        self.flash.len() as u32
+    }
+
+    fn program_nor(&mut self, addr: u32, payload: &[u8]) {
+        if !self.spi_hw_ready() {
+            return;
+        }
+        for (i, &b) in payload.iter().enumerate() {
+            let pos = addr as usize + i;
+            if pos >= self.flash.len() {
+                break;
+            }
+            let mut val = b;
+            if self.corrupt_write_offset == Some(pos) {
+                val ^= 0x01;
+            }
+            // Real SPI NOR flash can only program 1-bits to 0-bits without erasing.
+            self.flash[pos] &= val;
+        }
+    }
+
+    fn reenumerate(&mut self) {
+        self.reenum_count += 1;
+        let next_devnum = self.info.devnum.unwrap_or(1).wrapping_add(1);
+        let bus = self.info.busnum.unwrap_or(1);
+
+        let (vid, pid) = if self.hid_only {
+            (self.hid_only_vid, self.hid_only_pid)
+        } else {
+            (self.normal_vid, self.normal_pid)
+        };
+        let iface = if self.hid_only { 0 } else { 4 };
+        let framing = if self.hid_only {
+            if matches!((vid, pid), (0x534D, 0x2130) | (0x534D, 0x2131)) {
+                Framing::UnnumberedReport0
+            } else {
+                Framing::NumberedReport1
+            }
+        } else if self.family == ChipFamily::V3 {
+            Framing::NumberedReport1
+        } else {
+            Framing::UnnumberedReport0
+        };
+        let has_bulk = framing == Framing::NumberedReport1;
+        let known = lookup_known_device(vid, pid);
+
+        self.framing = framing;
+        self.has_bulk_report3 = has_bulk;
+        self.unshifted_report1 = false;
+        self.hid_spi_todo = 0;
+
+        self.info.vid = vid;
+        self.info.pid = pid;
+        self.info.model_guess = known.and_then(|k| k.model);
+        self.info.family_guess = known.and_then(|k| k.family_hint);
+        self.info.is_s_series_pid = is_s_series_pid(vid, pid);
+        self.info.is_hid_only = is_hid_only_pid(vid, pid);
+        self.info.interface_number = iface;
+        self.info.devnum = Some(next_devnum);
+        self.info.path = if self.hid_only {
+            format!("/dev/bus/usb/{bus:03}/{next_devnum:03}")
+        } else {
+            format!("/dev/mock_hidraw{next_devnum}")
+        };
+        if let Some(ref phys) = self.info.hid_phys {
+            let prefix = phys_port_prefix(phys).to_string();
+            if !prefix.is_empty() {
+                self.info.hid_phys = Some(format!("{prefix}/input{iface}"));
+            }
+        }
+        self.info.descriptor_len = Some(if has_bulk { 54 } else { 23 });
+        self.info.framing = Some(framing);
+        self.info.has_bulk_report3 = Some(has_bulk);
+    }
+
+    fn wire_is_unshifted(&self) -> bool {
+        self.hid_only
+            && self.unshifted_report1_in_hid_only
+            && self.framing == Framing::NumberedReport1
+    }
+
+    fn apply_write_data(&mut self, report: &[u8; FEATURE_REPORT_LEN]) {
+        if self.readonly_stub {
+            return;
+        }
+        if report[2] == 0xDD && report[3] == 0xFF && report[4] == 0x5A {
+            self.reenumerate();
+            return;
+        }
+        let addr = u16::from_be_bytes([report[2], report[3]]);
+        self.xdata[usize::from(addr)] = report[4];
+    }
+}
+
+impl Transport for MockTransport {
+    fn framing(&self) -> Framing {
+        self.framing
+    }
+
+    fn has_bulk_report3(&self) -> bool {
+        self.has_bulk_report3
+    }
+
+    fn device_info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
+    fn unshifted_report1(&self) -> bool {
+        self.unshifted_report1
+    }
+
+    fn set_unshifted_report1(&mut self, enabled: bool) {
+        self.unshifted_report1 = enabled;
+    }
+
+    fn xfer8(
+        &mut self,
+        report: &[u8; FEATURE_REPORT_LEN],
+    ) -> Result<[u8; FEATURE_REPORT_LEN], TransportError> {
+        validate_xfer8_report(report, self.info.vid, self.info.pid, self.framing)?;
+        if self.unshifted_report1 && matches!(report[1], OP_READ_FLASH_8 | OP_READ_FLASH_BURST) {
+            return Err(TransportError::Hid(
+                "0xF5/0xF7 clobber byte 0 on unshifted Report 1 firmware; use read_flash_8_unshifted"
+                    .into(),
+            ));
+        }
+        self.tx_log.push(*report);
+
+        let op = report[1];
+        let mut p = [
+            report[1], report[2], report[3], report[4], report[5], report[6], report[7], report[8],
+        ];
+
+        // Model the real firmware trap: if a previous 0xE7 armed hid_spi_todo > 0 and caller
+        // did NOT disarm with 0xFD/0xF4 before issuing a Report 1 GET_REPORT, fail loudly!
+        if op != OP_ERASE_PENDING_GET && op != OP_FLASH_SIZE && self.hid_spi_todo > 0 {
+            return Err(TransportError::Hid(
+                "mock trap: Report 1 GET_REPORT invoked while hid_spi_todo > 0".into(),
+            ));
+        }
+
+        match op {
+            OP_READ_DATA => {
+                let ah = p[1];
+                let al = p[2];
+                if ah == 0x00 {
+                    for i in 0..4u8 {
+                        p[3 + usize::from(i)] = self.idata[usize::from(al.wrapping_add(i))];
+                    }
+                } else {
+                    let addr = u16::from_be_bytes([ah, al]);
+                    let is_v2_f8_lag =
+                        self.family == ChipFamily::V2 && (0xF800..=0xF83F).contains(&addr);
+                    let is_double_read = (0xF300..=0xF4FF).contains(&addr)
+                        || is_v2_f8_lag
+                        || (self.family == ChipFamily::V3 && (0xFE00..=0xFE6F).contains(&addr));
+                    let is_unaligned_e = (0xE000..=0xEFFF).contains(&addr) && (addr & 3) != 0;
+
+                    if is_v2_f8_lag {
+                        // Stock V2 vendor_cmd_exec() executes only one MOVX per 0xB5 in
+                        // 0xF800..=0xF83F, returning the previous 0xF8xx byte and latching
+                        // the requested address's byte for the next transfer.
+                        let current = self.xdata[usize::from(addr)];
+                        p[3] = self.last_f8_byte;
+                        self.last_f8_byte = current;
+                        p[4] = DOUBLE_READ_POISON;
+                        p[5] = DOUBLE_READ_POISON;
+                        p[6] = DOUBLE_READ_POISON;
+                    } else if is_double_read || is_unaligned_e {
+                        p[3] = self.xdata[usize::from(addr)];
+                        p[4] = DOUBLE_READ_POISON;
+                        p[5] = DOUBLE_READ_POISON;
+                        p[6] = DOUBLE_READ_POISON;
+                    } else {
+                        for i in 0..4usize {
+                            let idx = usize::from(addr.wrapping_add(i as u16));
+                            p[3 + i] = self.xdata[idx];
+                        }
+                    }
+                }
+            }
+            OP_READ_SFR => {
+                let sfr = p[1];
+                if is_sfr_readable(self.family, sfr) {
+                    p[2] = self.sfrs[usize::from(sfr)];
+                }
+                // Unknown SFR leaves p[2] unchanged, matching real firmware.
+            }
+            OP_FLASH_SIZE => {
+                self.check_spim_cfg_enabled()?;
+                self.hid_spi_todo = 0;
+                let sz = self.reported_flash_size().to_be_bytes();
+                match self.family {
+                    ChipFamily::V2 => {
+                        p[0] = OP_FLASH_SIZE;
+                        p[1] = OP_FLASH_SIZE;
+                        p[2..6].copy_from_slice(&sz);
+                    }
+                    ChipFamily::V3 => {
+                        p[0] = OP_FLASH_SIZE;
+                        p[1..5].copy_from_slice(&sz);
+                    }
+                    ChipFamily::V1 => {
+                        p.fill(0);
+                    }
+                }
+            }
+            OP_READ_FLASH_8 => {
+                self.check_spim_cfg_enabled()?;
+                let addr = (u32::from(p[1]) << 16) | (u32::from(p[2]) << 8) | u32::from(p[3]);
+                for (i, slot) in p.iter_mut().enumerate() {
+                    *slot = self.read_flash_byte(addr + i as u32);
+                }
+            }
+            OP_READ_FLASH_BURST => {
+                let sub = p[1];
+                let n = usize::from(u16::from_be_bytes([p[5], p[6]]));
+                if sub != 0 {
+                    self.check_spim_cfg_enabled()?;
+                    let count = n.min(usize::from(FLASH_BURST_MAX));
+                    let addr = (u32::from(p[2]) << 16) | (u32::from(p[3]) << 8) | u32::from(p[4]);
+                    for i in 0..count {
+                        self.burst_buf[i] = self.read_flash_byte(addr + i as u32);
+                    }
+                } else {
+                    for (i, slot) in p.iter_mut().enumerate() {
+                        *slot = self.burst_buf.get(n + i).copied().unwrap_or(0xFF);
+                    }
+                }
+            }
+            OP_ERASE_PENDING_GET => {
+                self.hid_spi_todo = 0;
+                p[1] = OP_ERASE_PENDING_GET;
+                p[2] = 0;
+            }
+            OP_OPEN_CFG => {
+                let Some(ref mut cfg) = self.open_cfg else {
+                    if self.stall_unknown_opcode {
+                        return Err(TransportError::Hid(
+                            "mock STALL on unknown opcode 0xA0 (stock firmware)".into(),
+                        ));
+                    }
+                    // Stock firmware echoes cmd_buf unchanged (still subject to unshifted Report 1 wire format).
+                    let wire = if self.wire_is_unshifted() {
+                        [0x01, p[1], p[2], p[3], p[4], p[5], p[6], p[7], 0xAA]
+                    } else {
+                        [
+                            self.framing.report_id(),
+                            p[0],
+                            p[1],
+                            p[2],
+                            p[3],
+                            p[4],
+                            p[5],
+                            p[6],
+                            p[7],
+                        ]
+                    };
+                    return normalize_feature_reply(
+                        self.framing,
+                        op,
+                        self.unshifted_report1,
+                        &wire,
+                    );
+                };
+
+                let sub = p[1];
+                match sub {
+                    OPEN_CFG_SUB_GET_INFO => {
+                        p = [
+                            OP_OPEN_CFG,
+                            OPEN_CFG_SUB_GET_INFO | OPEN_CFG_ACK_MASK,
+                            cfg.schema_ver,
+                            cfg.target_id,
+                            cfg.cap_flags,
+                            cfg.cfg_source_raw(),
+                            cfg.fw_major,
+                            cfg.fw_minor,
+                        ];
+                    }
+                    OPEN_CFG_SUB_GET_LIVE | OPEN_CFG_SUB_GET_DEFAULT => {
+                        let ofs = p[2];
+                        let src = if sub == OPEN_CFG_SUB_GET_LIVE {
+                            &cfg.live_body
+                        } else {
+                            &cfg.default_body
+                        };
+                        p = [OP_OPEN_CFG, sub | OPEN_CFG_ACK_MASK, ofs, 0, 0, 0, 0, 0];
+                        if usize::from(ofs) >= MSCF_BODY_LEN {
+                            p[7] = 2; // range
+                        } else {
+                            let start = usize::from(ofs);
+                            for i in 0..4usize {
+                                p[3 + i] = src.get(start + i).copied().unwrap_or(0);
+                            }
+                        }
+                    }
+                    OPEN_CFG_SUB_SET_KEY => {
+                        let key_id = p[2];
+                        let val = p[3];
+                        p = [
+                            OP_OPEN_CFG,
+                            OPEN_CFG_SUB_SET_KEY | OPEN_CFG_ACK_MASK,
+                            key_id,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ];
+                        if cfg.recovery {
+                            p[7] = 4; // recovery
+                        } else if key_id == 5 && val == 1 && (cfg.cap_flags & CAP_SPDIF_OUT) == 0 {
+                            p[7] = 3; // unsupported
+                        } else {
+                            match validate_cfg_key_value(key_id, val) {
+                                Ok(_) => {
+                                    cfg.live_body[usize::from(key_id)] = val;
+                                    p[3] = val;
+                                    p[7] = 0;
+                                }
+                                Err(ProtoError::InvalidOpenCfgKey(_)) => {
+                                    p[7] = 1; // bad_key
+                                }
+                                Err(_) => {
+                                    p[7] = 2; // range
+                                }
+                            }
+                        }
+                    }
+                    OPEN_CFG_SUB_RESET_RAM => {
+                        p = [
+                            OP_OPEN_CFG,
+                            OPEN_CFG_SUB_RESET_RAM | OPEN_CFG_ACK_MASK,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ];
+                        if cfg.recovery {
+                            p[7] = 4; // recovery
+                        } else {
+                            cfg.live_body = cfg.default_body;
+                        }
+                    }
+                    other => {
+                        return Err(TransportError::Proto(ProtoError::ForbiddenOpenCfgSub(
+                            other,
+                        )));
+                    }
+                }
+            }
+            other => return Err(TransportError::Proto(ProtoError::ForbiddenOpcode(other))),
+        }
+
+        let wire = if self.wire_is_unshifted() {
+            // Stock non-S 345f:0001 overwrites cmd_buf[0] = 0x01 without shifting;
+            // wire[8] leaks adjacent XDATA byte 0xAA.
+            [0x01, p[1], p[2], p[3], p[4], p[5], p[6], p[7], 0xAA]
+        } else {
+            [
+                self.framing.report_id(),
+                p[0],
+                p[1],
+                p[2],
+                p[3],
+                p[4],
+                p[5],
+                p[6],
+                p[7],
+            ]
+        };
+        normalize_feature_reply(self.framing, op, self.unshifted_report1, &wire)
+    }
+
+    fn bulk_read_flash_chunk(
+        &mut self,
+        arm_report: &[u8; FEATURE_REPORT_LEN],
+        buf: &mut [u8; BULK_REPORT_LEN],
+    ) -> Result<usize, TransportError> {
+        if self.framing != Framing::NumberedReport1 || !self.has_bulk_report3 {
+            return Err(TransportError::UnsupportedBulkRead);
+        }
+        let len_u16 =
+            validate_bulk_arm_report(arm_report, self.info.vid, self.info.pid, self.framing)?;
+        let len = usize::from(len_u16);
+
+        self.tx_log.push(*arm_report);
+        self.check_spim_cfg_enabled()?;
+        self.hid_spi_adr =
+            u32::from_be_bytes([arm_report[2], arm_report[3], arm_report[4], arm_report[5]]);
+        self.hid_spi_todo = len_u16;
+
+        if self.readonly_stub || self.fail_bulk_report3 {
+            // Simulate hidraw failure leaving firmware armed until caller disarms with 0xFD.
+            return Err(TransportError::Hid("simulated Report 3 EOVERFLOW".into()));
+        }
+
+        buf.fill(0);
+        buf[0] = BULK_REPORT_ID;
+        for i in 0..len {
+            let b = self.read_flash_byte(self.hid_spi_adr + i as u32);
+            buf[1 + i] = if self.corrupt_bulk_report3 {
+                b ^ 0xA5
+            } else {
+                b
+            };
+        }
+        self.hid_spi_todo = 0;
+        Ok(len)
+    }
+
+    fn send_flash_cmd(&mut self, report: &[u8; FEATURE_REPORT_LEN]) -> Result<(), TransportError> {
+        validate_flash_report(
+            report,
+            self.info.vid,
+            self.info.pid,
+            self.framing,
+            Some(self.family),
+        )?;
+        if report[1] == OP_BULK_FLASH_ARM {
+            return Err(TransportError::Proto(ProtoError::BulkArmDisallowedInXfer8));
+        }
+        self.tx_log.push(*report);
+
+        if self.readonly_stub {
+            return Ok(());
+        }
+
+        match report[1] {
+            OP_WRITE_DATA => {
+                self.apply_write_data(report);
+            }
+            OP_WRITE_SFR => {
+                let sfr = report[2];
+                if is_sfr_writable(self.family, sfr) {
+                    self.sfrs[usize::from(sfr)] = report[3];
+                }
+            }
+            OP_HID_ONLY_SET => {
+                if self.ignore_0xfc {
+                    return Ok(());
+                }
+                let flag = report[2] != 0;
+                if self.family == ChipFamily::V3 {
+                    self.xdata[usize::from(REG_PIN_MUX)] |= PIN_MUX_SPI_BIT;
+                    self.sfrs[usize::from(SFR_SPIM_CFG)] |= SPIM_CFG_ENABLE_MASK;
+                    self.sfrs[usize::from(SFR_P3)] &= !0x04;
+                }
+                let was_hid_only = self.hid_only;
+                self.hid_only = flag;
+                if !was_hid_only {
+                    self.reenumerate();
+                }
+            }
+            OP_ERASE_SECTOR => {
+                self.check_spim_cfg_enabled()?;
+                let raw_addr = (u32::from(report[2]) << 16)
+                    | (u32::from(report[3]) << 8)
+                    | u32::from(report[4]);
+                let base = (raw_addr as usize) & !(SECTOR_SIZE - 1);
+                if self.spi_hw_ready() && base + SECTOR_SIZE <= self.flash.len() {
+                    self.flash[base..base + SECTOR_SIZE].fill(0xFF);
+                    self.erased_sectors.push(base as u32);
+                }
+            }
+            OP_WRITE_FLASH_4 => {
+                self.check_spim_cfg_enabled()?;
+                if !self.disable_0x34_write {
+                    let addr = (u32::from(report[2]) << 16)
+                        | (u32::from(report[3]) << 8)
+                        | u32::from(report[4]);
+                    self.program_nor(addr, &report[5..9]);
+                }
+            }
+            OP_WRITE_FLASH_1 => {
+                self.check_spim_cfg_enabled()?;
+                let addr = (u32::from(report[2]) << 16)
+                    | (u32::from(report[3]) << 8)
+                    | u32::from(report[4]);
+                self.program_nor(addr, &[report[5]]);
+            }
+            other => {
+                return Err(TransportError::Proto(ProtoError::ForbiddenFlashOpcode(
+                    other,
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn bulk_write_flash_chunk(
+        &mut self,
+        arm_report: &[u8; FEATURE_REPORT_LEN],
+        payload_report: &[u8; BULK_REPORT_LEN],
+    ) -> Result<(), TransportError> {
+        if self.framing != Framing::NumberedReport1 || !self.has_bulk_report3 {
+            return Err(TransportError::UnsupportedBulkWrite);
+        }
+        validate_flash_report(
+            arm_report,
+            self.info.vid,
+            self.info.pid,
+            self.framing,
+            Some(self.family),
+        )?;
+        if arm_report[1] != OP_BULK_FLASH_ARM {
+            return Err(TransportError::Proto(ProtoError::ForbiddenFlashOpcode(
+                arm_report[1],
+            )));
+        }
+        if payload_report[0] != BULK_REPORT_ID {
+            return Err(TransportError::Proto(ProtoError::ReportIdMismatch {
+                expected: BULK_REPORT_ID,
+                actual: payload_report[0],
+            }));
+        }
+
+        let len_u16 = u16::from_be_bytes([arm_report[6], arm_report[7]]);
+        let len = usize::from(len_u16);
+        self.tx_log.push(*arm_report);
+        self.check_spim_cfg_enabled()?;
+        self.hid_spi_adr =
+            u32::from_be_bytes([arm_report[2], arm_report[3], arm_report[4], arm_report[5]]);
+        self.hid_spi_todo = len_u16;
+
+        if self.readonly_stub || self.fail_bulk_write {
+            self.hid_spi_todo = 0;
+            return Err(TransportError::Hid(
+                "simulated EP0 STALL on Report 3 write".into(),
+            ));
+        }
+
+        self.program_nor(self.hid_spi_adr, &payload_report[1..1 + len]);
+        self.hid_spi_adr = self.hid_spi_adr.saturating_add(len as u32);
+        self.hid_spi_todo = 0;
+        Ok(())
+    }
+
+    fn read_flash_8_unshifted(&mut self, offset: u32) -> Result<[u8; PAYLOAD_LEN], TransportError> {
+        if self.framing != Framing::NumberedReport1 {
+            return Err(TransportError::UnsupportedUnshiftedRead);
+        }
+        if offset > 0x00FF_FFFF {
+            return Err(TransportError::Proto(ProtoError::FlashOffsetOutOfRange(
+                offset,
+            )));
+        }
+        self.check_spim_cfg_enabled()?;
+        let arm = [
+            Framing::NumberedReport1.report_id(),
+            OP_BULK_FLASH_ARM,
+            (offset >> 24) as u8,
+            (offset >> 16) as u8,
+            (offset >> 8) as u8,
+            offset as u8,
+            0x00,
+            PAYLOAD_LEN as u8,
+            0x00,
+        ];
+        self.tx_log.push(arm);
+        let mut out = [0xFFu8; PAYLOAD_LEN];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = self.read_flash_byte(offset + i as u32);
+        }
+        self.hid_spi_todo = 0;
+        Ok(out)
+    }
+
+    fn send_raw_device_feature(
+        &mut self,
+        req_type: u8,
+        w_index: u16,
+        report: &[u8; FEATURE_REPORT_LEN],
+    ) -> Result<(), TransportError> {
+        let _ = validate_raw_device_feature(req_type, report, &self.info)?;
+        self.raw_device_writes.push((req_type, w_index, *report));
+        self.tx_log.push(*report);
+        self.apply_write_data(report);
+        Ok(())
+    }
+}
+
+/// Session handle returned by `MockBackend`, backed by shared `Arc<Mutex<MockTransport>>`.
+#[derive(Debug, Clone)]
+pub struct MockHandle {
+    inner: Arc<Mutex<MockTransport>>,
+    info: DeviceInfo,
+    framing: Framing,
+    has_bulk_report3: bool,
+}
+
+impl MockHandle {
+    fn from_shared(inner: Arc<Mutex<MockTransport>>) -> Self {
+        let mut dev = inner.lock().expect("mock device lock");
+        dev.unshifted_report1 = false;
+        let info = dev.device_info().clone();
+        let framing = dev.framing();
+        let has_bulk_report3 = dev.has_bulk_report3();
+        drop(dev);
+        Self {
+            inner,
+            info,
+            framing,
+            has_bulk_report3,
+        }
+    }
+}
+
+impl Transport for MockHandle {
+    fn framing(&self) -> Framing {
+        self.framing
+    }
+
+    fn has_bulk_report3(&self) -> bool {
+        self.has_bulk_report3
+    }
+
+    fn device_info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
+    fn unshifted_report1(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("mock device lock")
+            .unshifted_report1()
+    }
+
+    fn set_unshifted_report1(&mut self, enabled: bool) {
+        self.inner
+            .lock()
+            .expect("mock device lock")
+            .set_unshifted_report1(enabled);
+    }
+
+    fn xfer8(
+        &mut self,
+        report: &[u8; FEATURE_REPORT_LEN],
+    ) -> Result<[u8; FEATURE_REPORT_LEN], TransportError> {
+        self.inner.lock().expect("mock device lock").xfer8(report)
+    }
+
+    fn bulk_read_flash_chunk(
+        &mut self,
+        arm_report: &[u8; FEATURE_REPORT_LEN],
+        buf: &mut [u8; BULK_REPORT_LEN],
+    ) -> Result<usize, TransportError> {
+        self.inner
+            .lock()
+            .expect("mock device lock")
+            .bulk_read_flash_chunk(arm_report, buf)
+    }
+
+    fn send_flash_cmd(&mut self, report: &[u8; FEATURE_REPORT_LEN]) -> Result<(), TransportError> {
+        self.inner
+            .lock()
+            .expect("mock device lock")
+            .send_flash_cmd(report)
+    }
+
+    fn bulk_write_flash_chunk(
+        &mut self,
+        arm_report: &[u8; FEATURE_REPORT_LEN],
+        payload_report: &[u8; BULK_REPORT_LEN],
+    ) -> Result<(), TransportError> {
+        self.inner
+            .lock()
+            .expect("mock device lock")
+            .bulk_write_flash_chunk(arm_report, payload_report)
+    }
+
+    fn read_flash_8_unshifted(&mut self, offset: u32) -> Result<[u8; PAYLOAD_LEN], TransportError> {
+        self.inner
+            .lock()
+            .expect("mock device lock")
+            .read_flash_8_unshifted(offset)
+    }
+
+    fn send_raw_device_feature(
+        &mut self,
+        req_type: u8,
+        w_index: u16,
+        report: &[u8; FEATURE_REPORT_LEN],
+    ) -> Result<(), TransportError> {
+        self.inner
+            .lock()
+            .expect("mock device lock")
+            .send_raw_device_feature(req_type, w_index, report)
+    }
+}
+
+/// Multi-device in-memory `DeviceBackend` for deterministic re-enumeration, pre-existing
+/// `345f:0001` sibling exclusion, and full end-to-end flash workflow tests.
+#[derive(Debug, Clone, Default)]
+pub struct MockBackend {
+    devices: Vec<Arc<Mutex<MockTransport>>>,
+    clock_secs: Arc<Mutex<f64>>,
+}
+
+impl MockBackend {
+    pub fn new(devices: Vec<MockTransport>) -> Self {
+        Self {
+            devices: devices
+                .into_iter()
+                .map(|d| Arc::new(Mutex::new(d)))
+                .collect(),
+            clock_secs: Arc::new(Mutex::new(0.0)),
+        }
+    }
+
+    pub fn push(&mut self, device: MockTransport) {
+        self.devices.push(Arc::new(Mutex::new(device)));
+    }
+
+    pub fn device(&self, idx: usize) -> Arc<Mutex<MockTransport>> {
+        Arc::clone(&self.devices[idx])
+    }
+
+    pub fn device_count(&self) -> usize {
+        self.devices.len()
+    }
+}
+
+impl DeviceBackend for MockBackend {
+    type Transport = MockHandle;
+
+    fn discover(
+        &self,
+        selector: &DeviceSelector,
+        hid_only_only: bool,
+    ) -> Result<Vec<DeviceInfo>, TransportError> {
+        let mut candidates = Vec::new();
+        for dev_arc in &self.devices {
+            let dev = dev_arc.lock().expect("mock device lock");
+            let info = dev.device_info().clone();
+            let vid = info.vid;
+            let pid = info.pid;
+            let id_ok = if hid_only_only {
+                let custom_ok =
+                    selector.vid.is_none_or(|v| v == vid) && selector.pid.is_none_or(|p| p == pid);
+                if is_hid_only_pid(vid, pid) {
+                    custom_ok
+                } else {
+                    selector.has_custom_vid_pid() && custom_ok
+                }
+            } else if selector.has_custom_vid_pid() {
+                selector.vid.is_none_or(|v| v == vid) && selector.pid.is_none_or(|p| p == pid)
+            } else {
+                lookup_known_device(vid, pid).is_some()
+            };
+            if id_ok {
+                candidates.push(info);
+            }
+        }
+        Ok(filter_candidates(candidates, selector))
+    }
+
+    fn open_node(&self, node: &DeviceInfo) -> Result<Self::Transport, TransportError> {
+        for dev_arc in &self.devices {
+            let dev = dev_arc.lock().expect("mock device lock");
+            let cur = dev.device_info();
+            if cur.path == node.path && cur.vid == node.vid && cur.pid == node.pid {
+                if is_s_series_pid(cur.vid, cur.pid) && dev.framing() == Framing::UnnumberedReport0
+                {
+                    return Err(TransportError::Proto(ProtoError::UnsupportedFullSpeedS {
+                        vid: cur.vid,
+                        pid: cur.pid,
+                    }));
+                }
+                drop(dev);
+                return Ok(MockHandle::from_shared(Arc::clone(dev_arc)));
+            }
+        }
+        Err(TransportError::NoDevice)
+    }
+
+    fn open_selector(&self, selector: &DeviceSelector) -> Result<Self::Transport, TransportError> {
+        let candidates = self.discover(selector, false)?;
+        let node = select_single_device(candidates, selector)?;
+        self.open_node(&node)
+    }
+
+    fn sleep(&self, dur: Duration) {
+        let mut clk = self.clock_secs.lock().expect("mock clock lock");
+        *clk += dur.as_secs_f64();
+    }
+
+    fn monotonic_secs(&self) -> f64 {
+        *self.clock_secs.lock().expect("mock clock lock")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ms213x_proto::regs::{SFR_P2, SFR_SPIM_CMD, SFR_SPIM_CTRL};
+    use ms213x_proto::wire::{
+        FlashCmd, ReadOnlyCmd, decode_flash_size, decode_flash_size_compat, decode_read_data,
+        encode_feature_report, encode_flash_report, reply_payload,
+    };
+
+    const HID_REPORT_ALT: [u8; 23] = [
+        0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x19, 0x01, 0x29,
+        0x02, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, 0xC0,
+    ];
+
+    const HID_REPORT_VS: [u8; 54] = [
+        0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
+        0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x08, 0x09, 0x01, 0xB1, 0x02,
+        0x85, 0x02, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x3F, 0x09, 0x01, 0xB1, 0x02,
+        0x85, 0x03, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x96, 0xFF, 0x0F, 0x09, 0x01, 0xB1,
+        0x02, 0xC0,
+    ];
+
+    #[test]
+    fn mock_descriptor_refuses_report0_on_s_series() {
+        for pid in [0x2132u16, 0x2133, 0x0001] {
+            let err =
+                MockTransport::open_with_descriptor(0x345F, pid, ChipFamily::V3, &HID_REPORT_ALT)
+                    .unwrap_err();
+            assert!(matches!(
+                err,
+                TransportError::Proto(ProtoError::UnsupportedFullSpeedS { vid: 0x345F, pid: p }) if p == pid
+            ));
+        }
+
+        let mut ok =
+            MockTransport::open_with_descriptor(0x345F, 0x2133, ChipFamily::V3, &HID_REPORT_VS)
+                .unwrap();
+        let bad_rep0 = encode_feature_report(
+            ReadOnlyCmd::ReadData { addr: 0xFF00 },
+            Framing::UnnumberedReport0,
+        )
+        .unwrap();
+        let err = ok.xfer8(&bad_rep0).unwrap_err();
+        assert!(matches!(
+            err,
+            TransportError::Proto(ProtoError::ForbiddenReport0OnS {
+                vid: 0x345F,
+                pid: 0x2133
+            })
+        ));
+    }
+
+    #[test]
+    fn mock_models_double_read_poison_v2_f8_lag_and_f4_shift() {
+        let mut v2 = MockTransport::for_model(ChipModel::Ms2131).with_flash(vec![0xAA; 0x10000]);
+        v2.xdata_mut()[0xF800..0xF804].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        v2.xdata_mut()[0xF300..0xF302].copy_from_slice(&[0xCD, 0x64]);
+
+        let req_f800 = encode_feature_report(
+            ReadOnlyCmd::ReadData { addr: 0xF800 },
+            Framing::UnnumberedReport0,
+        )
+        .unwrap();
+        let rep1 = reply_payload(&v2.xfer8(&req_f800).unwrap());
+        assert_eq!(rep1[3], 0x00);
+        assert_eq!(&rep1[4..7], &[DOUBLE_READ_POISON; 3]);
+        let rep2 = reply_payload(&v2.xfer8(&req_f800).unwrap());
+        assert_eq!(rep2[3], 0x11);
+        assert_eq!(&rep2[4..7], &[DOUBLE_READ_POISON; 3]);
+
+        let req_f801 = encode_feature_report(
+            ReadOnlyCmd::ReadData { addr: 0xF801 },
+            Framing::UnnumberedReport0,
+        )
+        .unwrap();
+        assert_eq!(reply_payload(&v2.xfer8(&req_f801).unwrap())[3], 0x11);
+        assert_eq!(reply_payload(&v2.xfer8(&req_f801).unwrap())[3], 0x22);
+
+        let req_f300 = encode_feature_report(
+            ReadOnlyCmd::ReadData { addr: 0xF300 },
+            Framing::UnnumberedReport0,
+        )
+        .unwrap();
+        let rep_f3 = reply_payload(&v2.xfer8(&req_f300).unwrap());
+        assert_eq!(rep_f3[3], 0xCD);
+        assert_eq!(&rep_f3[4..7], &[DOUBLE_READ_POISON; 3]);
+
+        let f4_v2 =
+            encode_feature_report(ReadOnlyCmd::FlashSize, Framing::UnnumberedReport0).unwrap();
+        let f4_v2_rep = reply_payload(&v2.xfer8(&f4_v2).unwrap());
+        assert_eq!(f4_v2_rep[1], 0xF4);
+        assert_eq!(
+            decode_flash_size(ChipFamily::V2, &f4_v2_rep).unwrap(),
+            0x10000
+        );
+
+        let mut v3 = MockTransport::for_model(ChipModel::Ms2131s).with_flash(vec![0xBB; 0x80000]);
+        v3.xdata_mut()[0xFE00] = 0x5A;
+        let req_fe00 = encode_feature_report(
+            ReadOnlyCmd::ReadData { addr: 0xFE00 },
+            Framing::NumberedReport1,
+        )
+        .unwrap();
+        let rep_fe = reply_payload(&v3.xfer8(&req_fe00).unwrap());
+        assert_eq!(rep_fe[3], 0x5A);
+        assert_eq!(&rep_fe[4..7], &[DOUBLE_READ_POISON; 3]);
+
+        let f4_v3 =
+            encode_feature_report(ReadOnlyCmd::FlashSize, Framing::NumberedReport1).unwrap();
+        let f4_v3_rep = reply_payload(&v3.xfer8(&f4_v3).unwrap());
+        assert_eq!(f4_v3_rep[0], 0xF4);
+        assert_eq!(
+            decode_flash_size(ChipFamily::V3, &f4_v3_rep).unwrap(),
+            0x80000
+        );
+    }
+
+    #[test]
+    fn mock_open_cfg_allows_spdif_zero_and_rejects_spdif_one_without_cap() {
+        use ms213x_proto::cfg::TARGET_MS2130;
+        use ms213x_proto::wire::{OpenCfgErr, cfg_set_key_req, decode_cfg_set_key};
+
+        let cfg = MockOpenCfg::new(TARGET_MS2130, 0x00, 0, 3, &MscfBody::default());
+        let mut mock = MockTransport::for_model(ChipModel::Ms2130).with_open_cfg(cfg);
+
+        let req0 = cfg_set_key_req(Framing::UnnumberedReport0, 5, 0).unwrap();
+        let rep0 = reply_payload(&mock.xfer8(&req0).unwrap());
+        assert_eq!(decode_cfg_set_key(5, &rep0).unwrap(), 0);
+
+        let req1 = cfg_set_key_req(Framing::UnnumberedReport0, 5, 1).unwrap();
+        let rep1 = reply_payload(&mock.xfer8(&req1).unwrap());
+        assert_eq!(
+            decode_cfg_set_key(5, &rep1),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Unsupported))
+        );
+    }
+
+    #[test]
+    fn mock_flash_nor_and_mask_sector_erase_and_spi_sfr_setup() {
+        let mut mock = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_flash(vec![0xAA; 0x4000])
+            .with_enforce_pin_mux(true)
+            .with_enforce_spim_cfg(true)
+            .with_enforce_p3_cs(true)
+            .with_sfr(SFR_P3, 0xFF)
+            .with_sfr(SFR_SPIM_CFG, 0x10);
+
+        // Configure SPI pads + SPIM_CFG + PIN_MUX via 0xC6 / 0xB6.
+        for cmd in [
+            FlashCmd::WriteSfr {
+                sfr: SFR_P2,
+                value: 0xFF,
+            },
+            FlashCmd::WriteSfr {
+                sfr: SFR_P3,
+                value: 0xE3,
+            },
+            FlashCmd::WriteSfr {
+                sfr: SFR_SPIM_CFG,
+                value: 0xD0,
+            },
+            FlashCmd::WriteSfr {
+                sfr: SFR_SPIM_CTRL,
+                value: 0x00,
+            },
+            FlashCmd::WriteSfr {
+                sfr: SFR_SPIM_CMD,
+                value: 0xC0,
+            },
+            FlashCmd::WriteData {
+                addr: REG_PIN_MUX,
+                value: PIN_MUX_SPI_BIT,
+            },
+        ] {
+            let rep = encode_flash_report(cmd, Framing::NumberedReport1).unwrap();
+            mock.send_flash_cmd(&rep).unwrap();
+        }
+
+        // Without erasing, NOR AND-mask programming 0x55 onto 0xAA yields 0x00.
+        let w4_no_erase = encode_flash_report(
+            FlashCmd::WriteFlash4 {
+                offset: 0,
+                data: [0x55, 0x55, 0x55, 0x55],
+            },
+            Framing::NumberedReport1,
+        )
+        .unwrap();
+        mock.send_flash_cmd(&w4_no_erase).unwrap();
+        assert_eq!(&mock.flash()[0..4], &[0x00, 0x00, 0x00, 0x00]);
+
+        // Sector erase restores sector 0 to 0xFF while preserving sector 1 (0x1000..0x2000).
+        let erase0 = encode_flash_report(
+            FlashCmd::EraseSector4k { offset: 0x0000 },
+            Framing::NumberedReport1,
+        )
+        .unwrap();
+        mock.send_flash_cmd(&erase0).unwrap();
+        assert_eq!(mock.erased_sectors(), &[0x0000]);
+        assert_eq!(&mock.flash()[0..4], &[0xFF; 4]);
+        assert_eq!(&mock.flash()[0x1000..0x1004], &[0xAA; 4]);
+
+        // Bulk Report 3 write + 0xF6 1-byte write into erased sector 0.
+        let arm = encode_flash_report(
+            FlashCmd::BulkFlashArm { offset: 0, len: 16 },
+            Framing::NumberedReport1,
+        )
+        .unwrap();
+        let mut payload = [0xFFu8; BULK_REPORT_LEN];
+        payload[0] = BULK_REPORT_ID;
+        payload[1..17].copy_from_slice(&[
+            0x3C, 0xC3, 0x80, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+        ]);
+        mock.bulk_write_flash_chunk(&arm, &payload).unwrap();
+        assert_eq!(&mock.flash()[0..4], &[0x3C, 0xC3, 0x80, 0x00]);
+
+        let w1 = encode_flash_report(
+            FlashCmd::WriteFlash1 {
+                offset: 16,
+                value: 0x7E,
+            },
+            Framing::NumberedReport1,
+        )
+        .unwrap();
+        mock.send_flash_cmd(&w1).unwrap();
+        assert_eq!(mock.flash()[16], 0x7E);
+    }
+
+    #[test]
+    fn mock_backend_reenumerates_on_same_port_and_isolates_existing_0001_sibling() {
+        let mut target = MockTransport::for_model(ChipModel::Ms2131)
+            .with_topology(1, 4, "1-2.1", "usb-0000:00:14.0-2.1")
+            .with_flash(vec![0x3C, 0xC3, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66])
+            .with_unshifted_report1_in_hid_only(true);
+        target.xdata_mut()[0xFF00..0xFF03].copy_from_slice(&[0xB7, 0x13, 0x0A]);
+
+        let existing_0001 =
+            MockTransport::new(0x345F, 0x0001, ChipFamily::V3, Framing::NumberedReport1)
+                .with_topology(1, 9, "1-2.2", "usb-0000:00:14.0-2.2");
+
+        let backend = MockBackend::new(vec![target, existing_0001]);
+
+        // Before 0xFC, only the pre-existing 345f:0001 on port 1-2.2 appears in hid_only discovery.
+        let before = backend.discover(&DeviceSelector::default(), true).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].usb_port.as_deref(), Some("1-2.2"));
+
+        // Open target MS2131 on port 1-2.1 and send 0xFC 0x01.
+        let sel_target = DeviceSelector {
+            port: Some("1-2.1".into()),
+            ..Default::default()
+        };
+        let mut handle = backend.open_selector(&sel_target).unwrap();
+        assert_eq!(handle.device_info().pid, 0x2131);
+        let enter =
+            encode_flash_report(FlashCmd::HidOnlySet { enabled: true }, handle.framing()).unwrap();
+        handle.send_flash_cmd(&enter).unwrap();
+
+        // Advance mock monotonic clock cleanly with zero wall-clock wait.
+        backend.sleep(Duration::from_millis(250));
+        assert!((backend.monotonic_secs() - 0.25).abs() < 1e-6);
+
+        // Now port 1-2.1 re-enumerated as 345f:0001 with new devnum/path while port 1-2.2 is untouched.
+        let after = backend.discover(&sel_target, true).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].vid, 0x345F);
+        assert_eq!(after[0].pid, 0x0001);
+        assert_eq!(after[0].devnum, Some(5));
+        assert_eq!(after[0].usb_port.as_deref(), Some("1-2.1"));
+
+        // Open re-enumerated 345f:0001 and verify stock non-S unshifted Report 1 detection + 0xE7+R1 read.
+        let mut rec = backend.open_node(&after[0]).unwrap();
+        let req_id =
+            encode_feature_report(ReadOnlyCmd::ReadData { addr: 0xFF00 }, rec.framing()).unwrap();
+        let raw_id = rec.xfer8(&req_id).unwrap();
+        // Raw unshifted wire: [0x01, 0xFF, 0x00, 0xB7, 0x13, 0x0A, 0x00, 0x00, 0xAA]
+        assert_eq!(raw_id[0], 0x01);
+        assert_eq!(raw_id[1], 0xFF);
+        assert_eq!(raw_id[2], 0x00);
+        assert_eq!(&raw_id[3..6], &[0xB7, 0x13, 0x0A]);
+
+        // Enable normalization: subsequent 0xB5, 0xF4, and 0xE7+Report1 work seamlessly, 0xF5 blocked.
+        rec.set_unshifted_report1(true);
+        let norm_id = rec.xfer8(&req_id).unwrap();
+        assert_eq!(
+            decode_read_data(0xFF00, &reply_payload(&norm_id)).unwrap(),
+            [0xB7, 0x13, 0x0A, 0x00]
+        );
+        let req_f4 = encode_feature_report(ReadOnlyCmd::FlashSize, rec.framing()).unwrap();
+        let rep_f4 = reply_payload(&rec.xfer8(&req_f4).unwrap());
+        assert_eq!(
+            decode_flash_size_compat(ChipFamily::V2, true, &rep_f4).unwrap(),
+            8
+        );
+
+        let req_f5 =
+            encode_feature_report(ReadOnlyCmd::ReadFlash8 { offset: 0 }, rec.framing()).unwrap();
+        assert!(rec.xfer8(&req_f5).is_err());
+
+        let req_f7 = encode_feature_report(
+            ReadOnlyCmd::FlashBurstFill { offset: 0, len: 8 },
+            rec.framing(),
+        )
+        .unwrap();
+        assert!(rec.xfer8(&req_f7).is_err());
+
+        assert_eq!(
+            rec.read_flash_8_unshifted(0).unwrap(),
+            [0x3C, 0xC3, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66]
+        );
+    }
+}

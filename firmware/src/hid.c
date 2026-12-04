@@ -1,0 +1,637 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "ms213x.h"
+#include "board.h"
+#include "cfg.h"
+#include "spi.h"
+#include "dwc3.h"
+#include "usb.h"
+#include "hid.h"
+
+#define HID_REQ_GET_REPORT      0x01U
+#define HID_REQ_GET_IDLE        0x02U
+#define HID_REQ_SET_REPORT      0x09U
+#define HID_REQ_SET_IDLE        0x0AU
+
+#define HID_REPORT_FEATURE_0    0x0300U
+#define HID_REPORT_FEATURE_1    0x0301U
+
+#define HID_OP_WRITE_FLASH_4    0x34U
+#define HID_OP_OPEN_CFG         0xA0U
+#define HID_OP_READ_DATA        0xB5U
+#define HID_OP_WRITE_ONE_BYTE   0xB6U
+#define HID_OP_READ_SFR_DATA    0xC5U
+#define HID_OP_WRITE_SFR_DATA   0xC6U
+#define HID_OP_BULK_ARM         0xE7U
+#define HID_OP_FLASH_SIZE       0xF4U
+#define HID_OP_READ_FLASH_8     0xF5U
+#define HID_OP_WRITE_FLASH_1    0xF6U
+#define HID_OP_READ_FLASH_BURST 0xF7U
+#define HID_OP_WRITE_FLASH_BRST 0xF8U
+#define HID_OP_ERASE_SECTOR     0xFBU
+#define HID_OP_HID_ONLY_SET     0xFCU
+#define HID_OP_ERASE_PENDING    0xFDU
+#define HID_OP_ERASE_CHIP       0xFEU
+#define HID_OP_ERASE_DEFER      0xFFU
+
+__bit erase_pending = 0;
+
+static __xdata uint8_t  cmd_buf[8];
+static __xdata uint8_t  hid_tx[9];
+static __xdata uint8_t  hid_rx[9];
+static __xdata uint8_t  spi_buf[256];
+static __xdata uint8_t  hid_idle_4ms;
+static __xdata uint8_t  f7_hi;
+static __xdata uint16_t f7_lo;
+static __xdata uint16_t f8_rem;
+static __xdata uint16_t hid_spi_todo;
+
+void hid_reset_xfer(void) MS_NONBANKED
+{
+    f8_rem = 0U;
+    hid_spi_todo = 0U;
+}
+
+void hid_init(void) MS_NONBANKED
+{
+    uint8_t i;
+
+    for (i = 0U; i < 8U; i++)
+        cmd_buf[i] = 0U;
+    hid_idle_4ms = 0U;
+    f7_hi = 0U;
+    f7_lo = 0U;
+    erase_pending = 0;
+    hid_reset_xfer();
+}
+
+static uint16_t cmd_be16(uint8_t ofs) MS_NONBANKED
+{
+    return ((uint16_t)cmd_buf[ofs] << 8) | (uint16_t)cmd_buf[ofs + 1U];
+}
+
+static uint8_t hid_is_bulk_report(void) MS_NONBANKED
+{
+    return (setup.wValue_hi == 0x03U
+            && (setup.wValue_lo == 0x02U || setup.wValue_lo == 0x03U)) ? 1U : 0U;
+}
+
+/* Dedicated 1 ms settle for 0xF300..0xF4FF double-reads so usb_isr never shares
+ * spin2()/delay_units() with the main loop. */
+static void hid_delay_1ms(void) MS_NONBANKED
+{
+    uint16_t t = (MS_CPU_MHZ == 48U) ? 4000U : 2000U;
+
+    do {
+        NOP();
+        NOP();
+    } while (--t != 0U);
+}
+
+static void vendor_read_data(void) MS_NONBANKED
+{
+    uint8_t aH = cmd_buf[1];
+    uint8_t aL = cmd_buf[2];
+    uint16_t addr;
+    uint16_t base;
+    uint8_t i;
+
+    if (aH == 0U) {
+        for (i = 0U; i < 4U; i++)
+            cmd_buf[3U + i] = IBYTE[(uint8_t)(aL + i)];
+        return;
+    }
+
+    addr = ((uint16_t)aH << 8) | (uint16_t)aL;
+
+#if MS_IS_S_SERIES
+    /* 0xFE00..0xFE6F: S-series 8-slice MJPEG double-read window (1 valid byte). */
+    if (aH == 0xFEU && aL < 0x70U) {
+        cmd_buf[3] = XBYTE[addr];
+        NOP();
+        NOP();
+        NOP();
+        NOP();
+        cmd_buf[3] = XBYTE[addr];
+        return;
+    }
+#else
+    /* 0xF800..0xF83F: non-S MJPEG double-read window (1 valid byte). */
+    if (aH == 0xF8U && aL < 0x40U) {
+        cmd_buf[3] = XBYTE[addr];
+        NOP();
+        NOP();
+        NOP();
+        NOP();
+        cmd_buf[3] = XBYTE[addr];
+        return;
+    }
+#endif
+
+    /* 0xF300..0xF4FF: slow double-read window (1 valid byte). */
+    if (aH == 0xF3U || aH == 0xF4U) {
+        cmd_buf[3] = XBYTE[addr];
+        hid_delay_1ms();
+        cmd_buf[3] = XBYTE[addr];
+        return;
+    }
+
+    /* 0xE000..0xEFFF: 32-bit HDMI RX port requires word-base pre-read. */
+    if ((aH & 0xF0U) == 0xE0U) {
+        if ((aL & 0x03U) == 0U) {
+            (void)XBYTE[addr];
+            NOP();
+            NOP();
+            NOP();
+            NOP();
+            for (i = 0U; i < 4U; i++)
+                cmd_buf[3U + i] = XBYTE[addr + i];
+        } else {
+            base = addr & (uint16_t)~0x0003U;
+            (void)XBYTE[base];
+            NOP();
+            NOP();
+            NOP();
+            NOP();
+            (void)XBYTE[base];
+            cmd_buf[3] = XBYTE[addr];
+        }
+        return;
+    }
+
+    for (i = 0U; i < 4U; i++)
+        cmd_buf[3U + i] = XBYTE[addr + i];
+}
+
+static void vendor_write_data(void) MS_NONBANKED
+{
+    uint16_t addr;
+
+    /* Stock soft-reenum escape (0xDD 0xFF 0x5A) also exits HID-only mode cleanly. */
+    if (cmd_buf[1] == 0xDDU && cmd_buf[2] == 0xFFU && cmd_buf[3] == 0x5AU) {
+        hid_only = 0;
+        reenum_pending = 1;
+        XBYTE[XRAM_REENUM_FLAG] = 1U;
+        return;
+    }
+    if (cmd_buf[1] == 0U)
+        return;
+    addr = cmd_be16(1U);
+    if (addr == 0xF202U)
+        addr = 0xD002U;
+    XBYTE[addr] = cmd_buf[3];
+    if (addr == XRAM_REENUM_FLAG && cmd_buf[3] != 0U)
+        reenum_pending = 1;
+}
+
+static uint8_t vendor_read_sfr_val(uint8_t idx) MS_NONBANKED
+{
+    /* SFR whitelist: 23 SFRs on V2, 27 SFRs on V3 S (never read write-only 0xFF). */
+    switch (idx) {
+    case 0x80U: return P0;
+    case 0x88U: return TCON;
+    case 0x89U: return TMOD;
+    case 0x8EU: return SFR_8E;
+    case 0x90U: return P1;
+    case 0x98U: return SCON;
+    case 0x99U: return SBUF;
+    case 0xA0U: return P2;
+    case 0xA1U: return P1_CFG;
+    case 0xA2U: return SFR_A2;
+    case 0xAAU: return SFR_AA;
+    case 0xB0U: return P3;
+    case 0xB1U: return P3_CFG;
+    case 0xB2U: return SFR_B2;
+    case 0xBAU: return SFR_BA;
+    case 0xBCU: return T1_BC;
+    case 0xBDU: return T1_BD;
+    case 0xBEU: return T1_BE;
+    case 0xBFU: return T1_BF;
+    case 0xC7U: return SPIM_CFG;
+    case 0xC8U: return SPIM_CMD;
+    case 0xC9U: return SPIM_DATA;
+    case 0xCAU: return SPIM_CTRL;
+#if MS_IS_S_SERIES
+    case 0xFAU: return SFR_FA;
+    case 0xFCU: return CPU_CLK_SFR;
+    case 0xFDU: return SFR_FD;
+    case 0xFEU: return SFR_FE;
+    default:    return 0U;
+#else
+    default:    return cmd_buf[2];
+#endif
+    }
+}
+
+static void vendor_write_sfr(void) MS_NONBANKED
+{
+    uint8_t v = cmd_buf[2];
+
+    /* Stock SFR write whitelist (23 V2 / 26 V3 S; 0xFD is read-only, never 0xFF). */
+    switch (cmd_buf[1]) {
+    case 0x80U: P0        = v; break;
+    case 0x88U: TCON      = v; break;
+    case 0x89U: TMOD      = v; break;
+    case 0x8EU: SFR_8E    = v; break;
+    case 0x90U: P1        = v; break;
+    case 0x98U: SCON      = v; break;
+    case 0x99U: SBUF      = v; break;
+    case 0xA0U: P2        = v; break;
+    case 0xA1U: P1_CFG    = v; break;
+    case 0xA2U: SFR_A2    = v; break;
+    case 0xAAU: SFR_AA    = v; break;
+    case 0xB0U: P3        = v; break;
+    case 0xB1U: P3_CFG    = v; break;
+    case 0xB2U: SFR_B2    = v; break;
+    case 0xBAU: SFR_BA    = v; break;
+    case 0xBCU: T1_BC     = v; break;
+    case 0xBDU: T1_BD     = v; break;
+    case 0xBEU: T1_BE     = v; break;
+    case 0xBFU: T1_BF     = v; break;
+    case 0xC7U: SPIM_CFG  = v; break;
+    case 0xC8U: SPIM_CMD  = v; break;
+    case 0xC9U: SPIM_DATA = v; break;
+    case 0xCAU: SPIM_CTRL = v; break;
+#if MS_IS_S_SERIES
+    case 0xFAU: SFR_FA      = v; break;
+    case 0xFCU: CPU_CLK_SFR = v; break;
+    case 0xFEU: SFR_FE      = v; break;
+#endif
+    default:    break;
+    }
+}
+
+static void spi_prep_cmd_addr(void) MS_NONBANKED
+{
+    spi_ensure_ready();
+    spi_set_addr24(cmd_buf[1], cmd_be16(2U));
+}
+
+static void vendor_flash_write_burst(void) MS_NONBANKED
+{
+    uint8_t n;
+
+    if (cmd_buf[1] != 0U) {
+        spi_set_addr24(cmd_buf[2], cmd_be16(3U));
+        f8_rem = cmd_be16(5U);
+        if (f8_rem > 4096U)
+            f8_rem = 4096U;
+        return;
+    }
+    if (f8_rem == 0U)
+        return;
+    n = (f8_rem < 6U) ? (uint8_t)f8_rem : 6U;
+    spi_ensure_ready();
+    spi_write_cur((uint16_t)n, &cmd_buf[2]);
+    f8_rem -= (uint16_t)n;
+}
+
+static void vendor_flash_read_burst(void) MS_NONBANKED
+{
+    uint16_t n;
+    uint16_t lo;
+    uint8_t hi;
+
+    if (cmd_buf[1] != 0U) {
+        f7_hi = cmd_buf[2];
+        f7_lo = cmd_be16(3U);
+        return;
+    }
+    /* Offset field sits at cmd_buf[5..6] BE16. */
+    n = cmd_be16(5U);
+    if (n > 4088U)
+        n = 4088U;
+    lo = f7_lo + n;
+    hi = f7_hi;
+    if (lo < f7_lo)
+        hi++;
+    spi_ensure_ready();
+    spi_set_addr24(hi, lo);
+    spi_read_cur(8U, cmd_buf);
+}
+
+static void vendor_flash_size(void) MS_NONBANKED
+{
+    uint32_t sz;
+
+    hid_spi_todo = 0U;
+    if (erase_pending) {
+        sz = 0UL;
+    } else {
+        spi_ensure_ready();
+        sz = spi_flash_size_bytes();
+    }
+#if MS_IS_S_SERIES
+    /* V3 1-byte shift: wire reply [0x01, 0xF4, sz[3..0], 0, 0, 0] matches ms213x-proto. */
+    cmd_buf[0] = HID_OP_FLASH_SIZE;
+    put_be32_x(&cmd_buf[1], sz);
+    cmd_buf[5] = 0U;
+    cmd_buf[6] = 0U;
+    cmd_buf[7] = 0U;
+#else
+    cmd_buf[1] = HID_OP_FLASH_SIZE;
+    put_be32_x(&cmd_buf[2], sz);
+    cmd_buf[6] = 0U;
+    cmd_buf[7] = 0U;
+#endif
+}
+
+static void vendor_cmd_exec(void) MS_NONBANKED
+{
+    switch (cmd_buf[0]) {
+    case HID_OP_OPEN_CFG:
+        cfg_hid_cmd(cmd_buf);
+        return;
+    case HID_OP_READ_DATA:
+        vendor_read_data();
+        return;
+    case HID_OP_WRITE_ONE_BYTE:
+        vendor_write_data();
+        return;
+    case HID_OP_READ_SFR_DATA:
+        cmd_buf[2] = vendor_read_sfr_val(cmd_buf[1]);
+        return;
+    case HID_OP_WRITE_SFR_DATA:
+        vendor_write_sfr();
+        return;
+    case HID_OP_FLASH_SIZE:
+        vendor_flash_size();
+        return;
+    case HID_OP_HID_ONLY_SET:
+        if (cmd_buf[1] != 0U)
+            spi_init();
+        if ((cmd_buf[1] != 0U) != (hid_only ? 1 : 0)) {
+            hid_only = (cmd_buf[1] != 0U) ? 1 : 0;
+            reenum_pending = 1;
+            XBYTE[XRAM_REENUM_FLAG] = 1U;
+        }
+        return;
+    case HID_OP_ERASE_PENDING:
+        cmd_buf[1] = HID_OP_ERASE_PENDING;
+        cmd_buf[2] = erase_pending ? 1U : 0U;
+        hid_spi_todo = 0U;
+        return;
+    case HID_OP_ERASE_DEFER:
+        erase_pending = 1;
+        return;
+    case HID_OP_BULK_ARM:
+        if (erase_pending) {
+            hid_spi_todo = 0U;
+            return;
+        }
+        spi_set_addr24(cmd_buf[2], cmd_be16(3U));
+        hid_spi_todo = cmd_be16(5U);
+#if MS_IS_S_SERIES
+        /* Do not route SDRAM bulk selection (cmd_buf[7] != 0) to SPI flash. */
+        if (cmd_buf[7] != 0U)
+            hid_spi_todo = 0U;
+#endif
+        return;
+    case HID_OP_READ_FLASH_8:
+        if (erase_pending)
+            return;
+        spi_prep_cmd_addr();
+        spi_read_cur(8U, cmd_buf);
+        return;
+    case HID_OP_WRITE_FLASH_1:
+        if (erase_pending)
+            return;
+        spi_prep_cmd_addr();
+        spi_write_cur(1U, &cmd_buf[4]);
+        return;
+    case HID_OP_WRITE_FLASH_4:
+        if (erase_pending)
+            return;
+        spi_prep_cmd_addr();
+        spi_write_cur(4U, &cmd_buf[4]);
+        return;
+    case HID_OP_READ_FLASH_BURST:
+        if (!erase_pending)
+            vendor_flash_read_burst();
+        return;
+    case HID_OP_WRITE_FLASH_BRST:
+        if (!erase_pending)
+            vendor_flash_write_burst();
+        return;
+    case HID_OP_ERASE_SECTOR:
+        if (erase_pending)
+            return;
+        spi_prep_cmd_addr();
+        (void)spi_erase_sector_cur();
+        return;
+    case HID_OP_ERASE_CHIP:
+        if (erase_pending)
+            return;
+        spi_ensure_ready();
+        (void)spi_erase_chip();
+        return;
+    default:
+#if MS_IS_S_SERIES
+        dwc.ep0_stall = 1U;
+#endif
+        return;
+    }
+}
+
+static uint8_t hid_bulk_ready(void) MS_NONBANKED
+{
+    return (hid_spi_todo != 0U && !erase_pending && setup.wLength >= 2U) ? 1U : 0U;
+}
+
+static uint16_t hid_bulk_clamp(void) MS_NONBANKED
+{
+    uint16_t max_rep = (setup.wValue_lo == 0x02U) ? 64U : 4096U;
+    uint16_t chunk;
+
+    if (setup.wLength > max_rep)
+        setup.wLength = max_rep;
+    chunk = setup.wLength - 1U;
+    if (hid_spi_todo < chunk)
+        chunk = hid_spi_todo;
+    return chunk;
+}
+
+static void hid_bulk_in(void) MS_NONBANKED
+{
+    uint16_t chunk;
+
+    if (!hid_bulk_ready()) {
+        dwc.ep0_stall = 1U;
+        return;
+    }
+    chunk = hid_bulk_clamp();
+    setup.wLength = chunk + 1U;
+    spi_ensure_ready();
+    spi_read_to_dma(chunk, setup.wValue_lo);
+    hid_spi_todo -= chunk;
+    dwc.ep0_bulk = 1U;
+}
+
+static void hid_bulk_out(void) MS_NONBANKED
+{
+    uint16_t rem;
+    uint16_t n;
+    uint16_t dma_ofs = DMA_HID_BULK_OUT;
+    uint8_t skip = 1U;
+
+    if (!hid_bulk_ready()) {
+        dwc.ep0_stall = 1U;
+        return;
+    }
+    rem = hid_bulk_clamp();
+    while (rem > 0U) {
+        dma_read_xdata(dma_ofs, spi_buf, 256U);
+        if (skip != 0U) {
+            if (spi_buf[0] != setup.wValue_lo) {
+                dwc.ep0_stall = 1U;
+                return;
+            }
+            hid_spi_todo -= rem;
+            spi_ensure_ready();
+        }
+        n = 256U - (uint16_t)skip;
+        if (rem < n)
+            n = rem;
+        spi_write_cur(n, &spi_buf[skip]);
+        rem -= n;
+        skip = 0U;
+        dma_ofs += 256U;
+    }
+}
+
+static void hid_stage_numbered_reply(void) MS_NONBANKED
+{
+    uint8_t i;
+
+    /* Stage into separate hid_tx[9] so double GET_REPORT is idempotent. */
+    hid_tx[0] = 0x01U;
+    for (i = 0U; i < 8U; i++)
+        hid_tx[1U + i] = cmd_buf[i];
+    if (setup.wLength > 9U)
+        setup.wLength = 9U;
+    dma_write_xdata(DMA_EP0_IN_BUF, hid_tx, setup.wLength);
+}
+
+void hid_class_setup(void) MS_NONBANKED
+{
+    uint16_t max_rep;
+
+    if (setup.bRequest == HID_REQ_GET_REPORT) {
+        if (setup.bmRequestType != 0xA1U || setup.wLength == 0U)
+            goto stall;
+        if (hid_is_bulk_report() != 0U) {
+            hid_bulk_in();
+            return;
+        }
+#if MS_IS_S_SERIES
+        /* S-series strictly rejects wValue == 0x0300; Report ID 1 only for commands. */
+        if (setup.wValue != HID_REPORT_FEATURE_1)
+            goto stall;
+        hid_stage_numbered_reply();
+        return;
+#else
+        if (recovery_mode) {
+            if (setup.wValue != HID_REPORT_FEATURE_1)
+                goto stall;
+            hid_stage_numbered_reply();
+            return;
+        }
+        /* Accept 0x0300 (hidraw) and 0x0301 wLength=8 (libusb ms213x_flash); stall 9B 0x0301. */
+        if (setup.wValue != HID_REPORT_FEATURE_0
+            && !(setup.wValue == HID_REPORT_FEATURE_1 && setup.wLength == 8U))
+            goto stall;
+        if (setup.wLength > 8U)
+            setup.wLength = 8U;
+        dma_write_xdata(DMA_EP0_IN_BUF, cmd_buf, setup.wLength);
+        return;
+#endif
+    }
+
+    if (setup.bRequest == HID_REQ_SET_REPORT) {
+        if (setup.bmRequestType != 0x21U)
+            goto stall;
+        if (hid_is_bulk_report() != 0U) {
+            max_rep = (setup.wValue_lo == 0x02U) ? 64U : 4096U;
+            if (!hid_bulk_ready() || setup.wLength > max_rep)
+                goto stall;
+            dwc.ep0_bulk = 1U;
+            return;
+        }
+#if MS_IS_S_SERIES
+        /* Strictly STALL wValue == 0x0300 and unarmed/malformed reports with 0 SPI writes. */
+        if (setup.wValue != HID_REPORT_FEATURE_1 || setup.wLength != 9U)
+            goto stall;
+#else
+        if (recovery_mode) {
+            if (setup.wValue != HID_REPORT_FEATURE_1 || setup.wLength != 9U)
+                goto stall;
+        } else {
+            if ((setup.wValue != HID_REPORT_FEATURE_0 && setup.wValue != HID_REPORT_FEATURE_1)
+                || setup.wLength != 8U)
+                goto stall;
+        }
+#endif
+        return;
+    }
+
+    if (setup.bRequest == HID_REQ_GET_IDLE) {
+        if (setup.bmRequestType != 0xA1U || setup.wLength == 0U)
+            goto stall;
+        hid_tx[0] = hid_idle_4ms;
+        setup.wLength = 1U;
+        dma_write_xdata(DMA_EP0_IN_BUF, hid_tx, 1U);
+        return;
+    }
+
+    if (setup.bRequest == HID_REQ_SET_IDLE) {
+        if (setup.bmRequestType != 0x21U || setup.wLength != 0U)
+            goto stall;
+        hid_idle_4ms = setup.wValue_hi;
+        return;
+    }
+
+stall:
+    dwc.ep0_stall = 1U;
+}
+
+void hid_class_out_complete(void) MS_NONBANKED
+{
+    uint8_t i;
+
+    if (setup.bRequest != HID_REQ_SET_REPORT) {
+        dwc.ep0_stall = 1U;
+        return;
+    }
+
+    if (hid_is_bulk_report() != 0U) {
+        hid_bulk_out();
+        return;
+    }
+
+#if MS_IS_S_SERIES
+    if (setup.wValue != HID_REPORT_FEATURE_1 || setup.wLength != 9U) {
+        dwc.ep0_stall = 1U;
+        return;
+    }
+    dma_read_xdata(DMA_EP0_OUT_BUF, hid_rx, 9U);
+    if (hid_rx[0] != 0x01U) {
+        dwc.ep0_stall = 1U;
+        return;
+    }
+    for (i = 0U; i < 8U; i++)
+        cmd_buf[i] = hid_rx[1U + i];
+#else
+    if (recovery_mode) {
+        dma_read_xdata(DMA_EP0_OUT_BUF, hid_rx, 9U);
+        if (hid_rx[0] != 0x01U) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        for (i = 0U; i < 8U; i++)
+            cmd_buf[i] = hid_rx[1U + i];
+    } else {
+        dma_read_xdata(DMA_EP0_OUT_BUF, cmd_buf, 8U);
+    }
+#endif
+
+    vendor_cmd_exec();
+}

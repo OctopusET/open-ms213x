@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[package]
+name = "ms213x-fwtool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../../README.md"
+description = "SDCC 4.6.0 firmware build driver, V2/V3/V3b image packer, OSD generator, and static analyzer for MS213x"
+keywords = ["ms2130", "ms2131", "ms213x", "sdcc", "8051"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
+
+[[bin]]
+name = "ms213x-fwtool"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ms213x-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

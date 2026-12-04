@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[package]
+name = "ms213x-chip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../../README.md"
+description = "High-level diagnostic and guarded open-firmware config API for MacroSilicon MS213x capture chips"
+keywords = ["ms2130", "ms2131", "ms213x", "macrosilicon", "video-capture"]
+categories = ["hardware-support", "multimedia::video"]
+
+[dependencies]
+ms213x-hid.workspace = true
+ms213x-proto.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

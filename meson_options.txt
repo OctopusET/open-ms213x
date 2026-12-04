@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+option('host',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build Rust ms213x host CLI via Cargo')
+
+option('firmware',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build SDCC 4.6.0 8051 firmware images')
+
+option('firmware_variants',
+  type: 'array',
+  choices: [
+    'ms2130',
+    'ms2131',
+    'ms2130s',
+    'ms2131s',
+    'fosdem-ms2130s',
+    'fosdem-ms2131s-spdif',
+    'hsdaoh-raw',
+    'ms2131s-osd',
+    'ms2131-xu',
+    'ms2131s-xu',
+  ],
+  value: [
+    'ms2130',
+    'ms2131',
+    'ms2130s',
+    'ms2131s',
+    'fosdem-ms2130s',
+    'fosdem-ms2131s-spdif',
+    'hsdaoh-raw',
+    'ms2131s-osd',
+    'ms2131-xu',
+    'ms2131s-xu',
+  ],
+  description: 'Firmware targets and presets to build')
+
+option('sdcc_lib_huge',
+  type: 'string',
+  value: '',
+  description: 'Override SDCC huge model library directory (auto-detected if empty)')
+
+option('cargo_offline',
+  type: 'boolean',
+  value: false,
+  description: 'Pass --frozen to Cargo (also enabled when CARGO_NET_OFFLINE is true)')
+
+option('cargo_profile',
+  type: 'combo',
+  choices: ['debug', 'release'],
+  value: 'release',
+  description: 'Cargo build profile for host CLI')
+
+option('udev',
+  type: 'feature',
+  value: 'auto',
+  description: 'Install Linux udev rules for non-root USB and HID access')
+
+option('udevdir',
+  type: 'string',
+  value: '',
+  description: 'Override udev base directory (default: pkg-config udev udevdir or lib/udev)')
+
+option('install_firmware',
+  type: 'boolean',
+  value: false,
+  description: 'Install built firmware .bin images into datadir/open-ms213x/firmware')

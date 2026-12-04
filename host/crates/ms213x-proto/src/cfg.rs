@@ -1,0 +1,2740 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! Open-firmware `MSCF` 48-byte `__code` configuration schema, CRC-16/CCITT-FALSE,
+//! JSON/TOML declarative profile codecs, and strictly offline `3C C3` firmware image patcher.
+
+use std::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::ProtoError;
+use crate::edid::{EDID_HEADER, EdidSummary, block_checksum_valid, parse_edid};
+use crate::image::{
+    ContainerKind, HEADER_LEN, ImageReport, MagicClass, V3_BANKED_CODE_LEN, compute_header_sum,
+    parse_image, sum16,
+};
+
+/// 4-byte ASCII magic identifying the in-`CODE` open-firmware config struct.
+pub const MSCF_MAGIC: [u8; 4] = *b"MSCF";
+/// Current canonical `MSCF` schema version.
+pub const MSCF_SCHEMA_VER: u8 = 1;
+/// Fixed serialized length of `struct ms_cfg_blob` in bytes.
+pub const MSCF_BLOB_LEN: usize = 48;
+/// Byte offset of `body` inside `struct ms_cfg_blob`.
+pub const MSCF_POLICY_OFFSET: u8 = 22;
+/// Length of `struct ms_cfg_body` in bytes.
+pub const MSCF_BODY_LEN: usize = 24;
+/// Fixed length of `meta_reserved` in `struct ms_cfg_blob`.
+pub const MSCF_META_RESERVED_LEN: usize = 6;
+/// Fixed length of `serial_override` inside `struct ms_cfg_body`.
+pub const MSCF_SERIAL_LEN: usize = 8;
+/// Fixed length of `reserved` inside `struct ms_cfg_body`.
+pub const MSCF_BODY_RESERVED_LEN: usize = 5;
+/// Expected embedded EDID slot length in bytes.
+pub const MSCF_EDID_LEN: u16 = 256;
+/// Highest runtime-writable `SET_KEY` ID (`0..=10`).
+pub const MSCF_MAX_SET_KEY: u8 = 10;
+
+// V3 banked container HOME boundary and mirror region (C:7FD0..7FFF -> B0:FFD0..FFFF).
+pub const V3_HOME_END: usize = 0x8000;
+pub const V3_COMMON_MIRROR_SRC: usize = 0x7FD0;
+pub const V3_BANK0_MIRROR_DST: usize = 0xFFD0;
+pub const V3_MIRROR_LEN: usize = 0x30;
+
+// Canonical target IDs (`target_id` byte [6]).
+pub const TARGET_MS2130: u8 = 0x30;
+pub const TARGET_MS2131: u8 = 0x31;
+pub const TARGET_MS2130S: u8 = 0x32;
+pub const TARGET_MS2131S: u8 = 0x33;
+
+// Canonical capability bitmask (`cap_flags` byte [7]).
+pub const CAP_HDMI_TX: u8 = 0x01;
+pub const CAP_SPDIF_OUT: u8 = 0x02;
+pub const CAP_EXT_CODEC: u8 = 0x04;
+pub const CAP_UVC_XU: u8 = 0x08;
+pub const CAP_FLASH_SAVE: u8 = 0x10;
+pub const CAP_S_SERIES: u8 = 0x20;
+pub const CAP_OSD: u8 = 0x40;
+
+/// Compute CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, no reflect, xorout `0x0000`).
+pub fn crc16_ccitt_false(data: &[u8]) -> u16 {
+    let mut crc: u16 = 0xFFFF;
+    for &byte in data {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            if (crc & 0x8000) != 0 {
+                crc = (crc << 1) ^ 0x1021;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+/// Target chip encoded in `MSCF` byte `[6]` and HID `0xA0 0x00` `GET_INFO`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MscfTarget {
+    Ms2130,
+    Ms2131,
+    Ms2130s,
+    Ms2131s,
+    Unknown(u8),
+}
+
+impl MscfTarget {
+    pub const fn from_raw(raw: u8) -> Self {
+        match raw {
+            TARGET_MS2130 => Self::Ms2130,
+            TARGET_MS2131 => Self::Ms2131,
+            TARGET_MS2130S => Self::Ms2130s,
+            TARGET_MS2131S => Self::Ms2131s,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Ms2130 => TARGET_MS2130,
+            Self::Ms2131 => TARGET_MS2131,
+            Self::Ms2130s => TARGET_MS2130S,
+            Self::Ms2131s => TARGET_MS2131S,
+            Self::Unknown(raw) => raw,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ms2130 => "ms2130",
+            Self::Ms2131 => "ms2131",
+            Self::Ms2130s => "ms2130s",
+            Self::Ms2131s => "ms2131s",
+            Self::Unknown(_) => "unknown",
+        }
+    }
+}
+
+impl fmt::Display for MscfTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Unknown(raw) => write!(f, "unknown(0x{raw:02X})"),
+            known => f.write_str(known.as_str()),
+        }
+    }
+}
+
+/// Decoded compile-time firmware capability bitmask (`cap_flags`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MscfCaps {
+    pub raw: u8,
+    pub hdmi_tx: bool,
+    pub spdif_out: bool,
+    pub ext_codec: bool,
+    pub uvc_xu: bool,
+    pub flash_save: bool,
+    pub s_series: bool,
+    pub osd: bool,
+}
+
+impl MscfCaps {
+    pub const fn from_bits(bits: u8) -> Self {
+        Self {
+            raw: bits,
+            hdmi_tx: (bits & CAP_HDMI_TX) != 0,
+            spdif_out: (bits & CAP_SPDIF_OUT) != 0,
+            ext_codec: (bits & CAP_EXT_CODEC) != 0,
+            uvc_xu: (bits & CAP_UVC_XU) != 0,
+            flash_save: (bits & CAP_FLASH_SAVE) != 0,
+            s_series: (bits & CAP_S_SERIES) != 0,
+            osd: (bits & CAP_OSD) != 0,
+        }
+    }
+
+    pub const fn to_bits(self) -> u8 {
+        self.raw
+    }
+
+    pub fn active_names(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.hdmi_tx {
+            names.push("hdmi_tx");
+        }
+        if self.spdif_out {
+            names.push("spdif_out");
+        }
+        if self.ext_codec {
+            names.push("ext_codec");
+        }
+        if self.uvc_xu {
+            names.push("uvc_xu");
+        }
+        if self.flash_save {
+            names.push("flash_save");
+        }
+        if self.s_series {
+            names.push("s_series");
+        }
+        if self.osd {
+            names.push("osd");
+        }
+        names
+    }
+
+    pub fn labels(self) -> Vec<&'static str> {
+        self.active_names()
+    }
+}
+
+impl fmt::Display for MscfCaps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.active_names();
+        if names.is_empty() {
+            f.write_str("none")
+        } else {
+            f.write_str(&names.join(", "))
+        }
+    }
+}
+
+/// Active configuration source reported by HID `0xA0 0x00` (`GET_INFO`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MscfSource {
+    CodeDefault,
+    RamOverride,
+    HardFallback,
+    Recovery,
+    Unknown(u8),
+}
+
+impl MscfSource {
+    pub const fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::CodeDefault,
+            1 => Self::RamOverride,
+            2 => Self::HardFallback,
+            3 => Self::Recovery,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::CodeDefault => 0,
+            Self::RamOverride => 1,
+            Self::HardFallback => 2,
+            Self::Recovery => 3,
+            Self::Unknown(raw) => raw,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CodeDefault => "code_default",
+            Self::RamOverride => "ram_override",
+            Self::HardFallback => "hard_fallback",
+            Self::Recovery => "recovery",
+            Self::Unknown(_) => "unknown",
+        }
+    }
+}
+
+impl fmt::Display for MscfSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Unknown(raw) => write!(f, "unknown(0x{raw:02X})"),
+            known => f.write_str(known.as_str()),
+        }
+    }
+}
+
+/// No-signal capture behavior (`body[0]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NosigMode {
+    Colorbar,
+    HoldStream,
+}
+
+impl NosigMode {
+    pub const fn from_raw(raw: u8) -> Result<Self, ProtoError> {
+        match raw {
+            0 => Ok(Self::Colorbar),
+            1 => Ok(Self::HoldStream),
+            value => Err(ProtoError::InvalidOpenCfgValue {
+                key: "nosig_mode",
+                value,
+                expected: "0 (colorbar) or 1 (hold_stream)",
+            }),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Colorbar => 0,
+            Self::HoldStream => 1,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Colorbar => "colorbar",
+            Self::HoldStream => "hold_stream",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, ProtoError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "colorbar" => Ok(Self::Colorbar),
+            "1" | "hold_stream" | "hold-stream" => Ok(Self::HoldStream),
+            _ => Err(ProtoError::InvalidMscf(format!(
+                "invalid nosig_mode '{s}' (expected colorbar or hold_stream)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for NosigMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Default MJPEG quantization preset (`body[3]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MjpegQDefault {
+    Auto,
+    Q75,
+    Q55,
+    Q35,
+    Q25,
+}
+
+impl MjpegQDefault {
+    pub const fn from_raw(raw: u8) -> Result<Self, ProtoError> {
+        match raw {
+            0 => Ok(Self::Auto),
+            1 => Ok(Self::Q75),
+            2 => Ok(Self::Q55),
+            3 => Ok(Self::Q35),
+            4 => Ok(Self::Q25),
+            value => Err(ProtoError::InvalidOpenCfgValue {
+                key: "mjpeg_q_default",
+                value,
+                expected: "0..=4 (auto, q75, q55, q35, q25)",
+            }),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Q75 => 1,
+            Self::Q55 => 2,
+            Self::Q35 => 3,
+            Self::Q25 => 4,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Q75 => "q75",
+            Self::Q55 => "q55",
+            Self::Q35 => "q35",
+            Self::Q25 => "q25",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, ProtoError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "auto" => Ok(Self::Auto),
+            "1" | "q75" => Ok(Self::Q75),
+            "2" | "q55" => Ok(Self::Q55),
+            "3" | "q35" => Ok(Self::Q35),
+            "4" | "q25" => Ok(Self::Q25),
+            _ => Err(ProtoError::InvalidMscf(format!(
+                "invalid mjpeg_q_default '{s}' (expected auto, q75, q55, q35, or q25)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for MjpegQDefault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// MJPEG VEHC color matrix mode (`body[4]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MjpegVehcMode {
+    Neutral,
+    Stock,
+}
+
+impl MjpegVehcMode {
+    pub const fn from_raw(raw: u8) -> Result<Self, ProtoError> {
+        match raw {
+            0 => Ok(Self::Neutral),
+            1 => Ok(Self::Stock),
+            value => Err(ProtoError::InvalidOpenCfgValue {
+                key: "mjpeg_vehc_mode",
+                value,
+                expected: "0 (neutral) or 1 (stock)",
+            }),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Neutral => 0,
+            Self::Stock => 1,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Neutral => "neutral",
+            Self::Stock => "stock",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, ProtoError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "neutral" => Ok(Self::Neutral),
+            "1" | "stock" => Ok(Self::Stock),
+            _ => Err(ProtoError::InvalidMscf(format!(
+                "invalid mjpeg_vehc_mode '{s}' (expected neutral or stock)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for MjpegVehcMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// EDID sourcing policy (`body[6]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdidMode {
+    Auto,
+    Fallback,
+}
+
+impl EdidMode {
+    pub const fn from_raw(raw: u8) -> Result<Self, ProtoError> {
+        match raw {
+            0 => Ok(Self::Auto),
+            1 => Ok(Self::Fallback),
+            value => Err(ProtoError::InvalidOpenCfgValue {
+                key: "edid_mode",
+                value,
+                expected: "0 (auto) or 1 (fallback)",
+            }),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Fallback => 1,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Fallback => "fallback",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, ProtoError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "auto" => Ok(Self::Auto),
+            "1" | "fallback" => Ok(Self::Fallback),
+            _ => Err(ProtoError::InvalidMscf(format!(
+                "invalid edid_mode '{s}' (expected auto or fallback)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for EdidMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Runtime-mutable policy key (`key_id` `0..=10`, matching `body` byte offsets `0..=10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CfgKey {
+    NosigMode = 0,
+    RawBypassMode = 1,
+    Sharpness = 2,
+    MjpegQDefault = 3,
+    MjpegVehcMode = 4,
+    SpdifOutMode = 5,
+    EdidMode = 6,
+    PuBrightness = 7,
+    PuContrast = 8,
+    PuHue = 9,
+    PuSaturation = 10,
+}
+
+impl CfgKey {
+    pub const ALL: [Self; 11] = [
+        Self::NosigMode,
+        Self::RawBypassMode,
+        Self::Sharpness,
+        Self::MjpegQDefault,
+        Self::MjpegVehcMode,
+        Self::SpdifOutMode,
+        Self::EdidMode,
+        Self::PuBrightness,
+        Self::PuContrast,
+        Self::PuHue,
+        Self::PuSaturation,
+    ];
+
+    pub const fn id(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(Self::NosigMode),
+            1 => Some(Self::RawBypassMode),
+            2 => Some(Self::Sharpness),
+            3 => Some(Self::MjpegQDefault),
+            4 => Some(Self::MjpegVehcMode),
+            5 => Some(Self::SpdifOutMode),
+            6 => Some(Self::EdidMode),
+            7 => Some(Self::PuBrightness),
+            8 => Some(Self::PuContrast),
+            9 => Some(Self::PuHue),
+            10 => Some(Self::PuSaturation),
+            _ => None,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NosigMode => "nosig_mode",
+            Self::RawBypassMode => "raw_bypass_mode",
+            Self::Sharpness => "sharpness",
+            Self::MjpegQDefault => "mjpeg_q_default",
+            Self::MjpegVehcMode => "mjpeg_vehc_mode",
+            Self::SpdifOutMode => "spdif_out_mode",
+            Self::EdidMode => "edid_mode",
+            Self::PuBrightness => "pu_brightness",
+            Self::PuContrast => "pu_contrast",
+            Self::PuHue => "pu_hue",
+            Self::PuSaturation => "pu_saturation",
+        }
+    }
+
+    pub fn parse_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "nosig_mode" | "nosig-mode" | "nosig" => Some(Self::NosigMode),
+            "raw_bypass_mode" | "raw-bypass-mode" | "raw_bypass" | "raw-bypass" => {
+                Some(Self::RawBypassMode)
+            }
+            "sharpness" => Some(Self::Sharpness),
+            "mjpeg_q_default" | "mjpeg-q-default" | "mjpeg_q" | "mjpeg-q" => {
+                Some(Self::MjpegQDefault)
+            }
+            "mjpeg_vehc_mode" | "mjpeg-vehc-mode" | "mjpeg_vehc" | "mjpeg-vehc" => {
+                Some(Self::MjpegVehcMode)
+            }
+            "spdif_out_mode" | "spdif-out-mode" | "spdif_out" | "spdif-out" => {
+                Some(Self::SpdifOutMode)
+            }
+            "edid_mode" | "edid-mode" => Some(Self::EdidMode),
+            "pu_brightness" | "pu-brightness" | "brightness" => Some(Self::PuBrightness),
+            "pu_contrast" | "pu-contrast" | "contrast" => Some(Self::PuContrast),
+            "pu_hue" | "pu-hue" | "hue" => Some(Self::PuHue),
+            "pu_saturation" | "pu-saturation" | "saturation" => Some(Self::PuSaturation),
+            _ => None,
+        }
+    }
+
+    pub fn validate_raw_value(self, value: u8) -> Result<(), ProtoError> {
+        match self {
+            Self::NosigMode => {
+                let _ = NosigMode::from_raw(value)?;
+                Ok(())
+            }
+            Self::RawBypassMode => {
+                if value <= 3 {
+                    Ok(())
+                } else {
+                    Err(ProtoError::InvalidOpenCfgValue {
+                        key: "raw_bypass_mode",
+                        value,
+                        expected: "0..=3",
+                    })
+                }
+            }
+            Self::Sharpness => {
+                if value <= 1 {
+                    Ok(())
+                } else {
+                    Err(ProtoError::InvalidOpenCfgValue {
+                        key: "sharpness",
+                        value,
+                        expected: "0 (false) or 1 (true)",
+                    })
+                }
+            }
+            Self::MjpegQDefault => {
+                let _ = MjpegQDefault::from_raw(value)?;
+                Ok(())
+            }
+            Self::MjpegVehcMode => {
+                let _ = MjpegVehcMode::from_raw(value)?;
+                Ok(())
+            }
+            Self::SpdifOutMode => {
+                if value <= 1 {
+                    Ok(())
+                } else {
+                    Err(ProtoError::InvalidOpenCfgValue {
+                        key: "spdif_out_mode",
+                        value,
+                        expected: "0 (false) or 1 (true)",
+                    })
+                }
+            }
+            Self::EdidMode => {
+                let _ = EdidMode::from_raw(value)?;
+                Ok(())
+            }
+            Self::PuBrightness | Self::PuContrast | Self::PuHue | Self::PuSaturation => {
+                if value <= 100 {
+                    Ok(())
+                } else {
+                    Err(ProtoError::InvalidOpenCfgValue {
+                        key: self.name(),
+                        value,
+                        expected: "0..=100",
+                    })
+                }
+            }
+        }
+    }
+
+    pub fn parse_value(self, s: &str) -> Result<u8, ProtoError> {
+        match self {
+            Self::NosigMode => Ok(NosigMode::parse_str(s)?.to_raw()),
+            Self::RawBypassMode => {
+                let v = s.trim().parse::<u8>().map_err(|_| {
+                    ProtoError::InvalidMscf(format!(
+                        "invalid raw_bypass_mode '{s}' (expected 0..=3)"
+                    ))
+                })?;
+                self.validate_raw_value(v)?;
+                Ok(v)
+            }
+            Self::Sharpness => parse_bool_str("sharpness", s).map(u8::from),
+            Self::MjpegQDefault => Ok(MjpegQDefault::parse_str(s)?.to_raw()),
+            Self::MjpegVehcMode => Ok(MjpegVehcMode::parse_str(s)?.to_raw()),
+            Self::SpdifOutMode => parse_bool_str("spdif_out_mode", s).map(u8::from),
+            Self::EdidMode => Ok(EdidMode::parse_str(s)?.to_raw()),
+            Self::PuBrightness | Self::PuContrast | Self::PuHue | Self::PuSaturation => {
+                let v = s.trim().parse::<u8>().map_err(|_| {
+                    ProtoError::InvalidMscf(format!(
+                        "invalid {} '{s}' (expected 0..=100)",
+                        self.name()
+                    ))
+                })?;
+                self.validate_raw_value(v)?;
+                Ok(v)
+            }
+        }
+    }
+
+    pub fn format_raw_value(self, raw: u8) -> String {
+        match self {
+            Self::NosigMode => NosigMode::from_raw(raw)
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| format!("invalid({raw})")),
+            Self::RawBypassMode => raw.to_string(),
+            Self::Sharpness | Self::SpdifOutMode => match raw {
+                0 => "false".into(),
+                1 => "true".into(),
+                _ => format!("invalid({raw})"),
+            },
+            Self::MjpegQDefault => MjpegQDefault::from_raw(raw)
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| format!("invalid({raw})")),
+            Self::MjpegVehcMode => MjpegVehcMode::from_raw(raw)
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| format!("invalid({raw})")),
+            Self::EdidMode => EdidMode::from_raw(raw)
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| format!("invalid({raw})")),
+            Self::PuBrightness | Self::PuContrast | Self::PuHue | Self::PuSaturation => {
+                raw.to_string()
+            }
+        }
+    }
+
+    pub const fn get_raw(self, body: &MscfBody) -> u8 {
+        match self {
+            Self::NosigMode => body.nosig_mode.to_raw(),
+            Self::RawBypassMode => body.raw_bypass_mode,
+            Self::Sharpness => body.sharpness as u8,
+            Self::MjpegQDefault => body.mjpeg_q_default.to_raw(),
+            Self::MjpegVehcMode => body.mjpeg_vehc_mode.to_raw(),
+            Self::SpdifOutMode => body.spdif_out_mode as u8,
+            Self::EdidMode => body.edid_mode.to_raw(),
+            Self::PuBrightness => body.pu_def[0],
+            Self::PuContrast => body.pu_def[1],
+            Self::PuHue => body.pu_def[2],
+            Self::PuSaturation => body.pu_def[3],
+        }
+    }
+
+    pub fn set_raw(self, body: &mut MscfBody, raw: u8) -> Result<(), ProtoError> {
+        self.validate_raw_value(raw)?;
+        match self {
+            Self::NosigMode => body.nosig_mode = NosigMode::from_raw(raw)?,
+            Self::RawBypassMode => body.raw_bypass_mode = raw,
+            Self::Sharpness => body.sharpness = raw != 0,
+            Self::MjpegQDefault => body.mjpeg_q_default = MjpegQDefault::from_raw(raw)?,
+            Self::MjpegVehcMode => body.mjpeg_vehc_mode = MjpegVehcMode::from_raw(raw)?,
+            Self::SpdifOutMode => body.spdif_out_mode = raw != 0,
+            Self::EdidMode => body.edid_mode = EdidMode::from_raw(raw)?,
+            Self::PuBrightness => body.pu_def[0] = raw,
+            Self::PuContrast => body.pu_def[1] = raw,
+            Self::PuHue => body.pu_def[2] = raw,
+            Self::PuSaturation => body.pu_def[3] = raw,
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for CfgKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+pub fn parse_bool_str(key: &'static str, s: &str) -> Result<bool, ProtoError> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "0" | "false" | "off" | "no" => Ok(false),
+        "1" | "true" | "on" | "yes" => Ok(true),
+        _ => Err(ProtoError::InvalidMscf(format!(
+            "invalid {key} '{s}' (expected true/false, on/off, or 1/0)"
+        ))),
+    }
+}
+
+/// Validate a raw `key_id` (`0..=10`) and value byte before transmitting `0xA0 0x03`.
+pub fn validate_cfg_key_value(key_id: u8, val: u8) -> Result<CfgKey, ProtoError> {
+    let key = CfgKey::from_id(key_id).ok_or(ProtoError::InvalidOpenCfgKey(key_id))?;
+    key.validate_raw_value(val)?;
+    Ok(key)
+}
+
+/// Mutable 24-byte policy body (`MSCF` bytes `[22..46]`, mirrored in firmware `__xdata cfg_live`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MscfBody {
+    pub nosig_mode: NosigMode,
+    pub raw_bypass_mode: u8,
+    pub sharpness: bool,
+    pub mjpeg_q_default: MjpegQDefault,
+    pub mjpeg_vehc_mode: MjpegVehcMode,
+    pub spdif_out_mode: bool,
+    pub edid_mode: EdidMode,
+    pub pu_def: [u8; 4],
+    pub serial_override: Option<String>,
+    pub reserved: [u8; MSCF_BODY_RESERVED_LEN],
+}
+
+impl Default for MscfBody {
+    fn default() -> Self {
+        Self {
+            nosig_mode: NosigMode::Colorbar,
+            raw_bypass_mode: 0,
+            sharpness: false,
+            mjpeg_q_default: MjpegQDefault::Auto,
+            mjpeg_vehc_mode: MjpegVehcMode::Neutral,
+            spdif_out_mode: false,
+            edid_mode: EdidMode::Auto,
+            pu_def: [50, 50, 50, 50],
+            serial_override: None,
+            reserved: [0u8; MSCF_BODY_RESERVED_LEN],
+        }
+    }
+}
+
+/// One key that differs between live volatile RAM config and compiled `MSCF` defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CfgDiffEntry {
+    pub key: String,
+    pub live: String,
+    pub default: String,
+}
+
+impl MscfBody {
+    /// Decode and strictly validate a 24-byte `MSCF` policy body.
+    pub fn from_bytes(raw: &[u8; MSCF_BODY_LEN]) -> Result<Self, ProtoError> {
+        let nosig_mode = NosigMode::from_raw(raw[0])?;
+        let raw_bypass_mode = raw[1];
+        CfgKey::RawBypassMode.validate_raw_value(raw_bypass_mode)?;
+        CfgKey::Sharpness.validate_raw_value(raw[2])?;
+        let sharpness = raw[2] != 0;
+        let mjpeg_q_default = MjpegQDefault::from_raw(raw[3])?;
+        let mjpeg_vehc_mode = MjpegVehcMode::from_raw(raw[4])?;
+        CfgKey::SpdifOutMode.validate_raw_value(raw[5])?;
+        let spdif_out_mode = raw[5] != 0;
+        let edid_mode = EdidMode::from_raw(raw[6])?;
+
+        let pu_def = [raw[7], raw[8], raw[9], raw[10]];
+        for (idx, &v) in pu_def.iter().enumerate() {
+            let key = CfgKey::from_id(7 + idx as u8).expect("PU key id");
+            key.validate_raw_value(v)?;
+        }
+
+        let serial_slice = &raw[11..19];
+        let serial_override = if serial_slice == [0xFF; MSCF_SERIAL_LEN] {
+            None
+        } else if serial_slice.iter().all(u8::is_ascii_digit) {
+            let s = std::str::from_utf8(serial_slice)
+                .expect("ASCII digits are valid UTF-8")
+                .to_string();
+            Some(s)
+        } else {
+            return Err(ProtoError::InvalidMscf(format!(
+                "invalid serial_override bytes {:02X?} (expected 8 ASCII digits or 0xFFx8)",
+                serial_slice
+            )));
+        };
+
+        let mut reserved = [0u8; MSCF_BODY_RESERVED_LEN];
+        reserved.copy_from_slice(&raw[19..24]);
+
+        Ok(Self {
+            nosig_mode,
+            raw_bypass_mode,
+            sharpness,
+            mjpeg_q_default,
+            mjpeg_vehc_mode,
+            spdif_out_mode,
+            edid_mode,
+            pu_def,
+            serial_override,
+            reserved,
+        })
+    }
+
+    /// Validate all fields in `self`.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        CfgKey::RawBypassMode.validate_raw_value(self.raw_bypass_mode)?;
+        for (idx, &v) in self.pu_def.iter().enumerate() {
+            let key = CfgKey::from_id(7 + idx as u8).expect("PU key id");
+            key.validate_raw_value(v)?;
+        }
+        if let Some(ref ser) = self.serial_override {
+            validate_serial_digits(ser)?;
+        }
+        Ok(())
+    }
+
+    /// Pack into the canonical 24-byte wire / `__code` layout.
+    pub fn to_bytes(&self) -> Result<[u8; MSCF_BODY_LEN], ProtoError> {
+        self.validate()?;
+        let mut out = [0u8; MSCF_BODY_LEN];
+        out[0] = self.nosig_mode.to_raw();
+        out[1] = self.raw_bypass_mode;
+        out[2] = u8::from(self.sharpness);
+        out[3] = self.mjpeg_q_default.to_raw();
+        out[4] = self.mjpeg_vehc_mode.to_raw();
+        out[5] = u8::from(self.spdif_out_mode);
+        out[6] = self.edid_mode.to_raw();
+        out[7..11].copy_from_slice(&self.pu_def);
+        if let Some(ref ser) = self.serial_override {
+            out[11..19].copy_from_slice(ser.as_bytes());
+        } else {
+            out[11..19].fill(0xFF);
+        }
+        out[19..24].copy_from_slice(&self.reserved);
+        Ok(out)
+    }
+
+    /// Export every policy key (plus `serial`) into an `MscfProfile`.
+    pub fn to_full_profile(&self) -> MscfProfile {
+        MscfProfile {
+            vid: None,
+            pid: None,
+            video_name: None,
+            audio_name: None,
+            serial: Some(
+                self.serial_override
+                    .clone()
+                    .unwrap_or_else(|| "auto".to_string()),
+            ),
+            nosig_mode: Some(self.nosig_mode),
+            raw_bypass_mode: Some(self.raw_bypass_mode),
+            sharpness: Some(self.sharpness),
+            mjpeg_q_default: Some(self.mjpeg_q_default),
+            mjpeg_vehc_mode: Some(self.mjpeg_vehc_mode),
+            spdif_out_mode: Some(self.spdif_out_mode),
+            edid_mode: Some(self.edid_mode),
+            pu_def: Some(self.pu_def),
+        }
+    }
+
+    /// Export ONLY policy keys that differ from `default` (Betaflight `diff` style).
+    pub fn diff_profile(&self, default: &Self) -> MscfProfile {
+        MscfProfile {
+            vid: None,
+            pid: None,
+            video_name: None,
+            audio_name: None,
+            serial: if self.serial_override != default.serial_override {
+                Some(
+                    self.serial_override
+                        .clone()
+                        .unwrap_or_else(|| "auto".to_string()),
+                )
+            } else {
+                None
+            },
+            nosig_mode: (self.nosig_mode != default.nosig_mode).then_some(self.nosig_mode),
+            raw_bypass_mode: (self.raw_bypass_mode != default.raw_bypass_mode)
+                .then_some(self.raw_bypass_mode),
+            sharpness: (self.sharpness != default.sharpness).then_some(self.sharpness),
+            mjpeg_q_default: (self.mjpeg_q_default != default.mjpeg_q_default)
+                .then_some(self.mjpeg_q_default),
+            mjpeg_vehc_mode: (self.mjpeg_vehc_mode != default.mjpeg_vehc_mode)
+                .then_some(self.mjpeg_vehc_mode),
+            spdif_out_mode: (self.spdif_out_mode != default.spdif_out_mode)
+                .then_some(self.spdif_out_mode),
+            edid_mode: (self.edid_mode != default.edid_mode).then_some(self.edid_mode),
+            pu_def: (self.pu_def != default.pu_def).then_some(self.pu_def),
+        }
+    }
+
+    /// Human-readable list of individual keys differing from `default`.
+    pub fn diff_entries(&self, default: &Self) -> Vec<CfgDiffEntry> {
+        let mut out = Vec::new();
+        for key in CfgKey::ALL {
+            let live_raw = key.get_raw(self);
+            let def_raw = key.get_raw(default);
+            if live_raw != def_raw {
+                out.push(CfgDiffEntry {
+                    key: key.name().to_string(),
+                    live: key.format_raw_value(live_raw),
+                    default: key.format_raw_value(def_raw),
+                });
+            }
+        }
+        if self.serial_override != default.serial_override {
+            out.push(CfgDiffEntry {
+                key: "serial".to_string(),
+                live: self
+                    .serial_override
+                    .clone()
+                    .unwrap_or_else(|| "auto".to_string()),
+                default: default
+                    .serial_override
+                    .clone()
+                    .unwrap_or_else(|| "auto".to_string()),
+            });
+        }
+        out
+    }
+}
+
+/// Decoded 48-byte `MSCF` `__code` configuration block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MscfBlob {
+    pub schema_ver: u8,
+    pub struct_len: u8,
+    pub target_id: u8,
+    pub target: MscfTarget,
+    pub caps: MscfCaps,
+    pub fw_ver: [u8; 3],
+    pub policy_offset: u8,
+    pub edid_code_addr: u16,
+    pub edid_len: u16,
+    pub meta_reserved: [u8; MSCF_META_RESERVED_LEN],
+    pub body: MscfBody,
+    pub stored_crc16: u16,
+    pub computed_crc16: u16,
+    pub crc_ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_offset: Option<usize>,
+}
+
+impl MscfBlob {
+    /// Parse a 48-byte `MSCF` struct, checking layout constants and computing CRC-16.
+    ///
+    /// Does not reject a CRC mismatch on its own (`crc_ok` reflects validity) so callers
+    /// like `inspect` can report bad CRCs explicitly; `find_mscf_in_code` enforces `crc_ok`.
+    pub fn from_bytes(raw: &[u8; MSCF_BLOB_LEN]) -> Result<Self, ProtoError> {
+        if raw[0..4] != MSCF_MAGIC {
+            return Err(ProtoError::InvalidMscf("missing MSCF magic".into()));
+        }
+        let schema_ver = raw[4];
+        if schema_ver != MSCF_SCHEMA_VER {
+            return Err(ProtoError::InvalidMscf(format!(
+                "unsupported schema_ver {schema_ver} (expected {MSCF_SCHEMA_VER})"
+            )));
+        }
+        let struct_len = raw[5];
+        if usize::from(struct_len) != MSCF_BLOB_LEN {
+            return Err(ProtoError::InvalidMscf(format!(
+                "unexpected struct_len {struct_len} (expected {MSCF_BLOB_LEN})"
+            )));
+        }
+        let target_id = raw[6];
+        let cap_flags = raw[7];
+        let fw_ver = [raw[8], raw[9], raw[10]];
+        let policy_offset = raw[11];
+        if policy_offset != MSCF_POLICY_OFFSET {
+            return Err(ProtoError::InvalidMscf(format!(
+                "unexpected policy_offset {policy_offset} (expected {MSCF_POLICY_OFFSET})"
+            )));
+        }
+        let edid_code_addr = u16::from_le_bytes([raw[12], raw[13]]);
+        let edid_len = u16::from_le_bytes([raw[14], raw[15]]);
+        let mut meta_reserved = [0u8; MSCF_META_RESERVED_LEN];
+        meta_reserved.copy_from_slice(&raw[16..22]);
+
+        let mut body_raw = [0u8; MSCF_BODY_LEN];
+        body_raw.copy_from_slice(&raw[22..46]);
+        let body = MscfBody::from_bytes(&body_raw)?;
+
+        let stored_crc16 = u16::from_le_bytes([raw[46], raw[47]]);
+        let computed_crc16 = crc16_ccitt_false(&raw[0..46]);
+
+        Ok(Self {
+            schema_ver,
+            struct_len,
+            target_id,
+            target: MscfTarget::from_raw(target_id),
+            caps: MscfCaps::from_bits(cap_flags),
+            fw_ver,
+            policy_offset,
+            edid_code_addr,
+            edid_len,
+            meta_reserved,
+            body,
+            stored_crc16,
+            computed_crc16,
+            crc_ok: stored_crc16 == computed_crc16,
+            code_offset: None,
+        })
+    }
+
+    /// Serialize into 48 bytes with a freshly computed CRC-16/CCITT-FALSE at `[46..48]`.
+    pub fn to_bytes(&self) -> Result<[u8; MSCF_BLOB_LEN], ProtoError> {
+        if self.schema_ver != MSCF_SCHEMA_VER {
+            return Err(ProtoError::InvalidMscf(format!(
+                "unsupported schema_ver {} (expected {MSCF_SCHEMA_VER})",
+                self.schema_ver
+            )));
+        }
+        if usize::from(self.struct_len) != MSCF_BLOB_LEN {
+            return Err(ProtoError::InvalidMscf(format!(
+                "unexpected struct_len {} (expected {MSCF_BLOB_LEN})",
+                self.struct_len
+            )));
+        }
+        if self.policy_offset != MSCF_POLICY_OFFSET {
+            return Err(ProtoError::InvalidMscf(format!(
+                "unexpected policy_offset {} (expected {MSCF_POLICY_OFFSET})",
+                self.policy_offset
+            )));
+        }
+        let body_bytes = self.body.to_bytes()?;
+        let mut out = [0u8; MSCF_BLOB_LEN];
+        out[0..4].copy_from_slice(&MSCF_MAGIC);
+        out[4] = self.schema_ver;
+        out[5] = self.struct_len;
+        out[6] = self.target_id;
+        out[7] = self.caps.to_bits();
+        out[8..11].copy_from_slice(&self.fw_ver);
+        out[11] = self.policy_offset;
+        out[12..14].copy_from_slice(&self.edid_code_addr.to_le_bytes());
+        out[14..16].copy_from_slice(&self.edid_len.to_le_bytes());
+        out[16..22].copy_from_slice(&self.meta_reserved);
+        out[22..46].copy_from_slice(&body_bytes);
+        let crc = crc16_ccitt_false(&out[0..46]);
+        out[46..48].copy_from_slice(&crc.to_le_bytes());
+        Ok(out)
+    }
+
+    /// File offset of the embedded EDID inside a `3C C3` container (`0x30 + edid_code_addr`).
+    pub const fn edid_file_offset(&self) -> Option<usize> {
+        if self.edid_code_addr == 0 || self.edid_len == 0 {
+            None
+        } else {
+            Some(HEADER_LEN + self.edid_code_addr as usize)
+        }
+    }
+}
+
+/// Find all `MSCF` magic positions in `code`, ignoring the V3 `B0:FFD0..FFFF` mirror region.
+pub fn find_mscf_magic_positions(code: &[u8]) -> Vec<usize> {
+    if code.len() < MSCF_MAGIC.len() {
+        return Vec::new();
+    }
+    let is_v3 = code.len() == V3_BANKED_CODE_LEN;
+    let mirror_end = V3_BANK0_MIRROR_DST + V3_MIRROR_LEN;
+    code.windows(MSCF_MAGIC.len())
+        .enumerate()
+        .filter_map(|(i, w)| {
+            if w != MSCF_MAGIC {
+                return None;
+            }
+            if is_v3 && (V3_BANK0_MIRROR_DST..mirror_end).contains(&i) {
+                return None;
+            }
+            Some(i)
+        })
+        .collect()
+}
+
+/// Locate the unique `MSCF` block in a raw SDCC `CODE` image, stamp `edid_code_addr` and
+/// CRC-16/CCITT-FALSE, and validate layout bounds and embedded EDID header.
+pub fn stamp_mscf_in_code(
+    code: &mut [u8],
+    edid_code_addr: u16,
+    expected_mscf_addr: Option<usize>,
+    v3: bool,
+) -> Result<usize, ProtoError> {
+    let matches = find_mscf_magic_positions(code);
+    if matches.is_empty() {
+        return Err(ProtoError::MscfNotFound);
+    }
+    if matches.len() != 1 {
+        return Err(ProtoError::MscfDuplicate {
+            count: matches.len(),
+        });
+    }
+
+    let off = matches[0];
+    let limit = if v3 { V3_HOME_END } else { code.len() };
+    if off + MSCF_BLOB_LEN > limit {
+        return Err(ProtoError::InvalidMscf(format!(
+            "MSCF at 0x{off:04X}+{MSCF_BLOB_LEN} exceeds limit 0x{limit:04X}"
+        )));
+    }
+    if let Some(exp) = expected_mscf_addr
+        && exp != off
+    {
+        return Err(ProtoError::InvalidMscf(format!(
+            "MSCF offset 0x{off:04X} does not match .map _ms_cfg_default 0x{exp:04X}"
+        )));
+    }
+
+    let edid_off = usize::from(edid_code_addr);
+    if edid_off + usize::from(MSCF_EDID_LEN) > limit {
+        return Err(ProtoError::InvalidMscf(format!(
+            "_fallback_edid at 0x{edid_off:04X}+{MSCF_EDID_LEN} exceeds limit 0x{limit:04X}"
+        )));
+    }
+    if code[edid_off..edid_off + 8] != EDID_HEADER {
+        return Err(ProtoError::InvalidMscf(format!(
+            "bad EDID header at _fallback_edid 0x{edid_off:04X}"
+        )));
+    }
+
+    let schema_ver = code[off + 4];
+    let struct_len = code[off + 5];
+    let policy_ofs = code[off + 11];
+    let edid_len = u16::from_le_bytes([code[off + 14], code[off + 15]]);
+    if schema_ver != MSCF_SCHEMA_VER
+        || usize::from(struct_len) != MSCF_BLOB_LEN
+        || policy_ofs != MSCF_POLICY_OFFSET
+    {
+        return Err(ProtoError::InvalidMscf(format!(
+            "invalid MSCF header: schema={schema_ver} len={struct_len} policy_ofs={policy_ofs}"
+        )));
+    }
+    if edid_len != MSCF_EDID_LEN {
+        return Err(ProtoError::InvalidMscf(format!(
+            "invalid MSCF edid_len={edid_len}, expected {MSCF_EDID_LEN}"
+        )));
+    }
+
+    code[off + 12..off + 14].copy_from_slice(&edid_code_addr.to_le_bytes());
+    let crc = crc16_ccitt_false(&code[off..off + 46]);
+    code[off + 46..off + 48].copy_from_slice(&crc.to_le_bytes());
+    Ok(off)
+}
+
+/// Locate the unique `MSCF` 48-byte block inside a firmware `CODE` payload and verify its CRC-16.
+///
+/// On V3 banked images (`code.len() == 0x18000`), ignores the mirrored `B0:FFD0..FFFF`
+/// (`0xFFD0..0x10000`) copy of `C:7FD0..7FFF`.
+///
+/// Enforces:
+/// - `0` occurrences -> `Ok(None)`
+/// - `>1` occurrences -> `Err(ProtoError::MscfDuplicate { count })`
+/// - `1` occurrence -> validates structure + body ranges + `crc16`, returning `Ok(Some((offset, blob)))`.
+pub fn find_mscf_in_code(code: &[u8]) -> Result<Option<(usize, MscfBlob)>, ProtoError> {
+    let positions = find_mscf_magic_positions(code);
+
+    if positions.is_empty() {
+        return Ok(None);
+    }
+    if positions.len() > 1 {
+        return Err(ProtoError::MscfDuplicate {
+            count: positions.len(),
+        });
+    }
+
+    let pos = positions[0];
+    let slice = code
+        .get(pos..pos + MSCF_BLOB_LEN)
+        .ok_or_else(|| ProtoError::InvalidMscf("MSCF block extends past end of code".into()))?;
+    let arr: [u8; MSCF_BLOB_LEN] = slice.try_into().expect("48-byte MSCF slice");
+    let mut blob = MscfBlob::from_bytes(&arr)?;
+    blob.code_offset = Some(pos);
+    if !blob.crc_ok {
+        return Err(ProtoError::MscfBadCrc {
+            stored: blob.stored_crc16,
+            computed: blob.computed_crc16,
+        });
+    }
+    Ok(Some((pos, blob)))
+}
+
+/// Best-effort `MSCF` inspector for `image::parse_image`.
+///
+/// Returns `Some(blob)` (including `crc_ok == false` when an unmistakable `MSCF` block has a
+/// corrupted CRC) while returning `None` on stock firmware without `MSCF`.
+pub(crate) fn inspect_mscf_in_code(code: &[u8]) -> Option<MscfBlob> {
+    match find_mscf_in_code(code) {
+        Ok(Some((_, blob))) => Some(blob),
+        Err(ProtoError::MscfBadCrc { .. }) => {
+            let pos = *find_mscf_magic_positions(code).first()?;
+            let slice = code.get(pos..pos + MSCF_BLOB_LEN)?;
+            let arr: [u8; MSCF_BLOB_LEN] = slice.try_into().ok()?;
+            let mut blob = MscfBlob::from_bytes(&arr).ok()?;
+            blob.code_offset = Some(pos);
+            Some(blob)
+        }
+        _ => None,
+    }
+}
+
+/// Serde helper for `Option<u16>` that accepts either a hex string (`"0x345F"` / `"345f"`)
+/// or an integer (`0x345f` in TOML / `13407` in JSON), and serializes as `"0xXXXX"`.
+mod opt_u16_hex_or_int {
+    use super::*;
+    use serde::de::{self, Visitor};
+
+    pub fn serialize<S>(val: &Option<u16>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match val {
+            Some(v) => serializer.serialize_str(&format!("0x{v:04X}")),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    struct InnerVisitor;
+
+    impl Visitor<'_> for InnerVisitor {
+        type Value = u16;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a 16-bit integer or hex string like \"0x345F\"")
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            u16::try_from(v).map_err(|_| E::custom(format!("u16 out of range: {v}")))
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            u16::try_from(v).map_err(|_| E::custom(format!("u16 out of range: {v}")))
+        }
+
+        fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+            let trimmed = s.trim();
+            let hex = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+                .unwrap_or(trimmed);
+            u16::from_str_radix(hex, 16)
+                .map_err(|e| E::custom(format!("invalid hex u16 '{s}': {e}")))
+        }
+    }
+
+    struct OptVisitor;
+
+    impl<'de> Visitor<'de> for OptVisitor {
+        type Value = Option<u16>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an optional 16-bit integer or hex string")
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_any(InnerVisitor).map(Some)
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            InnerVisitor.visit_u64(v).map(Some)
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            InnerVisitor.visit_i64(v).map(Some)
+        }
+
+        fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+            InnerVisitor.visit_str(s).map(Some)
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(OptVisitor)
+    }
+}
+
+/// Declarative JSON/TOML configuration profile shared by `patch-fw` and `config export/import`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MscfProfile {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_u16_hex_or_int"
+    )]
+    pub vid: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_u16_hex_or_int"
+    )]
+    pub pid: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "video",
+        alias = "video_str"
+    )]
+    pub video_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "audio",
+        alias = "audio_str"
+    )]
+    pub audio_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "serial_override"
+    )]
+    pub serial: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nosig_mode: Option<NosigMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_bypass_mode: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mjpeg_q_default: Option<MjpegQDefault>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mjpeg_vehc_mode: Option<MjpegVehcMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spdif_out_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edid_mode: Option<EdidMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pu_def: Option<[u8; 4]>,
+}
+
+/// Supported profile text serialization formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileFormat {
+    Json,
+    Toml,
+}
+
+impl ProfileFormat {
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.trim().to_ascii_lowercase().as_str() {
+            "json" => Some(Self::Json),
+            "toml" => Some(Self::Toml),
+            _ => None,
+        }
+    }
+}
+
+fn validate_serial_digits(s: &str) -> Result<(), ProtoError> {
+    if s.len() != MSCF_SERIAL_LEN || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ProtoError::InvalidMscf(format!(
+            "serial must be exactly 8 ASCII digits or \"auto\" (got {s:?})"
+        )));
+    }
+    Ok(())
+}
+
+/// Parse a `serial` override string: `"auto"` -> `None`, or 8 ASCII digits -> `Some(s)`.
+pub fn parse_serial_override(s: &str) -> Result<Option<String>, ProtoError> {
+    let trimmed = s.trim();
+    if trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    validate_serial_digits(trimmed)?;
+    Ok(Some(trimmed.to_string()))
+}
+
+/// Encode a `3C C3` 16-byte USB string slot (`""` clears to `[0xFF; 16]`; else 1..=15 printable ASCII).
+pub fn encode_string_slot(value: &str) -> Result<[u8; 16], ProtoError> {
+    let mut slot = [0xFFu8; 16];
+    if value.is_empty() {
+        return Ok(slot);
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() > 15 {
+        return Err(ProtoError::InvalidMscf(format!(
+            "USB string slot {value:?} exceeds maximum 15 ASCII characters"
+        )));
+    }
+    if !bytes.iter().all(|&b| (0x20..=0x7E).contains(&b)) {
+        return Err(ProtoError::InvalidMscf(format!(
+            "USB string slot {value:?} must contain only printable 7-bit ASCII (0x20..=0x7E)"
+        )));
+    }
+    slot[0] = (bytes.len() + 1) as u8;
+    slot[1..1 + bytes.len()].copy_from_slice(bytes);
+    Ok(slot)
+}
+
+impl MscfProfile {
+    pub fn from_json_str(s: &str) -> Result<Self, ProtoError> {
+        let p: Self =
+            serde_json::from_str(s).map_err(|e| ProtoError::ProfileParse(format!("JSON: {e}")))?;
+        p.validate()?;
+        Ok(p)
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, ProtoError> {
+        self.validate()?;
+        serde_json::to_string_pretty(self)
+            .map_err(|e| ProtoError::ProfileParse(format!("JSON serialize: {e}")))
+    }
+
+    pub fn from_toml_str(s: &str) -> Result<Self, ProtoError> {
+        let p: Self =
+            toml::from_str(s).map_err(|e| ProtoError::ProfileParse(format!("TOML: {e}")))?;
+        p.validate()?;
+        Ok(p)
+    }
+
+    pub fn to_toml_string(&self) -> Result<String, ProtoError> {
+        self.validate()?;
+        toml::to_string_pretty(self)
+            .map_err(|e| ProtoError::ProfileParse(format!("TOML serialize: {e}")))
+    }
+
+    /// Parse a profile from text using an optional file extension hint (`"json"` / `"toml"`).
+    pub fn parse_auto(content: &str, ext: Option<&str>) -> Result<Self, ProtoError> {
+        if let Some(fmt) = ext.and_then(ProfileFormat::from_extension) {
+            return match fmt {
+                ProfileFormat::Json => Self::from_json_str(content),
+                ProfileFormat::Toml => Self::from_toml_str(content),
+            };
+        }
+        let trimmed = content.trim_start();
+        if trimmed.starts_with('{') {
+            Self::from_json_str(content)
+        } else {
+            Self::from_toml_str(content).or_else(|toml_err| {
+                Self::from_json_str(content).map_err(|json_err| {
+                    ProtoError::ProfileParse(format!(
+                        "could not parse as TOML ({toml_err}) or JSON ({json_err})"
+                    ))
+                })
+            })
+        }
+    }
+
+    /// Validate every present field in the profile locally before touching any file or device.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        if let Some(ref v) = self.video_name {
+            let _ = encode_string_slot(v)?;
+        }
+        if let Some(ref a) = self.audio_name {
+            let _ = encode_string_slot(a)?;
+        }
+        if let Some(ref ser) = self.serial {
+            let _ = parse_serial_override(ser)?;
+        }
+        if let Some(rb) = self.raw_bypass_mode {
+            CfgKey::RawBypassMode.validate_raw_value(rb)?;
+        }
+        if let Some(pu) = self.pu_def {
+            for (idx, &v) in pu.iter().enumerate() {
+                let key = CfgKey::from_id(7 + idx as u8).expect("PU key id");
+                key.validate_raw_value(v)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Overlay non-`None` fields from `overrides` onto `self`.
+    pub fn merge_override(&mut self, overrides: &Self) {
+        if overrides.vid.is_some() {
+            self.vid = overrides.vid;
+        }
+        if overrides.pid.is_some() {
+            self.pid = overrides.pid;
+        }
+        if overrides.video_name.is_some() {
+            self.video_name = overrides.video_name.clone();
+        }
+        if overrides.audio_name.is_some() {
+            self.audio_name = overrides.audio_name.clone();
+        }
+        if overrides.serial.is_some() {
+            self.serial = overrides.serial.clone();
+        }
+        if overrides.nosig_mode.is_some() {
+            self.nosig_mode = overrides.nosig_mode;
+        }
+        if overrides.raw_bypass_mode.is_some() {
+            self.raw_bypass_mode = overrides.raw_bypass_mode;
+        }
+        if overrides.sharpness.is_some() {
+            self.sharpness = overrides.sharpness;
+        }
+        if overrides.mjpeg_q_default.is_some() {
+            self.mjpeg_q_default = overrides.mjpeg_q_default;
+        }
+        if overrides.mjpeg_vehc_mode.is_some() {
+            self.mjpeg_vehc_mode = overrides.mjpeg_vehc_mode;
+        }
+        if overrides.spdif_out_mode.is_some() {
+            self.spdif_out_mode = overrides.spdif_out_mode;
+        }
+        if overrides.edid_mode.is_some() {
+            self.edid_mode = overrides.edid_mode;
+        }
+        if overrides.pu_def.is_some() {
+            self.pu_def = overrides.pu_def;
+        }
+    }
+
+    /// Return the names of present fields that only take effect via offline `patch-fw`
+    /// (`3C C3` header or `serial_override`) and cannot be applied over volatile RAM `0xA0`.
+    pub fn header_only_field_names(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.vid.is_some() {
+            out.push("vid");
+        }
+        if self.pid.is_some() {
+            out.push("pid");
+        }
+        if self.video_name.is_some() {
+            out.push("video_name");
+        }
+        if self.audio_name.is_some() {
+            out.push("audio_name");
+        }
+        if self.serial.is_some() {
+            out.push("serial");
+        }
+        out
+    }
+
+    /// Expand all present runtime-writable policy fields (`0..=10`) into `(CfgKey, raw_u8)` pairs.
+    pub fn policy_key_values(&self) -> Result<Vec<(CfgKey, u8)>, ProtoError> {
+        self.validate()?;
+        let mut pairs = Vec::new();
+        if let Some(v) = self.nosig_mode {
+            pairs.push((CfgKey::NosigMode, v.to_raw()));
+        }
+        if let Some(v) = self.raw_bypass_mode {
+            pairs.push((CfgKey::RawBypassMode, v));
+        }
+        if let Some(v) = self.sharpness {
+            pairs.push((CfgKey::Sharpness, u8::from(v)));
+        }
+        if let Some(v) = self.mjpeg_q_default {
+            pairs.push((CfgKey::MjpegQDefault, v.to_raw()));
+        }
+        if let Some(v) = self.mjpeg_vehc_mode {
+            pairs.push((CfgKey::MjpegVehcMode, v.to_raw()));
+        }
+        if let Some(v) = self.spdif_out_mode {
+            pairs.push((CfgKey::SpdifOutMode, u8::from(v)));
+        }
+        if let Some(v) = self.edid_mode {
+            pairs.push((CfgKey::EdidMode, v.to_raw()));
+        }
+        if let Some(pu) = self.pu_def {
+            pairs.push((CfgKey::PuBrightness, pu[0]));
+            pairs.push((CfgKey::PuContrast, pu[1]));
+            pairs.push((CfgKey::PuHue, pu[2]));
+            pairs.push((CfgKey::PuSaturation, pu[3]));
+        }
+        Ok(pairs)
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.vid.is_none()
+            && self.pid.is_none()
+            && self.video_name.is_none()
+            && self.audio_name.is_none()
+            && self.serial.is_none()
+            && self.nosig_mode.is_none()
+            && self.raw_bypass_mode.is_none()
+            && self.sharpness.is_none()
+            && self.mjpeg_q_default.is_none()
+            && self.mjpeg_vehc_mode.is_none()
+            && self.spdif_out_mode.is_none()
+            && self.edid_mode.is_none()
+            && self.pu_def.is_none()
+    }
+}
+
+/// Strictly validate a 256-byte replacement EDID (header + both 128-byte block checksums).
+pub fn validate_replacement_edid(edid: &[u8]) -> Result<EdidSummary, ProtoError> {
+    if edid.len() != usize::from(MSCF_EDID_LEN) {
+        return Err(ProtoError::InvalidEdid(
+            "replacement EDID must be exactly 256 bytes",
+        ));
+    }
+    if edid[0..8] != EDID_HEADER {
+        return Err(ProtoError::InvalidEdid(
+            "missing 8-byte EDID header (00 FF FF FF FF FF FF 00)",
+        ));
+    }
+    if !block_checksum_valid(&edid[0..128]) {
+        return Err(ProtoError::InvalidEdid(
+            "EDID base block (bytes 0..128) checksum invalid",
+        ));
+    }
+    if !block_checksum_valid(&edid[128..256]) {
+        return Err(ProtoError::InvalidEdid(
+            "EDID CTA-861 extension block (bytes 128..256) checksum invalid",
+        ));
+    }
+    parse_edid(edid)
+}
+
+/// Offline firmware patch specification for `patch_firmware_image`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PatchRequest {
+    pub profile: MscfProfile,
+    pub edid: Option<Vec<u8>>,
+}
+
+/// Single field mutation recorded by `patch_firmware_image`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchChange {
+    pub field: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// Result of offline `patch_firmware_image`, including patched bytes and verified metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchOutput {
+    pub container_kind: ContainerKind,
+    pub file_size: usize,
+    pub code_len: usize,
+    pub v3_mirror_synced: bool,
+    pub edid_patched: bool,
+    pub edid_file_offset: Option<usize>,
+    pub changes: Vec<PatchChange>,
+    pub mscf_crc16: u16,
+    pub header_sum: u16,
+    pub code_sum: u16,
+    pub report: ImageReport,
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+}
+
+fn format_opt_hex16(v: Option<u16>) -> String {
+    v.map_or_else(|| "default (0xFFFF)".into(), |x| format!("0x{x:04X}"))
+}
+
+fn format_opt_str(v: Option<&str>) -> String {
+    v.map_or_else(|| "unset".into(), |s| format!("{s:?}"))
+}
+
+fn ranges_overlap(a_start: usize, a_len: usize, b_start: usize, b_len: usize) -> bool {
+    let a_end = a_start.saturating_add(a_len);
+    let b_end = b_start.saturating_add(b_len);
+    a_start < b_end && b_start < a_end
+}
+
+/// Strictly offline transformation of a valid V2/V3/V3b `3C C3` open-firmware image.
+///
+/// Validates container checksums, unique `MSCF` block + CRC-16, all profile ranges, capability
+/// flags (`CAP_SPDIF_OUT`), and optional 256-byte EDID checksums before mutating any byte.
+/// Synchronizes V3 `B0:FFD0..FFFF` from `C:7FD0..7FFF`, recomputes `MSCF crc16`, `hsum16`
+/// (including header byte `0x0B`), and `csum16`, and preserves any tail bytes past the trailer
+/// (V3b OSD slots, flash serials, or full flash padding).
+pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutput, ProtoError> {
+    req.profile.validate()?;
+    let edid_summary = match req.edid.as_deref() {
+        Some(raw) => Some(validate_replacement_edid(raw)?),
+        None => None,
+    };
+
+    let before_report = parse_image(data)?;
+    if before_report.header.magic_class != MagicClass::SpiFlash3cC3 {
+        return Err(ProtoError::UnsupportedPatchContainer(
+            before_report.container_kind,
+        ));
+    }
+    if !before_report.header_checksum_ok || !before_report.code_checksum_ok {
+        return Err(ProtoError::CorruptInputImage {
+            header_ok: before_report.header_checksum_ok,
+            code_ok: before_report.code_checksum_ok,
+        });
+    }
+
+    let code_slice = &data[HEADER_LEN..before_report.trailer_offset];
+    let (mscf_code_off, mut mscf) =
+        find_mscf_in_code(code_slice)?.ok_or(ProtoError::MscfNotFound)?;
+
+    if req.profile.spdif_out_mode == Some(true) && !mscf.caps.spdif_out {
+        return Err(ProtoError::InvalidMscf(
+            "spdif_out_mode=true requires CAP_SPDIF_OUT (cap_flags bit 1) in target firmware"
+                .into(),
+        ));
+    }
+
+    let is_v3 = before_report.code_len == V3_BANKED_CODE_LEN;
+
+    let edid_code_off = if req.edid.is_some() {
+        if mscf.edid_len != MSCF_EDID_LEN {
+            return Err(ProtoError::InvalidMscf(format!(
+                "firmware MSCF edid_len is {} (expected {MSCF_EDID_LEN})",
+                mscf.edid_len
+            )));
+        }
+        let off = usize::from(mscf.edid_code_addr);
+        let max_edid_end = if is_v3 {
+            V3_HOME_END
+        } else {
+            before_report.code_len
+        };
+        if off == 0 || off + usize::from(MSCF_EDID_LEN) > max_edid_end {
+            return Err(ProtoError::InvalidMscf(format!(
+                "MSCF edid_code_addr 0x{off:04X}+256 exceeds {} bound 0x{max_edid_end:X}",
+                if is_v3 { "V3 HOME" } else { "code_len" }
+            )));
+        }
+        if ranges_overlap(
+            off,
+            usize::from(MSCF_EDID_LEN),
+            mscf_code_off,
+            MSCF_BLOB_LEN,
+        ) {
+            return Err(ProtoError::InvalidMscf(
+                "MSCF edid_code_addr overlaps MSCF config block".into(),
+            ));
+        }
+        Some(off)
+    } else {
+        None
+    };
+
+    let mut out = data.to_vec();
+    let mut changes = Vec::new();
+
+    // 1. Optional 3C C3 header updates (0x04..0x08 VID/PID, 0x10..0x30 string slots).
+    if let Some(vid) = req.profile.vid {
+        let new_opt = (vid != 0xFFFF).then_some(vid);
+        if before_report.header.vid != new_opt {
+            changes.push(PatchChange {
+                field: "vid".into(),
+                before: format_opt_hex16(before_report.header.vid),
+                after: format_opt_hex16(new_opt),
+            });
+        }
+        out[0x04..0x06].copy_from_slice(&vid.to_be_bytes());
+    }
+    if let Some(pid) = req.profile.pid {
+        let new_opt = (pid != 0xFFFF).then_some(pid);
+        if before_report.header.pid != new_opt {
+            changes.push(PatchChange {
+                field: "pid".into(),
+                before: format_opt_hex16(before_report.header.pid),
+                after: format_opt_hex16(new_opt),
+            });
+        }
+        out[0x06..0x08].copy_from_slice(&pid.to_be_bytes());
+    }
+    if let Some(ref vname) = req.profile.video_name {
+        let slot = encode_string_slot(vname)?;
+        let new_opt = (!vname.is_empty()).then_some(vname.as_str());
+        if before_report.header.video_slot.value.as_deref() != new_opt {
+            changes.push(PatchChange {
+                field: "video_name".into(),
+                before: format_opt_str(before_report.header.video_slot.value.as_deref()),
+                after: format_opt_str(new_opt),
+            });
+        }
+        out[0x10..0x20].copy_from_slice(&slot);
+    }
+    if let Some(ref aname) = req.profile.audio_name {
+        let slot = encode_string_slot(aname)?;
+        let new_opt = (!aname.is_empty()).then_some(aname.as_str());
+        if before_report.header.audio_slot.value.as_deref() != new_opt {
+            changes.push(PatchChange {
+                field: "audio_name".into(),
+                before: format_opt_str(before_report.header.audio_slot.value.as_deref()),
+                after: format_opt_str(new_opt),
+            });
+        }
+        out[0x20..0x30].copy_from_slice(&slot);
+    }
+
+    // 2. MSCF policy body updates.
+    let before_body = mscf.body.clone();
+    if let Some(v) = req.profile.nosig_mode {
+        if before_body.nosig_mode != v {
+            changes.push(PatchChange {
+                field: "nosig_mode".into(),
+                before: before_body.nosig_mode.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.nosig_mode = v;
+    }
+    if let Some(v) = req.profile.raw_bypass_mode {
+        if before_body.raw_bypass_mode != v {
+            changes.push(PatchChange {
+                field: "raw_bypass_mode".into(),
+                before: before_body.raw_bypass_mode.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.raw_bypass_mode = v;
+    }
+    if let Some(v) = req.profile.sharpness {
+        if before_body.sharpness != v {
+            changes.push(PatchChange {
+                field: "sharpness".into(),
+                before: before_body.sharpness.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.sharpness = v;
+    }
+    if let Some(v) = req.profile.mjpeg_q_default {
+        if before_body.mjpeg_q_default != v {
+            changes.push(PatchChange {
+                field: "mjpeg_q_default".into(),
+                before: before_body.mjpeg_q_default.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.mjpeg_q_default = v;
+    }
+    if let Some(v) = req.profile.mjpeg_vehc_mode {
+        if before_body.mjpeg_vehc_mode != v {
+            changes.push(PatchChange {
+                field: "mjpeg_vehc_mode".into(),
+                before: before_body.mjpeg_vehc_mode.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.mjpeg_vehc_mode = v;
+    }
+    if let Some(v) = req.profile.spdif_out_mode {
+        if before_body.spdif_out_mode != v {
+            changes.push(PatchChange {
+                field: "spdif_out_mode".into(),
+                before: before_body.spdif_out_mode.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.spdif_out_mode = v;
+    }
+    if let Some(v) = req.profile.edid_mode {
+        if before_body.edid_mode != v {
+            changes.push(PatchChange {
+                field: "edid_mode".into(),
+                before: before_body.edid_mode.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.edid_mode = v;
+    }
+    if let Some(pu) = req.profile.pu_def {
+        if before_body.pu_def != pu {
+            changes.push(PatchChange {
+                field: "pu_def".into(),
+                before: format!("{:?}", before_body.pu_def),
+                after: format!("{pu:?}"),
+            });
+        }
+        mscf.body.pu_def = pu;
+    }
+    if let Some(ref ser) = req.profile.serial {
+        let parsed = parse_serial_override(ser)?;
+        if before_body.serial_override != parsed {
+            changes.push(PatchChange {
+                field: "serial".into(),
+                before: before_body
+                    .serial_override
+                    .clone()
+                    .unwrap_or_else(|| "auto".into()),
+                after: parsed.clone().unwrap_or_else(|| "auto".into()),
+            });
+        }
+        mscf.body.serial_override = parsed;
+    }
+
+    let mscf_bytes = mscf.to_bytes()?;
+    let mscf_crc16 = u16::from_le_bytes([mscf_bytes[46], mscf_bytes[47]]);
+    let mscf_file_off = HEADER_LEN + mscf_code_off;
+    out[mscf_file_off..mscf_file_off + MSCF_BLOB_LEN].copy_from_slice(&mscf_bytes);
+
+    // 3. Optional 256-byte embedded EDID replacement at 0x30 + edid_code_addr.
+    let mut edid_file_offset = None;
+    if let (Some(edid_raw), Some(code_off), Some(summary)) =
+        (req.edid.as_deref(), edid_code_off, edid_summary)
+    {
+        let file_off = HEADER_LEN + code_off;
+        let old_edid = &out[file_off..file_off + usize::from(MSCF_EDID_LEN)];
+        let old_desc = parse_edid(old_edid)
+            .map(|e| format!("{} 0x{:04X}", e.manufacturer, e.product_code))
+            .unwrap_or_else(|_| "raw".into());
+        let new_desc = format!("{} 0x{:04X}", summary.manufacturer, summary.product_code);
+        if old_edid != edid_raw {
+            changes.push(PatchChange {
+                field: "edid".into(),
+                before: old_desc,
+                after: new_desc,
+            });
+        }
+        out[file_off..file_off + usize::from(MSCF_EDID_LEN)].copy_from_slice(edid_raw);
+        edid_file_offset = Some(file_off);
+    }
+
+    // 4. V3 banked mirror invariant: sync B0:FFD0..FFFF from C:7FD0..7FFF before csum16.
+    if is_v3 {
+        let src_start = HEADER_LEN + V3_COMMON_MIRROR_SRC;
+        let dst_start = HEADER_LEN + V3_BANK0_MIRROR_DST;
+        let mut mirror = [0u8; V3_MIRROR_LEN];
+        mirror.copy_from_slice(&out[src_start..src_start + V3_MIRROR_LEN]);
+        out[dst_start..dst_start + V3_MIRROR_LEN].copy_from_slice(&mirror);
+    }
+
+    // 5. Recompute container hsum16 (including byte 0x0B) and csum16; preserve all tail bytes.
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr.copy_from_slice(&out[0..HEADER_LEN]);
+    let header_sum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+    let trailer = before_report.trailer_offset;
+    let code_sum = sum16(&out[HEADER_LEN..trailer]);
+    out[trailer..trailer + 2].copy_from_slice(&header_sum.to_be_bytes());
+    out[trailer + 2..trailer + 4].copy_from_slice(&code_sum.to_be_bytes());
+
+    // 6. Self-verify patched output via parse_image + find_mscf_in_code.
+    let after_report = parse_image(&out)?;
+    if !after_report.header_checksum_ok || !after_report.code_checksum_ok {
+        return Err(ProtoError::InvalidMscf(
+            "internal checksum self-verification failed".into(),
+        ));
+    }
+    let _ = find_mscf_in_code(&out[HEADER_LEN..after_report.trailer_offset])?
+        .ok_or(ProtoError::MscfNotFound)?;
+
+    Ok(PatchOutput {
+        container_kind: after_report.container_kind,
+        file_size: out.len(),
+        code_len: after_report.code_len,
+        v3_mirror_synced: is_v3,
+        edid_patched: edid_file_offset.is_some(),
+        edid_file_offset,
+        changes,
+        mscf_crc16,
+        header_sum,
+        code_sum,
+        report: after_report,
+        bytes: out,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::{
+        OSD_BYTE_LEN, OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END, TRAILER_LEN, V3_TRAILER_END,
+    };
+
+    fn make_valid_edid_256(mfg_b0: u8, mfg_b1: u8, product_code: u16) -> Vec<u8> {
+        let mut edid = vec![0u8; 256];
+        edid[0..8].copy_from_slice(&EDID_HEADER);
+        edid[8] = mfg_b0;
+        edid[9] = mfg_b1;
+        edid[10..12].copy_from_slice(&product_code.to_le_bytes());
+        edid[18] = 1;
+        edid[19] = 3;
+        edid[126] = 1; // 1 CTA-861 extension
+        let sum0: u8 = edid[0..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        edid[127] = 0u8.wrapping_sub(sum0);
+
+        edid[128] = 0x02; // CTA-861 tag
+        edid[129] = 0x03; // revision 3
+        edid[130] = 0x04; // DTD offset
+        edid[131] = 0x40; // basic audio
+        edid[0xD8] = product_code as u8;
+        let sum1: u8 = edid[128..255].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        edid[255] = 0u8.wrapping_sub(sum1);
+        edid
+    }
+
+    fn make_sample_blob(target_id: u8, cap_flags: u8, edid_code_addr: u16) -> MscfBlob {
+        let mut blob = MscfBlob {
+            schema_ver: MSCF_SCHEMA_VER,
+            struct_len: MSCF_BLOB_LEN as u8,
+            target_id,
+            target: MscfTarget::from_raw(target_id),
+            caps: MscfCaps::from_bits(cap_flags),
+            fw_ver: [1, 2, 3],
+            policy_offset: MSCF_POLICY_OFFSET,
+            edid_code_addr,
+            edid_len: MSCF_EDID_LEN,
+            meta_reserved: [0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
+            body: MscfBody::default(),
+            stored_crc16: 0,
+            computed_crc16: 0,
+            crc_ok: true,
+            code_offset: None,
+        };
+        let bytes = blob.to_bytes().unwrap();
+        blob = MscfBlob::from_bytes(&bytes).unwrap();
+        blob
+    }
+
+    fn pack_synthetic_v2(
+        code_len: usize,
+        mscf_off: usize,
+        edid_off: usize,
+        blob: &MscfBlob,
+        edid: &[u8],
+    ) -> Vec<u8> {
+        let mut img = vec![0xFFu8; HEADER_LEN + code_len + TRAILER_LEN];
+        img[0..16].copy_from_slice(&[
+            0x3C,
+            0xC3,
+            (code_len >> 8) as u8,
+            code_len as u8,
+            0x34,
+            0x5F,
+            0x21,
+            0x31,
+            0x80,
+            0x00,
+            0x00,
+            0x05, // non-zero byte 0x0B to verify hsum16 includes 0x0B
+            26,
+            11,
+            25,
+            0,
+        ]);
+        img[HEADER_LEN + mscf_off..HEADER_LEN + mscf_off + MSCF_BLOB_LEN]
+            .copy_from_slice(&blob.to_bytes().unwrap());
+        img[HEADER_LEN + edid_off..HEADER_LEN + edid_off + edid.len()].copy_from_slice(edid);
+
+        let mut hdr = [0u8; HEADER_LEN];
+        hdr.copy_from_slice(&img[..HEADER_LEN]);
+        let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+        let csum = sum16(&img[HEADER_LEN..HEADER_LEN + code_len]);
+        let tr = HEADER_LEN + code_len;
+        img[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+        img[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+        img
+    }
+
+    fn pack_synthetic_v3(
+        mscf_off: usize,
+        edid_off: usize,
+        blob: &MscfBlob,
+        edid: &[u8],
+        with_osd_tail: bool,
+    ) -> Vec<u8> {
+        let total = if with_osd_tail {
+            OSD_SLOT0_OFFSET + OSD_BYTE_LEN + 128
+        } else {
+            V3_TRAILER_END
+        };
+        let mut img = vec![0xFFu8; total];
+        img[0..16].copy_from_slice(&[
+            0x3C, 0xC3, 0x80, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x07, 26, 11, 25, 0,
+        ]);
+        img[HEADER_LEN + mscf_off..HEADER_LEN + mscf_off + MSCF_BLOB_LEN]
+            .copy_from_slice(&blob.to_bytes().unwrap());
+        img[HEADER_LEN + edid_off..HEADER_LEN + edid_off + edid.len()].copy_from_slice(edid);
+
+        // Put distinct bytes into C:7FD0..7FFF and mirror to B0:FFD0..FFFF.
+        let mut mirror = [0u8; V3_MIRROR_LEN];
+        mirror.copy_from_slice(
+            &img[HEADER_LEN + V3_COMMON_MIRROR_SRC
+                ..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+        );
+        img[HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+            .copy_from_slice(&mirror);
+
+        if with_osd_tail {
+            for (i, b) in img[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_BYTE_LEN]
+                .iter_mut()
+                .enumerate()
+            {
+                *b = ((i % 251) as u8).wrapping_add(1);
+            }
+        }
+
+        let mut hdr = [0u8; HEADER_LEN];
+        hdr.copy_from_slice(&img[..HEADER_LEN]);
+        let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+        let csum = sum16(&img[HEADER_LEN..HEADER_LEN + V3_BANKED_CODE_LEN]);
+        let tr = HEADER_LEN + V3_BANKED_CODE_LEN;
+        img[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+        img[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+        img
+    }
+
+    #[test]
+    fn crc16_ccitt_false_standard_check_vector() {
+        assert_eq!(crc16_ccitt_false(b"123456789"), 0x29B1);
+    }
+
+    #[test]
+    fn mscf_blob_roundtrip_and_uniqueness_checks() {
+        let mut blob = make_sample_blob(TARGET_MS2131, CAP_HDMI_TX | CAP_SPDIF_OUT, 0x0400);
+        blob.body.nosig_mode = NosigMode::HoldStream;
+        blob.body.raw_bypass_mode = 3;
+        blob.body.sharpness = true;
+        blob.body.mjpeg_q_default = MjpegQDefault::Q55;
+        blob.body.mjpeg_vehc_mode = MjpegVehcMode::Stock;
+        blob.body.spdif_out_mode = true;
+        blob.body.edid_mode = EdidMode::Fallback;
+        blob.body.pu_def = [40, 55, 50, 60];
+        blob.body.serial_override = Some("20260105".into());
+        blob.body.reserved = [1, 2, 3, 4, 5];
+
+        let raw = blob.to_bytes().unwrap();
+        assert_eq!(&raw[0..4], b"MSCF");
+        assert_eq!(raw[4], 1);
+        assert_eq!(raw[5], 48);
+        assert_eq!(raw[6], 0x31);
+        assert_eq!(raw[7], 0x03);
+        assert_eq!(&raw[8..11], &[1, 2, 3]);
+        assert_eq!(raw[11], 22);
+        assert_eq!(&raw[12..14], &0x0400u16.to_le_bytes());
+        assert_eq!(&raw[14..16], &256u16.to_le_bytes());
+        assert_eq!(raw[22], 1);
+        assert_eq!(raw[23], 3);
+        assert_eq!(raw[24], 1);
+        assert_eq!(raw[25], 2);
+        assert_eq!(raw[26], 1);
+        assert_eq!(raw[27], 1);
+        assert_eq!(raw[28], 1);
+        assert_eq!(&raw[29..33], &[40, 55, 50, 60]);
+        assert_eq!(&raw[33..41], b"20260105");
+        assert_eq!(&raw[41..46], &[1, 2, 3, 4, 5]);
+
+        let parsed = MscfBlob::from_bytes(&raw).unwrap();
+        assert!(parsed.crc_ok);
+        assert_eq!(parsed.body, blob.body);
+        assert_eq!(parsed.meta_reserved, blob.meta_reserved);
+
+        // Single occurrence passes; duplicate occurrence rejected; corrupted CRC rejected.
+        let mut code = vec![0x00u8; 512];
+        code[64..64 + MSCF_BLOB_LEN].copy_from_slice(&raw);
+        let (off, found) = find_mscf_in_code(&code).unwrap().unwrap();
+        assert_eq!(off, 64);
+        assert_eq!(found.code_offset, Some(64));
+
+        let mut dup = code.clone();
+        dup[256..256 + MSCF_BLOB_LEN].copy_from_slice(&raw);
+        assert_eq!(
+            find_mscf_in_code(&dup),
+            Err(ProtoError::MscfDuplicate { count: 2 })
+        );
+
+        let mut bad_crc = code;
+        bad_crc[64 + 22] ^= 0x01;
+        assert!(matches!(
+            find_mscf_in_code(&bad_crc),
+            Err(ProtoError::MscfBadCrc { .. })
+        ));
+    }
+
+    #[test]
+    fn profile_json_and_toml_roundtrip_and_hex_or_int_vid_pid() {
+        let profile = MscfProfile {
+            vid: Some(0x345F),
+            pid: Some(0x2131),
+            video_name: Some("FOSDEM Cam 1".into()),
+            audio_name: Some("FOSDEM Aud 1".into()),
+            serial: Some("20260105".into()),
+            nosig_mode: Some(NosigMode::HoldStream),
+            raw_bypass_mode: Some(3),
+            sharpness: Some(false),
+            mjpeg_q_default: Some(MjpegQDefault::Q75),
+            mjpeg_vehc_mode: Some(MjpegVehcMode::Neutral),
+            spdif_out_mode: Some(true),
+            edid_mode: Some(EdidMode::Fallback),
+            pu_def: Some([48, 52, 50, 55]),
+        };
+
+        let json = profile.to_json_pretty().unwrap();
+        let from_json = MscfProfile::from_json_str(&json).unwrap();
+        assert_eq!(from_json, profile);
+
+        let toml_text = profile.to_toml_string().unwrap();
+        let from_toml = MscfProfile::from_toml_str(&toml_text).unwrap();
+        assert_eq!(from_toml, profile);
+
+        // Integer VID/PID in JSON and hex integer VID/PID in TOML both deserialize cleanly.
+        let json_int =
+            r#"{"vid": 13407, "pid": "2133", "serial": "auto", "mjpeg_q_default": "q25"}"#;
+        let p_int = MscfProfile::from_json_str(json_int).unwrap();
+        assert_eq!(p_int.vid, Some(0x345F));
+        assert_eq!(p_int.pid, Some(0x2133));
+        assert_eq!(p_int.serial.as_deref(), Some("auto"));
+        assert_eq!(p_int.mjpeg_q_default, Some(MjpegQDefault::Q25));
+
+        let toml_hex_int = "vid = 0x345f\npid = 0x2130\nnosig_mode = \"colorbar\"\n";
+        let p_toml = MscfProfile::from_toml_str(toml_hex_int).unwrap();
+        assert_eq!(p_toml.vid, Some(0x345F));
+        assert_eq!(p_toml.pid, Some(0x2130));
+        assert_eq!(p_toml.nosig_mode, Some(NosigMode::Colorbar));
+    }
+
+    #[test]
+    fn patch_v2_updates_header_mscf_edid_and_preserves_hsum_byte_0b() {
+        let orig_edid = make_valid_edid_256(0x21, 0x57, 0x1001);
+        let new_edid = make_valid_edid_256(0x38, 0xA3, 0x2002);
+        let blob = make_sample_blob(TARGET_MS2131, CAP_HDMI_TX | CAP_SPDIF_OUT, 0x0400);
+        let img = pack_synthetic_v2(0x1000, 0x0200, 0x0400, &blob, &orig_edid);
+
+        let req = PatchRequest {
+            profile: MscfProfile {
+                vid: Some(0x1234),
+                pid: Some(0x5678),
+                video_name: Some("OpenMS2131".into()),
+                audio_name: Some("OpenAud".into()),
+                serial: Some("20261125".into()),
+                nosig_mode: Some(NosigMode::HoldStream),
+                raw_bypass_mode: Some(2),
+                sharpness: Some(true),
+                mjpeg_q_default: Some(MjpegQDefault::Q35),
+                mjpeg_vehc_mode: Some(MjpegVehcMode::Stock),
+                spdif_out_mode: Some(true),
+                edid_mode: Some(EdidMode::Fallback),
+                pu_def: Some([45, 55, 50, 60]),
+            },
+            edid: Some(new_edid.clone()),
+        };
+
+        let patched = patch_firmware_image(&img, &req).unwrap();
+        assert_eq!(patched.container_kind, ContainerKind::V2Flat);
+        assert!(!patched.v3_mirror_synced);
+        assert!(patched.edid_patched);
+        assert_eq!(patched.edid_file_offset, Some(HEADER_LEN + 0x0400));
+        assert_eq!(patched.bytes[0x0B], 0x05);
+        assert_eq!(
+            &patched.bytes[HEADER_LEN + 0x0400..HEADER_LEN + 0x0500],
+            new_edid.as_slice()
+        );
+
+        let rep = parse_image(&patched.bytes).unwrap();
+        assert!(rep.header_checksum_ok);
+        assert!(rep.code_checksum_ok);
+        assert_eq!(rep.header.vid, Some(0x1234));
+        assert_eq!(rep.header.pid, Some(0x5678));
+        assert_eq!(rep.header.video_slot.value.as_deref(), Some("OpenMS2131"));
+        assert_eq!(rep.header.audio_slot.value.as_deref(), Some("OpenAud"));
+        let m = rep.mscf.expect("patched MSCF");
+        assert!(m.crc_ok);
+        assert_eq!(m.body.nosig_mode, NosigMode::HoldStream);
+        assert_eq!(m.body.raw_bypass_mode, 2);
+        assert!(m.body.sharpness);
+        assert_eq!(m.body.mjpeg_q_default, MjpegQDefault::Q35);
+        assert_eq!(m.body.mjpeg_vehc_mode, MjpegVehcMode::Stock);
+        assert!(m.body.spdif_out_mode);
+        assert_eq!(m.body.edid_mode, EdidMode::Fallback);
+        assert_eq!(m.body.pu_def, [45, 55, 50, 60]);
+        assert_eq!(m.body.serial_override.as_deref(), Some("20261125"));
+    }
+
+    #[test]
+    fn patch_v3_syncs_b0_mirror_and_preserves_v3b_osd_tail() {
+        // Place MSCF in common (0x0200) and EDID at 0x7F00..0x8000 so replacing EDID
+        // mutates C:7FD0..7FFF and MUST mirror identically into B0:FFD0..FFFF before csum16.
+        let orig_edid = make_valid_edid_256(0x21, 0x57, 0x3001);
+        let new_edid = make_valid_edid_256(0x38, 0xA3, 0x3002);
+        let blob = make_sample_blob(TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES, 0x7F00);
+        let img = pack_synthetic_v3(0x0200, 0x7F00, &blob, &orig_edid, true);
+        let orig_tail = img[V3_TRAILER_END..].to_vec();
+        let orig_mirror = img
+            [HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+            .to_vec();
+
+        let req = PatchRequest {
+            profile: MscfProfile {
+                nosig_mode: Some(NosigMode::HoldStream),
+                raw_bypass_mode: Some(1),
+                ..Default::default()
+            },
+            edid: Some(new_edid.clone()),
+        };
+
+        let patched = patch_firmware_image(&img, &req).unwrap();
+        assert_eq!(patched.container_kind, ContainerKind::V3bBankedOsd);
+        assert!(patched.v3_mirror_synced);
+        let new_common = &patched.bytes
+            [HEADER_LEN + V3_COMMON_MIRROR_SRC..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN];
+        let new_b0_mirror = &patched.bytes
+            [HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN];
+        assert_eq!(new_common, new_b0_mirror);
+        assert_ne!(new_b0_mirror, orig_mirror.as_slice());
+        assert_eq!(new_b0_mirror, &new_edid[0xD0..0x100]);
+        // V3b OSD tail bytes past 0x18034 must remain byte-for-byte identical.
+        assert_eq!(&patched.bytes[V3_TRAILER_END..], orig_tail.as_slice());
+        assert!(patched.report.header_checksum_ok && patched.report.code_checksum_ok);
+        assert_eq!(patched.report.osd_slots.len(), 1);
+    }
+
+    #[test]
+    fn patch_rejects_bad_edid_and_unsupported_spdif() {
+        let orig_edid = make_valid_edid_256(0x21, 0x57, 0x1001);
+        let blob = make_sample_blob(TARGET_MS2130, 0x00, 0x0400);
+        let img = pack_synthetic_v2(0x1000, 0x0200, 0x0400, &blob, &orig_edid);
+
+        // Bad EDID length
+        assert!(matches!(
+            patch_firmware_image(
+                &img,
+                &PatchRequest {
+                    profile: MscfProfile::default(),
+                    edid: Some(orig_edid[..128].to_vec()),
+                }
+            ),
+            Err(ProtoError::InvalidEdid(_))
+        ));
+
+        // Bad EDID header
+        let mut bad_hdr = orig_edid.clone();
+        bad_hdr[0] = 0xAA;
+        assert!(matches!(
+            patch_firmware_image(
+                &img,
+                &PatchRequest {
+                    profile: MscfProfile::default(),
+                    edid: Some(bad_hdr),
+                }
+            ),
+            Err(ProtoError::InvalidEdid(_))
+        ));
+
+        // Bad EDID base block checksum
+        let mut bad_base = orig_edid.clone();
+        bad_base[127] ^= 0x01;
+        assert!(matches!(
+            patch_firmware_image(
+                &img,
+                &PatchRequest {
+                    profile: MscfProfile::default(),
+                    edid: Some(bad_base),
+                }
+            ),
+            Err(ProtoError::InvalidEdid(_))
+        ));
+
+        // Bad EDID CTA-861 extension checksum
+        let mut bad_ext = orig_edid.clone();
+        bad_ext[255] ^= 0x01;
+        assert!(matches!(
+            patch_firmware_image(
+                &img,
+                &PatchRequest {
+                    profile: MscfProfile::default(),
+                    edid: Some(bad_ext),
+                }
+            ),
+            Err(ProtoError::InvalidEdid(_))
+        ));
+
+        // Unsupported spdif_out_mode when CAP_SPDIF_OUT is absent
+        assert!(matches!(
+            patch_firmware_image(
+                &img,
+                &PatchRequest {
+                    profile: MscfProfile {
+                        spdif_out_mode: Some(true),
+                        ..Default::default()
+                    },
+                    edid: None,
+                }
+            ),
+            Err(ProtoError::InvalidMscf(_))
+        ));
+    }
+
+    #[test]
+    fn v3_find_mscf_excludes_b0_mirror_and_enforces_home_edid_bound() {
+        let orig_edid = make_valid_edid_256(0x21, 0x57, 0x4001);
+        let new_edid = make_valid_edid_256(0x38, 0xA3, 0x4002);
+
+        // 1. MSCF placed directly in C:7FD0..7FFF and mirrored into B0:FFD0..FFFF must
+        //    resolve uniquely to 0x7FD0 and patch + re-mirror cleanly.
+        let blob_in_mirror = make_sample_blob(TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES, 0x0400);
+        let img_mirror = pack_synthetic_v3(
+            V3_COMMON_MIRROR_SRC,
+            0x0400,
+            &blob_in_mirror,
+            &orig_edid,
+            false,
+        );
+        let code_mirror = &img_mirror[HEADER_LEN..HEADER_LEN + V3_BANKED_CODE_LEN];
+        let (off, found) = find_mscf_in_code(code_mirror).unwrap().unwrap();
+        assert_eq!(off, V3_COMMON_MIRROR_SRC);
+        assert_eq!(found.code_offset, Some(V3_COMMON_MIRROR_SRC));
+
+        let patched = patch_firmware_image(
+            &img_mirror,
+            &PatchRequest {
+                profile: MscfProfile {
+                    nosig_mode: Some(NosigMode::HoldStream),
+                    ..Default::default()
+                },
+                edid: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            &patched.bytes[HEADER_LEN + V3_COMMON_MIRROR_SRC
+                ..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+            &patched.bytes[HEADER_LEN + V3_BANK0_MIRROR_DST
+                ..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+        );
+        assert_eq!(
+            patched.report.mscf.unwrap().body.nosig_mode,
+            NosigMode::HoldStream
+        );
+
+        // A real second MSCF outside B0:FFD0..FFFF (e.g. Bank 0 0x8100) is still rejected.
+        let mut dup_code = code_mirror.to_vec();
+        let raw_blob = blob_in_mirror.to_bytes().unwrap();
+        dup_code[0x8100..0x8100 + MSCF_BLOB_LEN].copy_from_slice(&raw_blob);
+        assert_eq!(
+            find_mscf_in_code(&dup_code),
+            Err(ProtoError::MscfDuplicate { count: 2 })
+        );
+
+        // 2. V3 banked images MUST enforce edid_code_addr + edid_len <= 0x8000 (HOME space).
+        for bad_addr in [0x7F01u16, 0x8000, 0x9000] {
+            let blob_bad_edid =
+                make_sample_blob(TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES, bad_addr);
+            let img_bad = pack_synthetic_v3(0x0200, 0x0400, &blob_bad_edid, &orig_edid, false);
+            let err = patch_firmware_image(
+                &img_bad,
+                &PatchRequest {
+                    profile: MscfProfile::default(),
+                    edid: Some(new_edid.clone()),
+                },
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, ProtoError::InvalidMscf(ref m) if m.contains("V3 HOME")),
+                "expected V3 HOME bound rejection for edid_code_addr=0x{bad_addr:04X}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mscf_caps_decodes_all_flags_including_uvc_xu_and_osd() {
+        assert_eq!(CAP_HDMI_TX, 0x01);
+        assert_eq!(CAP_SPDIF_OUT, 0x02);
+        assert_eq!(CAP_EXT_CODEC, 0x04);
+        assert_eq!(CAP_UVC_XU, 0x08);
+        assert_eq!(CAP_FLASH_SAVE, 0x10);
+        assert_eq!(CAP_S_SERIES, 0x20);
+        assert_eq!(CAP_OSD, 0x40);
+
+        let empty = MscfCaps::from_bits(0x00);
+        assert_eq!(empty.to_bits(), 0x00);
+        assert!(!empty.uvc_xu && !empty.osd);
+        assert!(empty.labels().is_empty());
+        assert!(empty.active_names().is_empty());
+        assert_eq!(empty.to_string(), "none");
+
+        let only_osd = MscfCaps::from_bits(CAP_OSD);
+        assert!(only_osd.osd);
+        assert!(!only_osd.uvc_xu && !only_osd.hdmi_tx);
+        assert_eq!(only_osd.labels(), vec!["osd"]);
+        assert_eq!(only_osd.to_string(), "osd");
+
+        let only_xu = MscfCaps::from_bits(CAP_UVC_XU);
+        assert!(only_xu.uvc_xu);
+        assert!(!only_xu.osd);
+        assert_eq!(only_xu.labels(), vec!["uvc_xu"]);
+        assert_eq!(only_xu.to_string(), "uvc_xu");
+
+        let all = MscfCaps::from_bits(
+            CAP_HDMI_TX
+                | CAP_SPDIF_OUT
+                | CAP_EXT_CODEC
+                | CAP_UVC_XU
+                | CAP_FLASH_SAVE
+                | CAP_S_SERIES
+                | CAP_OSD,
+        );
+        assert_eq!(all.to_bits(), 0x7F);
+        assert!(
+            all.hdmi_tx
+                && all.spdif_out
+                && all.ext_codec
+                && all.uvc_xu
+                && all.flash_save
+                && all.s_series
+                && all.osd
+        );
+        assert_eq!(
+            all.labels(),
+            vec![
+                "hdmi_tx",
+                "spdif_out",
+                "ext_codec",
+                "uvc_xu",
+                "flash_save",
+                "s_series",
+                "osd",
+            ]
+        );
+        assert_eq!(all.active_names(), all.labels());
+        assert_eq!(
+            all.to_string(),
+            "hdmi_tx, spdif_out, ext_codec, uvc_xu, flash_save, s_series, osd"
+        );
+
+        let v3b_caps =
+            MscfCaps::from_bits(CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_UVC_XU | CAP_S_SERIES | CAP_OSD);
+        let json = serde_json::to_value(v3b_caps).unwrap();
+        assert_eq!(json["raw"], 0x6B);
+        assert_eq!(json["hdmi_tx"], true);
+        assert_eq!(json["spdif_out"], true);
+        assert_eq!(json["ext_codec"], false);
+        assert_eq!(json["uvc_xu"], true);
+        assert_eq!(json["flash_save"], false);
+        assert_eq!(json["s_series"], true);
+        assert_eq!(json["osd"], true);
+        let roundtrip: MscfCaps = serde_json::from_value(json).unwrap();
+        assert_eq!(roundtrip, v3b_caps);
+    }
+
+    #[test]
+    fn v3b_116736_mscf_cap_osd_inspect_and_patch_preserves_osd_tail_byte_exact() {
+        let orig_edid = make_valid_edid_256(0x21, 0x57, 0x5001);
+        let new_edid = make_valid_edid_256(0x38, 0xA3, 0x5002);
+        let cap_flags = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_UVC_XU | CAP_S_SERIES | CAP_OSD;
+        let blob = make_sample_blob(TARGET_MS2131S, cap_flags, 0x7F00);
+
+        // Build exact canonical 116,736 B (0x1C800) V3b image:
+        // 0x00000..0x18033 V3a container + 0x18034..0x19FFF 0xFF pad
+        // + 0x1A000..0x1C719 10,010 B 4bpp OSD slot 0 + 0x1C71A..0x1C7FF 230 B 0xFF pad.
+        assert_eq!(OSD_SLOT0_PADDED_END, 116_736);
+        let mut img = vec![0xFFu8; OSD_SLOT0_PADDED_END];
+        img[0..16].copy_from_slice(&[
+            0x3C, 0xC3, 0x80, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x07, 26, 5, 21, 0,
+        ]);
+        img[HEADER_LEN + 0x0200..HEADER_LEN + 0x0200 + MSCF_BLOB_LEN]
+            .copy_from_slice(&blob.to_bytes().unwrap());
+        img[HEADER_LEN + 0x7F00..HEADER_LEN + 0x7F00 + orig_edid.len()].copy_from_slice(&orig_edid);
+
+        let mut mirror = [0u8; V3_MIRROR_LEN];
+        mirror.copy_from_slice(
+            &img[HEADER_LEN + V3_COMMON_MIRROR_SRC
+                ..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+        );
+        img[HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+            .copy_from_slice(&mirror);
+
+        // Deterministic 4bpp OSD slot 0 bitmap (10,010 B = 20,020 pixels):
+        // 2,000 bytes 0xF0 (2,000 non-blank) + 1,000 bytes 0x07 (1,000 non-blank)
+        // + 1,005 bytes 0xA5 (2,010 non-blank) + 6,005 bytes 0x00 (0 non-blank) = 5,010 non-blank.
+        let osd_slice = &mut img[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_BYTE_LEN];
+        osd_slice[0..2_000].fill(0xF0);
+        osd_slice[2_000..3_000].fill(0x07);
+        osd_slice[3_000..4_005].fill(0xA5);
+        osd_slice[4_005..OSD_BYTE_LEN].fill(0x00);
+
+        let mut hdr = [0u8; HEADER_LEN];
+        hdr.copy_from_slice(&img[..HEADER_LEN]);
+        let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+        let csum = sum16(&img[HEADER_LEN..HEADER_LEN + V3_BANKED_CODE_LEN]);
+        let tr = HEADER_LEN + V3_BANKED_CODE_LEN;
+        img[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+        img[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+
+        // Inspect before patching: verifies ContainerKind::V3bBankedOsd, OSD slot 0, and MSCF caps.
+        let before = parse_image(&img).unwrap();
+        assert_eq!(before.file_size, 116_736);
+        assert_eq!(before.container_kind, ContainerKind::V3bBankedOsd);
+        assert!(before.header_checksum_ok && before.code_checksum_ok);
+        assert_eq!(before.osd_slots.len(), 1);
+        let osd_before = &before.osd_slots[0];
+        assert_eq!(osd_before.slot, 0);
+        assert_eq!(osd_before.offset, OSD_SLOT0_OFFSET);
+        assert_eq!(osd_before.byte_len, OSD_BYTE_LEN);
+        assert_eq!(osd_before.non_blank_pixels, 5_010);
+        assert_eq!(osd_before.total_pixels, 20_020);
+        assert!((osd_before.coverage_pct - (5_010.0 * 100.0 / 20_020.0)).abs() < 1e-4);
+        assert!(osd_before.preceding_pad_clean);
+        assert_eq!(osd_before.sha256.len(), 64);
+
+        let mscf_before = before.mscf.as_ref().expect("V3b MSCF decoded");
+        assert!(mscf_before.crc_ok);
+        assert_eq!(mscf_before.caps.raw, 0x6B);
+        assert!(mscf_before.caps.osd);
+        assert!(mscf_before.caps.uvc_xu);
+        assert_eq!(
+            mscf_before.caps.labels(),
+            vec!["hdmi_tx", "spdif_out", "uvc_xu", "s_series", "osd"]
+        );
+
+        let orig_tail = img[V3_TRAILER_END..OSD_SLOT0_PADDED_END].to_vec();
+        assert_eq!(orig_tail.len(), 116_736 - V3_TRAILER_END);
+
+        // Patch header + MSCF + EDID + V3 B0:FFD0..FFFF mirror and verify tail byte-for-byte.
+        let req = PatchRequest {
+            profile: MscfProfile {
+                vid: Some(0x345F),
+                pid: Some(0x2133),
+                video_name: Some("Open2131S OSD".into()),
+                audio_name: Some("Open2131S Aud".into()),
+                serial: Some("20260521".into()),
+                nosig_mode: Some(NosigMode::HoldStream),
+                raw_bypass_mode: Some(3),
+                sharpness: Some(true),
+                mjpeg_q_default: Some(MjpegQDefault::Q75),
+                mjpeg_vehc_mode: Some(MjpegVehcMode::Stock),
+                spdif_out_mode: Some(true),
+                edid_mode: Some(EdidMode::Fallback),
+                pu_def: Some([48, 52, 50, 56]),
+            },
+            edid: Some(new_edid.clone()),
+        };
+
+        let patched = patch_firmware_image(&img, &req).unwrap();
+        assert_eq!(patched.bytes.len(), 116_736);
+        assert_eq!(patched.container_kind, ContainerKind::V3bBankedOsd);
+        assert!(patched.v3_mirror_synced);
+        assert!(patched.edid_patched);
+        assert_eq!(
+            &patched.bytes[HEADER_LEN + V3_COMMON_MIRROR_SRC
+                ..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+            &patched.bytes[HEADER_LEN + V3_BANK0_MIRROR_DST
+                ..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+        );
+        assert_eq!(
+            &patched.bytes[HEADER_LEN + V3_BANK0_MIRROR_DST
+                ..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN],
+            &new_edid[0xD0..0x100]
+        );
+        // Entire V3b OSD tail (0x18034..0x1C7FF) must be preserved byte-for-byte.
+        assert_eq!(
+            &patched.bytes[V3_TRAILER_END..OSD_SLOT0_PADDED_END],
+            orig_tail.as_slice()
+        );
+
+        let after = parse_image(&patched.bytes).unwrap();
+        assert_eq!(after.container_kind, ContainerKind::V3bBankedOsd);
+        assert!(after.header_checksum_ok && after.code_checksum_ok);
+        assert_eq!(after.header.vid, Some(0x345F));
+        assert_eq!(after.header.pid, Some(0x2133));
+        assert_eq!(
+            after.header.video_slot.value.as_deref(),
+            Some("Open2131S OSD")
+        );
+        assert_eq!(
+            after.header.audio_slot.value.as_deref(),
+            Some("Open2131S Aud")
+        );
+        assert_eq!(after.osd_slots, before.osd_slots);
+
+        let mscf_after = after.mscf.expect("patched V3b MSCF");
+        assert!(mscf_after.crc_ok);
+        assert_eq!(mscf_after.caps, mscf_before.caps);
+        assert_eq!(mscf_after.body.nosig_mode, NosigMode::HoldStream);
+        assert_eq!(mscf_after.body.raw_bypass_mode, 3);
+        assert!(mscf_after.body.sharpness);
+        assert_eq!(mscf_after.body.mjpeg_q_default, MjpegQDefault::Q75);
+        assert_eq!(mscf_after.body.mjpeg_vehc_mode, MjpegVehcMode::Stock);
+        assert!(mscf_after.body.spdif_out_mode);
+        assert_eq!(mscf_after.body.edid_mode, EdidMode::Fallback);
+        assert_eq!(mscf_after.body.pu_def, [48, 52, 50, 56]);
+        assert_eq!(mscf_after.body.serial_override.as_deref(), Some("20260521"));
+    }
+
+    #[test]
+    fn stamp_mscf_in_code_stamps_edid_addr_and_crc16() {
+        let edid = make_valid_edid_256(0x3D, 0xB3, 0x2131);
+        let mut code = vec![0xFFu8; 0x1000];
+        let mscf_off = 0x0100usize;
+        let edid_off = 0x0400usize;
+        let mut raw = [0u8; MSCF_BLOB_LEN];
+        raw[0..4].copy_from_slice(&MSCF_MAGIC);
+        raw[4] = MSCF_SCHEMA_VER;
+        raw[5] = MSCF_BLOB_LEN as u8;
+        raw[6] = TARGET_MS2131;
+        raw[7] = CAP_HDMI_TX;
+        raw[8..11].copy_from_slice(&[1, 0, 0]);
+        raw[11] = MSCF_POLICY_OFFSET;
+        raw[14..16].copy_from_slice(&MSCF_EDID_LEN.to_le_bytes());
+        raw[22..46].copy_from_slice(&MscfBody::default().to_bytes().unwrap());
+        code[mscf_off..mscf_off + MSCF_BLOB_LEN].copy_from_slice(&raw);
+        code[edid_off..edid_off + edid.len()].copy_from_slice(&edid);
+
+        assert_eq!(find_mscf_magic_positions(&code), vec![mscf_off]);
+        let stamped =
+            stamp_mscf_in_code(&mut code, edid_off as u16, Some(mscf_off), false).unwrap();
+        assert_eq!(stamped, mscf_off);
+
+        let (found_off, blob) = find_mscf_in_code(&code).unwrap().unwrap();
+        assert_eq!(found_off, mscf_off);
+        assert_eq!(blob.edid_code_addr, edid_off as u16);
+        assert!(blob.crc_ok);
+
+        // Wrong expected symbol address rejected.
+        assert!(stamp_mscf_in_code(&mut code, edid_off as u16, Some(mscf_off + 2), false).is_err());
+        // Bad EDID header rejected.
+        code[edid_off] = 0xAA;
+        assert!(stamp_mscf_in_code(&mut code, edid_off as u16, Some(mscf_off), false).is_err());
+    }
+}

@@ -1,0 +1,836 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! USB re-flashing, `0xFC` HID-only mode (`345f:0001`), and `P2.1` cold-boot suite (`emu_flash.py`).
+
+use std::fs;
+use std::path::PathBuf;
+
+use clap::Args;
+
+use crate::EmuError;
+use crate::fixtures::{
+    CFG_DESC_RECOVERY, HID_REPORT_VS, gd, hid_get, hid_set, r16, utf16_desc, uvc_get,
+};
+use crate::periph::{HostStep, StepOutcome};
+use crate::runner::{ProfileResult, run_flash_profile};
+
+/// CLI arguments for `ms213x-emu flash`.
+#[derive(Debug, Clone, Args)]
+pub struct FlashArgs {
+    #[arg(long)]
+    pub v3: bool,
+    #[arg(long, value_parser = ["ms2130", "ms2131", "ms2130s", "ms2131s"])]
+    pub target: String,
+    pub code: PathBuf,
+    pub map: PathBuf,
+    pub bin: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TargetSpec {
+    v3: bool,
+    pid: u16,
+    rec_prod: &'static str,
+    reenum_addr: u16,
+}
+
+fn target_spec(target: &str) -> Result<TargetSpec, EmuError> {
+    match target {
+        "ms2130" => Ok(TargetSpec {
+            v3: false,
+            pid: 0x2130,
+            rec_prod: "MS2130 Recovery",
+            reenum_addr: 0x7F02,
+        }),
+        "ms2131" => Ok(TargetSpec {
+            v3: false,
+            pid: 0x2131,
+            rec_prod: "MS2131 Recovery",
+            reenum_addr: 0x7F02,
+        }),
+        "ms2130s" => Ok(TargetSpec {
+            v3: true,
+            pid: 0x2132,
+            rec_prod: "MS2130S Recovery",
+            reenum_addr: 0x3F02,
+        }),
+        "ms2131s" => Ok(TargetSpec {
+            v3: true,
+            pid: 0x2133,
+            rec_prod: "MS2131S Recovery",
+            reenum_addr: 0x3F02,
+        }),
+        other => Err(EmuError::Assertion(format!("unknown target '{other}'"))),
+    }
+}
+
+fn cmd_pkt(v3_or_rec: bool, payload8: [u8; 8]) -> Vec<u8> {
+    if v3_or_rec {
+        let mut out = Vec::with_capacity(9);
+        out.push(0x01);
+        out.extend_from_slice(&payload8);
+        out
+    } else {
+        payload8.to_vec()
+    }
+}
+
+fn make_seed_flash(bin_bytes: &[u8]) -> Vec<u8> {
+    let mut buf = vec![0xFFu8; 0x10_0000];
+    let n = bin_bytes.len().min(buf.len());
+    buf[..n].copy_from_slice(&bin_bytes[..n]);
+    for i in 0..0x1000usize {
+        buf[0x02_0000 + i] = (((i * 73) ^ (i >> 4) ^ 0x5A) & 0xFF) as u8;
+        buf[0x03_0000 + i] = (((i * 37) ^ 0xA5) & 0xFF) as u8;
+        buf[0x03_1000 + i] = (((i * 19) ^ 0x33) & 0xFF) as u8;
+        buf[0x03_2000 + i] = (((i * 29) ^ 0xCC) & 0xFF) as u8;
+    }
+    buf
+}
+
+fn pattern_bytes(n: usize, seed: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(n);
+    let mut x = seed;
+    for _ in 0..n {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7FFF_FFFF;
+        out.push(((x >> 16) & 0xFF) as u8);
+    }
+    out
+}
+
+fn hid_set_step(name: impl Into<String>, wval: u16, iface: u8, payload: &[u8]) -> HostStep {
+    let (setup, data) = hid_set(wval, iface, payload);
+    HostStep::control_out(name, setup, data)
+}
+
+fn assert_stall(res: &ProfileResult, name: &str, ctx: &str) -> Result<(), EmuError> {
+    let st = res.first(name)?;
+    if st.outcome != StepOutcome::Stall {
+        return Err(EmuError::Assertion(format!(
+            "{ctx} {name} got {:?}, want STALL",
+            st.outcome
+        )));
+    }
+    Ok(())
+}
+
+/// Minimal FIPS 180-4 SHA-256 hex digest (used for log parity with `emu_flash.py`).
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for blk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (i, chunk) in blk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*chunk);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *dst = dst.wrapping_add(add);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{word:08x}");
+    }
+    out
+}
+
+fn hex_str(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for &byte in b {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{byte:02x}");
+    }
+    s
+}
+
+/// Test 1: P2.1 == 0 boot strap always boots NORMAL + safety STALLs + F005 bit 6.
+fn test1_p21_boot_normal(
+    code: &[u8],
+    flash_bytes: &[u8],
+    target: &str,
+    spec: TargetSpec,
+) -> Result<(), EmuError> {
+    let v3 = spec.v3;
+    let mut bad_r2 = vec![0x02];
+    bad_r2.extend(std::iter::repeat_n(0xAA, 63));
+    let mut bad_r3 = vec![0x03];
+    bad_r3.extend(std::iter::repeat_n(0x55, 63));
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("cfg9", gd(2, 0, 9, 0)),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("uvc_probe", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        hid_set_step("bad_0302_set", 0x0302, 4, &bad_r2),
+        hid_set_step("bad_0303_set", 0x0303, 4, &bad_r3),
+        HostStep::control_in("bad_0302_get", hid_get(0x0302, 4, 64)),
+        HostStep::control_in("bad_0303_get", hid_get(0x0303, 4, 64)),
+    ];
+    if v3 {
+        script.push(hid_set_step(
+            "s_bad_0300_set",
+            0x0300,
+            4,
+            &[0xF4, 0, 0, 0, 0, 0, 0, 0],
+        ));
+        script.push(HostStep::control_in(
+            "s_bad_0300_get",
+            hid_get(0x0300, 4, 8),
+        ));
+        script.push(hid_set_step(
+            "s_bad_op_f0",
+            0x0301,
+            4,
+            &[1, 0xF0, 0, 0, 0, 0, 0, 0, 0],
+        ));
+    } else {
+        script.push(hid_set_step(
+            "ns_bad_0301_9b",
+            0x0301,
+            4,
+            &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0],
+        ));
+    }
+
+    let res = run_flash_profile(
+        code,
+        flash_bytes,
+        script,
+        v3,
+        spec.reenum_addr,
+        4,
+        0xFD,
+        60_000_000,
+    )?;
+
+    let dev = res.first_bytes("dev")?;
+    let got_vid = r16(dev, 8);
+    let got_pid = r16(dev, 10);
+    if (got_vid, got_pid) != (0x345F, spec.pid) {
+        return Err(EmuError::Assertion(format!(
+            "{target} P2.1==0 booted VID:PID={got_vid:04X}:{got_pid:04X}, want 345F:{:04X}",
+            spec.pid
+        )));
+    }
+    let cfg9 = res.first_bytes("cfg9")?;
+    if cfg9[4] != 5 {
+        return Err(EmuError::Assertion(format!(
+            "{target} expected 5 interfaces in normal mode, got {}",
+            cfg9[4]
+        )));
+    }
+    let uvc_probe = res.first_bytes("uvc_probe")?;
+    if uvc_probe.len() != 26 {
+        return Err(EmuError::Assertion(format!(
+            "{target} uvc_probe len {}, want 26",
+            uvc_probe.len()
+        )));
+    }
+    for k in [
+        "bad_0302_set",
+        "bad_0303_set",
+        "bad_0302_get",
+        "bad_0303_get",
+    ] {
+        assert_stall(&res, k, target)?;
+    }
+    if v3 {
+        for k in ["s_bad_0300_set", "s_bad_0300_get", "s_bad_op_f0"] {
+            assert_stall(&res, k, target)?;
+        }
+        let f005 = res.cpu.x[0xF005];
+        if (f005 & 0x40) != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{target} S REG_SYS_GATE 0xF005=0x{f005:02X} bit 6 should be 0"
+            )));
+        }
+    } else {
+        assert_stall(&res, "ns_bad_0301_9b", target)?;
+        let f005 = res.cpu.x[0xF005];
+        if (f005 & 0x40) != 0x40 {
+            return Err(EmuError::Assertion(format!(
+                "{target} non-S REG_SYS_GATE 0xF005=0x{f005:02X} bit 6 should be 1"
+            )));
+        }
+    }
+
+    if res.model.pp_count != 0 || res.model.se_count != 0 || res.model.ce_count != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{target} unexpected flash mutations: pp={} se={} ce={}",
+            res.model.pp_count, res.model.se_count, res.model.ce_count
+        )));
+    }
+    if res.model.flash.as_slice() != flash_bytes {
+        return Err(EmuError::Assertion(format!(
+            "{target} flash image modified unexpectedly in Test 1"
+        )));
+    }
+    println!(
+        "PASS Flash Test 1 ({target} P2.1==0 normal boot + safety + F005): PID=0x{got_pid:04X}, 0 flash writes"
+    );
+    Ok(())
+}
+
+/// Test 2: steve-m/ms213x_flash normal-mode flow (IF 4, 0xB6/0xC5/0xC6/0xF7/0xFE/0xF8).
+fn test2_ms213x_flash_normal(
+    code: &[u8],
+    flash_bytes: &[u8],
+    target: &str,
+    spec: TargetSpec,
+) -> Result<(), EmuError> {
+    let v3 = spec.v3;
+    let get_len: u16 = if v3 { 64 } else { 8 };
+    let page_data = pattern_bytes(512, 0x1234_5678);
+
+    let mxf_set = |name: String, p8: [u8; 8]| -> HostStep {
+        let pkt = cmd_pkt(v3, p8);
+        hid_set_step(name, 0x0301, 4, &pkt)
+    };
+    let mxf_get =
+        |name: String| -> HostStep { HostStep::control_in(name, hid_get(0x0301, 4, get_len)) };
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        // setup_spi() exact sequence from steve-m/ms213x_flash
+        mxf_set("s_pinmux0".into(), [0xB6, 0xF0, 0x1F, 0x00, 0, 0, 0, 0]),
+        mxf_set("s_c5_p3".into(), [0xC5, 0xB0, 0, 0, 0, 0, 0, 0]),
+        mxf_get("g_c5_p3".into()),
+        mxf_set("s_c6_p3".into(), [0xC6, 0xB0, 0xFB, 0, 0, 0, 0, 0]),
+        mxf_set("s_c5_p2".into(), [0xC5, 0xA0, 0, 0, 0, 0, 0, 0]),
+        mxf_get("g_c5_p2".into()),
+        mxf_set("s_c6_p2".into(), [0xC6, 0xA0, 0xFF, 0, 0, 0, 0, 0]),
+        mxf_set("s_pinmux1".into(), [0xB6, 0xF0, 0x1F, 0x10, 0, 0, 0, 0]),
+        // 0xF7 initial read of 16 bytes at 0x020000
+        mxf_set(
+            "s_f7_arm0".into(),
+            [0xF7, 0x01, 0x02, 0x00, 0x00, 0x01, 0x00, 0],
+        ),
+        mxf_set("s_f7_r0".into(), [0xF7, 0x00, 0, 0, 0, 0x00, 0x00, 0]),
+        mxf_get("g_f7_r0".into()),
+        mxf_set("s_f7_r1".into(), [0xF7, 0x00, 0, 0, 0, 0x00, 0x08, 0]),
+        mxf_get("g_f7_r1".into()),
+        // 0xFE chip erase
+        mxf_set("s_fe".into(), [0xFE, 0, 0, 0, 0, 0, 0, 0]),
+    ];
+
+    // 0xF8 write 2 pages (512 B) at 0x020000 in exact 6-byte chunks
+    for pg in 0..2usize {
+        let addr = 0x02_0000usize + pg * 256;
+        script.push(mxf_set(
+            format!("f8_open_{pg}"),
+            [
+                0xF8,
+                0x01,
+                ((addr >> 16) & 0xFF) as u8,
+                ((addr >> 8) & 0xFF) as u8,
+                (addr & 0xFF) as u8,
+                0x01,
+                0x00,
+                0,
+            ],
+        ));
+        let chunk_src = &page_data[pg * 256..(pg + 1) * 256];
+        for off in (0..256).step_by(6) {
+            let mut p8 = [0u8; 8];
+            p8[0] = 0xF8;
+            p8[1] = 0x00;
+            let end = (off + 6).min(256);
+            let len = end - off;
+            p8[2..2 + len].copy_from_slice(&chunk_src[off..end]);
+            script.push(mxf_set(format!("f8_d_{pg}_{off}"), p8));
+        }
+    }
+
+    // Verify full 512 B via 0xF7 burst read
+    script.push(mxf_set(
+        "s_f7_arm_v".into(),
+        [0xF7, 0x01, 0x02, 0x00, 0x00, 0x02, 0x00, 0],
+    ));
+    for off in (0..512usize).step_by(8) {
+        script.push(mxf_set(
+            format!("f7_sv_{off}"),
+            [
+                0xF7,
+                0x00,
+                0,
+                0,
+                0,
+                ((off >> 8) & 0xFF) as u8,
+                (off & 0xFF) as u8,
+                0,
+            ],
+        ));
+        script.push(mxf_get(format!("f7_gv_{off}")));
+    }
+
+    let res = run_flash_profile(
+        code,
+        flash_bytes,
+        script,
+        v3,
+        spec.reenum_addr,
+        4,
+        0xFF,
+        120_000_000,
+    )?;
+
+    fn unwrap_reply(rep: &[u8], v3: bool) -> Result<&[u8], EmuError> {
+        if v3 {
+            if rep.len() != 9 || rep[0] != 0x01 {
+                return Err(EmuError::Assertion(format!(
+                    "bad S reply: {}",
+                    hex_str(rep)
+                )));
+            }
+            Ok(&rep[1..9])
+        } else {
+            if rep.len() != 8 {
+                return Err(EmuError::Assertion(format!(
+                    "bad non-S reply: {}",
+                    hex_str(rep)
+                )));
+            }
+            Ok(rep)
+        }
+    }
+
+    if unwrap_reply(res.first_bytes("g_f7_r0")?, v3)? != &flash_bytes[0x02_0000..0x02_0008] {
+        return Err(EmuError::Assertion("g_f7_r0 mismatch".into()));
+    }
+    if unwrap_reply(res.first_bytes("g_f7_r1")?, v3)? != &flash_bytes[0x02_0008..0x02_0010] {
+        return Err(EmuError::Assertion("g_f7_r1 mismatch".into()));
+    }
+    if res.model.ce_count != 1 {
+        return Err(EmuError::Assertion(format!(
+            "expected 1 chip erase, got {}",
+            res.model.ce_count
+        )));
+    }
+    if !res.model.flash[0..0x1000].iter().all(|&b| b == 0xFF) {
+        return Err(EmuError::Assertion(
+            "chip erase did not clear sector 0".into(),
+        ));
+    }
+
+    let mut readback = Vec::with_capacity(512);
+    for off in (0..512usize).step_by(8) {
+        readback.extend_from_slice(unwrap_reply(res.first_bytes(&format!("f7_gv_{off}"))?, v3)?);
+    }
+    if readback != page_data {
+        return Err(EmuError::Assertion("0xF8->0xF7 readback mismatch!".into()));
+    }
+    if &res.model.flash[0x02_0000..0x02_0200] != page_data.as_slice() {
+        return Err(EmuError::Assertion("virtual SPI flash mismatch!".into()));
+    }
+    let sha = sha256_hex(&page_data);
+    if sha256_hex(&readback) != sha {
+        return Err(EmuError::Assertion("SHA-256 mismatch".into()));
+    }
+    println!(
+        "PASS Flash Test 2 ({target} ms213x_flash normal mode): setup_spi+0xFE+0xF8(512B)+0xF7 SHA-256={} OK",
+        &sha[..12]
+    );
+    Ok(())
+}
+
+/// Test 3: 0xFC 0x01 -> 345f:0001 HID-only bulk reflash + fallback + clean exit.
+fn test3_fc_hid_only_bulk_and_exit(
+    code: &[u8],
+    flash_bytes: &[u8],
+    target: &str,
+    spec: TargetSpec,
+) -> Result<(), EmuError> {
+    let v3 = spec.v3;
+    let bulk_4k = pattern_bytes(4096, 0xCAFE_BABE);
+    let w4_data: [u8; 4] = [0x11, 0x22, 0x33, 0x44];
+    let w1_byte: u8 = 0x5A;
+    let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
+
+    let mut rec_unarmed = vec![0x03];
+    rec_unarmed.extend(std::iter::repeat_n(0xAA, 63));
+    let mut bad_rid = vec![0x09];
+    bad_rid.extend(std::iter::repeat_n(0x11, 63));
+    let mut bulk_r3 = Vec::with_capacity(4096);
+    bulk_r3.push(0x03);
+    bulk_r3.extend_from_slice(&bulk_4k[..4095]);
+    let bulk_r2 = [0x02, bulk_4k[4095]];
+
+    let mut w4_pkt = [1, 0x34, 0x03, 0x20, 0xFE, 0, 0, 0, 0];
+    w4_pkt[5..9].copy_from_slice(&w4_data);
+
+    let script = vec![
+        // Phase 1: Normal mode boot -> 0xFC 0x01 soft re-enumeration
+        HostStep::control_in("dev_norm0", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr0",
+            [0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("set_cfg0", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        hid_set_step(
+            "fc_enter",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
+        ),
+        HostStep::wait_reenum(2),
+        // Phase 2: Enumerate 345f:0001 HID-only mode on IF 0
+        HostStep::control_in("dev_rec", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr_rec",
+            [0x00, 0x05, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("cfg_rec", gd(2, 0, 64, 0)),
+        HostStep::control_in("str2_rec", gd(3, 2, 255, 0x0409)),
+        HostStep::control_in(
+            "set_cfg_rec",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("rdesc_rec", [0x81, 0x06, 0x00, 0x22, 0x00, 0x00, 54, 0x00]),
+        HostStep::control_in("uvc_rec_stall", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        // Report 0 must STALL in 345f:0001 on ALL targets
+        hid_set_step("rec_bad_0300", 0x0300, 0, &[0xF4, 0, 0, 0, 0, 0, 0, 0]),
+        hid_set_step("rec_unarmed_0303", 0x0303, 0, &rec_unarmed),
+        // 0xF4 flash size (1 MiB)
+        hid_set_step("s_f4", 0x0301, 0, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
+        HostStep::control_in("g_f4", hid_get(0x0301, 0, 9)),
+        // 0xFB erase 4 KiB sector 0x030000 and 0x032000
+        hid_set_step(
+            "fb_30000",
+            0x0301,
+            0,
+            &[1, 0xFB, 0x03, 0x00, 0x00, 0, 0, 0, 0],
+        ),
+        hid_set_step(
+            "fb_32000",
+            0x0301,
+            0,
+            &[1, 0xFB, 0x03, 0x20, 0x00, 0, 0, 0, 0],
+        ),
+        // 0xE7 arm 4096 B write at 0x030000: wrong Report ID must STALL without mutating flash
+        hid_set_step(
+            "e7_w_arm",
+            0x0301,
+            0,
+            &[1, 0xE7, 0x00, 0x03, 0x00, 0x00, 0x10, 0x00, 0],
+        ),
+        hid_set_step("bad_rid_bulk", 0x0302, 0, &bad_rid),
+        // Write 4095 B via Report 3 + 1 B via Report 2 (total 4096 B across 16 x 256 B pages)
+        hid_set_step("bulk_w_r3", 0x0303, 0, &bulk_r3),
+        hid_set_step("bulk_w_r2", 0x0302, 0, &bulk_r2),
+        // Further write when hid_spi_todo == 0 must STALL
+        hid_set_step("bulk_w_over", 0x0302, 0, &[0x02, 0x99]),
+        // 0x34 4-byte write crossing 256 B page boundary (0x0320FE..0x032101) + 0xF6 1-byte write
+        hid_set_step("w4_cross", 0x0301, 0, &w4_pkt),
+        hid_set_step(
+            "w1_single",
+            0x0301,
+            0,
+            &[1, 0xF6, 0x03, 0x21, 0x05, w1_byte, 0, 0, 0],
+        ),
+        // 0xF5 readback of 0x34 + 0xF6 region
+        hid_set_step("f5_s0", 0x0301, 0, &[1, 0xF5, 0x03, 0x20, 0xFC, 0, 0, 0, 0]),
+        HostStep::control_in("f5_g0", hid_get(0x0301, 0, 9)),
+        hid_set_step("f5_s1", 0x0301, 0, &[1, 0xF5, 0x03, 0x21, 0x04, 0, 0, 0, 0]),
+        HostStep::control_in("f5_g1", hid_get(0x0301, 0, 9)),
+        // 0xE7 arm 4096 B bulk read at 0x030000: Report 3 (4095 B) + Report 2 (1 B)
+        hid_set_step(
+            "e7_r_arm",
+            0x0301,
+            0,
+            &[1, 0xE7, 0x00, 0x03, 0x00, 0x00, 0x10, 0x00, 0],
+        ),
+        HostStep::control_in("bulk_r_r3", hid_get(0x0303, 0, 4096)),
+        HostStep::control_in("bulk_r_r2", hid_get(0x0302, 0, 64)),
+        // Test 0xFB 64 KiB fallback (disable 0x20 SE -> witness probe forces 0xD8 BE64K)
+        HostStep::disable_erase(vec![0x20]),
+        hid_set_step(
+            "fb_fallback",
+            0x0301,
+            0,
+            &[1, 0xFB, 0x03, 0x10, 0x00, 0, 0, 0, 0],
+        ),
+        HostStep::disable_erase(Vec::new()),
+        // Test 0xFF deferred chip erase + 0xFD poll -> wait -> 0xFD == 0
+        hid_set_step("ff_defer", 0x0301, 0, &[1, 0xFF, 0, 0, 0, 0, 0, 0, 0]),
+        HostStep::wait(200_000),
+        hid_set_step("fd_s", 0x0301, 0, &[1, 0xFD, 0, 0, 0, 0, 0, 0, 0]),
+        HostStep::control_in("fd_g", hid_get(0x0301, 0, 9)),
+        // Phase 3: Exit HID-only via 0xB6 DD FF 5A -> normal VID:PID
+        hid_set_step(
+            "b6_exit",
+            0x0301,
+            0,
+            &[1, 0xB6, 0xDD, 0xFF, 0x5A, 0, 0, 0, 0],
+        ),
+        HostStep::wait_reenum(3),
+        HostStep::control_in("dev_norm1", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr1",
+            [0x00, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        // Phase 4: Re-enter 0xFC 0x01 and exit via 0xFC 0x00
+        hid_set_step(
+            "fc_enter2",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
+        ),
+        HostStep::wait_reenum(4),
+        HostStep::control_in("dev_rec2", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr_rec2",
+            [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "set_cfg_rec2",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        hid_set_step("fc_exit0", 0x0301, 0, &[1, 0xFC, 0x00, 0, 0, 0, 0, 0, 0]),
+        HostStep::wait_reenum(5),
+        HostStep::control_in("dev_norm2", gd(1, 0, 18, 0)),
+    ];
+
+    let res = run_flash_profile(
+        code,
+        flash_bytes,
+        script,
+        v3,
+        spec.reenum_addr,
+        4,
+        0xFF,
+        160_000_000,
+    )?;
+
+    let check_vid_pid = |step: &str, want_pid: u16| -> Result<(), EmuError> {
+        let d = res.first_bytes(step)?;
+        let (v, p) = (r16(d, 8), r16(d, 10));
+        if (v, p) != (0x345F, want_pid) {
+            return Err(EmuError::Assertion(format!(
+                "{target} {step}: VID:PID={v:04X}:{p:04X}, want 345F:{want_pid:04X}"
+            )));
+        }
+        Ok(())
+    };
+
+    check_vid_pid("dev_norm0", spec.pid)?;
+    check_vid_pid("dev_rec", 0x0001)?;
+    if res.first_bytes("cfg_rec")? != CFG_DESC_RECOVERY {
+        return Err(EmuError::Assertion(format!("{target} cfg_rec mismatch")));
+    }
+    if res.first_bytes("str2_rec")? != utf16_desc(spec.rec_prod).as_slice() {
+        return Err(EmuError::Assertion(format!("{target} str2_rec mismatch")));
+    }
+    if res.first_bytes("rdesc_rec")? != HID_REPORT_VS {
+        return Err(EmuError::Assertion(format!("{target} rdesc_rec mismatch")));
+    }
+    for k in [
+        "uvc_rec_stall",
+        "rec_bad_0300",
+        "rec_unarmed_0303",
+        "bad_rid_bulk",
+        "bulk_w_over",
+    ] {
+        assert_stall(&res, k, target)?;
+    }
+
+    let exp_f4: [u8; 9] = if v3 {
+        [0x01, 0xF4, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00]
+    } else {
+        [0x01, 0xF4, 0xF4, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00]
+    };
+    let got_f4 = res.first_bytes("g_f4")?;
+    if got_f4 != exp_f4 {
+        return Err(EmuError::Assertion(format!(
+            "{target} 0xF4={} want {}",
+            hex_str(got_f4),
+            hex_str(&exp_f4)
+        )));
+    }
+
+    // 0x34 across page boundary + 0xF6 1-byte write verification via 0xF5
+    let mut exp_f5_0 = [0x01, 0xFF, 0xFF, 0, 0, 0, 0, 0xFF, 0xFF];
+    exp_f5_0[3..7].copy_from_slice(&w4_data);
+    let got_f5_0 = res.first_bytes("f5_g0")?;
+    if got_f5_0 != exp_f5_0 {
+        return Err(EmuError::Assertion(format!(
+            "{target} f5_g0={}",
+            hex_str(got_f5_0)
+        )));
+    }
+    let exp_f5_1 = [0x01, 0xFF, w1_byte, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+    let got_f5_1 = res.first_bytes("f5_g1")?;
+    if got_f5_1 != exp_f5_1 {
+        return Err(EmuError::Assertion(format!(
+            "{target} f5_g1={}",
+            hex_str(got_f5_1)
+        )));
+    }
+
+    // 4096 B bulk readback SHA-256 verification
+    let r3 = res.first_bytes("bulk_r_r3")?;
+    let r2 = res.first_bytes("bulk_r_r2")?;
+    if r3.len() != 4096 || r3[0] != 0x03 || r2.len() != 2 || r2[0] != 0x02 {
+        return Err(EmuError::Assertion(format!(
+            "{target} bad bulk readback lengths: r3={} r2={}",
+            r3.len(),
+            r2.len()
+        )));
+    }
+    let mut got_4k = Vec::with_capacity(4096);
+    got_4k.extend_from_slice(&r3[1..]);
+    got_4k.extend_from_slice(&r2[1..]);
+    let bulk_sha = sha256_hex(&bulk_4k);
+    if got_4k != bulk_4k || sha256_hex(&got_4k) != bulk_sha {
+        return Err(EmuError::Assertion("4K bulk SHA-256 mismatch!".into()));
+    }
+
+    // Verify EP0 OUT bulk TRB lengths were multiples of SS MPS (512 B)
+    let bulk_out_trbs: Vec<u32> = res
+        .model
+        .ep0_out_trbs
+        .iter()
+        .filter(|&&(bpl, _)| bpl == 0x0000)
+        .map(|&(_, sz)| sz)
+        .collect();
+    if bulk_out_trbs.len() < 2 || !bulk_out_trbs.iter().all(|&sz| sz.is_multiple_of(512)) {
+        return Err(EmuError::Assertion(format!(
+            "EP0 OUT bulk TRB sizes not MPS-aligned: {bulk_out_trbs:?}"
+        )));
+    }
+
+    // Verify 0xD8 fallback actually ran (0x20 was disabled for fb_fallback)
+    if !res.model.spi_ops.iter().any(|&(op, _)| op == 0xD8) {
+        return Err(EmuError::Assertion(
+            "0xFB did not fall back to 0xD8 when 0x20 failed!".into(),
+        ));
+    }
+
+    // Verify 0xFF deferred chip erase completed cleanly
+    let fd_g = res.first_bytes("fd_g")?;
+    if fd_g.len() < 4 || fd_g[..4] != [0x01, 0xFD, 0xFD, 0x00] {
+        return Err(EmuError::Assertion(format!(
+            "0xFD after 0xFF: {}",
+            hex_str(fd_g)
+        )));
+    }
+    if res.model.ce_count != 1 || !res.model.flash[..0x4_0000].iter().all(|&b| b == 0xFF) {
+        return Err(EmuError::Assertion(format!(
+            "0xFF chip erase incomplete: ce_count={}",
+            res.model.ce_count
+        )));
+    }
+
+    // Verify clean soft disconnect/re-enumeration cycles (0xFC 1, 0xB6 DD FF 5A, 0xFC 1, 0xFC 0)
+    if res.model.disconnect_count != 4 || res.model.reconnect_count != 5 {
+        return Err(EmuError::Assertion(format!(
+            "unexpected disconnect/reconnect counts: {}/{}",
+            res.model.disconnect_count, res.model.reconnect_count
+        )));
+    }
+    if res.model.f21e_writes != [0x58, 0x58, 0x58, 0x58] {
+        return Err(EmuError::Assertion(format!(
+            "unexpected f21e_writes: {:02X?}",
+            res.model.f21e_writes
+        )));
+    }
+    let reenum_val = res.cpu.x[usize::from(spec.reenum_addr)];
+    if reenum_val != 0 {
+        return Err(EmuError::Assertion(format!(
+            "reenum flag at 0x{:04X} not cleared: 0x{reenum_val:02X}",
+            spec.reenum_addr
+        )));
+    }
+    check_vid_pid("dev_norm1", spec.pid)?;
+    check_vid_pid("dev_rec2", 0x0001)?;
+    check_vid_pid("dev_norm2", spec.pid)?;
+
+    println!(
+        "PASS Flash Test 3 ({target} 0xFC->345f:0001 bulk reflash + fallback + exit): 4K SHA-256={}, 0xD8 fallback=OK, 0xFF+0xFD=OK, 4x reenum=OK, max_SP=0x{:02X}",
+        &bulk_sha[..12],
+        res.max_sp
+    );
+    Ok(())
+}
+
+/// Run the USB re-flashing and recovery-mode verification suite.
+pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
+    let spec = target_spec(&args.target)?;
+    if args.v3 != spec.v3 {
+        return Err(EmuError::Assertion(format!(
+            "--v3 mismatch for target {}",
+            args.target
+        )));
+    }
+
+    let code = fs::read(&args.code).map_err(|source| EmuError::IoPath {
+        path: args.code.clone(),
+        source,
+    })?;
+    let bin_bytes = fs::read(&args.bin).map_err(|source| EmuError::IoPath {
+        path: args.bin.clone(),
+        source,
+    })?;
+    let flash_bytes = make_seed_flash(&bin_bytes);
+
+    test1_p21_boot_normal(&code, &flash_bytes, &args.target, spec)?;
+    test2_ms213x_flash_normal(&code, &flash_bytes, &args.target, spec)?;
+    test3_fc_hid_only_bulk_and_exit(&code, &flash_bytes, &args.target, spec)?;
+    println!("ALL FLASH CHECKS PASSED ({})", args.target);
+    Ok(())
+}

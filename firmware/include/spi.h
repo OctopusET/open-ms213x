@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef SPI_H
+#define SPI_H
+
+#include <stdint.h>
+#include "config.h"
+
+void spi_init(void) MS_NONBANKED;
+void spi_ensure_ready(void) MS_NONBANKED;
+uint8_t spi_xfer_byte(uint8_t tx) MS_NONBANKED;
+void spi_set_addr24(uint8_t a2, uint16_t a10) MS_NONBANKED;
+void spi_read_cur(uint16_t len, __xdata uint8_t *dst) MS_NONBANKED;
+void spi_read(uint32_t addr, uint16_t len, __xdata uint8_t *dst) MS_NONBANKED;
+void spi_read_to_dma(uint16_t len, uint8_t report_id) MS_NONBANKED;
+void spi_write_cur(uint16_t len, const __xdata uint8_t *src) MS_NONBANKED;
+uint8_t spi_erase_sector_cur(void) MS_NONBANKED;
+uint8_t spi_erase_chip(void) MS_NONBANKED;
+uint32_t spi_flash_size_bytes(void) MS_NONBANKED;
+
+#endif /* SPI_H */

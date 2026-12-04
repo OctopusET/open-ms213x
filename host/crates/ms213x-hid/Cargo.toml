@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[package]
+name = "ms213x-hid"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../../README.md"
+description = "Safe HID transport, descriptor safety guard, and mock replay for MacroSilicon MS213x capture devices"
+keywords = ["ms2130", "ms2131", "ms213x", "hid", "usb"]
+categories = ["hardware-support", "multimedia::video"]
+
+[dependencies]
+ms213x-proto.workspace = true
+nusb.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+hidapi = "2.6.7"
+
+[lints]
+workspace = true

@@ -1,0 +1,1698 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! HID feature-report framing, descriptor guard, opcode codecs, XDATA read-stride rules,
+//! and SFR whitelists.
+//!
+//! Read-only diagnostic opcodes (`ReadOnlyCmd` / `validate_xfer8_report`) are type-isolated
+//! from explicit flash/setup opcodes (`FlashCmd` / `validate_flash_report`).
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::ProtoError;
+use crate::cfg::{
+    MSCF_BODY_LEN, MSCF_MAX_SET_KEY, MscfCaps, MscfSource, MscfTarget, validate_cfg_key_value,
+};
+use crate::chip::{ChipFamily, is_s_series_pid};
+
+/// hidapi feature report buffer length for 8-byte vendor commands: `[report_id, payload[0..8]]`.
+pub const FEATURE_REPORT_LEN: usize = 9;
+/// Vendor command payload length in bytes.
+pub const PAYLOAD_LEN: usize = 8;
+/// HID Report ID 3 bulk flash read transfer length: `[0x03, data[0..4095]]`.
+pub const BULK_REPORT_ID: u8 = 0x03;
+pub const BULK_REPORT_LEN: usize = 4096;
+pub const BULK_CHUNK_MAX: usize = 4095;
+/// Firmware `buf[]` size for `0xF7` buffered flash read stream.
+pub const FLASH_BURST_MAX: u16 = 4096;
+/// SPI NOR 4 KiB erase sector size used by `0xFB`.
+pub const SECTOR_SIZE: usize = 4096;
+/// Maximum HID report descriptor length accepted by USB HID / Linux hidraw.
+pub const HID_MAX_DESCRIPTOR_SIZE: usize = 4096;
+
+/// Known HID report descriptor lengths in MS213x firmware.
+pub const HID_REPORT_DESC_ALT_LEN: usize = 23;
+pub const HID_REPORT_DESC_VS_LEN: usize = 54;
+
+// Allowed read-only HID opcodes (+ open-firmware volatile RAM config opcode 0xA0,
+// subcommands 0x00..=0x04 only).
+pub const OP_OPEN_CFG: u8 = 0xA0;
+pub const OP_READ_DATA: u8 = 0xB5;
+pub const OP_READ_SFR: u8 = 0xC5;
+pub const OP_BULK_FLASH_ARM: u8 = 0xE7;
+pub const OP_FLASH_SIZE: u8 = 0xF4;
+pub const OP_READ_FLASH_8: u8 = 0xF5;
+pub const OP_READ_FLASH_BURST: u8 = 0xF7;
+pub const OP_ERASE_PENDING_GET: u8 = 0xFD;
+
+// Type-isolated flash and setup opcodes (never accepted by `validate_readonly_report`
+// or `validate_xfer8_report`).
+pub const OP_WRITE_FLASH_4: u8 = 0x34;
+pub const OP_WRITE_DATA: u8 = 0xB6;
+pub const OP_WRITE_SFR: u8 = 0xC6;
+pub const OP_WRITE_FLASH_1: u8 = 0xF6;
+pub const OP_ERASE_SECTOR: u8 = 0xFB;
+pub const OP_HID_ONLY_SET: u8 = 0xFC;
+// Permanently banned chip-erase opcodes; always use sector-by-sector 0xFB erase.
+pub const OP_ERASE_CHIP: u8 = 0xFE;
+pub const OP_ERASE_DEFER: u8 = 0xFF;
+
+// Open-firmware 0xA0 subcommands (volatile RAM only; flash-write subcommands >= 0x05 forbidden).
+pub const OPEN_CFG_SUB_GET_INFO: u8 = 0x00;
+pub const OPEN_CFG_SUB_GET_LIVE: u8 = 0x01;
+pub const OPEN_CFG_SUB_GET_DEFAULT: u8 = 0x02;
+pub const OPEN_CFG_SUB_SET_KEY: u8 = 0x03;
+pub const OPEN_CFG_SUB_RESET_RAM: u8 = 0x04;
+pub const OPEN_CFG_ACK_MASK: u8 = 0x80;
+
+/// Typed enumeration of permitted HID vendor opcodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum Opcode {
+    OpenCfg = OP_OPEN_CFG,
+    ReadData = OP_READ_DATA,
+    ReadSfr = OP_READ_SFR,
+    BulkFlashArm = OP_BULK_FLASH_ARM,
+    FlashSize = OP_FLASH_SIZE,
+    ReadFlash8 = OP_READ_FLASH_8,
+    ReadFlashBurst = OP_READ_FLASH_BURST,
+    ErasePendingGet = OP_ERASE_PENDING_GET,
+}
+
+impl Opcode {
+    pub const fn from_u8(op: u8) -> Option<Self> {
+        match op {
+            OP_OPEN_CFG => Some(Self::OpenCfg),
+            OP_READ_DATA => Some(Self::ReadData),
+            OP_READ_SFR => Some(Self::ReadSfr),
+            OP_BULK_FLASH_ARM => Some(Self::BulkFlashArm),
+            OP_FLASH_SIZE => Some(Self::FlashSize),
+            OP_READ_FLASH_8 => Some(Self::ReadFlash8),
+            OP_READ_FLASH_BURST => Some(Self::ReadFlashBurst),
+            OP_ERASE_PENDING_GET => Some(Self::ErasePendingGet),
+            _ => None,
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Decoded `0xA0 0x00` (`GET_INFO`) reply from open firmware.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenCfgInfo {
+    pub schema_ver: u8,
+    pub target_id: u8,
+    pub target: MscfTarget,
+    pub caps: MscfCaps,
+    pub cfg_source_raw: u8,
+    pub cfg_source: MscfSource,
+    pub fw_major: u8,
+    pub fw_minor: u8,
+}
+
+/// Error code returned in byte `[7]` of `0xA0` `GET_LIVE`/`GET_DEFAULT`/`SET_KEY`/`RESET_RAM` replies.
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenCfgErr {
+    #[error("unknown or read-only key_id (err=1)")]
+    BadKey,
+    #[error("value or offset out of range (err=2)")]
+    Range,
+    #[error("feature unsupported by firmware build capabilities (err=3)")]
+    Unsupported,
+    #[error("device is in recovery mode (err=4)")]
+    Recovery,
+    #[error("unknown device config error code 0x{0:02X}")]
+    Unknown(u8),
+}
+
+impl OpenCfgErr {
+    pub const fn from_code(code: u8) -> Result<(), Self> {
+        match code {
+            0 => Ok(()),
+            1 => Err(Self::BadKey),
+            2 => Err(Self::Range),
+            3 => Err(Self::Unsupported),
+            4 => Err(Self::Recovery),
+            other => Err(Self::Unknown(other)),
+        }
+    }
+
+    pub const fn to_code(self) -> u8 {
+        match self {
+            Self::BadKey => 1,
+            Self::Range => 2,
+            Self::Unsupported => 3,
+            Self::Recovery => 4,
+            Self::Unknown(c) => c,
+        }
+    }
+}
+
+/// HID Feature Report framing selected from the device's HID report descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Framing {
+    /// 23-byte `hid_report_alt`: single unnumbered 8-byte Feature Report (`wValue = 0x0300`).
+    /// Valid ONLY on non-S V2 devices; strictly forbidden on S-series PIDs.
+    UnnumberedReport0,
+    /// 54-byte `hid_report_vs`: numbered Feature Reports 1 (8 B), 2 (63 B), 3 (4095 B).
+    NumberedReport1,
+}
+
+impl Framing {
+    pub const fn report_id(self) -> u8 {
+        match self {
+            Self::UnnumberedReport0 => 0x00,
+            Self::NumberedReport1 => 0x01,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnnumberedReport0 => "unnumbered-report-0",
+            Self::NumberedReport1 => "numbered-report-1",
+        }
+    }
+}
+
+impl fmt::Display for Framing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Result of inspecting a device's HID report descriptor prior to issuing any command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescriptorInfo {
+    pub len: usize,
+    pub framing: Framing,
+    pub has_bulk_report3: bool,
+}
+
+/// Parse a USB configuration descriptor to extract the exact HID report descriptor length
+/// (`wDescriptorLength` in class descriptor type `0x21`, sub-type `0x22`) for `target_interface`.
+///
+/// Stock non-S `usb_get_descriptor()` does not clamp `HID_DT_REPORT` `wLength`, so usbdevfs
+/// callers must request this exact length instead of 256/4096 bytes.
+pub fn parse_hid_report_desc_len_from_config(cfg_desc: &[u8], target_interface: u8) -> Option<u16> {
+    let mut pos = 0usize;
+    let total = cfg_desc.len();
+    let mut cur_iface: Option<u8> = None;
+
+    while pos + 2 <= total {
+        let b_len = usize::from(cfg_desc[pos]);
+        let b_type = cfg_desc[pos + 1];
+        if b_len < 2 || pos + b_len > total {
+            break;
+        }
+        if b_type == 0x04 && b_len >= 9 {
+            cur_iface = Some(cfg_desc[pos + 2]);
+        } else if b_type == 0x21 && cur_iface == Some(target_interface) && b_len >= 9 {
+            let num_desc = usize::from(cfg_desc[pos + 5]);
+            for idx in 0..num_desc {
+                let ofs = pos + 6 + idx * 3;
+                if ofs + 3 > pos + b_len {
+                    break;
+                }
+                if cfg_desc[ofs] == 0x22 {
+                    let rdesc_len = u16::from_le_bytes([cfg_desc[ofs + 1], cfg_desc[ofs + 2]]);
+                    if rdesc_len > 0 && usize::from(rdesc_len) <= HID_MAX_DESCRIPTOR_SIZE {
+                        return Some(rdesc_len);
+                    }
+                }
+            }
+        }
+        pos += b_len;
+    }
+
+    None
+}
+
+/// Parse a HID report descriptor and classify safe feature-report framing.
+///
+/// Enforces S-series Report ID framing:
+/// - `hid_report_vs` (numbered Feature Report ID 1 of 8 bytes) -> `Framing::NumberedReport1`.
+/// - `hid_report_alt` (unnumbered Feature Report of 8 bytes) -> `Framing::UnnumberedReport0`
+///   ONLY on non-S PIDs; returns `UnsupportedFullSpeedS` on any S-series PID because
+///   `wValue = 0x0300` falls through to `flash_write()` in S-series `hid_feature_out()`.
+pub fn classify_report_descriptor(
+    desc: &[u8],
+    vid: u16,
+    pid: u16,
+) -> Result<DescriptorInfo, ProtoError> {
+    if desc.is_empty() {
+        return Err(ProtoError::UnexpectedReportDescriptor { len: 0 });
+    }
+
+    let mut report_id: Option<u8> = None;
+    let mut report_size: u32 = 0;
+    let mut report_count: u32 = 0;
+    let mut feature_reports: Vec<(Option<u8>, u32)> = Vec::new();
+
+    let mut i = 0;
+    while i < desc.len() {
+        let prefix = desc[i];
+        i += 1;
+        if prefix == 0xFE {
+            // Long item: [0xFE, data_size, long_item_tag, data...]
+            if i + 1 >= desc.len() {
+                return Err(ProtoError::UnexpectedReportDescriptor { len: desc.len() });
+            }
+            let data_size = usize::from(desc[i]);
+            i = i.saturating_add(2 + data_size);
+            continue;
+        }
+        let size_code = prefix & 0x03;
+        let data_len = match size_code {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            _ => 4,
+        };
+        if i + data_len > desc.len() {
+            return Err(ProtoError::UnexpectedReportDescriptor { len: desc.len() });
+        }
+        let val = match data_len {
+            0 => 0u32,
+            1 => u32::from(desc[i]),
+            2 => u32::from(u16::from_le_bytes([desc[i], desc[i + 1]])),
+            4 => u32::from_le_bytes([desc[i], desc[i + 1], desc[i + 2], desc[i + 3]]),
+            _ => 0,
+        };
+        i += data_len;
+
+        let item_type = (prefix >> 2) & 0x03;
+        let item_tag = (prefix >> 4) & 0x0F;
+
+        match (item_type, item_tag) {
+            // Global items
+            (1, 0x07) => report_size = val,
+            (1, 0x08) => {
+                let id = u8::try_from(val)
+                    .map_err(|_| ProtoError::UnexpectedReportDescriptor { len: desc.len() })?;
+                report_id = Some(id);
+            }
+            (1, 0x09) => report_count = val,
+            // Main item: Feature (0xB0..0xB3)
+            (0, 0x0B) => {
+                let total_bits = report_size.saturating_mul(report_count);
+                if total_bits.is_multiple_of(8) {
+                    feature_reports.push((report_id, total_bits / 8));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let has_id1_8 = feature_reports.contains(&(Some(1), 8));
+    let has_id3_4095 = feature_reports.contains(&(Some(3), BULK_CHUNK_MAX as u32));
+    if has_id1_8 {
+        return Ok(DescriptorInfo {
+            len: desc.len(),
+            framing: Framing::NumberedReport1,
+            has_bulk_report3: has_id3_4095,
+        });
+    }
+
+    let is_single_unnumbered_8 = feature_reports.len() == 1 && feature_reports[0] == (None, 8);
+    if is_single_unnumbered_8 {
+        if is_s_series_pid(vid, pid) {
+            return Err(ProtoError::UnsupportedFullSpeedS { vid, pid });
+        }
+        return Ok(DescriptorInfo {
+            len: desc.len(),
+            framing: Framing::UnnumberedReport0,
+            has_bulk_report3: false,
+        });
+    }
+
+    Err(ProtoError::UnexpectedReportDescriptor { len: desc.len() })
+}
+
+/// Sealed set of read-only vendor commands.
+///
+/// Write, erase, reset, SDRAM-write, and side-effecting opcodes are absent by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnlyCmd {
+    /// `0xB5`: Read 4 bytes (or 1 byte in double-read windows) from XDATA (`addr >= 0x0100`)
+    /// or IDATA (`addr < 0x0100`).
+    ReadData { addr: u16 },
+    /// `0xC5`: Read one whitelisted 8051 SFR.
+    ReadSfr { sfr: u8 },
+    /// `0xF4`: Query SPI NOR flash capacity via JEDEC `0x9F`.
+    FlashSize,
+    /// `0xF5`: Read 8 bytes directly from SPI flash at 24-bit `offset`.
+    ReadFlash8 { offset: u32 },
+    /// `0xF7` sub `0x01`: Fill firmware 4 KiB staging buffer from SPI flash.
+    FlashBurstFill { offset: u32, len: u16 },
+    /// `0xF7` sub `0x00`: Drain 8 bytes from firmware staging buffer at `offset <= 4088`.
+    FlashBurstDrain { offset: u16 },
+    /// `0xFD`: Query `erase_pending` status and reset `hid_spi_todo = 0`.
+    ErasePendingGet,
+    /// `0xE7` (`mem_sel = 0x00`): Arm Report 3 bulk flash read. Must be followed directly
+    /// by `GET_REPORT(3)` (never `GET_REPORT(1)`).
+    BulkFlashArm { offset: u32, len: u16 },
+}
+
+/// Returns true iff `op` is in the permitted opcode whitelist
+/// (read-only opcodes + open-firmware `0xA0` config opcode).
+pub const fn is_allowed_readonly_opcode(op: u8) -> bool {
+    Opcode::from_u8(op).is_some()
+}
+
+/// True iff `report` is strictly read-only (excludes volatile RAM `0xA0` `SET_KEY`/`RESET_RAM`).
+pub const fn is_strictly_readonly_report(report: &[u8; FEATURE_REPORT_LEN]) -> bool {
+    let op = report[1];
+    if !is_allowed_readonly_opcode(op) {
+        return false;
+    }
+    if op == OP_OPEN_CFG {
+        return matches!(
+            report[2],
+            OPEN_CFG_SUB_GET_INFO | OPEN_CFG_SUB_GET_LIVE | OPEN_CFG_SUB_GET_DEFAULT
+        );
+    }
+    true
+}
+
+/// Validate a 9-byte feature report against safety invariants (S-series Report 0 guard,
+/// opcode whitelist, `0xE7` flash-only guard, and `0xA0` subcommand/bounds guard).
+pub fn validate_readonly_report(
+    report: &[u8; FEATURE_REPORT_LEN],
+    vid: u16,
+    pid: u16,
+    expected_framing: Framing,
+) -> Result<(), ProtoError> {
+    if is_s_series_pid(vid, pid) && report[0] == 0x00 {
+        return Err(ProtoError::ForbiddenReport0OnS { vid, pid });
+    }
+    if report[0] != expected_framing.report_id() {
+        return Err(ProtoError::ReportIdMismatch {
+            expected: expected_framing.report_id(),
+            actual: report[0],
+        });
+    }
+    let op = report[1];
+    if !is_allowed_readonly_opcode(op) {
+        return Err(ProtoError::ForbiddenOpcode(op));
+    }
+    if op == OP_OPEN_CFG {
+        let sub = report[2];
+        match sub {
+            OPEN_CFG_SUB_GET_INFO | OPEN_CFG_SUB_RESET_RAM => {}
+            OPEN_CFG_SUB_GET_LIVE | OPEN_CFG_SUB_GET_DEFAULT => {
+                if usize::from(report[3]) >= MSCF_BODY_LEN {
+                    return Err(ProtoError::InvalidOpenCfgOffset(report[3]));
+                }
+            }
+            OPEN_CFG_SUB_SET_KEY => {
+                if report[3] > MSCF_MAX_SET_KEY {
+                    return Err(ProtoError::InvalidOpenCfgKey(report[3]));
+                }
+            }
+            other => return Err(ProtoError::ForbiddenOpenCfgSub(other)),
+        }
+    }
+    if op == OP_BULK_FLASH_ARM {
+        if report[8] != 0x00 {
+            return Err(ProtoError::ForbiddenBulkMemSel(report[8]));
+        }
+        let len = u16::from_be_bytes([report[6], report[7]]);
+        if len == 0 || usize::from(len) > BULK_CHUNK_MAX {
+            return Err(ProtoError::InvalidBulkLength(len));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a 9-byte feature report for `Transport::xfer8` (SET_REPORT + GET_REPORT(1/0)).
+///
+/// Explicitly blocks `0xE7` (`OP_BULK_FLASH_ARM`) because calling `GET_REPORT(1)` while
+/// `hid_spi_todo > 0` runs unbounded `spi_read(..., &cmd_buf[1])` and overflows 8051 XDATA.
+pub fn validate_xfer8_report(
+    report: &[u8; FEATURE_REPORT_LEN],
+    vid: u16,
+    pid: u16,
+    expected_framing: Framing,
+) -> Result<(), ProtoError> {
+    validate_readonly_report(report, vid, pid, expected_framing)?;
+    if report[1] == OP_BULK_FLASH_ARM {
+        return Err(ProtoError::BulkArmDisallowedInXfer8);
+    }
+    Ok(())
+}
+
+/// Validate a 9-byte `0xE7` arm report for `Transport::bulk_read_flash_chunk`, returning the
+/// verified chunk length (`1..=4095`).
+pub fn validate_bulk_arm_report(
+    report: &[u8; FEATURE_REPORT_LEN],
+    vid: u16,
+    pid: u16,
+    expected_framing: Framing,
+) -> Result<u16, ProtoError> {
+    validate_readonly_report(report, vid, pid, expected_framing)?;
+    if report[1] != OP_BULK_FLASH_ARM {
+        return Err(ProtoError::ForbiddenOpcode(report[1]));
+    }
+    Ok(u16::from_be_bytes([report[6], report[7]]))
+}
+
+/// Encode a `ReadOnlyCmd` into a 9-byte hidapi feature report `[report_id, payload[0..8]]`.
+pub fn encode_feature_report(
+    cmd: ReadOnlyCmd,
+    framing: Framing,
+) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    let mut out = [0u8; FEATURE_REPORT_LEN];
+    out[0] = framing.report_id();
+
+    match cmd {
+        ReadOnlyCmd::ReadData { addr } => {
+            out[1] = OP_READ_DATA;
+            out[2] = (addr >> 8) as u8;
+            out[3] = addr as u8;
+        }
+        ReadOnlyCmd::ReadSfr { sfr } => {
+            out[1] = OP_READ_SFR;
+            out[2] = sfr;
+        }
+        ReadOnlyCmd::FlashSize => {
+            out[1] = OP_FLASH_SIZE;
+        }
+        ReadOnlyCmd::ReadFlash8 { offset } => {
+            if offset > 0x00FF_FFFF {
+                return Err(ProtoError::FlashOffsetOutOfRange(offset));
+            }
+            out[1] = OP_READ_FLASH_8;
+            out[2] = (offset >> 16) as u8;
+            out[3] = (offset >> 8) as u8;
+            out[4] = offset as u8;
+        }
+        ReadOnlyCmd::FlashBurstFill { offset, len } => {
+            if offset > 0x00FF_FFFF {
+                return Err(ProtoError::FlashOffsetOutOfRange(offset));
+            }
+            if len == 0 || len > FLASH_BURST_MAX {
+                return Err(ProtoError::InvalidBurstLength(len));
+            }
+            out[1] = OP_READ_FLASH_BURST;
+            out[2] = 0x01;
+            out[3] = (offset >> 16) as u8;
+            out[4] = (offset >> 8) as u8;
+            out[5] = offset as u8;
+            out[6] = (len >> 8) as u8;
+            out[7] = len as u8;
+        }
+        ReadOnlyCmd::FlashBurstDrain { offset } => {
+            if offset > FLASH_BURST_MAX - 8 {
+                return Err(ProtoError::InvalidBurstDrainOffset(offset));
+            }
+            out[1] = OP_READ_FLASH_BURST;
+            out[2] = 0x00;
+            out[6] = (offset >> 8) as u8;
+            out[7] = offset as u8;
+        }
+        ReadOnlyCmd::ErasePendingGet => {
+            out[1] = OP_ERASE_PENDING_GET;
+        }
+        ReadOnlyCmd::BulkFlashArm { offset, len } => {
+            if len == 0 || usize::from(len) > BULK_CHUNK_MAX {
+                return Err(ProtoError::InvalidBulkLength(len));
+            }
+            out[1] = OP_BULK_FLASH_ARM;
+            out[2] = (offset >> 24) as u8;
+            out[3] = (offset >> 16) as u8;
+            out[4] = (offset >> 8) as u8;
+            out[5] = offset as u8;
+            out[6] = (len >> 8) as u8;
+            out[7] = len as u8;
+            out[8] = 0x00; // flash only, never SDRAM
+        }
+    }
+
+    Ok(out)
+}
+
+/// Type-isolated flash and setup vendor commands.
+///
+/// Kept strictly separate from `ReadOnlyCmd`: `validate_readonly_report` and
+/// `validate_xfer8_report` never accept these opcodes, and chip-erase opcodes
+/// (`0xFE`, `0xFF`) are permanently absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashCmd {
+    /// `0xB6`: Write one byte to XDATA (`addr >= 0x0100`; IDATA `< 0x0100` forbidden).
+    WriteData { addr: u16, value: u8 },
+    /// `0xB6 DD FF 5A`: Trigger soft USB disconnect and re-enumeration.
+    SoftReenum,
+    /// `0xC6`: Write one whitelisted 8051 SFR (23 V2 / 26 V3; never `0xFD` or `0xFF`).
+    WriteSfr { sfr: u8, value: u8 },
+    /// `0xFC`: Switch between HID-only mode (`true`) and normal mode (`false`).
+    HidOnlySet { enabled: bool },
+    /// `0xFB`: Erase one 4 KiB SPI NOR sector containing 24-bit `offset`.
+    EraseSector4k { offset: u32 },
+    /// `0x34`: Program 4 bytes to SPI NOR flash at 24-bit `offset`.
+    WriteFlash4 { offset: u32, data: [u8; 4] },
+    /// `0xF6`: Program 1 byte to SPI NOR flash at 24-bit `offset`.
+    WriteFlash1 { offset: u32, value: u8 },
+    /// `0xE7` (`mem_sel = 0x00`): Arm Report 3 bulk SPI NOR write (`1..=4095` bytes).
+    BulkFlashArm { offset: u32, len: u16 },
+}
+
+/// Encode a `FlashCmd` into a 9-byte feature report `[report_id, payload[0..8]]`.
+pub fn encode_flash_report(
+    cmd: FlashCmd,
+    framing: Framing,
+) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    let mut out = [0u8; FEATURE_REPORT_LEN];
+    out[0] = framing.report_id();
+
+    match cmd {
+        FlashCmd::WriteData { addr, value } => {
+            if addr < 0x0100 {
+                return Err(ProtoError::ForbiddenWriteIdata(addr));
+            }
+            out[1] = OP_WRITE_DATA;
+            out[2] = (addr >> 8) as u8;
+            out[3] = addr as u8;
+            out[4] = value;
+        }
+        FlashCmd::SoftReenum => {
+            out[1] = OP_WRITE_DATA;
+            out[2] = 0xDD;
+            out[3] = 0xFF;
+            out[4] = 0x5A;
+        }
+        FlashCmd::WriteSfr { sfr, value } => {
+            if !is_sfr_writable(ChipFamily::V3, sfr) {
+                return Err(ProtoError::UnwritableSfr {
+                    family: ChipFamily::V3,
+                    sfr,
+                });
+            }
+            out[1] = OP_WRITE_SFR;
+            out[2] = sfr;
+            out[3] = value;
+        }
+        FlashCmd::HidOnlySet { enabled } => {
+            out[1] = OP_HID_ONLY_SET;
+            out[2] = u8::from(enabled);
+        }
+        FlashCmd::EraseSector4k { offset } => {
+            if offset > 0x00FF_FFFF {
+                return Err(ProtoError::FlashOffsetOutOfRange(offset));
+            }
+            out[1] = OP_ERASE_SECTOR;
+            out[2] = (offset >> 16) as u8;
+            out[3] = (offset >> 8) as u8;
+            out[4] = offset as u8;
+        }
+        FlashCmd::WriteFlash4 { offset, data } => {
+            if offset > 0x00FF_FFFF {
+                return Err(ProtoError::FlashOffsetOutOfRange(offset));
+            }
+            out[1] = OP_WRITE_FLASH_4;
+            out[2] = (offset >> 16) as u8;
+            out[3] = (offset >> 8) as u8;
+            out[4] = offset as u8;
+            out[5..9].copy_from_slice(&data);
+        }
+        FlashCmd::WriteFlash1 { offset, value } => {
+            if offset > 0x00FF_FFFF {
+                return Err(ProtoError::FlashOffsetOutOfRange(offset));
+            }
+            out[1] = OP_WRITE_FLASH_1;
+            out[2] = (offset >> 16) as u8;
+            out[3] = (offset >> 8) as u8;
+            out[4] = offset as u8;
+            out[5] = value;
+        }
+        FlashCmd::BulkFlashArm { offset, len } => {
+            if offset > 0x00FF_FFFF {
+                return Err(ProtoError::FlashOffsetOutOfRange(offset));
+            }
+            if len == 0 || usize::from(len) > BULK_CHUNK_MAX {
+                return Err(ProtoError::InvalidBulkLength(len));
+            }
+            out[1] = OP_BULK_FLASH_ARM;
+            out[2] = (offset >> 24) as u8;
+            out[3] = (offset >> 16) as u8;
+            out[4] = (offset >> 8) as u8;
+            out[5] = offset as u8;
+            out[6] = (len >> 8) as u8;
+            out[7] = len as u8;
+            out[8] = 0x00; // flash only, never SDRAM
+        }
+    }
+
+    Ok(out)
+}
+
+/// Validate a 9-byte flash/setup feature report before sending to hardware.
+///
+/// Enforces:
+/// - Report ID 0 refusal on S-series and `345f:0001`.
+/// - Report ID matches `expected_framing`.
+/// - Permanent ban on chip-erase opcodes (`0xFE`, `0xFF`).
+/// - Strict flash/setup opcode whitelist (`0x34`, `0xB6`, `0xC6`, `0xE7`, `0xF6`, `0xFB`, `0xFC`).
+/// - `0xB6` rejects IDATA (`aH == 0x00`).
+/// - `0xC6` enforces writable SFR whitelist (never `0xFD` or `0xFF`).
+/// - `0xE7` enforces `mem_sel == 0x00` and `len in 1..=4095`.
+pub fn validate_flash_report(
+    report: &[u8; FEATURE_REPORT_LEN],
+    vid: u16,
+    pid: u16,
+    expected_framing: Framing,
+    family: Option<ChipFamily>,
+) -> Result<(), ProtoError> {
+    if is_s_series_pid(vid, pid) && report[0] == 0x00 {
+        return Err(ProtoError::ForbiddenReport0OnS { vid, pid });
+    }
+    if report[0] != expected_framing.report_id() {
+        return Err(ProtoError::ReportIdMismatch {
+            expected: expected_framing.report_id(),
+            actual: report[0],
+        });
+    }
+    let op = report[1];
+    if matches!(op, OP_ERASE_CHIP | OP_ERASE_DEFER) {
+        return Err(ProtoError::ForbiddenChipErase(op));
+    }
+    match op {
+        OP_WRITE_DATA => {
+            if report[2] == 0x00 {
+                let addr = u16::from_be_bytes([report[2], report[3]]);
+                return Err(ProtoError::ForbiddenWriteIdata(addr));
+            }
+        }
+        OP_WRITE_SFR => {
+            let sfr = report[2];
+            let check_family = family.unwrap_or(ChipFamily::V3);
+            if !is_sfr_writable(check_family, sfr) {
+                return Err(ProtoError::UnwritableSfr {
+                    family: check_family,
+                    sfr,
+                });
+            }
+        }
+        OP_BULK_FLASH_ARM => {
+            if report[8] != 0x00 {
+                return Err(ProtoError::ForbiddenBulkMemSel(report[8]));
+            }
+            let len = u16::from_be_bytes([report[6], report[7]]);
+            if len == 0 || usize::from(len) > BULK_CHUNK_MAX {
+                return Err(ProtoError::InvalidBulkLength(len));
+            }
+        }
+        OP_HID_ONLY_SET | OP_ERASE_SECTOR | OP_WRITE_FLASH_4 | OP_WRITE_FLASH_1 => {}
+        other => return Err(ProtoError::ForbiddenFlashOpcode(other)),
+    }
+    Ok(())
+}
+
+/// Extract the 8-byte payload from a 9-byte feature report reply.
+pub const fn reply_payload(report: &[u8; FEATURE_REPORT_LEN]) -> [u8; PAYLOAD_LEN] {
+    [
+        report[1], report[2], report[3], report[4], report[5], report[6], report[7], report[8],
+    ]
+}
+
+/// Decode `0xB5` (`READ_DATA`) reply payload `[B5, aH, aL, d0, d1, d2, d3, ?]`.
+pub fn decode_read_data(addr: u16, payload: &[u8; PAYLOAD_LEN]) -> Result<[u8; 4], ProtoError> {
+    let ah = (addr >> 8) as u8;
+    let al = addr as u8;
+    if payload[0] != OP_READ_DATA || payload[1] != ah || payload[2] != al {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X} {:02X}", OP_READ_DATA, ah, al),
+            actual: format!("{:02X} {:02X} {:02X}", payload[0], payload[1], payload[2]),
+        });
+    }
+    Ok([payload[3], payload[4], payload[5], payload[6]])
+}
+
+/// Decode `0xC5` (`READ_SFR`) reply payload `[C5, sfr, val, ...]`.
+pub fn decode_read_sfr(sfr: u8, payload: &[u8; PAYLOAD_LEN]) -> Result<u8, ProtoError> {
+    if payload[0] != OP_READ_SFR || payload[1] != sfr {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X}", OP_READ_SFR, sfr),
+            actual: format!("{:02X} {:02X}", payload[0], payload[1]),
+        });
+    }
+    Ok(payload[2])
+}
+
+/// Decode `0xF4` (`FLASH_SIZE`) reply, accounting for the V2 vs V3 1-byte shift:
+/// - V2 (`ms2130`/`ms2131`): echo at `payload[1] == 0xF4`, BE32 size at `payload[2..6]`.
+/// - V3 (`ms2130s`/`ms2131s`): echo at `payload[0] == 0xF4`, BE32 size at `payload[1..5]`.
+pub fn decode_flash_size(
+    family: ChipFamily,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<u32, ProtoError> {
+    match family {
+        ChipFamily::V2 => {
+            if payload[1] != OP_FLASH_SIZE {
+                return Err(ProtoError::ReplyEchoMismatch {
+                    expected: format!("p[1]={:02X}", OP_FLASH_SIZE),
+                    actual: format!("p[1]={:02X}", payload[1]),
+                });
+            }
+            Ok(u32::from_be_bytes([
+                payload[2], payload[3], payload[4], payload[5],
+            ]))
+        }
+        ChipFamily::V3 => {
+            if payload[0] != OP_FLASH_SIZE {
+                return Err(ProtoError::ReplyEchoMismatch {
+                    expected: format!("p[0]={:02X}", OP_FLASH_SIZE),
+                    actual: format!("p[0]={:02X}", payload[0]),
+                });
+            }
+            Ok(u32::from_be_bytes([
+                payload[1], payload[2], payload[3], payload[4],
+            ]))
+        }
+        ChipFamily::V1 => Err(ProtoError::UnsupportedFlashSizeFamily(family)),
+    }
+}
+
+/// Decode `0xF4` (`FLASH_SIZE`) reply across normal V2/V3 and unshifted Report 1 firmware.
+///
+/// On stock non-S `345f:0001` (`unshifted_report1 == true`), `payload[0]` was reconstructed
+/// from the request opcode and `payload[1] == 0xF4` precedes the BE32 size at `payload[2..6]`.
+/// On standard replies, prefers the family's canonical slot and falls back to the alternate slot
+/// so open and stock V2/V3 variants decode reliably.
+pub fn decode_flash_size_compat(
+    family: ChipFamily,
+    unshifted_report1: bool,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<u32, ProtoError> {
+    if family == ChipFamily::V1 {
+        return Err(ProtoError::UnsupportedFlashSizeFamily(family));
+    }
+    if unshifted_report1 {
+        if payload[1] == OP_FLASH_SIZE {
+            return Ok(u32::from_be_bytes([
+                payload[2], payload[3], payload[4], payload[5],
+            ]));
+        }
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("p[1]={:02X}", OP_FLASH_SIZE),
+            actual: format!("p[1]={:02X}", payload[1]),
+        });
+    }
+    match family {
+        ChipFamily::V3 => {
+            if payload[0] == OP_FLASH_SIZE {
+                Ok(u32::from_be_bytes([
+                    payload[1], payload[2], payload[3], payload[4],
+                ]))
+            } else if payload[1] == OP_FLASH_SIZE {
+                Ok(u32::from_be_bytes([
+                    payload[2], payload[3], payload[4], payload[5],
+                ]))
+            } else {
+                Err(ProtoError::ReplyEchoMismatch {
+                    expected: format!("p[0]={:02X}", OP_FLASH_SIZE),
+                    actual: format!("p[0]={:02X}, p[1]={:02X}", payload[0], payload[1]),
+                })
+            }
+        }
+        ChipFamily::V2 => {
+            if payload[1] == OP_FLASH_SIZE {
+                Ok(u32::from_be_bytes([
+                    payload[2], payload[3], payload[4], payload[5],
+                ]))
+            } else if payload[0] == OP_FLASH_SIZE {
+                Ok(u32::from_be_bytes([
+                    payload[1], payload[2], payload[3], payload[4],
+                ]))
+            } else {
+                Err(ProtoError::ReplyEchoMismatch {
+                    expected: format!("p[1]={:02X}", OP_FLASH_SIZE),
+                    actual: format!("p[0]={:02X}, p[1]={:02X}", payload[0], payload[1]),
+                })
+            }
+        }
+        ChipFamily::V1 => unreachable!(),
+    }
+}
+
+/// Decode `0xFD` (`ERASE_PENDING_GET`) reply payload `[FD, FD, pending, ...]`.
+pub fn decode_erase_pending(payload: &[u8; PAYLOAD_LEN]) -> Result<bool, ProtoError> {
+    if payload[1] != OP_ERASE_PENDING_GET {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("p[1]={:02X}", OP_ERASE_PENDING_GET),
+            actual: format!("p[1]={:02X}", payload[1]),
+        });
+    }
+    Ok(payload[2] != 0)
+}
+
+/// Build `0xA0 0x00` (`GET_INFO`) 9-byte HID feature report (strictly read-only probe).
+pub const fn cfg_get_info_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
+    [
+        framing.report_id(),
+        OP_OPEN_CFG,
+        OPEN_CFG_SUB_GET_INFO,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
+/// Build `0xA0 0x01` (`GET_LIVE`) 9-byte HID feature report for body byte offset `0..24`.
+pub fn cfg_get_live_req(framing: Framing, ofs: u8) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    if usize::from(ofs) >= MSCF_BODY_LEN {
+        return Err(ProtoError::InvalidOpenCfgOffset(ofs));
+    }
+    Ok([
+        framing.report_id(),
+        OP_OPEN_CFG,
+        OPEN_CFG_SUB_GET_LIVE,
+        ofs,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ])
+}
+
+/// Build `0xA0 0x02` (`GET_DEFAULT`) 9-byte HID feature report for body byte offset `0..24`.
+pub fn cfg_get_default_req(
+    framing: Framing,
+    ofs: u8,
+) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    if usize::from(ofs) >= MSCF_BODY_LEN {
+        return Err(ProtoError::InvalidOpenCfgOffset(ofs));
+    }
+    Ok([
+        framing.report_id(),
+        OP_OPEN_CFG,
+        OPEN_CFG_SUB_GET_DEFAULT,
+        ofs,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ])
+}
+
+/// Build `0xA0 0x03` (`SET_KEY`) 9-byte HID feature report for volatile RAM key `0..=10`.
+pub fn cfg_set_key_req(
+    framing: Framing,
+    key_id: u8,
+    val: u8,
+) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    let _ = validate_cfg_key_value(key_id, val)?;
+    Ok([
+        framing.report_id(),
+        OP_OPEN_CFG,
+        OPEN_CFG_SUB_SET_KEY,
+        key_id,
+        val,
+        0,
+        0,
+        0,
+        0,
+    ])
+}
+
+/// Build `0xA0 0x04` (`RESET_RAM`) 9-byte HID feature report.
+pub const fn cfg_reset_ram_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
+    [
+        framing.report_id(),
+        OP_OPEN_CFG,
+        OPEN_CFG_SUB_RESET_RAM,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
+/// Decode `0xA0 0x00` (`GET_INFO`) reply `[0xA0, 0x80, schema_ver, target_id, cap_flags, cfg_source, fw_maj, fw_min]`.
+///
+/// Strictly checks `payload[0] == 0xA0 && payload[1] == 0x80` (and `schema_ver != 0`) so stock
+/// firmware echoing `[0xA0, 0x00, ...]` returns `None`.
+pub const fn decode_cfg_get_info(payload: &[u8; PAYLOAD_LEN]) -> Option<OpenCfgInfo> {
+    if payload[0] != OP_OPEN_CFG || payload[1] != (OPEN_CFG_SUB_GET_INFO | OPEN_CFG_ACK_MASK) {
+        return None;
+    }
+    if payload[2] == 0 {
+        return None;
+    }
+    Some(OpenCfgInfo {
+        schema_ver: payload[2],
+        target_id: payload[3],
+        target: MscfTarget::from_raw(payload[3]),
+        caps: MscfCaps::from_bits(payload[4]),
+        cfg_source_raw: payload[5],
+        cfg_source: MscfSource::from_raw(payload[5]),
+        fw_major: payload[6],
+        fw_minor: payload[7],
+    })
+}
+
+fn decode_cfg_chunk(
+    sub: u8,
+    expected_ofs: u8,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<[u8; 4], ProtoError> {
+    let ack = sub | OPEN_CFG_ACK_MASK;
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack || payload[2] != expected_ofs {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X} {:02X}", OP_OPEN_CFG, ack, expected_ofs),
+            actual: format!("{:02X} {:02X} {:02X}", payload[0], payload[1], payload[2]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    Ok([payload[3], payload[4], payload[5], payload[6]])
+}
+
+/// Decode `0xA0 0x01` (`GET_LIVE`) reply `[0xA0, 0x81, ofs, b0, b1, b2, b3, err]`.
+pub fn decode_cfg_get_live(
+    expected_ofs: u8,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<[u8; 4], ProtoError> {
+    decode_cfg_chunk(OPEN_CFG_SUB_GET_LIVE, expected_ofs, payload)
+}
+
+/// Decode `0xA0 0x02` (`GET_DEFAULT`) reply `[0xA0, 0x82, ofs, b0, b1, b2, b3, err]`.
+pub fn decode_cfg_get_default(
+    expected_ofs: u8,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<[u8; 4], ProtoError> {
+    decode_cfg_chunk(OPEN_CFG_SUB_GET_DEFAULT, expected_ofs, payload)
+}
+
+/// Decode `0xA0 0x03` (`SET_KEY`) reply `[0xA0, 0x83, key_id, applied_val, 0, 0, 0, err]`.
+pub fn decode_cfg_set_key(
+    expected_key_id: u8,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<u8, ProtoError> {
+    let ack = OPEN_CFG_SUB_SET_KEY | OPEN_CFG_ACK_MASK;
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack || payload[2] != expected_key_id {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X} {:02X}", OP_OPEN_CFG, ack, expected_key_id),
+            actual: format!("{:02X} {:02X} {:02X}", payload[0], payload[1], payload[2]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    Ok(payload[3])
+}
+
+/// Decode `0xA0 0x04` (`RESET_RAM`) reply `[0xA0, 0x84, 0, 0, 0, 0, 0, err]`.
+pub fn decode_cfg_reset_ram(payload: &[u8; PAYLOAD_LEN]) -> Result<(), ProtoError> {
+    let ack = OPEN_CFG_SUB_RESET_RAM | OPEN_CFG_ACK_MASK;
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X}", OP_OPEN_CFG, ack),
+            actual: format!("{:02X} {:02X}", payload[0], payload[1]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    Ok(())
+}
+
+/// Number of valid data bytes returned by `0xB5` (`READ_DATA`) at XDATA `addr`.
+///
+/// Reflects the hardware and firmware read windows documented in `docs/hardware.md`
+/// and `firmware/src/hid.c`:
+/// - `addr < 0x0100`: rejected (use `read_idata`).
+/// - `0xF300..=0xF4FF`: 1 byte (double-read window on all parts).
+/// - `0xF800..=0xF83F` (V2) / `0xFE00..=0xFE6F` (V3): 1 byte (double-read window).
+/// - `0xE000..=0xEFFF`: 4 bytes if 4-byte aligned, else 1 byte.
+/// - All other XDATA addresses: 4 bytes.
+pub fn xdata_read_stride(family: ChipFamily, addr: u16) -> Result<u8, ProtoError> {
+    if addr < 0x0100 {
+        return Err(ProtoError::XdataLowRange(addr));
+    }
+    if (0xF300..=0xF4FF).contains(&addr) {
+        return Ok(1);
+    }
+    match family {
+        ChipFamily::V2 if (0xF800..=0xF83F).contains(&addr) => return Ok(1),
+        ChipFamily::V3 if (0xFE00..=0xFE6F).contains(&addr) => return Ok(1),
+        _ => {}
+    }
+    if (0xE000..=0xEFFF).contains(&addr) {
+        return Ok(if (addr & 3) == 0 { 4 } else { 1 });
+    }
+    Ok(4)
+}
+
+/// Metadata for a host-readable 8051 SFR in `host_sfr_read()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SfrInfo {
+    pub addr: u8,
+    pub name: &'static str,
+    pub v3_only: bool,
+}
+
+/// Exact 23 V2 + 4 V3-only SFRs whitelisted by `host_sfr_read()`.
+pub const READABLE_SFRS: &[SfrInfo] = &[
+    SfrInfo {
+        addr: 0x80,
+        name: "P0",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0x88,
+        name: "TCON",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0x89,
+        name: "TMOD",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0x8E,
+        name: "SFR_8E",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0x90,
+        name: "P1",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0x98,
+        name: "SCON",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0x99,
+        name: "SBUF",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xA0,
+        name: "P2",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xA1,
+        name: "P1_CFG",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xA2,
+        name: "SFR_A2",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xAA,
+        name: "SFR_AA",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xB0,
+        name: "P3",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xB1,
+        name: "P3_CFG",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xB2,
+        name: "SFR_B2",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xBA,
+        name: "SFR_BA",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xBC,
+        name: "T1_BC",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xBD,
+        name: "T1_BD",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xBE,
+        name: "T1_BE",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xBF,
+        name: "T1_BF",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xC7,
+        name: "SPIM_CFG",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xC8,
+        name: "SPIM_CMD",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xC9,
+        name: "SPIM_DATA",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xCA,
+        name: "SPIM_CTRL",
+        v3_only: false,
+    },
+    SfrInfo {
+        addr: 0xFA,
+        name: "SFR_FA",
+        v3_only: true,
+    },
+    SfrInfo {
+        addr: 0xFC,
+        name: "SFR_FC",
+        v3_only: true,
+    },
+    SfrInfo {
+        addr: 0xFD,
+        name: "SFR_FD",
+        v3_only: true,
+    },
+    SfrInfo {
+        addr: 0xFE,
+        name: "SFR_FE",
+        v3_only: true,
+    },
+];
+
+/// Returns true iff `sfr` is in the firmware `host_sfr_read()` switch for `family`.
+pub fn is_sfr_readable(family: ChipFamily, sfr: u8) -> bool {
+    sfr_info(family, sfr).is_some()
+}
+
+/// Look up metadata for a readable SFR on `family`.
+pub fn sfr_info(family: ChipFamily, sfr: u8) -> Option<&'static SfrInfo> {
+    READABLE_SFRS.iter().find(|entry| {
+        entry.addr == sfr
+            && match family {
+                ChipFamily::V3 => true,
+                ChipFamily::V2 => !entry.v3_only,
+                ChipFamily::V1 => false,
+            }
+    })
+}
+
+/// Return all readable SFR entries for `family`.
+pub fn readable_sfrs(family: ChipFamily) -> Vec<&'static SfrInfo> {
+    READABLE_SFRS
+        .iter()
+        .filter(|entry| match family {
+            ChipFamily::V3 => true,
+            ChipFamily::V2 => !entry.v3_only,
+            ChipFamily::V1 => false,
+        })
+        .collect()
+}
+
+/// Returns true iff `sfr` is in the firmware `0xC6` SFR write switch for `family`.
+///
+/// Exact 23 V2 / 26 V3 set: excludes `0xFD` (read-only on V3) and `0xFF` (`BANK`).
+pub fn is_sfr_writable(family: ChipFamily, sfr: u8) -> bool {
+    sfr != 0xFD && is_sfr_readable(family, sfr)
+}
+
+/// Return all writable SFR entries for `family` (23 V2 / 26 V3).
+pub fn writable_sfrs(family: ChipFamily) -> Vec<&'static SfrInfo> {
+    readable_sfrs(family)
+        .into_iter()
+        .filter(|entry| entry.addr != 0xFD)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HID_REPORT_ALT: [u8; 23] = [
+        0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x19, 0x01, 0x29,
+        0x02, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, 0xC0,
+    ];
+
+    const HID_REPORT_VS: [u8; 54] = [
+        0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
+        0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x08, 0x09, 0x01, 0xB1, 0x02,
+        0x85, 0x02, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x3F, 0x09, 0x01, 0xB1, 0x02,
+        0x85, 0x03, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x96, 0xFF, 0x0F, 0x09, 0x01, 0xB1,
+        0x02, 0xC0,
+    ];
+
+    #[test]
+    fn descriptor_guard_accepts_v2_alt_and_v3_vs() {
+        let v2 = classify_report_descriptor(&HID_REPORT_ALT, 0x345F, 0x2131).unwrap();
+        assert_eq!(v2.framing, Framing::UnnumberedReport0);
+        assert!(!v2.has_bulk_report3);
+
+        let v3 = classify_report_descriptor(&HID_REPORT_VS, 0x345F, 0x2133).unwrap();
+        assert_eq!(v3.framing, Framing::NumberedReport1);
+        assert!(v3.has_bulk_report3);
+    }
+
+    #[test]
+    fn descriptor_guard_refuses_report0_on_all_s_series_pids() {
+        for pid in [0x2132u16, 0x2133, 0x0001] {
+            let err = classify_report_descriptor(&HID_REPORT_ALT, 0x345F, pid).unwrap_err();
+            assert_eq!(err, ProtoError::UnsupportedFullSpeedS { vid: 0x345F, pid });
+        }
+    }
+
+    #[test]
+    fn validate_report_blocks_report0_on_s_and_all_write_opcodes() {
+        let rep = encode_feature_report(
+            ReadOnlyCmd::ReadData { addr: 0xFF00 },
+            Framing::UnnumberedReport0,
+        )
+        .unwrap();
+        assert_eq!(
+            validate_readonly_report(&rep, 0x345F, 0x2133, Framing::UnnumberedReport0),
+            Err(ProtoError::ForbiddenReport0OnS {
+                vid: 0x345F,
+                pid: 0x2133
+            })
+        );
+
+        let forbidden_ops: &[u8] = &[
+            0x12, 0x15, 0x34, 0xA6, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC6, 0xD5, 0xD6, 0xE6, 0xF6,
+            0xF8, 0xFB, 0xFC, 0xFE, 0xFF,
+        ];
+        for &op in forbidden_ops {
+            let mut bad = [0u8; 9];
+            bad[0] = 0x01;
+            bad[1] = op;
+            assert_eq!(
+                validate_readonly_report(&bad, 0x345F, 0x2133, Framing::NumberedReport1),
+                Err(ProtoError::ForbiddenOpcode(op))
+            );
+        }
+
+        // 0xE7 with mem_sel != 0 (SDRAM) must be rejected.
+        let bad_sdram = [0x01, OP_BULK_FLASH_ARM, 0, 0, 0, 0, 0x00, 0x10, 0x01];
+        assert_eq!(
+            validate_readonly_report(&bad_sdram, 0x345F, 0x2133, Framing::NumberedReport1),
+            Err(ProtoError::ForbiddenBulkMemSel(1))
+        );
+
+        // 0xE7 must be blocked by validate_xfer8_report (GET_REPORT(1) overflow guard).
+        let arm_ok = encode_feature_report(
+            ReadOnlyCmd::BulkFlashArm {
+                offset: 0,
+                len: 4095,
+            },
+            Framing::NumberedReport1,
+        )
+        .unwrap();
+        assert_eq!(
+            validate_xfer8_report(&arm_ok, 0x345F, 0x2133, Framing::NumberedReport1),
+            Err(ProtoError::BulkArmDisallowedInXfer8)
+        );
+        assert_eq!(
+            validate_bulk_arm_report(&arm_ok, 0x345F, 0x2133, Framing::NumberedReport1),
+            Ok(4095)
+        );
+
+        // 0xE7 length must stay in 1..=4095 in both encoder and validator.
+        assert_eq!(
+            encode_feature_report(
+                ReadOnlyCmd::BulkFlashArm {
+                    offset: 0,
+                    len: 4096,
+                },
+                Framing::NumberedReport1,
+            ),
+            Err(ProtoError::InvalidBulkLength(4096))
+        );
+        let bad_len = [0x01, OP_BULK_FLASH_ARM, 0, 0, 0, 0, 0x10, 0x00, 0x00];
+        assert_eq!(
+            validate_bulk_arm_report(&bad_len, 0x345F, 0x2133, Framing::NumberedReport1),
+            Err(ProtoError::InvalidBulkLength(4096))
+        );
+
+        // Report ID global item > 0xFF must be rejected instead of truncated.
+        let bad_rid_desc = [
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
+            0x86, 0x01, 0x01, // Report ID 0x0101 (> 255)
+            0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, 0xC0,
+        ];
+        assert_eq!(
+            classify_report_descriptor(&bad_rid_desc, 0x345F, 0x2133),
+            Err(ProtoError::UnexpectedReportDescriptor {
+                len: bad_rid_desc.len()
+            })
+        );
+    }
+
+    #[test]
+    fn decode_flash_size_handles_v2_vs_v3_shift() {
+        let v2_reply = [0xF4, 0xF4, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(
+            decode_flash_size(ChipFamily::V2, &v2_reply).unwrap(),
+            0x10000
+        );
+
+        let v3_reply = [0xF4, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(
+            decode_flash_size(ChipFamily::V3, &v3_reply).unwrap(),
+            0x80000
+        );
+    }
+
+    #[test]
+    fn xdata_stride_and_sfr_whitelists() {
+        assert_eq!(
+            xdata_read_stride(ChipFamily::V2, 0x00FF),
+            Err(ProtoError::XdataLowRange(0x00FF))
+        );
+        assert_eq!(xdata_read_stride(ChipFamily::V2, 0xF300).unwrap(), 1);
+        assert_eq!(xdata_read_stride(ChipFamily::V3, 0xF4FF).unwrap(), 1);
+        assert_eq!(xdata_read_stride(ChipFamily::V2, 0xF800).unwrap(), 1);
+        assert_eq!(xdata_read_stride(ChipFamily::V3, 0xF800).unwrap(), 4);
+        assert_eq!(xdata_read_stride(ChipFamily::V2, 0xFE00).unwrap(), 4);
+        assert_eq!(xdata_read_stride(ChipFamily::V3, 0xFE00).unwrap(), 1);
+        assert_eq!(xdata_read_stride(ChipFamily::V3, 0xFE6F).unwrap(), 1);
+        assert_eq!(xdata_read_stride(ChipFamily::V3, 0xFE70).unwrap(), 4);
+        assert_eq!(xdata_read_stride(ChipFamily::V2, 0xE180).unwrap(), 4);
+        assert_eq!(xdata_read_stride(ChipFamily::V2, 0xE181).unwrap(), 1);
+
+        assert_eq!(readable_sfrs(ChipFamily::V2).len(), 23);
+        assert_eq!(readable_sfrs(ChipFamily::V3).len(), 27);
+        assert!(!is_sfr_readable(ChipFamily::V2, 0xFC));
+        assert!(is_sfr_readable(ChipFamily::V3, 0xFC));
+        assert!(is_sfr_readable(ChipFamily::V3, 0xFD));
+        assert!(!is_sfr_readable(ChipFamily::V3, 0xFF));
+    }
+
+    #[test]
+    fn open_cfg_wire_codec_and_stock_echo_rejection() {
+        assert_eq!(Opcode::from_u8(OP_OPEN_CFG), Some(Opcode::OpenCfg));
+        assert_eq!(Opcode::OpenCfg.as_u8(), 0xA0);
+
+        let info_req = cfg_get_info_req(Framing::NumberedReport1);
+        assert_eq!(info_req, [0x01, 0xA0, 0x00, 0, 0, 0, 0, 0, 0]);
+        assert!(is_strictly_readonly_report(&info_req));
+        validate_xfer8_report(&info_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+
+        // Stock firmware echo [0xA0, 0x00, ...] MUST decode as None!
+        assert_eq!(
+            decode_cfg_get_info(&[0xA0, 0x00, 1, 0x33, 0x21, 0, 1, 0]),
+            None
+        );
+        // Valid open firmware reply [0xA0, 0x80, ...] decodes cleanly.
+        let parsed = decode_cfg_get_info(&[0xA0, 0x80, 1, 0x33, 0x23, 1, 0, 3]).unwrap();
+        assert_eq!(parsed.schema_ver, 1);
+        assert_eq!(parsed.target, MscfTarget::Ms2131s);
+        assert!(parsed.caps.hdmi_tx && parsed.caps.spdif_out && parsed.caps.s_series);
+        assert!(!parsed.caps.uvc_xu && !parsed.caps.osd);
+        assert_eq!(parsed.cfg_source, MscfSource::RamOverride);
+        assert_eq!((parsed.fw_major, parsed.fw_minor), (0, 3));
+
+        // Open firmware with CAP_UVC_XU (0x08) and CAP_OSD (0x40) decodes both flags.
+        let parsed_xu_osd = decode_cfg_get_info(&[0xA0, 0x80, 1, 0x33, 0x6B, 0, 0, 4]).unwrap();
+        assert!(
+            parsed_xu_osd.caps.hdmi_tx
+                && parsed_xu_osd.caps.spdif_out
+                && parsed_xu_osd.caps.uvc_xu
+                && parsed_xu_osd.caps.s_series
+                && parsed_xu_osd.caps.osd
+        );
+        assert_eq!(
+            parsed_xu_osd.caps.labels(),
+            vec!["hdmi_tx", "spdif_out", "uvc_xu", "s_series", "osd"]
+        );
+
+        // GET_LIVE / GET_DEFAULT / SET_KEY / RESET_RAM reject stock echo and device err != 0.
+        assert!(decode_cfg_get_live(0, &[0xA0, 0x01, 0, 1, 2, 3, 4, 0]).is_err());
+        assert_eq!(
+            decode_cfg_get_live(4, &[0xA0, 0x81, 4, 10, 20, 30, 40, 0]).unwrap(),
+            [10, 20, 30, 40]
+        );
+        assert_eq!(
+            decode_cfg_get_default(0, &[0xA0, 0x82, 0, 0, 0, 0, 0, 2]),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Range))
+        );
+        assert_eq!(
+            decode_cfg_set_key(1, &[0xA0, 0x83, 1, 3, 0, 0, 0, 0]).unwrap(),
+            3
+        );
+        assert_eq!(
+            decode_cfg_set_key(5, &[0xA0, 0x83, 5, 0, 0, 0, 0, 3]),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Unsupported))
+        );
+        assert_eq!(
+            decode_cfg_reset_ram(&[0xA0, 0x84, 0, 0, 0, 0, 0, 4]),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Recovery))
+        );
+        decode_cfg_reset_ram(&[0xA0, 0x84, 0, 0, 0, 0, 0, 0]).unwrap();
+
+        // SET_KEY / RESET_RAM are not strictly read-only, and subcommands >= 0x05 are forbidden.
+        let set_req = cfg_set_key_req(Framing::NumberedReport1, 1, 3).unwrap();
+        assert!(!is_strictly_readonly_report(&set_req));
+        validate_xfer8_report(&set_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+        assert!(cfg_set_key_req(Framing::NumberedReport1, 11, 0).is_err());
+        assert!(cfg_set_key_req(Framing::NumberedReport1, 1, 4).is_err());
+
+        for forbidden_sub in [0x05u8, 0x06, 0xFF] {
+            let bad = [0x01, OP_OPEN_CFG, forbidden_sub, 0, 0, 0, 0, 0, 0];
+            assert_eq!(
+                validate_xfer8_report(&bad, 0x345F, 0x2133, Framing::NumberedReport1),
+                Err(ProtoError::ForbiddenOpenCfgSub(forbidden_sub))
+            );
+        }
+        // S-series Report ID 0 guard still blocks 0xA0!
+        let bad_rep0 = cfg_get_info_req(Framing::UnnumberedReport0);
+        assert_eq!(
+            validate_xfer8_report(&bad_rep0, 0x345F, 0x2133, Framing::UnnumberedReport0),
+            Err(ProtoError::ForbiddenReport0OnS {
+                vid: 0x345F,
+                pid: 0x2133
+            })
+        );
+    }
+
+    #[test]
+    fn parse_hid_report_desc_len_extracts_exact_interface_length() {
+        // Synthetic USB config descriptor: Config(9) + Iface0(9, UVC) + Iface4(9, HID) + HID(9, rdesc=54)
+        let cfg = [
+            // Configuration descriptor (9 B)
+            0x09, 0x02, 0x24, 0x00, 0x02, 0x01, 0x00, 0x80, 0xFA,
+            // Interface 0 (Video, 9 B)
+            0x09, 0x04, 0x00, 0x00, 0x00, 0x0E, 0x01, 0x00, 0x00,
+            // Interface 4 (HID, 9 B)
+            0x09, 0x04, 0x04, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00,
+            // HID descriptor (9 B): bNumDescriptors=1, type=0x22, wDescriptorLength=54 (0x0036)
+            0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x36, 0x00,
+        ];
+        assert_eq!(parse_hid_report_desc_len_from_config(&cfg, 4), Some(54));
+        assert_eq!(parse_hid_report_desc_len_from_config(&cfg, 0), None);
+
+        // Recovery 345f:0001 config: Config(9) + Iface0(9, HID, bNumEndpoints=0) + HID(9, rdesc=54)
+        let recovery_cfg = [
+            0x09, 0x02, 0x1B, 0x00, 0x01, 0x01, 0x00, 0x80, 0xFA, //
+            0x09, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, //
+            0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x36, 0x00,
+        ];
+        assert_eq!(
+            parse_hid_report_desc_len_from_config(&recovery_cfg, 0),
+            Some(54)
+        );
+
+        // Zero or oversize wDescriptorLength must be rejected.
+        let bad_zero = [
+            0x09, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, //
+            0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x00, 0x00,
+        ];
+        assert_eq!(parse_hid_report_desc_len_from_config(&bad_zero, 0), None);
+        let bad_huge = [
+            0x09, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, //
+            0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x01, 0x10, // 4097
+        ];
+        assert_eq!(parse_hid_report_desc_len_from_config(&bad_huge, 0), None);
+    }
+
+    #[test]
+    fn flash_cmd_codec_and_safety_guards() {
+        assert_eq!(writable_sfrs(ChipFamily::V2).len(), 23);
+        assert_eq!(writable_sfrs(ChipFamily::V3).len(), 26);
+        assert!(!is_sfr_writable(ChipFamily::V3, 0xFD));
+        assert!(!is_sfr_writable(ChipFamily::V3, 0xFF));
+        assert!(!is_sfr_writable(ChipFamily::V2, 0xFA));
+        assert!(is_sfr_writable(ChipFamily::V3, 0xFA));
+        assert!(is_sfr_writable(ChipFamily::V2, 0xC7));
+
+        // Valid flash commands encode and validate cleanly on Report 1.
+        let cmds = [
+            FlashCmd::WriteData {
+                addr: 0xF01F,
+                value: 0x10,
+            },
+            FlashCmd::SoftReenum,
+            FlashCmd::WriteSfr {
+                sfr: 0xC7,
+                value: 0xD0,
+            },
+            FlashCmd::HidOnlySet { enabled: true },
+            FlashCmd::EraseSector4k { offset: 0x001000 },
+            FlashCmd::WriteFlash4 {
+                offset: 0x000000,
+                data: [0x3C, 0xC3, 0x80, 0x00],
+            },
+            FlashCmd::WriteFlash1 {
+                offset: 0x018033,
+                value: 0x5A,
+            },
+            FlashCmd::BulkFlashArm {
+                offset: 0x000000,
+                len: 4095,
+            },
+        ];
+        for cmd in cmds {
+            let rep = encode_flash_report(cmd, Framing::NumberedReport1).unwrap();
+            validate_flash_report(
+                &rep,
+                0x345F,
+                0x0001,
+                Framing::NumberedReport1,
+                Some(ChipFamily::V3),
+            )
+            .unwrap();
+            // Read-only xfer8 validator must reject every single flash command.
+            assert!(validate_xfer8_report(&rep, 0x345F, 0x0001, Framing::NumberedReport1).is_err());
+        }
+
+        // Permanent chip-erase ban (0xFE and 0xFF).
+        for chip_erase_op in [OP_ERASE_CHIP, OP_ERASE_DEFER] {
+            let rep = [0x01, chip_erase_op, 0, 0, 0, 0, 0, 0, 0];
+            assert_eq!(
+                validate_flash_report(
+                    &rep,
+                    0x345F,
+                    0x0001,
+                    Framing::NumberedReport1,
+                    Some(ChipFamily::V3)
+                ),
+                Err(ProtoError::ForbiddenChipErase(chip_erase_op))
+            );
+        }
+
+        // Report ID 0 refused on S-series and 345f:0001.
+        let rep0 = encode_flash_report(
+            FlashCmd::HidOnlySet { enabled: true },
+            Framing::UnnumberedReport0,
+        )
+        .unwrap();
+        for pid in [0x2132u16, 0x2133, 0x0001] {
+            assert_eq!(
+                validate_flash_report(&rep0, 0x345F, pid, Framing::UnnumberedReport0, None),
+                Err(ProtoError::ForbiddenReport0OnS { vid: 0x345F, pid })
+            );
+        }
+
+        // 0xB6 IDATA write (< 0x0100) rejected by encoder and validator.
+        assert_eq!(
+            encode_flash_report(
+                FlashCmd::WriteData {
+                    addr: 0x0033,
+                    value: 1,
+                },
+                Framing::NumberedReport1
+            ),
+            Err(ProtoError::ForbiddenWriteIdata(0x0033))
+        );
+        let raw_idata = [0x01, OP_WRITE_DATA, 0x00, 0x33, 0x01, 0, 0, 0, 0];
+        assert_eq!(
+            validate_flash_report(&raw_idata, 0x345F, 0x0001, Framing::NumberedReport1, None),
+            Err(ProtoError::ForbiddenWriteIdata(0x0033))
+        );
+
+        // 0xC6 unwritable SFRs (0xFD R/O, 0xFF BANK, V3-only 0xFA on V2) rejected.
+        assert!(
+            encode_flash_report(
+                FlashCmd::WriteSfr {
+                    sfr: 0xFD,
+                    value: 0,
+                },
+                Framing::NumberedReport1
+            )
+            .is_err()
+        );
+        let raw_sfr_fa = [0x01, OP_WRITE_SFR, 0xFA, 0x01, 0, 0, 0, 0, 0];
+        assert_eq!(
+            validate_flash_report(
+                &raw_sfr_fa,
+                0x345F,
+                0x2131,
+                Framing::NumberedReport1,
+                Some(ChipFamily::V2)
+            ),
+            Err(ProtoError::UnwritableSfr {
+                family: ChipFamily::V2,
+                sfr: 0xFA
+            })
+        );
+
+        // 0xE7 SDRAM mem_sel != 0 and invalid length rejected.
+        let bad_mem = [0x01, OP_BULK_FLASH_ARM, 0, 0, 0, 0, 0x00, 0x08, 0x01];
+        assert_eq!(
+            validate_flash_report(&bad_mem, 0x345F, 0x0001, Framing::NumberedReport1, None),
+            Err(ProtoError::ForbiddenBulkMemSel(1))
+        );
+        let bad_len = [0x01, OP_BULK_FLASH_ARM, 0, 0, 0, 0, 0x10, 0x00, 0x00];
+        assert_eq!(
+            validate_flash_report(&bad_len, 0x345F, 0x0001, Framing::NumberedReport1, None),
+            Err(ProtoError::InvalidBulkLength(4096))
+        );
+
+        // Read-only opcodes are not accepted by validate_flash_report.
+        let ro_read = [0x01, OP_READ_DATA, 0xFF, 0x00, 0, 0, 0, 0, 0];
+        assert_eq!(
+            validate_flash_report(&ro_read, 0x345F, 0x0001, Framing::NumberedReport1, None),
+            Err(ProtoError::ForbiddenFlashOpcode(OP_READ_DATA))
+        );
+    }
+
+    #[test]
+    fn decode_flash_size_compat_handles_normal_and_unshifted_report1() {
+        let v2_reply = [0xF4, 0xF4, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(
+            decode_flash_size_compat(ChipFamily::V2, false, &v2_reply).unwrap(),
+            0x10000
+        );
+        assert_eq!(
+            decode_flash_size_compat(ChipFamily::V2, true, &v2_reply).unwrap(),
+            0x10000
+        );
+
+        let v3_reply = [0xF4, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(
+            decode_flash_size_compat(ChipFamily::V3, false, &v3_reply).unwrap(),
+            0x80000
+        );
+        // Unshifted mode requires p[1] == 0xF4; V3 shifted format must fail there.
+        assert!(decode_flash_size_compat(ChipFamily::V2, true, &v3_reply).is_err());
+        assert_eq!(
+            decode_flash_size_compat(ChipFamily::V1, false, &v2_reply),
+            Err(ProtoError::UnsupportedFlashSizeFamily(ChipFamily::V1))
+        );
+    }
+}

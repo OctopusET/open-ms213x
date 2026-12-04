@@ -1,0 +1,742 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use ms213x_chip::{ChipError, Device};
+use ms213x_hid::{DeviceSelector, HidTransport, Transport};
+use ms213x_proto::cfg::{CfgDiffEntry, CfgKey, MscfBody, MscfProfile, MscfSource, ProfileFormat};
+use ms213x_proto::wire::OpenCfgInfo;
+
+use crate::{CliError, ConfigCommand, ExportFormat};
+
+#[derive(Debug, Clone)]
+enum ResolvedGetKey {
+    Policy(CfgKey),
+    PuDef,
+    Serial,
+}
+
+#[derive(Debug, Clone)]
+enum ResolvedSetOp {
+    Single(CfgKey, u8),
+    PuDef([u8; 4]),
+}
+
+fn parse_pu_def_list(s: &str) -> Result<[u8; 4], CliError> {
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    if parts.len() != 4 {
+        return Err(CliError::usage(format!(
+            "invalid pu_def '{s}' (expected 4 comma-separated values B,C,H,S in 0..=100)"
+        )));
+    }
+    let mut vals = [0u8; 4];
+    for (idx, part) in parts.iter().enumerate() {
+        let v = part.parse::<u8>().map_err(|_| {
+            CliError::usage(format!(
+                "invalid pu_def component '{part}' (expected 0..=100)"
+            ))
+        })?;
+        let key = CfgKey::from_id(7 + idx as u8).expect("PU key id");
+        key.validate_raw_value(v)
+            .map_err(|e| CliError::usage(e.to_string()))?;
+        vals[idx] = v;
+    }
+    Ok(vals)
+}
+
+fn resolve_get_key(name: &str) -> Result<ResolvedGetKey, CliError> {
+    let lower = name.trim().to_ascii_lowercase();
+    if let Some(k) = CfgKey::parse_name(&lower) {
+        return Ok(ResolvedGetKey::Policy(k));
+    }
+    match lower.as_str() {
+        "pu_def" | "pu-def" => Ok(ResolvedGetKey::PuDef),
+        "serial" | "serial_override" | "serial-override" => Ok(ResolvedGetKey::Serial),
+        _ => Err(CliError::usage(format!(
+            "unknown config key '{name}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, pu_def, serial)"
+        ))),
+    }
+}
+
+fn resolve_set_op(key: &str, value: &str) -> Result<ResolvedSetOp, CliError> {
+    let lower = key.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "serial" | "serial_override" | "serial-override"
+    ) {
+        return Err(CliError::usage(
+            "serial cannot be modified over volatile RAM 0xA0; patch it offline with `ms213x patch-fw --serial`",
+        ));
+    }
+    if matches!(lower.as_str(), "pu_def" | "pu-def") {
+        return Ok(ResolvedSetOp::PuDef(parse_pu_def_list(value)?));
+    }
+    let k = CfgKey::parse_name(&lower).ok_or_else(|| {
+        CliError::usage(format!(
+            "unknown writable config key '{key}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, pu_def)"
+        ))
+    })?;
+    let raw = k
+        .parse_value(value)
+        .map_err(|e| CliError::usage(e.to_string()))?;
+    Ok(ResolvedSetOp::Single(k, raw))
+}
+
+fn load_and_validate_profile(file: &Path) -> Result<MscfProfile, CliError> {
+    let text = std::fs::read_to_string(file).map_err(|e| {
+        CliError::operational(format!("failed to read profile {}: {e}", file.display()))
+    })?;
+    let ext = file.extension().and_then(|s| s.to_str());
+    MscfProfile::parse_auto(&text, ext).map_err(|e| CliError::operational(e.to_string()))
+}
+
+fn resolve_export_format(
+    explicit: Option<ExportFormat>,
+    out_path: Option<&Path>,
+    global_json: bool,
+) -> ProfileFormat {
+    if let Some(fmt) = explicit {
+        return match fmt {
+            ExportFormat::Json => ProfileFormat::Json,
+            ExportFormat::Toml => ProfileFormat::Toml,
+        };
+    }
+    if let Some(ext) = out_path
+        .and_then(|p| p.extension())
+        .and_then(|s| s.to_str())
+        && let Some(fmt) = ProfileFormat::from_extension(ext)
+    {
+        return fmt;
+    }
+    if global_json {
+        ProfileFormat::Json
+    } else {
+        ProfileFormat::Toml
+    }
+}
+
+fn write_json_to<W: Write, T: Serialize>(w: &mut W, value: &T) -> Result<(), CliError> {
+    let s = serde_json::to_string_pretty(value)
+        .map_err(|e| CliError::operational(format!("JSON serialization failed: {e}")))?;
+    writeln!(w, "{s}")?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigGetAllJson<'a> {
+    info: OpenCfgInfo,
+    live: &'a MscfBody,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigGetOneJson {
+    key: String,
+    value: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigSetOneJson {
+    key: String,
+    key_id: u8,
+    raw_value: u8,
+    applied_value: String,
+    volatile: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigDiffJson {
+    source: MscfSource,
+    diffs: Vec<CfgDiffEntry>,
+    profile: MscfProfile,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigExportFileJson {
+    output: String,
+    format: &'static str,
+    all: bool,
+    profile: MscfProfile,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigResetJson {
+    reset: bool,
+    volatile: bool,
+}
+
+pub fn run(selector: &DeviceSelector, action: ConfigCommand, json: bool) -> Result<(), CliError> {
+    // Fail fast on local argument/file validation before opening USB hardware.
+    match &action {
+        ConfigCommand::Get { key: Some(k) } => {
+            let _ = resolve_get_key(k)?;
+        }
+        ConfigCommand::Set { key, value } => {
+            let _ = resolve_set_op(key, value)?;
+        }
+        ConfigCommand::Import { file } => {
+            let _ = load_and_validate_profile(file)?;
+        }
+        ConfigCommand::Get { key: None }
+        | ConfigCommand::Diff
+        | ConfigCommand::Export { .. }
+        | ConfigCommand::Reset => {}
+    }
+
+    let transport = HidTransport::open(selector)?;
+    let mut dev = Device::probe(transport)?;
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    run_with_device(&mut dev, action, json, &mut stdout, &mut stderr)
+}
+
+pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
+    dev: &mut Device<T>,
+    action: ConfigCommand,
+    json: bool,
+    out: &mut W1,
+    err: &mut W2,
+) -> Result<(), CliError> {
+    match action {
+        ConfigCommand::Get { key } => {
+            let resolved = key.as_deref().map(resolve_get_key).transpose()?;
+            let info = dev
+                .probe_open_cfg()?
+                .ok_or(ChipError::OpenCfgNotSupported)?;
+            let live = dev.read_live_cfg()?;
+
+            match resolved {
+                None => {
+                    if json {
+                        write_json_to(out, &ConfigGetAllJson { info, live: &live })?;
+                    } else {
+                        writeln!(
+                            out,
+                            "Open FW:      target={} (0x{:02X}) fw={}.{} schema=v{} source={} caps={}",
+                            info.target,
+                            info.target_id,
+                            info.fw_major,
+                            info.fw_minor,
+                            info.schema_ver,
+                            info.cfg_source,
+                            info.caps
+                        )?;
+                        for k in CfgKey::ALL {
+                            let raw = k.get_raw(&live);
+                            writeln!(out, "{:<18} = {}", k.name(), k.format_raw_value(raw))?;
+                        }
+                        writeln!(
+                            out,
+                            "{:<18} = {}",
+                            "serial",
+                            live.serial_override.as_deref().unwrap_or("auto")
+                        )?;
+                    }
+                }
+                Some(ResolvedGetKey::Policy(k)) => {
+                    let raw = k.get_raw(&live);
+                    let formatted = k.format_raw_value(raw);
+                    if json {
+                        let value = match k {
+                            CfgKey::Sharpness | CfgKey::SpdifOutMode => {
+                                serde_json::Value::Bool(raw != 0)
+                            }
+                            CfgKey::RawBypassMode
+                            | CfgKey::PuBrightness
+                            | CfgKey::PuContrast
+                            | CfgKey::PuHue
+                            | CfgKey::PuSaturation => serde_json::Value::from(raw),
+                            _ => serde_json::Value::String(formatted),
+                        };
+                        write_json_to(
+                            out,
+                            &ConfigGetOneJson {
+                                key: k.name().to_string(),
+                                value,
+                            },
+                        )?;
+                    } else {
+                        writeln!(out, "{} = {formatted}", k.name())?;
+                    }
+                }
+                Some(ResolvedGetKey::PuDef) => {
+                    if json {
+                        write_json_to(
+                            out,
+                            &ConfigGetOneJson {
+                                key: "pu_def".into(),
+                                value: serde_json::json!(live.pu_def),
+                            },
+                        )?;
+                    } else {
+                        writeln!(out, "pu_def = {:?}", live.pu_def)?;
+                    }
+                }
+                Some(ResolvedGetKey::Serial) => {
+                    let s = live.serial_override.unwrap_or_else(|| "auto".into());
+                    if json {
+                        write_json_to(
+                            out,
+                            &ConfigGetOneJson {
+                                key: "serial".into(),
+                                value: serde_json::Value::String(s),
+                            },
+                        )?;
+                    } else {
+                        writeln!(out, "serial = {s}")?;
+                    }
+                }
+            }
+        }
+
+        ConfigCommand::Set { key, value } => {
+            let op = resolve_set_op(&key, &value)?;
+            match op {
+                ResolvedSetOp::Single(k, raw_val) => {
+                    let applied = dev.set_cfg_key(k.id(), raw_val)?;
+                    let formatted = k.format_raw_value(applied);
+                    if json {
+                        write_json_to(
+                            out,
+                            &ConfigSetOneJson {
+                                key: k.name().to_string(),
+                                key_id: k.id(),
+                                raw_value: applied,
+                                applied_value: formatted,
+                                volatile: true,
+                            },
+                        )?;
+                    } else {
+                        writeln!(
+                            out,
+                            "Set {} = {formatted} (volatile RAM; reverts on replug)",
+                            k.name()
+                        )?;
+                    }
+                }
+                ResolvedSetOp::PuDef(vals) => {
+                    let profile = MscfProfile {
+                        pu_def: Some(vals),
+                        ..Default::default()
+                    };
+                    let report = dev.apply_cfg_profile(&profile)?;
+                    if json {
+                        write_json_to(out, &report)?;
+                    } else {
+                        writeln!(
+                            out,
+                            "Set pu_def = {:?} (volatile RAM; reverts on replug)",
+                            vals
+                        )?;
+                    }
+                }
+            }
+        }
+
+        ConfigCommand::Diff => {
+            let info = dev
+                .probe_open_cfg()?
+                .ok_or(ChipError::OpenCfgNotSupported)?;
+            let live = dev.read_live_cfg()?;
+            let default = dev.read_default_cfg()?;
+            let diffs = live.diff_entries(&default);
+            let profile = live.diff_profile(&default);
+
+            if json {
+                write_json_to(
+                    out,
+                    &ConfigDiffJson {
+                        source: info.cfg_source,
+                        diffs,
+                        profile,
+                    },
+                )?;
+            } else if diffs.is_empty() {
+                writeln!(out, "No differences from compiled MSCF defaults.")?;
+            } else {
+                for d in &diffs {
+                    writeln!(out, "{}: {} (default {})", d.key, d.live, d.default)?;
+                }
+            }
+        }
+
+        ConfigCommand::Export {
+            out: out_path,
+            format,
+            all,
+        } => {
+            let live = dev.read_live_cfg()?;
+            let profile = if all {
+                live.to_full_profile()
+            } else {
+                let default = dev.read_default_cfg()?;
+                live.diff_profile(&default)
+            };
+
+            let fmt = resolve_export_format(format, out_path.as_deref(), json);
+            let rendered = match fmt {
+                ProfileFormat::Json => profile
+                    .to_json_pretty()
+                    .map_err(|e| CliError::operational(e.to_string()))?,
+                ProfileFormat::Toml => profile
+                    .to_toml_string()
+                    .map_err(|e| CliError::operational(e.to_string()))?,
+            };
+            let fmt_name = match fmt {
+                ProfileFormat::Json => "json",
+                ProfileFormat::Toml => "toml",
+            };
+
+            if let Some(path) = out_path {
+                write_profile_file(&path, &rendered)?;
+                if json {
+                    write_json_to(
+                        out,
+                        &ConfigExportFileJson {
+                            output: path.display().to_string(),
+                            format: fmt_name,
+                            all,
+                            profile,
+                        },
+                    )?;
+                } else {
+                    writeln!(
+                        out,
+                        "Exported {} config ({fmt_name}) -> {}",
+                        if all { "full" } else { "diff" },
+                        path.display()
+                    )?;
+                }
+            } else {
+                write!(out, "{rendered}")?;
+                if !rendered.ends_with('\n') {
+                    writeln!(out)?;
+                }
+            }
+        }
+
+        ConfigCommand::Import { file } => {
+            let profile = load_and_validate_profile(&file)?;
+            let report = dev.apply_cfg_profile(&profile)?;
+            if !report.skipped_header_fields.is_empty() {
+                writeln!(
+                    err,
+                    "warning: ignoring offline-only header/serial fields in volatile RAM import (use `ms213x patch-fw`): {}",
+                    report.skipped_header_fields.join(", ")
+                )?;
+            }
+            if json {
+                write_json_to(out, &report)?;
+            } else if report.applied.is_empty() {
+                writeln!(
+                    out,
+                    "No volatile RAM policy keys in {} to apply.",
+                    file.display()
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Applied {} key(s) from {} to volatile RAM (reverts on replug):",
+                    report.applied.len(),
+                    file.display()
+                )?;
+                for item in &report.applied {
+                    writeln!(out, "  {} = {}", item.key, item.value)?;
+                }
+            }
+        }
+
+        ConfigCommand::Reset => {
+            dev.reset_ram_cfg()?;
+            if json {
+                write_json_to(
+                    out,
+                    &ConfigResetJson {
+                        reset: true,
+                        volatile: true,
+                    },
+                )?;
+            } else {
+                writeln!(out, "Volatile RAM config reset to compiled MSCF defaults.")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_profile_file(path: &PathBuf, content: &str) -> Result<(), CliError> {
+    let mut text = content.to_string();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    std::fs::write(path, text)
+        .map_err(|e| CliError::operational(format!("failed to write {}: {e}", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ms213x_hid::{MockOpenCfg, MockTransport};
+    use ms213x_proto::cfg::{CAP_HDMI_TX, CAP_S_SERIES, CAP_SPDIF_OUT, TARGET_MS2131S};
+    use ms213x_proto::chip::ChipModel;
+    use ms213x_proto::wire::is_strictly_readonly_report;
+
+    fn open_fw_device(cap_flags: u8, recovery: bool) -> Device<MockTransport> {
+        let def = MscfBody {
+            serial_override: Some("20260105".into()),
+            ..Default::default()
+        };
+        let open_cfg =
+            MockOpenCfg::new(TARGET_MS2131S, cap_flags, 0, 3, &def).with_recovery(recovery);
+        let mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(open_cfg);
+        Device::probe(mock).unwrap()
+    }
+
+    #[test]
+    fn config_crud_diff_export_import_reset_roundtrip() {
+        let mut dev = open_fw_device(CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_S_SERIES, false);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        // 1. Initially diff is empty.
+        run_with_device(&mut dev, ConfigCommand::Diff, false, &mut out, &mut err).unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("No differences")
+        );
+        assert!(err.is_empty());
+
+        // 2. Set keys in volatile RAM.
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Set {
+                key: "nosig_mode".into(),
+                value: "hold_stream".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("Set nosig_mode = hold_stream")
+        );
+
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Set {
+                key: "raw_bypass_mode".into(),
+                value: "3".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Set {
+                key: "pu_brightness".into(),
+                value: "62".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+
+        // 3. `get` single key and full JSON.
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Get {
+                key: Some("nosig_mode".into()),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out.clone()).unwrap().trim(),
+            "nosig_mode = hold_stream"
+        );
+
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Get { key: None },
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let got_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(got_json["info"]["cfg_source"], "ram_override");
+        assert_eq!(got_json["live"]["nosig_mode"], "hold_stream");
+        assert_eq!(got_json["live"]["raw_bypass_mode"], 3);
+        assert_eq!(got_json["live"]["pu_def"][0], 62);
+
+        // 4. Betaflight-style `diff` shows ONLY changed keys.
+        out.clear();
+        run_with_device(&mut dev, ConfigCommand::Diff, false, &mut out, &mut err).unwrap();
+        let diff_txt = String::from_utf8(out.clone()).unwrap();
+        assert!(diff_txt.contains("nosig_mode: hold_stream (default colorbar)"));
+        assert!(diff_txt.contains("raw_bypass_mode: 3 (default 0)"));
+        assert!(diff_txt.contains("pu_brightness: 62 (default 50)"));
+        assert!(!diff_txt.contains("sharpness:"));
+
+        // 5. Export diff to TOML (stdout) and JSON (stdout).
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Export {
+                out: None,
+                format: Some(ExportFormat::Toml),
+                all: false,
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let exported_toml = String::from_utf8(out.clone()).unwrap();
+        let parsed_toml = MscfProfile::from_toml_str(&exported_toml).unwrap();
+        assert_eq!(
+            parsed_toml.nosig_mode,
+            Some(ms213x_proto::cfg::NosigMode::HoldStream)
+        );
+        assert_eq!(parsed_toml.raw_bypass_mode, Some(3));
+        assert_eq!(parsed_toml.pu_def, Some([62, 50, 50, 50]));
+        assert_eq!(parsed_toml.sharpness, None);
+
+        // 6. Reset RAM back to compiled defaults.
+        out.clear();
+        run_with_device(&mut dev, ConfigCommand::Reset, false, &mut out, &mut err).unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("reset to compiled MSCF defaults")
+        );
+        out.clear();
+        run_with_device(&mut dev, ConfigCommand::Diff, false, &mut out, &mut err).unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("No differences")
+        );
+
+        // 7. Import a profile with both policy keys and header-only fields -> warns on stderr!
+        let dir = std::env::var_os("CARGO_TARGET_DIR")
+            .filter(|p| !p.is_empty())
+            .map(|p| PathBuf::from(p).join("unit_cfg_tmp"))
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.join("unit_cfg_tmp")))
+            })
+            .expect("resolve unit test target output directory");
+        std::fs::create_dir_all(&dir).unwrap();
+        let prof_path = dir.join("test_import_profile.toml");
+        std::fs::write(
+            &prof_path,
+            "vid = \"0x345F\"\nserial = \"20269999\"\nnosig_mode = \"hold_stream\"\nmjpeg_q_default = \"q55\"\nspdif_out_mode = true\n",
+        )
+        .unwrap();
+        out.clear();
+        err.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Import {
+                file: prof_path.clone(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&prof_path);
+        let _ = std::fs::remove_dir(&dir);
+        let warn_txt = String::from_utf8(err.clone()).unwrap();
+        assert!(warn_txt.contains("warning:"));
+        assert!(warn_txt.contains("vid"));
+        assert!(warn_txt.contains("serial"));
+        let live = dev.read_live_cfg().unwrap();
+        assert_eq!(live.nosig_mode, ms213x_proto::cfg::NosigMode::HoldStream);
+        assert_eq!(live.mjpeg_q_default, ms213x_proto::cfg::MjpegQDefault::Q55);
+        assert!(live.spdif_out_mode);
+    }
+
+    #[test]
+    fn config_refuses_stock_chip_and_recovery_mode_with_zero_writes() {
+        for stall in [false, true] {
+            let mock =
+                MockTransport::for_model(ChipModel::Ms2131s).with_stall_unknown_opcode(stall);
+            let mut dev = Device::probe(mock).unwrap();
+            assert!(dev.info().open_cfg.is_none());
+
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let set_err = run_with_device(
+                &mut dev,
+                ConfigCommand::Set {
+                    key: "nosig_mode".into(),
+                    value: "hold_stream".into(),
+                },
+                false,
+                &mut out,
+                &mut err,
+            )
+            .unwrap_err();
+            assert_eq!(set_err.code, 1);
+            assert!(set_err.message.contains("stock firmware"));
+
+            let reset_err =
+                run_with_device(&mut dev, ConfigCommand::Reset, false, &mut out, &mut err)
+                    .unwrap_err();
+            assert_eq!(reset_err.code, 1);
+
+            // Assert NO 0xA0 0x03/0x04 mutating transfer was ever sent to stock hardware!
+            for rep in dev.transport().tx_log() {
+                assert!(
+                    is_strictly_readonly_report(rep),
+                    "mutating report {:02X?} sent to stock chip!",
+                    rep
+                );
+            }
+        }
+
+        // Recovery mode open firmware also refuses writes before sending 0xA0 0x03/0x04.
+        let mut rec_dev = open_fw_device(CAP_HDMI_TX | CAP_S_SERIES, true);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let rec_err = run_with_device(
+            &mut rec_dev,
+            ConfigCommand::Set {
+                key: "raw_bypass_mode".into(),
+                value: "1".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap_err();
+        assert_eq!(rec_err.code, 1);
+        assert!(rec_err.message.contains("recovery"));
+        for rep in rec_dev.transport().tx_log() {
+            assert!(
+                is_strictly_readonly_report(rep),
+                "mutating report {:02X?} sent during recovery mode!",
+                rep
+            );
+        }
+    }
+}

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[package]
+name = "ms213x-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../../README.md"
+description = "Wire protocol, container parser, MSCF patcher, and register decoders for MacroSilicon MS213x capture chips"
+keywords = ["ms2130", "ms2131", "ms213x", "macrosilicon", "hdmi"]
+categories = ["hardware-support", "parsing", "multimedia::video"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

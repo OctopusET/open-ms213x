@@ -1,0 +1,592 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#![forbid(unsafe_code)]
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use ms213x_proto::cfg::{
+    CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES, CAP_SPDIF_OUT, CAP_UVC_XU, MSCF_BLOB_LEN, MSCF_EDID_LEN,
+    MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, MscfBlob, MscfBody, MscfCaps, MscfTarget, TARGET_MS2131,
+    TARGET_MS2131S, V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN,
+};
+use ms213x_proto::edid::EDID_HEADER;
+use ms213x_proto::image::{
+    HEADER_LEN, MagicClass, OSD_BYTE_LEN, OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END, TRAILER_LEN,
+    V3_BANKED_CODE_LEN, V3_TRAILER_END, compute_header_sum, parse_image,
+};
+
+fn bin_path() -> &'static str {
+    env!("CARGO_BIN_EXE_ms213x")
+}
+
+fn tmp_dir(subdir: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("ms213x_cli_cfg_tests")
+        .join(subdir);
+    std::fs::create_dir_all(&dir).expect("create test output dir");
+    dir
+}
+
+fn make_edid_256(mfg_b0: u8, mfg_b1: u8, product_code: u16) -> Vec<u8> {
+    let mut edid = vec![0u8; 256];
+    edid[0..8].copy_from_slice(&EDID_HEADER);
+    edid[8] = mfg_b0;
+    edid[9] = mfg_b1;
+    edid[10..12].copy_from_slice(&product_code.to_le_bytes());
+    edid[18] = 1;
+    edid[19] = 3;
+    edid[126] = 1;
+    let sum0: u8 = edid[0..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    edid[127] = 0u8.wrapping_sub(sum0);
+
+    edid[128] = 0x02;
+    edid[129] = 0x03;
+    edid[130] = 0x04;
+    edid[131] = 0x40;
+    edid[0xD8] = product_code as u8;
+    let sum1: u8 = edid[128..255].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    edid[255] = 0u8.wrapping_sub(sum1);
+    edid
+}
+
+fn make_mscf_bytes(target_id: u8, cap_flags: u8, edid_code_addr: u16) -> [u8; MSCF_BLOB_LEN] {
+    let blob = MscfBlob {
+        schema_ver: MSCF_SCHEMA_VER,
+        struct_len: MSCF_BLOB_LEN as u8,
+        target_id,
+        target: MscfTarget::from_raw(target_id),
+        caps: MscfCaps::from_bits(cap_flags),
+        fw_ver: [0, 3, 1],
+        policy_offset: MSCF_POLICY_OFFSET,
+        edid_code_addr,
+        edid_len: MSCF_EDID_LEN,
+        meta_reserved: [0; 6],
+        body: MscfBody::default(),
+        stored_crc16: 0,
+        computed_crc16: 0,
+        crc_ok: true,
+        code_offset: None,
+    };
+    blob.to_bytes().unwrap()
+}
+
+fn sum16(bytes: &[u8]) -> u16 {
+    let total: u32 = bytes.iter().map(|&b| u32::from(b)).sum();
+    (total & 0xFFFF) as u16
+}
+
+fn build_v2_image(edid: &[u8]) -> Vec<u8> {
+    let code_len = 0x1000usize;
+    let mut img = vec![0xFFu8; HEADER_LEN + code_len + TRAILER_LEN];
+    img[0..16].copy_from_slice(&[
+        0x3C, 0xC3, 0x10, 0x00, 0x34, 0x5F, 0x21, 0x31, 0x80, 0x00, 0x00, 0x09, 26, 11, 25, 0,
+    ]);
+    let mscf = make_mscf_bytes(TARGET_MS2131, CAP_HDMI_TX | CAP_SPDIF_OUT, 0x0400);
+    img[HEADER_LEN + 0x0200..HEADER_LEN + 0x0200 + MSCF_BLOB_LEN].copy_from_slice(&mscf);
+    img[HEADER_LEN + 0x0400..HEADER_LEN + 0x0400 + edid.len()].copy_from_slice(edid);
+
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr.copy_from_slice(&img[..HEADER_LEN]);
+    let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+    let csum = sum16(&img[HEADER_LEN..HEADER_LEN + code_len]);
+    let tr = HEADER_LEN + code_len;
+    img[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+    img[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+    img
+}
+
+fn build_v3b_image(edid: &[u8]) -> Vec<u8> {
+    let mut img = vec![0xFFu8; OSD_SLOT0_OFFSET + OSD_BYTE_LEN + 64];
+    img[0..16].copy_from_slice(&[
+        0x3C, 0xC3, 0x80, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x03, 26, 11, 25, 0,
+    ]);
+    let mscf = make_mscf_bytes(
+        TARGET_MS2131S,
+        CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_S_SERIES,
+        0x7F00,
+    );
+    img[HEADER_LEN + 0x0200..HEADER_LEN + 0x0200 + MSCF_BLOB_LEN].copy_from_slice(&mscf);
+    img[HEADER_LEN + 0x7F00..HEADER_LEN + 0x7F00 + edid.len()].copy_from_slice(edid);
+
+    let mut mirror = [0u8; V3_MIRROR_LEN];
+    mirror.copy_from_slice(
+        &img[HEADER_LEN + V3_COMMON_MIRROR_SRC..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+    );
+    img[HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+        .copy_from_slice(&mirror);
+
+    for (i, b) in img[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_BYTE_LEN]
+        .iter_mut()
+        .enumerate()
+    {
+        *b = ((i % 200) as u8).wrapping_add(1);
+    }
+
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr.copy_from_slice(&img[..HEADER_LEN]);
+    let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+    let csum = sum16(&img[HEADER_LEN..HEADER_LEN + V3_BANKED_CODE_LEN]);
+    let tr = HEADER_LEN + V3_BANKED_CODE_LEN;
+    img[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+    img[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+    img
+}
+
+#[test]
+fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
+    let dir = tmp_dir("v2_roundtrip");
+    let orig_edid = make_edid_256(0x21, 0x57, 0x1001);
+    let new_edid = make_edid_256(0x38, 0xA3, 0x2002);
+    let in_path = dir.join("ms2131_in.bin");
+    let out_path = dir.join("ms2131_out.bin");
+    let edid_path = dir.join("custom_edid.bin");
+    let toml_path = dir.join("fosdem.toml");
+    let json_path = dir.join("override.json");
+
+    std::fs::write(&in_path, build_v2_image(&orig_edid)).unwrap();
+    std::fs::write(&edid_path, &new_edid).unwrap();
+    std::fs::write(
+        &toml_path,
+        concat!(
+            "vid = 0x1234\n",
+            "pid = \"0x5678\"\n",
+            "video_name = \"FOSDEM Cam 1\"\n",
+            "audio_name = \"FOSDEM Aud 1\"\n",
+            "nosig_mode = \"hold_stream\"\n",
+            "raw_bypass_mode = 3\n",
+            "sharpness = false\n",
+            "mjpeg_q_default = \"q75\"\n",
+            "mjpeg_vehc_mode = \"neutral\"\n",
+            "spdif_out_mode = true\n",
+            "edid_mode = \"fallback\"\n",
+            "pu_def = [48, 52, 50, 56]\n",
+        ),
+    )
+    .unwrap();
+
+    // 1. Patch with TOML profile + CLI override (--serial + --edid) + --json output.
+    let patch_out = Command::new(bin_path())
+        .arg("--json")
+        .arg("patch-fw")
+        .arg(&in_path)
+        .arg("-o")
+        .arg(&out_path)
+        .arg("--profile")
+        .arg(&toml_path)
+        .arg("--serial")
+        .arg("20260105")
+        .arg("--edid")
+        .arg(&edid_path)
+        .output()
+        .expect("run ms213x patch-fw");
+    assert!(
+        patch_out.status.success(),
+        "patch-fw failed: stderr={}",
+        String::from_utf8_lossy(&patch_out.stderr)
+    );
+    let patch_json: serde_json::Value =
+        serde_json::from_slice(&patch_out.stdout).expect("valid patch-fw JSON");
+    assert_eq!(patch_json["container_kind"], "v2_flat");
+    assert_eq!(patch_json["edid_patched"], true);
+    assert_eq!(patch_json["mscf"]["body"]["nosig_mode"], "hold_stream");
+    assert_eq!(patch_json["mscf"]["body"]["serial_override"], "20260105");
+
+    // 2. Inspect patched binary (human + JSON).
+    let inspect_human = Command::new(bin_path())
+        .arg("inspect")
+        .arg(&out_path)
+        .output()
+        .expect("run ms213x inspect");
+    assert!(inspect_human.status.success());
+    let stdout = String::from_utf8(inspect_human.stdout).unwrap();
+    assert!(stdout.contains("MSCF Config:  schema=v1 len=48 target=ms2131 (0x31) fw=0.3.1"));
+    assert!(stdout.contains("[OK]"));
+    assert!(stdout.contains("Serial Ovr: 20260105"));
+    assert!(stdout.contains("Video Slot:   \"FOSDEM Cam 1\""));
+
+    // 3. Patch again using a JSON profile clearing serial to "auto".
+    let out2_path = dir.join("ms2131_out2.bin");
+    std::fs::write(
+        &json_path,
+        r#"{"serial": "auto", "mjpeg_q_default": "q25", "mjpeg_vehc_mode": "stock"}"#,
+    )
+    .unwrap();
+    let patch2 = Command::new(bin_path())
+        .args(["patch-fw"])
+        .arg(&out_path)
+        .args(["-o"])
+        .arg(&out2_path)
+        .args(["--profile"])
+        .arg(&json_path)
+        .output()
+        .expect("run ms213x patch-fw json");
+    assert!(patch2.status.success());
+    let rep2 = parse_image(&std::fs::read(&out2_path).unwrap()).unwrap();
+    let m2 = rep2.mscf.expect("MSCF present");
+    assert!(m2.crc_ok);
+    assert_eq!(m2.body.serial_override, None);
+    assert_eq!(
+        m2.body.mjpeg_q_default,
+        ms213x_proto::cfg::MjpegQDefault::Q25
+    );
+    assert_eq!(
+        m2.body.mjpeg_vehc_mode,
+        ms213x_proto::cfg::MjpegVehcMode::Stock
+    );
+}
+
+#[test]
+fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid() {
+    let dir = tmp_dir("v3b_guards");
+    let orig_edid = make_edid_256(0x21, 0x57, 0x3001);
+    let new_edid = make_edid_256(0x38, 0xA3, 0x3002);
+    let mut bad_edid = new_edid.clone();
+    bad_edid[255] ^= 0x01; // corrupt CTA-861 checksum
+
+    let orig_img = build_v3b_image(&orig_edid);
+    let in_path = dir.join("ms2131s_v3b.bin");
+    let out_path = dir.join("ms2131s_v3b_patched.bin");
+    let bad_out = dir.join("should_not_exist.bin");
+    let edid_ok = dir.join("edid_ok.bin");
+    let edid_bad = dir.join("edid_bad.bin");
+
+    std::fs::write(&in_path, &orig_img).unwrap();
+    std::fs::write(&edid_ok, &new_edid).unwrap();
+    std::fs::write(&edid_bad, &bad_edid).unwrap();
+
+    // 1. Rejects overwriting <IN> without --force (exit code 2).
+    let no_force = Command::new(bin_path())
+        .arg("patch-fw")
+        .arg(&in_path)
+        .arg("-o")
+        .arg(&in_path)
+        .args(["--nosig", "hold_stream"])
+        .output()
+        .expect("run in-place without --force");
+    assert_eq!(no_force.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&no_force.stderr).contains("--force"));
+
+    // 2. Rejects bad EDID without creating output file (exit code 1).
+    let _ = std::fs::remove_file(&bad_out);
+    let bad_edid_res = Command::new(bin_path())
+        .arg("patch-fw")
+        .arg(&in_path)
+        .arg("-o")
+        .arg(&bad_out)
+        .arg("--edid")
+        .arg(&edid_bad)
+        .output()
+        .expect("run bad EDID");
+    assert_eq!(bad_edid_res.status.code(), Some(1));
+    assert!(!bad_out.exists(), "output must not be created on bad EDID");
+
+    // 3. Rejects device selector --path on strictly offline patch-fw (exit code 2).
+    let offline_guard = Command::new(bin_path())
+        .args(["--path", "/dev/hidraw0", "patch-fw"])
+        .arg(&in_path)
+        .arg("-o")
+        .arg(&out_path)
+        .output()
+        .expect("run patch-fw with --path");
+    assert_eq!(offline_guard.status.code(), Some(2));
+
+    // 4. Valid V3b patch syncs B0:FFD0..FFFF mirror and preserves OSD tail.
+    let ok = Command::new(bin_path())
+        .arg("patch-fw")
+        .arg(&in_path)
+        .arg("-o")
+        .arg(&out_path)
+        .arg("--edid")
+        .arg(&edid_ok)
+        .args(["--nosig", "hold_stream", "--pu-def", "45,55,50,60"])
+        .output()
+        .expect("run valid V3b patch-fw");
+    assert!(
+        ok.status.success(),
+        "V3b patch failed: stderr={}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let patched = std::fs::read(&out_path).unwrap();
+    assert_eq!(
+        &patched
+            [HEADER_LEN + V3_COMMON_MIRROR_SRC..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+        &patched
+            [HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+    );
+    assert_eq!(&patched[V3_TRAILER_END..], &orig_img[V3_TRAILER_END..]);
+
+    // 5. In-place overwrite succeeds when --force is explicitly supplied.
+    let forced = Command::new(bin_path())
+        .arg("patch-fw")
+        .arg(&out_path)
+        .arg("-o")
+        .arg(&out_path)
+        .args(["--force", "--sharpness", "true"])
+        .output()
+        .expect("run in-place with --force");
+    assert!(forced.status.success());
+    let rep = parse_image(&std::fs::read(&out_path).unwrap()).unwrap();
+    assert!(rep.mscf.unwrap().body.sharpness);
+}
+
+#[test]
+fn cli_inspect_corrupt_mscf_crc_and_config_local_validation() {
+    let dir = tmp_dir("corrupt_and_local_val");
+    let edid = make_edid_256(0x21, 0x57, 0x1001);
+    let mut bad_mscf_img = build_v2_image(&edid);
+    // Flip a policy byte inside MSCF, recompute container csum16 so container passes
+    // while MSCF CRC-16 fails.
+    bad_mscf_img[HEADER_LEN + 0x0200 + 22] ^= 0x01;
+    let csum = sum16(&bad_mscf_img[HEADER_LEN..HEADER_LEN + 0x1000]);
+    bad_mscf_img[HEADER_LEN + 0x1002..HEADER_LEN + 0x1004].copy_from_slice(&csum.to_be_bytes());
+    let corrupt_path = dir.join("bad_mscf.bin");
+    std::fs::write(&corrupt_path, &bad_mscf_img).unwrap();
+
+    let out = Command::new(bin_path())
+        .arg("--json")
+        .arg("inspect")
+        .arg(&corrupt_path)
+        .output()
+        .expect("inspect bad MSCF");
+    assert_eq!(out.status.code(), Some(1));
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(val["header_checksum_ok"], true);
+    assert_eq!(val["code_checksum_ok"], true);
+    assert_eq!(val["mscf"]["crc_ok"], false);
+
+    // Local validation on `config set` and `config import` fails fast without opening USB!
+    let bad_key = Command::new(bin_path())
+        .args(["config", "set", "nonexistent_key", "1"])
+        .output()
+        .expect("config set bad key");
+    assert_eq!(bad_key.status.code(), Some(2));
+
+    let bad_serial = Command::new(bin_path())
+        .args(["config", "set", "serial", "20260105"])
+        .output()
+        .expect("config set serial");
+    assert_eq!(bad_serial.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_serial.stderr).contains("patch-fw"));
+
+    let bad_range = Command::new(bin_path())
+        .args(["config", "set", "raw_bypass_mode", "9"])
+        .output()
+        .expect("config set out of range");
+    assert_eq!(bad_range.status.code(), Some(2));
+
+    let bad_prof = dir.join("invalid.toml");
+    std::fs::write(&bad_prof, "unknown_key = 123\n").unwrap();
+    let bad_imp = Command::new(bin_path())
+        .args(["config", "import"])
+        .arg(&bad_prof)
+        .output()
+        .expect("config import invalid profile");
+    assert_eq!(bad_imp.status.code(), Some(1));
+}
+
+#[test]
+fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
+    let dir = tmp_dir("v3b_116736_cap_osd");
+    let orig_edid = make_edid_256(0x21, 0x57, 0x6001);
+    let new_edid = make_edid_256(0x38, 0xA3, 0x6002);
+    let cap_flags = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_UVC_XU | CAP_S_SERIES | CAP_OSD;
+
+    // Canonical 116,736 B (0x1C800) V3b image with MSCF + CAP_OSD + CAP_UVC_XU + OSD slot 0.
+    let mut orig_img = vec![0xFFu8; OSD_SLOT0_PADDED_END];
+    assert_eq!(orig_img.len(), 116_736);
+    orig_img[0..16].copy_from_slice(&[
+        0x3C, 0xC3, 0x80, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x05, 26, 5, 21, 0,
+    ]);
+    let mscf = make_mscf_bytes(TARGET_MS2131S, cap_flags, 0x7F00);
+    orig_img[HEADER_LEN + 0x0200..HEADER_LEN + 0x0200 + MSCF_BLOB_LEN].copy_from_slice(&mscf);
+    orig_img[HEADER_LEN + 0x7F00..HEADER_LEN + 0x7F00 + orig_edid.len()]
+        .copy_from_slice(&orig_edid);
+
+    let mut mirror = [0u8; V3_MIRROR_LEN];
+    mirror.copy_from_slice(
+        &orig_img
+            [HEADER_LEN + V3_COMMON_MIRROR_SRC..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+    );
+    orig_img[HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+        .copy_from_slice(&mirror);
+
+    // 4bpp OSD slot 0: 5,010 non-blank pixels out of 20,020 (25.0%), clean 0xFF pads on both sides.
+    let osd_slot = &mut orig_img[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_BYTE_LEN];
+    osd_slot[0..2_000].fill(0xF0);
+    osd_slot[2_000..3_000].fill(0x07);
+    osd_slot[3_000..4_005].fill(0xA5);
+    osd_slot[4_005..OSD_BYTE_LEN].fill(0x00);
+
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr.copy_from_slice(&orig_img[..HEADER_LEN]);
+    let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+    let csum = sum16(&orig_img[HEADER_LEN..HEADER_LEN + V3_BANKED_CODE_LEN]);
+    let tr = HEADER_LEN + V3_BANKED_CODE_LEN;
+    orig_img[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+    orig_img[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+
+    let in_path = dir.join("ms2131s_v3b_osd.bin");
+    let out_path = dir.join("ms2131s_v3b_osd_patched.bin");
+    let out2_path = dir.join("ms2131s_v3b_osd_patched2.bin");
+    let edid_path = dir.join("edid_v3b.bin");
+    std::fs::write(&in_path, &orig_img).unwrap();
+    std::fs::write(&edid_path, &new_edid).unwrap();
+
+    // 1. Human inspect displays V3b container, MSCF caps (uvc_xu + osd), and OSD slot 0.
+    let inspect_human = Command::new(bin_path())
+        .arg("inspect")
+        .arg(&in_path)
+        .output()
+        .expect("run ms213x inspect on V3b+MSCF");
+    assert!(
+        inspect_human.status.success(),
+        "inspect failed: stderr={}",
+        String::from_utf8_lossy(&inspect_human.stderr)
+    );
+    let human_stdout = String::from_utf8(inspect_human.stdout).unwrap();
+    assert!(human_stdout.contains("Container:    V3b (banked SPI flash + OSD) (magic 3C C3)"));
+    assert!(
+        human_stdout.contains("  Caps:       0x6B (hdmi_tx, spdif_out, uvc_xu, s_series, osd)")
+    );
+    assert!(human_stdout.contains(
+        "OSD Slot 0:   0x1A000..0x1C71A (260x77 4bpp, 10010 B, 25.0% non-blank, pad_clean=true,"
+    ));
+
+    // 2. JSON inspect decodes V3b, OSD slot 0 metadata, and MSCF cap flags.
+    let inspect_json = Command::new(bin_path())
+        .arg("--json")
+        .arg("inspect")
+        .arg(&in_path)
+        .output()
+        .expect("run ms213x --json inspect on V3b+MSCF");
+    assert!(inspect_json.status.success());
+    let before_val: serde_json::Value =
+        serde_json::from_slice(&inspect_json.stdout).expect("valid inspect JSON");
+    assert_eq!(before_val["file_size"], 116_736);
+    assert_eq!(before_val["container_kind"], "v3b_banked_osd");
+    assert_eq!(before_val["header_checksum_ok"], true);
+    assert_eq!(before_val["code_checksum_ok"], true);
+    assert_eq!(before_val["mscf"]["crc_ok"], true);
+    assert_eq!(before_val["mscf"]["caps"]["raw"], 0x6B);
+    assert_eq!(before_val["mscf"]["caps"]["uvc_xu"], true);
+    assert_eq!(before_val["mscf"]["caps"]["osd"], true);
+    assert_eq!(before_val["osd_slots"].as_array().unwrap().len(), 1);
+    assert_eq!(before_val["osd_slots"][0]["offset"], OSD_SLOT0_OFFSET);
+    assert_eq!(before_val["osd_slots"][0]["byte_len"], OSD_BYTE_LEN);
+    assert_eq!(before_val["osd_slots"][0]["non_blank_pixels"], 5_010);
+    assert_eq!(before_val["osd_slots"][0]["preceding_pad_clean"], true);
+    assert_eq!(
+        before_val["osd_slots"][0]["sha256"].as_str().unwrap().len(),
+        64
+    );
+
+    // 3. Patch header + MSCF + EDID via CLI (--json) and verify byte-exact OSD tail preservation.
+    let patch_json_out = Command::new(bin_path())
+        .arg("--json")
+        .arg("patch-fw")
+        .arg(&in_path)
+        .arg("-o")
+        .arg(&out_path)
+        .args([
+            "--vid",
+            "0x345F",
+            "--pid",
+            "0x2133",
+            "--video",
+            "Open2131S OSD",
+            "--audio",
+            "Open2131S Aud",
+            "--serial",
+            "20260521",
+            "--nosig",
+            "hold_stream",
+            "--raw-bypass",
+            "3",
+            "--sharpness",
+            "true",
+            "--mjpeg-q",
+            "q75",
+            "--mjpeg-vehc",
+            "stock",
+            "--spdif-out",
+            "true",
+            "--edid-mode",
+            "fallback",
+            "--pu-def",
+            "48,52,50,56",
+        ])
+        .arg("--edid")
+        .arg(&edid_path)
+        .output()
+        .expect("run ms213x --json patch-fw on V3b+MSCF");
+    assert!(
+        patch_json_out.status.success(),
+        "V3b+MSCF patch-fw failed: stderr={}",
+        String::from_utf8_lossy(&patch_json_out.stderr)
+    );
+    let patch_val: serde_json::Value =
+        serde_json::from_slice(&patch_json_out.stdout).expect("valid patch-fw JSON");
+    assert_eq!(patch_val["container_kind"], "v3b_banked_osd");
+    assert_eq!(patch_val["file_size"], 116_736);
+    assert_eq!(patch_val["v3_mirror_synced"], true);
+    assert_eq!(patch_val["edid_patched"], true);
+    assert_eq!(patch_val["mscf"]["caps"]["raw"], 0x6B);
+    assert_eq!(patch_val["mscf"]["caps"]["uvc_xu"], true);
+    assert_eq!(patch_val["mscf"]["caps"]["osd"], true);
+
+    let patched_bytes = std::fs::read(&out_path).unwrap();
+    assert_eq!(patched_bytes.len(), 116_736);
+    assert_eq!(
+        &patched_bytes
+            [HEADER_LEN + V3_COMMON_MIRROR_SRC..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+        &patched_bytes
+            [HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+    );
+    assert_eq!(
+        &patched_bytes
+            [HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN],
+        &new_edid[0xD0..0x100]
+    );
+    assert_eq!(
+        &patched_bytes[V3_TRAILER_END..OSD_SLOT0_PADDED_END],
+        &orig_img[V3_TRAILER_END..OSD_SLOT0_PADDED_END]
+    );
+
+    // 4. Re-inspect patched V3b binary via JSON and verify OSD slot 0 & MSCF caps match.
+    let inspect_after = Command::new(bin_path())
+        .arg("--json")
+        .arg("inspect")
+        .arg(&out_path)
+        .output()
+        .expect("run ms213x --json inspect after patch");
+    assert!(inspect_after.status.success());
+    let after_val: serde_json::Value = serde_json::from_slice(&inspect_after.stdout).unwrap();
+    assert_eq!(after_val["container_kind"], "v3b_banked_osd");
+    assert_eq!(after_val["header_checksum_ok"], true);
+    assert_eq!(after_val["code_checksum_ok"], true);
+    assert_eq!(after_val["mscf"]["crc_ok"], true);
+    assert_eq!(after_val["mscf"]["caps"], before_val["mscf"]["caps"]);
+    assert_eq!(after_val["osd_slots"], before_val["osd_slots"]);
+
+    // 5. Human patch-fw summary also displays V3b container + uvc_xu + osd caps cleanly.
+    let patch_human = Command::new(bin_path())
+        .arg("patch-fw")
+        .arg(&out_path)
+        .arg("-o")
+        .arg(&out2_path)
+        .args(["--nosig", "colorbar"])
+        .output()
+        .expect("run human ms213x patch-fw on V3b+MSCF");
+    assert!(patch_human.status.success());
+    let patch_stdout = String::from_utf8(patch_human.stdout).unwrap();
+    assert!(patch_stdout.contains("(116736 bytes, V3b (banked SPI flash + OSD))"));
+    assert!(patch_stdout.contains(
+        "Target FW:    ms2131s (0x33) v0.3.1 caps=0x6B (hdmi_tx, spdif_out, uvc_xu, s_series, osd)"
+    ));
+    let patched2_bytes = std::fs::read(&out2_path).unwrap();
+    assert_eq!(
+        &patched2_bytes[V3_TRAILER_END..OSD_SLOT0_PADDED_END],
+        &orig_img[V3_TRAILER_END..OSD_SLOT0_PADDED_END]
+    );
+}

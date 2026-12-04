@@ -1,0 +1,70 @@
+# MS213x Hardware Notes
+
+Full register and wire definitions: [ms213x.h](../firmware/include/ms213x.h), [dwc3.h](../firmware/include/dwc3.h), [ms213x-proto](../host/crates/ms213x-proto/).
+
+## Chips
+
+| Chip | VID:PID | `0xFF00` | CPU Clock | Flash Format | Video / Extras | Package |
+|---|---|---|---|---|---|---|
+| MS2130 | `345f:2130` | `A7`/`B7 13 0A` | 24 MHz | Flat V2 (`<= 0xFC00`) | YUY2, MJPEG | QFN-64 |
+| MS2131 | `345f:2131` | `A7`/`B7 13 0A` | 24 MHz | Flat V2 (`<= 0xFC00`) | YUY2, MJPEG, HDMI TX | LQFP-100 |
+| MS2130S | `345f:2132` | `C7 13 0A` | 24 MHz | Banked V3a (`98,356 B`) | +NV12, RGB24, raster Q-table | QFN-64 |
+| MS2131S | `345f:2133` | `C7 13 0A` | 48 MHz | Banked V3a/V3b (`116,736 B`) | +NV12, RGB24, HDMI TX, CJC8988 | LQFP-100 |
+
+- `0xFF00` only distinguishes non-S vs S, never `30` vs `31`.
+- LQFP-100 `MS2131` -> `MS2131S` repurposes GND pins 56 (`P0.6`) and 99 (`P0.5`).
+
+## Non-S vs S MMIO Shifts
+
+| Block | Non-S | S-series |
+|---|---|---|
+| USB streamer | `0xF100` | `0xF700` |
+| VEHC | `0xF6B0` | `0xFC80` |
+| MJPEG | `0xF800` | `0xFE00` |
+| Audio mixer | `0xF0A0` | `0xD284` |
+| CPU clock select | `0xFF13` | `SFR 0xFC` |
+
+## USB HID and SPI Flash Hazards
+
+- **Report 0 bricks stock S / `345f:0001`**: stock S routes `wValue != 0x0301` to `flash_write(0)`. Check report descriptor length first (`54 B` -> Report 1, `23 B` -> Report 0 on non-S only).
+- **`345f:0001` has `bNumEndpoints = 0`**: Linux `usbhid` creates no `hidraw` node, so `ms213x` uses raw USB EP0 (`nusb`). Always read exact `wDescriptorLength` from the config descriptor before `GET_DESCRIPTOR(HID_REPORT)` (stock non-S leaks DMA data otherwise).
+- **Stock V2 unshifted Report 1**: stock non-S `345f:0001` overwrites byte 0 with `0x01` without shifting; avoid `0xF5`/`0xF7` and read via `0xE7` + Report 1 (8 B) or Report 3 bulk.
+- **Stock `MS2130S` SPI hang**: boots with `PIN_MUX=0x00`, `SPIM_CFG=0x10`, `P3.2=1`, causing any SPI opcode (`0xF4`, etc.) to hang until replug. Run `ensure_spi_ready()` first.
+- **Never chip-erase (`0xFE`/`0xFF`)**: erase only `ceil(len / 4096)` 4 KiB sectors via `0xFB` to preserve the V2 per-unit serial at `0x00FC40` (sector `0xF000`) and stock S log at `0x019000`.
+- **S serial and V3b OSD**: open S reads a 16-digit ASCII serial at `0x018040..0x01804F` (fallback `"20210623"`). V3b OSD slot 0 (`260x77` 4bpp) lives at `0x01A000..0x01C719`.
+
+## 8051 and SDCC Limits
+
+- **Code banking (V3)**: `HOME <= 0x8000`, `BANK0 <= 0x0FFD0`, `BANK1 <= 0x20000`. `B0:FFD0..FFFF` must mirror `C:7FD0..7FFF` (boot header).
+- **`SFR 0xFF` (`BANK`) is write-only**: never touch it from C; `crt_ms213xs.asm` updates `__bank_shadow` first. Banked TUs use `--constseg CONST`.
+- **`MOVX @Ri` is forbidden (`l_PSEG == 0`)**: `P2` drives SPI `CS#` (`P2.2`) and codec I2C (`P2.3`/`P2.4`).
+- **Reserved XDATA**: `0x1FD0..0x1FFF` boot mirror (never clear), `0x2000..0x20FF` `XRAM_EDID_SHADOW` (`EDID_RAM` is unreadable when `EDID_GATE[7]=0`), `0x7F02` (V2) / `0x3F02` (V3) `XRAM_REENUM_FLAG`.
+- **`HOME`-only ISRs**: all 4 vectors live in `HOME` (`--nooverlay`, 0 `OSEG`, 0 banked calls, `free_stack >= 48 B`).
+- **DWC3 SFR bridges (`EA=0`)**: Window A (`SFR 0xD1..D6`) accesses DWC3 registers; Window B (`SFR 0xD9..DE`) accesses 64 KiB DMA RAM.
+
+## Silicon Errata
+
+### Audio and HDMI
+
+- **AUPLL lock**: keep `0xFC01[4] = 0` (`0x06`); setting bit 4 unlocks AUPLL and breaks both RX FIFO and TX audio CTS.
+- **Stale ACR and 2% CTS hysteresis**: `PDEC_ACR_N`/`CTS` stay latched after audio stops. Gate on `PDEC_AUD_STS[7]` or `AUD_FIFO_STS[4:0]`, keep `locked_audio_fs_100hz = 0` in P4 fallback, and suppress `ACR_CTS_CHG_ISTS`-only changes within `<= 2%` while still servicing `AFIFO_ISTS`.
+- **32-bit HDMI RX access**: `0xE000..0xEFFF` commits on byte `+3`; bracket with `EA = 0` so USB HID peeks cannot split a quartet. Clear `HDMI_ICLR = 0x70000000` before reading `IREG_RDATA`.
+- **Non-S `MS2131` TX idle-stall**: run `fracpll_pulse_on()` after TX unmute so loop-out locks without an active UVC stream.
+- **CJC8988 I2C**: clear `0xD2A1[2]` and `PIN_MUX[7,4]` before the 9-clock bus-clear and init, then restore `PIN_MUX`.
+
+### Video, SDRAM, and OSD
+
+- **S SDRAM PHY init**: must run in `source_scan()` before the RX EQ sweep (`0xF5C0..0xF5E0`).
+- **No-signal NV12 deadlock (S)**: dual-buffer (`0xF5BF=0x07`, `0x2B/0xA0`) stalls OTG readout without live HDMI; use single-buffer (`0xF5BF=0x00`, `0x23/0x80`) on no-signal and OSD.
+- **OSD PLL3 limits**: cap non-NV12 OSD PLL3 at 200 MHz; temporarily drop to 160 MHz (`0xF510[3]=0`) during SDRAM blit if `>= 300 MHz`.
+- **Dual-pixel NV12**: halves S1/S2 width and `OTG_HTOTAL` (PLL3 still uses full `htotal`), stride is `sc_win_w / 4`.
+- **SDRAM fill DMA (`0xF120`, S)**: write `0x03`, poll bit 1 up to 250x with `spin2(1U)`, then write `0x00`.
+- **Stream stop**: clear V2 `0xF04C[1:0]` (MJPEG mux) and V3 `0xF04C[2:0]`; on S, park capture inside `uvc_s_video_park_isr()` on live EP7 halt.
+
+### USB DWC3, UVC, and UAC
+
+- **`UVC_HDR_ACTIVE = 0x00008C0C`**: keeps `ERR = 0` (stock `0xCC` triggers frame-0 `V4L2_BUF_FLAG_ERROR`).
+- **EP5 ISOC (`0x82`)**: reject `SETSTALL`/`CLEARSTALL`; stop via `ENDTRANSFER | HIPRI_FORCERM | CMDIOC` and wait for `EPCmdCmplt` before clearing `AUD_SBLK_CTL`.
+- **EP7 Bulk (`0x83`)**: issue `ENDTRANSFER | HIPRI_FORCERM` before parking `ISO_PKT_SIZE16=0x80`/`ISO_CTL=0x80`; rewrite `DMA_EP7_LINK_TRB` on re-arm; gate `CLEAR_FEATURE(HALT)` on `stream_live != 0`.
+- **DWC3 registers**: mask `DCTL.ULSTCHNGREQ [8:5]` on unrelated writes; clear `GUSB2PHYCFG0` `SUSPHY|ENBLSLPM` around `DEPCMD` at `<= HS`.
+- **Open class layout**: UVC formats `1=YUY2, 2=MJPEG, 3=NV12, 4=RGB24` (`0..100` PU); UAC `IT=1 -> FU=2 (mute only) -> OT=3`.

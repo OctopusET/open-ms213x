@@ -1,0 +1,246 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "ms213x.h"
+#include "dwc3.h"
+#include "spi.h"
+
+#define SPI_CMD_PP              0x02U
+#define SPI_CMD_READ            0x03U
+#define SPI_CMD_RDSR            0x05U
+#define SPI_CMD_WREN            0x06U
+#define SPI_CMD_SE_4K           0x20U
+#define SPI_CMD_BE_32K          0x52U
+#define SPI_CMD_CE_60           0x60U
+#define SPI_CMD_RDID            0x9FU
+#define SPI_CMD_CE_C7           0xC7U
+#define SPI_CMD_BE_64K          0xD8U
+
+#define SPI_SR_WIP              0x01U
+#define SPIM_CFG_ON             0xD0U
+#define SPIM_CMD_NEXT           0xC0U
+#define SPIM_CTRL_BURST         0xC0U
+#define SPI_POLL_LIMIT          4096U
+
+static __xdata uint8_t  spi_ahi;
+static __xdata uint16_t spi_alo;
+static __xdata uint8_t  spi_probe;
+
+/* Bounded poll prevents hanging the 8051 if SPI clock/hardware is wedged. */
+static uint8_t spi_wait_done(void) MS_NONBANKED
+{
+    uint16_t lim = SPI_POLL_LIMIT;
+
+    while (!SPIM_DONE) {
+        if (--lim == 0U)
+            return 0U;
+    }
+    return 1U;
+}
+
+void spi_init(void) MS_NONBANKED
+{
+    /* Keep PIN_MUX bit 4 set at idle and SPIM_CFG |= 0xD0 so 0xF4/dump never wedges. */
+    XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] | 0x10U) & (uint8_t)~0x80U;
+    P3_2 = 0;
+    P2_2 = 1;
+    SPIM_CFG |= SPIM_CFG_ON;
+    SPIM_CTRL &= (uint8_t)~SPIM_CTRL_BURST;
+    SPIM_CMD = SPIM_CMD_NEXT;
+}
+
+void spi_ensure_ready(void) MS_NONBANKED
+{
+    if ((XBYTE[REG_PIN_MUX] & 0x10U) == 0U
+        || (SPIM_CFG & SPIM_CFG_ON) != SPIM_CFG_ON
+        || P3_2 != 0) {
+        spi_init();
+    }
+}
+
+void spi_set_addr24(uint8_t a2, uint16_t a10) MS_NONBANKED
+{
+    spi_ahi = a2;
+    spi_alo = a10;
+}
+
+static void spi_addr_add(uint16_t n) MS_NONBANKED
+{
+    uint16_t prev = spi_alo;
+
+    spi_alo += n;
+    if (spi_alo < prev)
+        spi_ahi++;
+}
+
+uint8_t spi_xfer_byte(uint8_t tx) MS_NONBANKED
+{
+    SPIM_DATA = tx;
+    if (!spi_wait_done()) {
+        (void)SPIM_DATA;
+        return 0xFFU;
+    }
+    SPIM_DONE = 1;
+    return SPIM_DATA;
+}
+
+static void spi_cmd_addr(uint8_t op) MS_NONBANKED
+{
+    P2_2 = 0;
+    (void)spi_xfer_byte(op);
+    (void)spi_xfer_byte(spi_ahi);
+    (void)spi_xfer_byte((uint8_t)(spi_alo >> 8));
+    (void)spi_xfer_byte((uint8_t)spi_alo);
+}
+
+static void spi_wren(void) MS_NONBANKED
+{
+    P2_2 = 0;
+    (void)spi_xfer_byte(SPI_CMD_WREN);
+    P2_2 = 1;
+}
+
+static void spi_wait_wip(void) MS_NONBANKED
+{
+    uint8_t pass;
+    uint16_t poll;
+    uint8_t st;
+
+    for (pass = 16U; pass > 0U; pass--) {
+        for (poll = 60000U; poll > 0U; poll--) {
+            P2_2 = 0;
+            (void)spi_xfer_byte(SPI_CMD_RDSR);
+            st = spi_xfer_byte(0xFFU);
+            P2_2 = 1;
+            if ((st & SPI_SR_WIP) == 0U)
+                return;
+        }
+    }
+}
+
+void spi_read_cur(uint16_t len, __xdata uint8_t *dst) MS_NONBANKED
+{
+    if (len == 0U)
+        return;
+    spi_cmd_addr(SPI_CMD_READ);
+    while (len > 0U) {
+        *dst++ = spi_xfer_byte(0xFFU);
+        len--;
+    }
+    P2_2 = 1;
+}
+
+void spi_read(uint32_t addr, uint16_t len, __xdata uint8_t *dst) MS_NONBANKED
+{
+    spi_ahi = (uint8_t)(addr >> 16);
+    spi_alo = (uint16_t)addr;
+    spi_read_cur(len, dst);
+}
+
+void spi_read_to_dma(uint16_t len, uint8_t report_id) MS_NONBANKED
+{
+    uint8_t saved_ea;
+    uint16_t words;
+
+    if (len == 0U)
+        return;
+    spi_cmd_addr(SPI_CMD_READ);
+    spi_addr_add(len);
+
+    /* Stream [report_id, payload...] into 32-bit Window B; D3 commits each word. */
+    words = (len >> 2) + 1U;
+    saved_ea = EA ? 1U : 0U;
+    EA = 0;
+    REGB_ADDR_L = (uint8_t)DMA_HID_BULK_IN;
+    REGB_ADDR_H = (uint8_t)(DMA_HID_BULK_IN >> 8);
+    REGB_D0 = report_id;
+    while (words > 0U) {
+        REGB_D1 = spi_xfer_byte(0xFFU);
+        REGB_D2 = spi_xfer_byte(0xFFU);
+        REGB_D3 = spi_xfer_byte(0xFFU);
+        REGB_D0 = spi_xfer_byte(0xFFU);
+        words--;
+    }
+    if (saved_ea != 0U)
+        EA = 1;
+    P2_2 = 1;
+}
+
+void spi_write_cur(uint16_t len, const __xdata uint8_t *src) MS_NONBANKED
+{
+    uint16_t n;
+
+    while (len > 0U) {
+        n = 256U - (uint16_t)((uint8_t)spi_alo);
+        if (len < n)
+            n = len;
+        spi_wren();
+        spi_cmd_addr(SPI_CMD_PP);
+        len -= n;
+        spi_addr_add(n);
+        while (n > 0U) {
+            (void)spi_xfer_byte(*src++);
+            n--;
+        }
+        P2_2 = 1;
+        spi_wait_wip();
+    }
+}
+
+static uint8_t spi_erase_try(uint8_t op, uint8_t mark) MS_NONBANKED
+{
+    /* Program a witness byte if already 0xFF so post-erase 0xFF proves the opcode ran. */
+    spi_read_cur(1U, &spi_probe);
+    if (spi_probe == 0xFFU) {
+        spi_wren();
+        spi_cmd_addr(SPI_CMD_PP);
+        (void)spi_xfer_byte(mark);
+        P2_2 = 1;
+        spi_wait_wip();
+    }
+    spi_wren();
+    if (op != SPI_CMD_CE_C7 && op != SPI_CMD_CE_60) {
+        spi_cmd_addr(op);
+    } else {
+        P2_2 = 0;
+        (void)spi_xfer_byte(op);
+    }
+    P2_2 = 1;
+    spi_wait_wip();
+    spi_read_cur(1U, &spi_probe);
+    return (spi_probe == 0xFFU) ? 0U : 1U;
+}
+
+uint8_t spi_erase_sector_cur(void) MS_NONBANKED
+{
+    spi_alo &= 0xF000U;
+    if (spi_erase_try(SPI_CMD_SE_4K, 0x55U) == 0U)
+        return 0U;
+    spi_alo = 0U;
+    if (spi_erase_try(SPI_CMD_BE_64K, 0xAAU) == 0U)
+        return 0U;
+    return spi_erase_try(SPI_CMD_BE_32K, 0xAAU);
+}
+
+uint8_t spi_erase_chip(void) MS_NONBANKED
+{
+    spi_ahi = 0U;
+    spi_alo = 0U;
+    if (spi_erase_try(SPI_CMD_CE_C7, 0x5AU) == 0U)
+        return 0U;
+    return spi_erase_try(SPI_CMD_CE_60, 0x5AU);
+}
+
+uint32_t spi_flash_size_bytes(void) MS_NONBANKED
+{
+    uint8_t cap;
+
+    P2_2 = 0;
+    (void)spi_xfer_byte(SPI_CMD_RDID);
+    (void)spi_xfer_byte(0xFFU);
+    (void)spi_xfer_byte(0xFFU);
+    cap = spi_xfer_byte(0xFFU);
+    P2_2 = 1;
+
+    if (cap >= 0x10U && cap <= 0x18U)
+        return 1UL << cap;
+    return 0UL;
+}

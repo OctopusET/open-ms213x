@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! HDMI RX timing, clock, sync polarity, AVI/GCP/VSI InfoFrame, and HDCP decoders.
+
+use serde::{Deserialize, Serialize};
+
+use crate::regs::{
+    REG_HDCP_STS, REG_HDMI_CKM_RESULT, REG_HDMI_STS, REG_HDMI_VM_CFG_CH_0_1, REG_HDMI_VM_CFG_CH_2,
+    REG_MD_HT0, REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2,
+    REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL, REG_MD_VSC, REG_MD_VTC, REG_MD_VTIMING1,
+    REG_MD_VTIMING2, REG_MD_VTIMING3, REG_MD_VTL, REG_PDEC_AVI_HB, REG_PDEC_AVI_PB,
+    REG_PDEC_GCP_AVMUTE, REG_PDEC_STS, REG_PDEC_VSI_PAYLOAD0, SRC_DETECT_BIT,
+};
+
+pub const MD_STS_SYNC_VALID: u32 = 0x1107;
+pub const MD_STS_ILACE_BIT: u32 = 0x0008;
+pub const HDMI_XTAL_HZ: u64 = 24_000_000;
+pub const MDT_HT_CLK_HZ: u64 = 16 * HDMI_XTAL_HZ;
+
+/// Raw snapshot of HDMI RX 32-bit LE registers needed to decode input video status.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HdmiRxRegs {
+    pub src_detect: Option<u8>,
+    pub ckm_result: u32,
+    pub vm_cfg_ch_0_1: u32,
+    pub vm_cfg_ch_2: u32,
+    pub hdmi_sts: u32,
+    pub hdcp_sts: u32,
+    pub md_ht0: u32,
+    pub md_ht1: u32,
+    pub md_vsc: u32,
+    pub md_vtc: u32,
+    pub md_val: u32,
+    pub md_vtl: u32,
+    pub md_sts: u32,
+    pub md_htiming1: u32,
+    pub md_htiming2: u32,
+    pub md_vtiming1: u32,
+    pub md_vtiming2: u32,
+    pub md_vtiming3: u32,
+    pub md_htiming1_ll: u32,
+    pub md_htiming2_ll: u32,
+    pub pdec_sts: u32,
+    pub pdec_vsi_payload0: u32,
+    pub pdec_gcp_avmute: u32,
+    pub pdec_avi_hb: u32,
+    pub pdec_avi_pb: u32,
+}
+
+impl HdmiRxRegs {
+    /// Extract HDMI RX registers from an XDATA slice covering at least `0xE09C..0xE3A8`.
+    pub fn from_xdata_slice(base_addr: u16, data: &[u8], src_detect: Option<u8>) -> Option<Self> {
+        let read_u32 = |addr: u16| -> Option<u32> {
+            let off = usize::from(addr.checked_sub(base_addr)?);
+            let bytes: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
+            Some(u32::from_le_bytes(bytes))
+        };
+
+        Some(Self {
+            src_detect,
+            ckm_result: read_u32(REG_HDMI_CKM_RESULT)?,
+            vm_cfg_ch_0_1: read_u32(REG_HDMI_VM_CFG_CH_0_1)?,
+            vm_cfg_ch_2: read_u32(REG_HDMI_VM_CFG_CH_2)?,
+            hdmi_sts: read_u32(REG_HDMI_STS)?,
+            hdcp_sts: read_u32(REG_HDCP_STS)?,
+            md_ht0: read_u32(REG_MD_HT0)?,
+            md_ht1: read_u32(REG_MD_HT1)?,
+            md_vsc: read_u32(REG_MD_VSC)?,
+            md_vtc: read_u32(REG_MD_VTC)?,
+            md_val: read_u32(REG_MD_VAL)?,
+            md_vtl: read_u32(REG_MD_VTL)?,
+            md_sts: read_u32(REG_MD_STS)?,
+            md_htiming1: read_u32(REG_MD_HTIMING1)?,
+            md_htiming2: read_u32(REG_MD_HTIMING2)?,
+            md_vtiming1: read_u32(REG_MD_VTIMING1)?,
+            md_vtiming2: read_u32(REG_MD_VTIMING2)?,
+            md_vtiming3: read_u32(REG_MD_VTIMING3)?,
+            md_htiming1_ll: read_u32(REG_MD_HTIMING1_LL)?,
+            md_htiming2_ll: read_u32(REG_MD_HTIMING2_LL)?,
+            pdec_sts: read_u32(REG_PDEC_STS)?,
+            pdec_vsi_payload0: read_u32(REG_PDEC_VSI_PAYLOAD0)?,
+            pdec_gcp_avmute: read_u32(REG_PDEC_GCP_AVMUTE)?,
+            pdec_avi_hb: read_u32(REG_PDEC_AVI_HB)?,
+            pdec_avi_pb: read_u32(REG_PDEC_AVI_PB)?,
+        })
+    }
+
+    /// Torn-read coherence check across redundant HDMI RX timing registers.
+    pub const fn timing_is_coherent(&self) -> bool {
+        let h_act_1 = (self.md_htiming1 & 0xFFFF) as u16;
+        let h_blk_1 = (self.md_htiming1 >> 16) as u16;
+        let h_act_ll = (self.md_htiming1_ll & 0xFFFF) as u16;
+        let h_fp = (self.md_htiming2 & 0xFFFF) as u16;
+        let h_sync = (self.md_htiming2 >> 16) as u16;
+        let h_tot_1 = (self.md_ht1 >> 16) as u16;
+
+        let v_act_1 = (self.md_vtiming1 & 0xFFFF) as u16;
+        let v_blk_1 = (self.md_vtiming1 >> 16) as u16;
+        let v_act_val = (self.md_val & 0xFFFF) as u16;
+        let v_tot_vtl = (self.md_vtl & 0xFFFF) as u16;
+
+        h_act_1 == h_act_ll
+            && v_act_1 == v_act_val
+            && h_tot_1 == h_act_1.saturating_add(h_blk_1)
+            && v_tot_vtl == v_act_1.saturating_add(v_blk_1)
+            && h_blk_1 >= h_fp.saturating_add(h_sync)
+    }
+}
+
+/// AVI InfoFrame color space (`Y1:Y0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HdmiColorSpace {
+    Rgb,
+    YCbCr422,
+    YCbCr444,
+    YCbCr420,
+}
+
+impl HdmiColorSpace {
+    pub const fn from_avi_y(y: u8) -> Self {
+        match y & 0x03 {
+            0 => Self::Rgb,
+            1 => Self::YCbCr422,
+            2 => Self::YCbCr444,
+            _ => Self::YCbCr420,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rgb => "RGB",
+            Self::YCbCr422 => "YCbCr 4:2:2",
+            Self::YCbCr444 => "YCbCr 4:4:4",
+            Self::YCbCr420 => "YCbCr 4:2:0",
+        }
+    }
+}
+
+/// Decoded AVI InfoFrame fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AviInfoFrame {
+    pub vic: u8,
+    pub pixel_repetition: u8,
+    pub scan_info: u8,
+    pub color_space: HdmiColorSpace,
+    pub aspect_ratio: u8,
+    pub colorimetry: u8,
+    pub rgb_quantization: u8,
+    pub ycc_quantization: u8,
+    pub it_content: u8,
+}
+
+/// HDMI Vendor-Specific InfoFrame video format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VsiVideoFormat {
+    None,
+    Extended4k,
+    Stereo3d,
+}
+
+/// Decoded VSI fields (`PDEC_VSI_PAYLOAD0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VsiInfo {
+    pub video_format: VsiVideoFormat,
+    pub hdmi_vic: Option<u8>,
+    pub structure_3d: Option<u8>,
+}
+
+/// Decoded HDMI RX video timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HdmiTiming {
+    pub h_active: u16,
+    pub h_blank: u16,
+    pub h_total: u16,
+    pub h_front_porch: u16,
+    pub h_sync: u16,
+    pub h_back_porch: u16,
+    pub v_active: u16,
+    pub v_blank: u16,
+    pub v_total: u16,
+    pub v_front_porch: u16,
+    pub v_sync: u16,
+    pub v_back_porch: u16,
+    pub interlaced: bool,
+    pub yuv420_doubled: bool,
+    pub h_freq_hz: u32,
+    pub v_freq_mhz: u32,
+    pub coherent: bool,
+}
+
+/// Complete decoded HDMI RX status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HdmiRxStatus {
+    pub source_detected: Option<bool>,
+    pub tmds_clock_stable: bool,
+    pub tmds_clock_hz: u32,
+    pub tmds_clock_10khz: u16,
+    pub timing_locked: bool,
+    pub dvi_mode: bool,
+    pub hdcp_active: bool,
+    pub av_mute: bool,
+    pub color_depth_bpc: u8,
+    pub hsync_positive: bool,
+    pub vsync_positive: bool,
+    pub md_sts: u32,
+    pub timing: Option<HdmiTiming>,
+    pub avi: AviInfoFrame,
+    pub vsi: VsiInfo,
+}
+
+/// Decode HDMI RX registers into structured status.
+pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
+    let source_detected = regs.src_detect.map(|v| (v & SRC_DETECT_BIT) != 0);
+
+    let tmds_clock_stable = ((regs.ckm_result >> 17) & 1) != 0;
+    let ckm_count = u64::from(regs.ckm_result & 0xFFFF);
+    let (tmds_clock_hz, tmds_clock_10khz) = if tmds_clock_stable {
+        (
+            (ckm_count * HDMI_XTAL_HZ / 4095) as u32,
+            (ckm_count * 2400 / 4095) as u16,
+        )
+    } else {
+        (0, 0)
+    };
+
+    let timing_locked = (regs.md_sts & MD_STS_SYNC_VALID) == MD_STS_SYNC_VALID;
+    let interlaced = (regs.md_sts & MD_STS_ILACE_BIT) != 0;
+    let dvi_mode = ((regs.pdec_sts >> 28) & 1) != 0;
+    let hdcp_active = ((regs.hdcp_sts >> 9) & 1) != 0;
+    let av_mute = (regs.pdec_gcp_avmute & 0x02) != 0;
+
+    // Deep color depth: HDMI_STS[31:28] (4->8, 5->10, 6->12, 7->16), cleared to 8 bpc
+    // when GCP carries no color depth (matches hdmi_rx_controller_get_input_config).
+    let gcp_cd = ((regs.pdec_gcp_avmute >> 4) & 0x0F) as u8;
+    let dcm_mode = (regs.hdmi_sts >> 28) as u8;
+    let color_depth_bpc = if gcp_cd == 0 {
+        8
+    } else {
+        match dcm_mode {
+            5 => 10,
+            6 => 12,
+            7 => 16,
+            _ => 8,
+        }
+    };
+
+    let hsync_positive = ((regs.hdmi_sts >> 8) & 1) != 0;
+    let vsync_positive = ((regs.hdmi_sts >> 9) & 1) != 0;
+
+    let avi = decode_avi(regs.pdec_avi_hb, regs.pdec_avi_pb);
+    let vsi = decode_vsi(regs.pdec_vsi_payload0);
+
+    // 4:2:0 horizontal doubling: AVI color space Y==3 (or VM_CFG_CH_0_1 bit 15 without CH_2 bit 15).
+    let vm_420 = ((regs.vm_cfg_ch_0_1 & 0x8000) != 0) && ((regs.vm_cfg_ch_2 & 0x8000) == 0);
+    let yuv420_doubled = avi.color_space == HdmiColorSpace::YCbCr420 || vm_420;
+    let h_mul: u16 = if yuv420_doubled { 2 } else { 1 };
+
+    let timing = if timing_locked {
+        let raw_h_active = (regs.md_htiming1 & 0xFFFF) as u16;
+        let raw_h_blank = (regs.md_htiming1 >> 16) as u16;
+        let raw_h_fp = (regs.md_htiming2 & 0xFFFF) as u16;
+        let raw_h_sync = (regs.md_htiming2 >> 16) as u16;
+        let raw_h_bp = raw_h_blank
+            .saturating_sub(raw_h_fp)
+            .saturating_sub(raw_h_sync);
+
+        let raw_v_active = (regs.md_vtiming1 & 0xFFFF) as u16;
+        let raw_v_blank = (regs.md_vtiming1 >> 16) as u16;
+        let v_fp = (regs.md_vtiming2 & 0xFFFF) as u16;
+        let v_sync = (regs.md_vtiming2 >> 16) as u16;
+        let v_bp = (regs.md_vtiming3 & 0xFFFF) as u16;
+
+        let raw_v_total = (regs.md_vtl & 0xFFFF) as u16;
+        let v_total = if interlaced {
+            if raw_v_total == 625 {
+                1250
+            } else if (raw_v_total & 1) != 0 {
+                raw_v_total.saturating_mul(2).saturating_sub(1)
+            } else {
+                raw_v_total.saturating_mul(2).saturating_add(1)
+            }
+        } else if raw_v_total > 0 {
+            raw_v_total
+        } else {
+            raw_v_active.saturating_add(raw_v_blank)
+        };
+        let v_active = if interlaced {
+            raw_v_active.saturating_mul(2)
+        } else {
+            raw_v_active
+        };
+
+        let ht0_div = regs.md_ht0 >> 16;
+        let h_freq_hz = if ht0_div > 0 {
+            (MDT_HT_CLK_HZ / u64::from(ht0_div)) as u32
+        } else {
+            0
+        };
+
+        let vtc = regs.md_vtc & 0x00FF_FFFF;
+        let v_freq_mhz = if vtc > 0 {
+            (HDMI_XTAL_HZ * 1000 / u64::from(vtc)) as u32
+        } else if v_total > 0 && h_freq_hz > 0 {
+            let base = u64::from(h_freq_hz) * 1000 / u64::from(v_total);
+            (if interlaced { base * 2 } else { base }) as u32
+        } else {
+            0
+        };
+
+        Some(HdmiTiming {
+            h_active: raw_h_active.saturating_mul(h_mul),
+            h_blank: raw_h_blank.saturating_mul(h_mul),
+            h_total: raw_h_active
+                .saturating_add(raw_h_blank)
+                .saturating_mul(h_mul),
+            h_front_porch: raw_h_fp.saturating_mul(h_mul),
+            h_sync: raw_h_sync.saturating_mul(h_mul),
+            h_back_porch: raw_h_bp.saturating_mul(h_mul),
+            v_active,
+            v_blank: raw_v_blank,
+            v_total,
+            v_front_porch: v_fp,
+            v_sync,
+            v_back_porch: v_bp,
+            interlaced,
+            yuv420_doubled,
+            h_freq_hz,
+            v_freq_mhz,
+            coherent: regs.timing_is_coherent(),
+        })
+    } else {
+        None
+    };
+
+    HdmiRxStatus {
+        source_detected,
+        tmds_clock_stable,
+        tmds_clock_hz,
+        tmds_clock_10khz,
+        timing_locked,
+        dvi_mode,
+        hdcp_active,
+        av_mute,
+        color_depth_bpc,
+        hsync_positive,
+        vsync_positive,
+        md_sts: regs.md_sts,
+        timing,
+        avi,
+        vsi,
+    }
+}
+
+fn decode_avi(hb: u32, pb: u32) -> AviInfoFrame {
+    let vic = ((pb >> 24) & 0x7F) as u8;
+    let pixel_repetition = ((hb >> 24) & 0x0F) as u8;
+    let scan_info = (pb & 0x03) as u8;
+    let color_space = HdmiColorSpace::from_avi_y(((pb >> 5) & 0x03) as u8);
+    let aspect_ratio = ((pb >> 12) & 0x03) as u8;
+    let c = ((pb >> 14) & 0x03) as u8;
+    let colorimetry = match c {
+        1 => 1,
+        2 => 2,
+        3 => (((pb >> 20) & 0x07) as u8) + 3,
+        _ => 0,
+    };
+    let rgb_quantization = ((pb >> 18) & 0x03) as u8;
+    let ycc_quantization = ((hb >> 30) & 0x03) as u8;
+    let it_content = if (pb & 0x0080_0000) != 0 {
+        (((hb >> 28) & 0x03) as u8) + 1
+    } else {
+        0
+    };
+
+    AviInfoFrame {
+        vic,
+        pixel_repetition,
+        scan_info,
+        color_space,
+        aspect_ratio,
+        colorimetry,
+        rgb_quantization,
+        ycc_quantization,
+        it_content,
+    }
+}
+
+fn decode_vsi(payload0: u32) -> VsiInfo {
+    let vfmt = ((payload0 >> 5) & 0x07) as u8;
+    match vfmt {
+        1 => VsiInfo {
+            video_format: VsiVideoFormat::Extended4k,
+            hdmi_vic: Some(((payload0 >> 8) & 0xFF) as u8),
+            structure_3d: None,
+        },
+        2 => VsiInfo {
+            video_format: VsiVideoFormat::Stereo3d,
+            hdmi_vic: None,
+            structure_3d: Some(((payload0 >> 20) & 0x0F) as u8),
+        },
+        _ => VsiInfo {
+            video_format: VsiVideoFormat::None,
+            hdmi_vic: None,
+            structure_3d: None,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::regs::REG_SRC_DETECT;
+
+    #[test]
+    fn decode_synthetic_1080p60_and_420_doubling() {
+        let regs = HdmiRxRegs {
+            src_detect: Some(0x01),
+            ckm_result: 0x0003_6301,
+            vm_cfg_ch_0_1: 0,
+            vm_cfg_ch_2: 0,
+            hdmi_sts: 0x0F00_4740,
+            hdcp_sts: 0,
+            md_ht0: 0x1680_0000,
+            md_ht1: (2200u32 << 16),
+            md_vsc: 0,
+            md_vtc: 400_000,
+            md_val: 1080,
+            md_vtl: 1125,
+            md_sts: 0x0000_7F07,
+            md_htiming1: (280u32 << 16) | 1920,
+            md_htiming2: (44u32 << 16) | 88,
+            md_vtiming1: (45u32 << 16) | 1080,
+            md_vtiming2: (5u32 << 16) | 4,
+            md_vtiming3: 36,
+            md_htiming1_ll: (280u32 << 16) | 1920,
+            md_htiming2_ll: (44u32 << 16) | 88,
+            pdec_sts: 0,
+            pdec_vsi_payload0: 0,
+            pdec_gcp_avmute: 0,
+            pdec_avi_hb: 0x00E5_0D02,
+            pdec_avi_pb: 0x1000_6812,
+        };
+
+        let status = decode_hdmi_rx(&regs);
+        assert!(status.timing_locked);
+        assert_eq!(status.source_detected, Some(true));
+        assert!(!status.dvi_mode);
+        assert_eq!(status.avi.vic, 16);
+        assert_eq!(status.color_depth_bpc, 8);
+        assert!(status.hsync_positive);
+        assert!(status.vsync_positive);
+        let t = status.timing.unwrap();
+        assert_eq!(t.h_active, 1920);
+        assert_eq!(t.v_active, 1080);
+        assert_eq!(t.h_total, 2200);
+        assert_eq!(t.v_total, 1125);
+        assert_eq!(t.v_freq_mhz, 60_000);
+        assert!(t.coherent);
+
+        // 4:2:0 doubling test (AVI Y=3 -> horizontal doubled).
+        let mut regs_420 = regs;
+        regs_420.pdec_avi_pb = (3u32 << 5) | (97u32 << 24);
+        let st_420 = decode_hdmi_rx(&regs_420);
+        let t420 = st_420.timing.unwrap();
+        assert!(t420.yuv420_doubled);
+        assert_eq!(t420.h_active, 3840);
+        assert_eq!(t420.h_total, 4400);
+    }
+
+    #[test]
+    fn decode_synthetic_xdata_slice_1080p60() {
+        let mut data = vec![0u8; 0x10000];
+        let put_u32 = |buf: &mut [u8], addr: u16, val: u32| {
+            let off = usize::from(addr);
+            buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        data[usize::from(REG_SRC_DETECT)] = SRC_DETECT_BIT;
+        put_u32(&mut data, REG_HDMI_CKM_RESULT, 0x0003_6301);
+        put_u32(&mut data, REG_HDMI_STS, 0x0F00_4740);
+        put_u32(&mut data, REG_MD_HT0, 0x1680_0000);
+        put_u32(&mut data, REG_MD_HT1, 2200u32 << 16);
+        put_u32(&mut data, REG_MD_VTC, 400_000);
+        put_u32(&mut data, REG_MD_VAL, 1080);
+        put_u32(&mut data, REG_MD_VTL, 1125);
+        put_u32(&mut data, REG_MD_STS, 0x0000_7F07);
+        put_u32(&mut data, REG_MD_HTIMING1, (280u32 << 16) | 1920);
+        put_u32(&mut data, REG_MD_HTIMING2, (44u32 << 16) | 88);
+        put_u32(&mut data, REG_MD_VTIMING1, (45u32 << 16) | 1080);
+        put_u32(&mut data, REG_MD_VTIMING2, (5u32 << 16) | 4);
+        put_u32(&mut data, REG_MD_VTIMING3, 36);
+        put_u32(&mut data, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
+        put_u32(&mut data, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
+        put_u32(&mut data, REG_PDEC_AVI_HB, 0x00E5_0D02);
+        put_u32(&mut data, REG_PDEC_AVI_PB, 0x1000_6812);
+
+        let regs = HdmiRxRegs::from_xdata_slice(0, &data, Some(data[usize::from(REG_SRC_DETECT)]))
+            .unwrap();
+        let st = decode_hdmi_rx(&regs);
+        assert_eq!(st.source_detected, Some(true));
+        assert!(st.timing_locked);
+        assert!(st.tmds_clock_stable);
+        assert!((148_000_000..=149_000_000).contains(&st.tmds_clock_hz));
+        assert_eq!(st.avi.vic, 16);
+        let t = st.timing.unwrap();
+        assert_eq!(t.h_active, 1920);
+        assert_eq!(t.v_active, 1080);
+        assert_eq!(t.h_total, 2200);
+        assert_eq!(t.v_total, 1125);
+        assert!((59_900..=60_100).contains(&t.v_freq_mhz));
+        assert!(t.coherent);
+    }
+}

@@ -1,0 +1,289 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-firmware:
+    name: Build firmware artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build libudev-dev pkg-config edid-decode bzip2 xz-utils
+
+      - name: Cache SDCC 4.6.0
+        id: cache-sdcc
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/sdcc-4.6.0
+          key: sdcc-4.6.0-linux-amd64-f6b929c6
+
+      - name: Install SDCC 4.6.0
+        if: steps.cache-sdcc.outputs.cache-hit != 'true'
+        run: |
+          sdcc_dir="$HOME/.local/sdcc-4.6.0"
+          tarball="$HOME/.local/sdcc-4.6.0-amd64-unknown-linux2.5.tar.bz2"
+          mkdir -p "$sdcc_dir"
+          curl -fSL --retry 3 --retry-delay 5 -o "$tarball" \
+            "https://sourceforge.net/projects/sdcc/files/sdcc-linux-amd64/4.6.0/sdcc-4.6.0-amd64-unknown-linux2.5.tar.bz2/download"
+          echo "f6b929c62ed3082a26087885e0f1f9bf41878602ef1f57e40b11b4a01bf4f366  $tarball" | sha256sum -c -
+          tar -xjf "$tarball" --strip-components=1 -C "$sdcc_dir"
+          rm -f "$tarball"
+          if [ ! -x "$sdcc_dir/bin/s51" ] && [ -x "$sdcc_dir/bin/ucsim_51" ]; then
+            ln -s ucsim_51 "$sdcc_dir/bin/s51"
+          fi
+
+      - name: Configure SDCC PATH
+        run: echo "$HOME/.local/sdcc-4.6.0/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "host -> target"
+
+      - name: Build and verify all firmware variants
+        run: |
+          meson setup build -Dhost=enabled -Dfirmware=enabled -Dcargo_profile=release
+          meson compile -C build
+          meson test -C build --suite firmware --print-errorlogs
+
+      - name: Stage firmware assets, MANIFEST.json, and bundle archive
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          mkdir -p release-fw "staging/open-ms213x-${TAG}-firmware"
+          cp build/firmware/artifacts/*.bin release-fw/
+          cp build/firmware/artifacts/*.bin "staging/open-ms213x-${TAG}-firmware/"
+          cp LICENSE "staging/open-ms213x-${TAG}-firmware/"
+
+          python3 - "$TAG" "$COMMIT" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          tag = sys.argv[1]
+          commit = sys.argv[2]
+          art_dir = Path("build/firmware/artifacts")
+          ms213x = Path("build/host/ms213x")
+          bins = sorted(art_dir.glob("*.bin"))
+          if len(bins) != 10:
+              raise SystemExit(f"expected 10 firmware binaries, found {len(bins)}")
+
+          variants = []
+          for b in bins:
+              data = b.read_bytes()
+              sha = hashlib.sha256(data).hexdigest()
+              proc = subprocess.run(
+                  [str(ms213x), "--json", "inspect", str(b)],
+                  capture_output=True,
+                  text=True,
+                  check=True,
+              )
+              info = json.loads(proc.stdout)
+              variants.append(
+                  {
+                      "variant": b.stem,
+                      "file": b.name,
+                      "size": len(data),
+                      "sha256": sha,
+                      "inspect": info,
+                  }
+              )
+
+          manifest = {
+              "project": "open-ms213x",
+              "tag": tag,
+              "commit": commit,
+              "license": "GPL-2.0-only",
+              "variants": variants,
+          }
+          payload = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+          Path("release-fw/MANIFEST.json").write_text(payload, encoding="ascii")
+          Path(f"staging/open-ms213x-{tag}-firmware/MANIFEST.json").write_text(
+              payload, encoding="ascii"
+          )
+          PY
+
+          tar -cJf "release-fw/open-ms213x-${TAG}-firmware.tar.xz" \
+            -C staging "open-ms213x-${TAG}-firmware"
+
+      - name: Upload firmware release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-firmware
+          path: release-fw/*
+          retention-days: 7
+          if-no-files-found: error
+
+  build-cli:
+    name: Build CLI (${{ matrix.asset_target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - asset_target: x86_64-linux-gnu
+            os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            archive: tar.xz
+            include_udev: true
+          - asset_target: aarch64-linux-gnu
+            os: ubuntu-26.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            archive: tar.xz
+            include_udev: true
+          - asset_target: x86_64-macos
+            os: macos-latest
+            rust_target: x86_64-apple-darwin
+            archive: tar.xz
+            include_udev: false
+          - asset_target: aarch64-macos
+            os: macos-latest
+            rust_target: aarch64-apple-darwin
+            archive: tar.xz
+            include_udev: false
+          - asset_target: x86_64-windows
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            archive: zip
+            include_udev: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libudev-dev pkg-config xz-utils
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "host -> target"
+          key: ${{ matrix.rust_target }}
+
+      - name: Build ms213x CLI
+        working-directory: host
+        run: cargo build --release --locked --target ${{ matrix.rust_target }} --bin ms213x
+
+      - name: Package Unix archive
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          ASSET_TARGET: ${{ matrix.asset_target }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          INCLUDE_UDEV: ${{ matrix.include_udev }}
+        run: |
+          pkg="open-ms213x-${TAG}-${ASSET_TARGET}"
+          mkdir -p release-cli "staging/${pkg}"
+          cp "host/target/${RUST_TARGET}/release/ms213x" "staging/${pkg}/ms213x"
+          chmod 0755 "staging/${pkg}/ms213x"
+          cp LICENSE README.md "staging/${pkg}/"
+          if [ "$INCLUDE_UDEV" = "true" ]; then
+            mkdir -p "staging/${pkg}/udev"
+            cp udev/71-macrosilicon-ms213x.rules "staging/${pkg}/udev/"
+          fi
+          tar -cJf "release-cli/${pkg}.tar.xz" -C staging "${pkg}"
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+          ASSET_TARGET: ${{ matrix.asset_target }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          $pkg = "open-ms213x-$env:TAG-$env:ASSET_TARGET"
+          New-Item -ItemType Directory -Force -Path "release-cli", "staging\$pkg" | Out-Null
+          Copy-Item "host\target\$env:RUST_TARGET\release\ms213x.exe" "staging\$pkg\ms213x.exe"
+          Copy-Item "LICENSE", "README.md" "staging\$pkg\"
+          Compress-Archive -Path "staging\$pkg" -DestinationPath "release-cli\$pkg.zip" -Force
+
+      - name: Upload CLI release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-cli-${{ matrix.asset_target }}
+          path: release-cli/*
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-firmware, build-cli]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          mapfile -t files < <(find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          sha256sum "${files[@]}" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Determine release flags
+        id: meta
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*
+          body: |
+            All 10 firmware variants (`MS2130`, `MS2131`, `MS2130S`, and `MS2131S`) have been verified on real silicon. Always take a full SPI NOR backup (`ms213x dump -o backup.bin --enter-hid-only --exit-hid-only` and/or an external 3.3V programmer) before flashing hardware (see README.md).
+
+            ## Release Assets
+
+            - 10 firmware `.bin` images + `open-ms213x-${{ github.ref_name }}-firmware.tar.xz` + `MANIFEST.json`
+            - 5-platform `ms213x` CLI archives (`open-ms213x-${{ github.ref_name }}-<target>.{tar.xz,zip}`; Linux x86_64/aarch64 with udev rules, macOS x86_64/aarch64, Windows x86_64)
+            - `SHA256SUMS` + GitHub build provenance attestations

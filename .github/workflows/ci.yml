@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  host:
+    name: Host (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build libudev-dev pkg-config
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install meson ninja
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "host -> target"
+
+      - name: Check formatting
+        working-directory: host
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy
+        working-directory: host
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build and test host via Meson (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          meson setup build -Dhost=enabled -Dfirmware=disabled -Dcargo_profile=debug
+          meson compile -C build
+          meson test -C build --suite host --print-errorlogs
+
+      - name: Build and test host on Windows
+        if: runner.os == 'Windows'
+        working-directory: host
+        run: |
+          cargo test --workspace
+          cargo build --bin ms213x
+
+  firmware:
+    name: Firmware (SDCC 4.6.0, emu, parity)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build libudev-dev pkg-config edid-decode bzip2
+
+      - name: Cache SDCC 4.6.0
+        id: cache-sdcc
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/sdcc-4.6.0
+          key: sdcc-4.6.0-linux-amd64-f6b929c6
+
+      - name: Install SDCC 4.6.0
+        if: steps.cache-sdcc.outputs.cache-hit != 'true'
+        run: |
+          sdcc_dir="$HOME/.local/sdcc-4.6.0"
+          tarball="$HOME/.local/sdcc-4.6.0-amd64-unknown-linux2.5.tar.bz2"
+          mkdir -p "$sdcc_dir"
+          curl -fSL --retry 3 --retry-delay 5 -o "$tarball" \
+            "https://sourceforge.net/projects/sdcc/files/sdcc-linux-amd64/4.6.0/sdcc-4.6.0-amd64-unknown-linux2.5.tar.bz2/download"
+          echo "f6b929c62ed3082a26087885e0f1f9bf41878602ef1f57e40b11b4a01bf4f366  $tarball" | sha256sum -c -
+          tar -xjf "$tarball" --strip-components=1 -C "$sdcc_dir"
+          rm -f "$tarball"
+          if [ ! -x "$sdcc_dir/bin/s51" ] && [ -x "$sdcc_dir/bin/ucsim_51" ]; then
+            ln -s ucsim_51 "$sdcc_dir/bin/s51"
+          fi
+
+      - name: Configure SDCC PATH
+        run: |
+          echo "$HOME/.local/sdcc-4.6.0/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "host -> target"
+
+      - name: Print toolchain versions
+        run: |
+          meson --version
+          ninja --version
+          sdcc --version
+          edid-decode --version
+          python3 --version
+          rustc --version
+
+      - name: Configure and build firmware and host CLI
+        run: |
+          meson setup build -Dhost=enabled -Dfirmware=enabled -Dcargo_profile=debug
+          meson compile -C build
+
+      - name: Run firmware test suite
+        run: meson test -C build --suite firmware --print-errorlogs
+
+      - name: Upload firmware binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-binaries
+          path: build/firmware/artifacts/*.bin
+          retention-days: 14
+          if-no-files-found: error

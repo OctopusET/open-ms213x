@@ -1,0 +1,1479 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! Static binary, `.map`, `.mem`, `.asm`, MSCF, EDID, and `3C C3` container verification.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use clap::Args;
+use ms213x_proto::cfg::{
+    MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_MAGIC, MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, TARGET_MS2130,
+    TARGET_MS2130S, TARGET_MS2131, TARGET_MS2131S, V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC,
+    V3_HOME_END, V3_MIRROR_LEN, crc16_ccitt_false,
+};
+use ms213x_proto::edid::{EDID_HEADER, block_checksum_valid};
+use ms213x_proto::image::{
+    ContainerKind, HEADER_LEN, OSD_BYTE_LEN, OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END,
+    V2_MAX_CODE_LEN, V3_BANKED_CODE_LEN, V3_TRAILER_END, parse_image, roundtrip_verify,
+};
+
+use crate::FwtoolError;
+use crate::map::{parse_map_areas, parse_map_symbols, parse_mem_free_stack};
+use crate::sdcc_build::find_in_path;
+
+/// CLI arguments for `ms213x-fwtool check-static`.
+#[derive(Debug, Clone, Args)]
+pub struct CheckStaticArgs {
+    /// Verify a banked V3/V3b build (`CODE MAP BIN` instead of `RAW MAP MEM BIN`).
+    #[arg(long)]
+    pub v3: bool,
+    /// Skip external `ms213x` CLI cross-check (in-process `ms213x-proto` checks still run).
+    #[arg(long)]
+    pub no_ms213x: bool,
+    /// Positional artifact paths: V2 `[RAW, MAP, MEM, BIN]` or V3 `[CODE, MAP, BIN]`.
+    pub paths: Vec<PathBuf>,
+}
+
+/// MCS-51 instruction byte length table for opcodes `0x00..=0xFF`.
+pub const INSN_LEN: [u8; 256] = [
+    1, 2, 3, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 3, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    3, 2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 2, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 1, 1, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 2, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    2, 2, 2, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 3, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2,
+    1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+];
+
+const FORBIDDEN_SYMBOLS: &[&str] = &[
+    "crtpagesfr",
+    "crtxinit",
+    "crtxclear",
+    "crtxstack",
+    "crtbank",
+    "__XPAGE",
+    "_gptrget",
+    "_gptrgetc",
+    "_gptrput",
+    "sdcc_atomic_exchange",
+];
+
+const EXPECTED_VECTORS: &[(usize, &str)] = &[
+    (0x0003, "_usb_isr"),
+    (0x000B, "_timer0_isr"),
+    (0x0013, "_int1_isr"),
+    (0x001B, "_fps_lock_irq"),
+];
+
+const XU_GUID: &[u8] = b"MS213XCFGXU00001";
+
+#[derive(Debug, Clone, Copy)]
+struct MscfSummary {
+    offset: usize,
+    target_id: u8,
+    cap_flags: u8,
+    edid_addr: usize,
+    crc16: u16,
+}
+
+fn check_err(msg: impl Into<String>) -> FwtoolError {
+    FwtoolError::Check(msg.into())
+}
+
+fn read_bytes(path: &Path) -> Result<Vec<u8>, FwtoolError> {
+    fs::read(path).map_err(|source| FwtoolError::IoPath {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn read_text(path: &Path) -> Result<String, FwtoolError> {
+    fs::read_to_string(path).map_err(|source| FwtoolError::IoPath {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn check_mscf(
+    code: &[u8],
+    bin_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    v3: bool,
+) -> Result<MscfSummary, FwtoolError> {
+    if crc16_ccitt_false(b"123456789") != 0x29B1 {
+        return Err(check_err("CRC-16/CCITT-FALSE self-test failed"));
+    }
+
+    for req in ["_ms_cfg_default", "_fallback_edid", "_cfg_hid_cmd"] {
+        if !syms.contains_key(req) {
+            return Err(check_err(format!(
+                "required MSCF symbol '{req}' missing from .map"
+            )));
+        }
+    }
+
+    let mscf_sym = syms["_ms_cfg_default"] as usize;
+    let edid_sym = syms["_fallback_edid"] as usize;
+    let limit = if v3 { V3_HOME_END } else { code.len() };
+    if mscf_sym + MSCF_BLOB_LEN > limit {
+        return Err(check_err(format!(
+            "_ms_cfg_default 0x{mscf_sym:04X}+{MSCF_BLOB_LEN} exceeds limit 0x{limit:04X}"
+        )));
+    }
+    if edid_sym + usize::from(MSCF_EDID_LEN) > limit {
+        return Err(check_err(format!(
+            "_fallback_edid 0x{edid_sym:04X}+{MSCF_EDID_LEN} exceeds limit 0x{limit:04X}"
+        )));
+    }
+
+    let matches: Vec<usize> = code
+        .windows(MSCF_MAGIC.len())
+        .enumerate()
+        .filter_map(|(i, w)| (w == MSCF_MAGIC).then_some(i))
+        .collect();
+
+    if v3 && mscf_sym + MSCF_BLOB_LEN > V3_COMMON_MIRROR_SRC {
+        let non_mirror: Vec<usize> = matches
+            .iter()
+            .copied()
+            .filter(|x| !(V3_BANK0_MIRROR_DST..V3_BANK0_MIRROR_DST + V3_MIRROR_LEN).contains(x))
+            .collect();
+        if non_mirror != [mscf_sym] {
+            return Err(check_err(format!(
+                "unexpected MSCF matches (excluding B0 mirror): {non_mirror:X?}"
+            )));
+        }
+    } else if matches != [mscf_sym] {
+        return Err(check_err(format!(
+            "MSCF must appear strictly once at 0x{mscf_sym:04X}, found {matches:X?}"
+        )));
+    }
+
+    let blob = &code[mscf_sym..mscf_sym + MSCF_BLOB_LEN];
+    if blob[0..4] != MSCF_MAGIC {
+        return Err(check_err("MSCF magic mismatch"));
+    }
+    if blob[4] != MSCF_SCHEMA_VER
+        || usize::from(blob[5]) != MSCF_BLOB_LEN
+        || blob[11] != MSCF_POLICY_OFFSET
+    {
+        return Err(check_err(format!(
+            "bad MSCF header: schema={} len={} policy_ofs={}",
+            blob[4], blob[5], blob[11]
+        )));
+    }
+    let target_id = blob[6];
+    let cap_flags = blob[7];
+    if !matches!(
+        target_id,
+        TARGET_MS2130 | TARGET_MS2131 | TARGET_MS2130S | TARGET_MS2131S
+    ) {
+        return Err(check_err(format!(
+            "invalid MSCF target_id 0x{target_id:02X}"
+        )));
+    }
+    if (cap_flags & 0x90) != 0 {
+        return Err(check_err(format!(
+            "unexpected FLASH_SAVE/reserved bits set in cap_flags 0x{cap_flags:02X}"
+        )));
+    }
+    if !v3 && (cap_flags & 0x40) != 0 {
+        return Err(check_err(format!(
+            "MS_CAP_OSD set in flat V2 cap_flags 0x{cap_flags:02X}"
+        )));
+    }
+
+    let has_xu_guid = contains_subslice(code, XU_GUID);
+    if (cap_flags & 0x08) != 0 {
+        if !has_xu_guid {
+            return Err(check_err(
+                "MS_CAP_UVC_XU set in cap_flags but XU GUID missing from CODE",
+            ));
+        }
+    } else if has_xu_guid {
+        return Err(check_err(
+            "XU GUID present in CODE but MS_CAP_UVC_XU clear in cap_flags",
+        ));
+    }
+
+    let edid_addr = usize::from(u16::from_le_bytes([blob[12], blob[13]]));
+    let edid_len = u16::from_le_bytes([blob[14], blob[15]]);
+    if edid_addr != edid_sym || edid_len != MSCF_EDID_LEN {
+        return Err(check_err(format!(
+            "MSCF edid pointer mismatch: addr=0x{edid_addr:04X}(sym=0x{edid_sym:04X}) len={edid_len}"
+        )));
+    }
+    let edid_bytes = &code[edid_addr..edid_addr + usize::from(MSCF_EDID_LEN)];
+    if edid_bytes[0..8] != EDID_HEADER {
+        return Err(check_err(format!("bad EDID header at 0x{edid_addr:04X}")));
+    }
+    if !block_checksum_valid(&edid_bytes[0..128]) || !block_checksum_valid(&edid_bytes[128..256]) {
+        return Err(check_err("fallback_edid block checksum invalid"));
+    }
+
+    let stored_crc = u16::from_le_bytes([blob[46], blob[47]]);
+    let calc_crc = crc16_ccitt_false(&blob[0..46]);
+    if stored_crc != calc_crc {
+        return Err(check_err(format!(
+            "MSCF crc16 mismatch: stored=0x{stored_crc:04X} calc=0x{calc_crc:04X}"
+        )));
+    }
+
+    let payload_end = HEADER_LEN + code.len();
+    if bin_bytes.len() < payload_end || &bin_bytes[HEADER_LEN..payload_end] != code {
+        return Err(check_err(
+            "packed .bin code payload diverges from raw/code file",
+        ));
+    }
+
+    Ok(MscfSummary {
+        offset: mscf_sym,
+        target_id,
+        cap_flags,
+        edid_addr,
+        crc16: stored_crc,
+    })
+}
+
+fn phys_of_a24(a24: usize) -> Result<usize, FwtoolError> {
+    if a24 < 0x10000 {
+        Ok(a24)
+    } else if (0x18000..0x20000).contains(&a24) {
+        Ok(0x10000 + (a24 - 0x18000))
+    } else {
+        Err(check_err(format!(
+            "unexpected 24-bit code address 0x{a24:06X}"
+        )))
+    }
+}
+
+type InsnScanResult = (Vec<(usize, u8)>, Vec<(usize, u8)>, Vec<(usize, u8)>);
+
+fn scan_instructions(
+    code: &[u8],
+    areas: &BTreeMap<String, (u32, u32)>,
+    v3: bool,
+) -> Result<InsnScanResult, FwtoolError> {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    if let Some(&(h_start_u32, h_len_u32)) = areas.get("HOME") {
+        let h_start = h_start_u32 as usize;
+        let h_len = h_len_u32 as usize;
+        let h_end = h_start + h_len;
+        if h_start == 0 {
+            for (lo, hi) in [
+                (0x0000usize, 0x0003usize),
+                (0x0003, 0x0006),
+                (0x000B, 0x000E),
+                (0x0013, 0x0016),
+            ] {
+                if hi <= h_end {
+                    ranges.push((lo, hi));
+                }
+            }
+            if h_end > 0x001B {
+                ranges.push((0x001B, h_end));
+            }
+        } else if h_len > 0 {
+            ranges.push((h_start, h_end));
+        }
+    }
+
+    let mut exec_areas = vec![
+        "GSINIT0", "GSINIT1", "GSINIT2", "GSINIT3", "GSINIT4", "GSINIT5", "GSINIT", "GSFINAL",
+        "CSEG",
+    ];
+    if v3 {
+        exec_areas.push("BANK0");
+        exec_areas.push("BANK1");
+    }
+
+    for area in exec_areas {
+        if let Some(&(start, length)) = areas.get(area)
+            && length > 0
+        {
+            ranges.push((start as usize, (start + length) as usize));
+        }
+    }
+
+    let mut movx_ri: Vec<(usize, u8)> = Vec::new();
+    let mut sfr_ff_w: Vec<(usize, u8)> = Vec::new();
+    let mut sfr_ff_r: Vec<(usize, u8)> = Vec::new();
+
+    for (lo24, hi24) in ranges {
+        let p_lo = if v3 { phys_of_a24(lo24)? } else { lo24 };
+        let p_hi = if v3 { phys_of_a24(hi24 - 1)? + 1 } else { hi24 };
+        let mut pc = p_lo;
+        while pc < p_hi && pc < code.len() {
+            let op = code[pc];
+            let ln = usize::from(INSN_LEN[usize::from(op)]);
+            let a24 = lo24 + (pc - p_lo);
+            if matches!(op, 0xE2 | 0xE3 | 0xF2 | 0xF3) {
+                movx_ri.push((a24, op));
+            }
+            if v3 && ln >= 2 && pc + ln <= code.len() {
+                let b1 = code[pc + 1];
+                let b2 = if ln == 3 { Some(code[pc + 2]) } else { None };
+                match op {
+                    0x85 => {
+                        if b1 == 0xFF {
+                            sfr_ff_r.push((a24, op));
+                        }
+                        if b2 == Some(0xFF) {
+                            sfr_ff_w.push((a24, op));
+                        }
+                    }
+                    0x75 | 0xF5 | 0xD0 | 0x86..=0x8F if b1 == 0xFF => {
+                        sfr_ff_w.push((a24, op));
+                    }
+                    0x05 | 0x15 | 0x42 | 0x43 | 0x52 | 0x53 | 0x62 | 0x63 | 0xC5 | 0xD5
+                        if b1 == 0xFF =>
+                    {
+                        sfr_ff_r.push((a24, op));
+                        sfr_ff_w.push((a24, op));
+                    }
+                    0x25 | 0x35 | 0x45 | 0x55 | 0x65 | 0x95 | 0xB5 | 0xC0 | 0xE5 | 0xA6..=0xAF
+                        if b1 == 0xFF =>
+                    {
+                        sfr_ff_r.push((a24, op));
+                    }
+                    _ => {}
+                }
+            }
+            if op == 0x73 && pc >= p_lo + 12 {
+                // SDCC 4.6 --opt-code-size split lo/hi .db jump table immediately after:
+                //   add a,#off_lo; movc a,@a+pc; mov dpl,a; <reload>;
+                //   add a,#off_hi; movc a,@a+pc; mov dph,a; clr a; jmp @a+dptr
+                if code[pc - 1] == 0xE4
+                    && code[pc - 3] == 0xF5
+                    && code[pc - 2] == 0x83
+                    && code[pc - 4] == 0x83
+                    && code[pc - 6] == 0x24
+                {
+                    let hi_start = (pc - 6) + 3 + usize::from(code[pc - 5]);
+                    let mut skipped = false;
+                    let k_lo = p_lo.max(pc - 16);
+                    for k in k_lo..(pc - 10) {
+                        if code[k] == 0x24
+                            && code[k + 2] == 0x83
+                            && code[k + 3] == 0xF5
+                            && code[k + 4] == 0x82
+                        {
+                            let lo_start = k + 3 + usize::from(code[k + 1]);
+                            if lo_start == pc + 1 && hi_start > lo_start {
+                                let n_ent = hi_start - lo_start;
+                                let tbl_end = hi_start + n_ent;
+                                if n_ent <= 128 && tbl_end <= p_hi {
+                                    pc = tbl_end;
+                                    skipped = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if skipped {
+                        continue;
+                    }
+                }
+            }
+            pc += ln;
+        }
+    }
+
+    Ok((movx_ri, sfr_ff_w, sfr_ff_r))
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn parse_label_symbol(line: &str) -> Option<&str> {
+    let body = line.strip_suffix("::").or_else(|| line.strip_suffix(':'))?;
+    if body.len() >= 2 && body.starts_with('_') && body.bytes().all(is_ident_char) {
+        Some(body)
+    } else {
+        None
+    }
+}
+
+fn parse_call_target(line: &str) -> Option<&str> {
+    let mut parts = line.split_whitespace();
+    let op = parts.next()?;
+    if !matches!(op, "lcall" | "ljmp" | "acall" | "ajmp") {
+        return None;
+    }
+    let arg = parts.next()?;
+    let end = arg
+        .bytes()
+        .position(|b| !is_ident_char(b))
+        .unwrap_or(arg.len());
+    let sym = &arg[..end];
+    if sym.len() >= 2 && sym.starts_with('_') {
+        Some(sym)
+    } else {
+        None
+    }
+}
+
+fn check_isr_oseg_and_calls(
+    build_dir: &Path,
+    v3: bool,
+    syms: &BTreeMap<String, u32>,
+) -> Result<usize, FwtoolError> {
+    let mut asm_files: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(build_dir).map_err(|source| FwtoolError::IoPath {
+        path: build_dir.to_path_buf(),
+        source,
+    })? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("asm") {
+            asm_files.push(path);
+        }
+    }
+    asm_files.sort();
+    if asm_files.is_empty() {
+        return Err(check_err(format!(
+            "no .asm files found in {} for ISR/OSEG audit",
+            build_dir.display()
+        )));
+    }
+
+    let mut asm_texts: Vec<String> = Vec::with_capacity(asm_files.len());
+    for p in &asm_files {
+        asm_texts.push(read_text(p)?);
+    }
+
+    let mut oseg_syms: BTreeSet<String> = BTreeSet::new();
+    let mut fn_calls: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut fn_oseg_refs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut fn_area: BTreeMap<String, String> = BTreeMap::new();
+
+    for text in &asm_texts {
+        let mut in_oseg = false;
+        let mut cur_area: Option<&str> = None;
+        let mut cur_fn: Option<String> = None;
+        for raw_line in text.lines() {
+            let line = raw_line.split(';').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(after) = line.strip_prefix(".area") {
+                let area_tok = after.split_whitespace().next().unwrap_or("");
+                let area_name = area_tok.split('(').next().unwrap_or(area_tok);
+                in_oseg = area_name == "OSEG";
+                cur_area = match area_name {
+                    "CSEG" | "HOME" | "BANK0" | "BANK1" => Some(area_name),
+                    _ => None,
+                };
+                cur_fn = None;
+                continue;
+            }
+            if in_oseg {
+                if let Some(lbl) = parse_label_symbol(line) {
+                    oseg_syms.insert(lbl.to_string());
+                }
+                continue;
+            }
+            let Some(area) = cur_area else {
+                continue;
+            };
+            if let Some(lbl) = parse_label_symbol(line) {
+                let name = lbl.to_string();
+                fn_area.insert(name.clone(), area.to_string());
+                fn_calls.entry(name.clone()).or_default();
+                fn_oseg_refs.entry(name.clone()).or_default();
+                cur_fn = Some(name);
+                continue;
+            }
+            if let Some(ref f) = cur_fn
+                && let Some(callee) = parse_call_target(line)
+            {
+                fn_calls
+                    .entry(f.clone())
+                    .or_default()
+                    .insert(callee.to_string());
+            }
+        }
+    }
+
+    if !oseg_syms.is_empty() {
+        for text in &asm_texts {
+            let mut in_code = false;
+            let mut cur_fn: Option<String> = None;
+            for raw_line in text.lines() {
+                let line = raw_line.split(';').next().unwrap_or("").trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if let Some(after) = line.strip_prefix(".area") {
+                    let area_tok = after.split_whitespace().next().unwrap_or("");
+                    let area_name = area_tok.split('(').next().unwrap_or(area_tok);
+                    in_code = matches!(area_name, "CSEG" | "HOME" | "BANK0" | "BANK1");
+                    cur_fn = None;
+                    continue;
+                }
+                if !in_code {
+                    continue;
+                }
+                if let Some(lbl) = parse_label_symbol(line) {
+                    cur_fn = Some(lbl.to_string());
+                    continue;
+                }
+                let Some(ref f) = cur_fn else {
+                    continue;
+                };
+                let bytes = line.as_bytes();
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    if is_ident_char(bytes[i]) {
+                        let start = i;
+                        while i < bytes.len() && is_ident_char(bytes[i]) {
+                            i += 1;
+                        }
+                        if bytes[start] == b'_' && i - start >= 2 {
+                            let tok = &line[start..i];
+                            if oseg_syms.contains(tok) {
+                                fn_oseg_refs
+                                    .entry(f.clone())
+                                    .or_default()
+                                    .insert(tok.to_string());
+                            }
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    for simple_isr in ["_timer0_isr", "_int1_isr", "_fps_lock_irq"] {
+        let Some(calls) = fn_calls.get(simple_isr) else {
+            return Err(check_err(format!(
+                "ISR '{simple_isr}' not found in {}/*.asm",
+                build_dir.display()
+            )));
+        };
+        if !calls.is_empty() {
+            return Err(check_err(format!(
+                "ISR {simple_isr} must make 0 calls, found {calls:?}"
+            )));
+        }
+        if let Some(refs) = fn_oseg_refs.get(simple_isr)
+            && !refs.is_empty()
+        {
+            return Err(check_err(format!("ISR {simple_isr} uses OSEG: {refs:?}")));
+        }
+        if v3 && syms.get(simple_isr).copied().unwrap_or(0xFFFF) >= 0x8000 {
+            return Err(check_err(format!(
+                "ISR {simple_isr} at 0x{:X} not in HOME",
+                syms[simple_isr]
+            )));
+        }
+    }
+
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut stack: Vec<String> = vec!["_usb_isr".into()];
+    while let Some(fn_name) = stack.pop() {
+        if !visited.insert(fn_name.clone()) {
+            continue;
+        }
+        if fn_name.starts_with("__") {
+            return Err(check_err(format!(
+                "SDCC runtime helper '{fn_name}' reachable from _usb_isr"
+            )));
+        }
+        if let Some(refs) = fn_oseg_refs.get(&fn_name)
+            && !refs.is_empty()
+        {
+            return Err(check_err(format!(
+                "OSEG symbol(s) {refs:?} used by '{fn_name}' reachable from _usb_isr"
+            )));
+        }
+        if v3 {
+            if let Some(area) = fn_area.get(&fn_name)
+                && matches!(area.as_str(), "BANK0" | "BANK1")
+            {
+                return Err(check_err(format!(
+                    "banked function '{fn_name}' ({area}) reachable from _usb_isr"
+                )));
+            }
+            if let Some(&addr) = syms.get(&fn_name)
+                && addr >= 0x8000
+            {
+                return Err(check_err(format!(
+                    "function '{fn_name}' at 0x{addr:X} reachable from _usb_isr is not in HOME"
+                )));
+            }
+        }
+        if let Some(callees) = fn_calls.get(&fn_name) {
+            for callee in callees {
+                if !visited.contains(callee) {
+                    stack.push(callee.clone());
+                }
+            }
+        }
+    }
+
+    if visited.len() < 20
+        || !visited.contains("_dma_read_xdata")
+        || !visited.contains("_cfg_hid_cmd")
+    {
+        return Err(check_err(format!(
+            "_usb_isr call-graph parse incomplete: {} fns",
+            visited.len()
+        )));
+    }
+
+    Ok(visited.len())
+}
+
+/// Pipe an EDID block to `edid-decode --check` and enforce PASS with 0 Warnings / 0 Failures.
+pub fn run_edid_decode_bytes(edid_bytes: &[u8]) -> Result<(), FwtoolError> {
+    let edid_decode = find_in_path("edid-decode")
+        .ok_or_else(|| check_err("edid-decode binary not found in PATH"))?;
+    let mut child = Command::new(&edid_decode)
+        .arg("--check")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|source| FwtoolError::IoPath {
+            path: edid_decode,
+            source,
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(edid_bytes)?;
+    }
+    let output = child.wait_with_output()?;
+    let ed_out = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if !output.status.success() || !ed_out.contains("EDID conformity: PASS") {
+        return Err(check_err(format!(
+            "edid-decode --check failed (rc={}):\n{ed_out}",
+            output.status.code().unwrap_or(1)
+        )));
+    }
+    if ed_out.contains("Warnings:") || ed_out.contains("Failures:") {
+        return Err(check_err(format!(
+            "edid-decode --check reported warnings/failures:\n{ed_out}"
+        )));
+    }
+    Ok(())
+}
+
+/// Locate the built or installed `ms213x` CLI binary (checks `$MS213X`, sibling dir, `PATH`).
+pub fn find_ms213x() -> Result<PathBuf, FwtoolError> {
+    if let Ok(env_bin) = env::var("MS213X") {
+        let p = PathBuf::from(&env_bin);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    let exe_name = if cfg!(windows) {
+        "ms213x.exe"
+    } else {
+        "ms213x"
+    };
+    if let Ok(cur_exe) = env::current_exe()
+        && let Some(dir) = cur_exe.parent()
+    {
+        let sibling = dir.join(exe_name);
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+    if let Some(found) = find_in_path("ms213x") {
+        return Ok(found);
+    }
+    Err(check_err(
+        "ms213x binary not found (build host/ or set MS213X)",
+    ))
+}
+
+fn verify_ms213x_cli_inspect(
+    bin_path: &Path,
+    expected_kind_str: &str,
+    expected_code_len: usize,
+    v3_expect: Option<(usize, bool)>,
+) -> Result<(serde_json::Value, Vec<u8>), FwtoolError> {
+    let ms213x = find_ms213x()?;
+    let parent = bin_path.parent().unwrap_or_else(|| Path::new("."));
+    let edid_out = parent.join(format!(".extracted_edid_{}.bin", std::process::id()));
+
+    let output = Command::new(&ms213x)
+        .args([
+            "--json",
+            "inspect",
+            &bin_path.to_string_lossy(),
+            "--extract-edid",
+            &edid_out.to_string_lossy(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|source| FwtoolError::IoPath {
+            path: ms213x,
+            source,
+        })?;
+
+    let edid_read = fs::read(&edid_out);
+    let _ = fs::remove_file(&edid_out);
+
+    if !output.status.success() {
+        return Err(check_err(format!(
+            "ms213x inspect failed (rc={}): {} {}",
+            output.status.code().unwrap_or(1),
+            String::from_utf8_lossy(&output.stderr).trim(),
+            String::from_utf8_lossy(&output.stdout).trim()
+        )));
+    }
+
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    if report.get("container_kind").and_then(|v| v.as_str()) != Some(expected_kind_str) {
+        return Err(check_err(format!(
+            "unexpected container_kind: {:?} != {expected_kind_str}",
+            report.get("container_kind")
+        )));
+    }
+    if report.get("header_checksum_ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(check_err("header_checksum_ok is false"));
+    }
+    if report.get("code_checksum_ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(check_err("code_checksum_ok is false"));
+    }
+    if report.get("code_len").and_then(|v| v.as_u64()) != Some(expected_code_len as u64) {
+        return Err(check_err(format!(
+            "container code_len {:?} != expected {expected_code_len}",
+            report.get("code_len")
+        )));
+    }
+    let edids = report
+        .get("edids")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| check_err("missing edids array in ms213x inspect output"))?;
+    if edids.len() != 1 {
+        return Err(check_err(format!(
+            "expected exactly 1 embedded EDID, found {}",
+            edids.len()
+        )));
+    }
+    let edid_sum = edids[0]
+        .get("summary")
+        .ok_or_else(|| check_err("missing edids[0].summary"))?;
+    if edid_sum.get("checksums_valid").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(check_err("embedded EDID checksums_valid is false"));
+    }
+    if edid_sum.get("size_bytes").and_then(|v| v.as_u64()) != Some(256) {
+        return Err(check_err(format!(
+            "unexpected embedded EDID size: {:?}",
+            edid_sum.get("size_bytes")
+        )));
+    }
+    let edid_bytes = edid_read
+        .map_err(|_| check_err(format!("extracted EDID missing at {}", edid_out.display())))?;
+    if edid_bytes.len() != 256 {
+        return Err(check_err(format!(
+            "extracted EDID wrong size ({} B)",
+            edid_bytes.len()
+        )));
+    }
+
+    if let Some((expected_file_size, has_osd)) = v3_expect {
+        if report.get("file_size").and_then(|v| v.as_u64()) != Some(expected_file_size as u64) {
+            return Err(check_err(format!(
+                "unexpected V3 file_size: {:?} != {expected_file_size}",
+                report.get("file_size")
+            )));
+        }
+        if report
+            .get("header")
+            .and_then(|h| h.get("code_len_field"))
+            .and_then(|v| v.as_u64())
+            != Some(0x8000)
+        {
+            return Err(check_err("unexpected V3 code_len_field"));
+        }
+        let rep_osd = report
+            .get("mscf")
+            .and_then(|m| m.get("caps"))
+            .and_then(|c| c.get("osd"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if rep_osd != has_osd {
+            return Err(check_err(format!(
+                "ms213x inspect mscf.caps.osd={rep_osd} != {has_osd}"
+            )));
+        }
+        let osd_slots = report
+            .get("osd_slots")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if has_osd {
+            if osd_slots.len() != 1
+                || osd_slots[0].get("present").and_then(|v| v.as_bool()) != Some(true)
+            {
+                return Err(check_err(format!(
+                    "expected present osd_slots[0] in V3b report: {osd_slots:?}"
+                )));
+            }
+            if osd_slots[0].get("offset").and_then(|v| v.as_u64()) != Some(OSD_SLOT0_OFFSET as u64)
+                || osd_slots[0].get("byte_len").and_then(|v| v.as_u64())
+                    != Some(OSD_BYTE_LEN as u64)
+            {
+                return Err(check_err(format!(
+                    "unexpected V3b osd_slots[0] geometry: {:?}",
+                    osd_slots[0]
+                )));
+            }
+            if osd_slots[0]
+                .get("preceding_pad_clean")
+                .and_then(|v| v.as_bool())
+                != Some(true)
+            {
+                return Err(check_err("V3b osd_slots[0].preceding_pad_clean is false"));
+            }
+        } else if !osd_slots.is_empty() {
+            return Err(check_err(format!(
+                "unexpected osd_slots in V3a report: {osd_slots:?}"
+            )));
+        }
+    }
+
+    Ok((report, edid_bytes))
+}
+
+fn check_proto_container(
+    bin_bytes: &[u8],
+    expected_kind: ContainerKind,
+    expected_code_len: usize,
+    v3_expect: Option<(usize, bool)>,
+) -> Result<ms213x_proto::image::ImageReport, FwtoolError> {
+    let report = parse_image(bin_bytes)?;
+    if report.container_kind != expected_kind {
+        return Err(check_err(format!(
+            "unexpected container_kind: {} != {}",
+            report.container_kind, expected_kind
+        )));
+    }
+    if !report.header_checksum_ok {
+        return Err(check_err("header_checksum_ok is false"));
+    }
+    if !report.code_checksum_ok {
+        return Err(check_err("code_checksum_ok is false"));
+    }
+    if report.code_len != expected_code_len {
+        return Err(check_err(format!(
+            "container code_len {} != expected {expected_code_len}",
+            report.code_len
+        )));
+    }
+    if report.edids.len() != 1 {
+        return Err(check_err(format!(
+            "expected exactly 1 embedded EDID, found {}",
+            report.edids.len()
+        )));
+    }
+    let edid_sum = &report.edids[0].summary;
+    if !edid_sum.checksums_valid {
+        return Err(check_err("embedded EDID checksums_valid is false"));
+    }
+    if edid_sum.size_bytes != 256 {
+        return Err(check_err(format!(
+            "unexpected embedded EDID size: {}",
+            edid_sum.size_bytes
+        )));
+    }
+    if let Some((expected_file_size, has_osd)) = v3_expect {
+        if report.file_size != expected_file_size {
+            return Err(check_err(format!(
+                "unexpected V3 file_size: {} != {expected_file_size}",
+                report.file_size
+            )));
+        }
+        if report.header.code_len_field != 0x8000 {
+            return Err(check_err(format!(
+                "unexpected V3 code_len_field: 0x{:04X}",
+                report.header.code_len_field
+            )));
+        }
+        let rep_osd = report.mscf.as_ref().is_some_and(|m| m.caps.osd);
+        if rep_osd != has_osd {
+            return Err(check_err(format!(
+                "parse_image mscf.caps.osd={rep_osd} != {has_osd}"
+            )));
+        }
+        if has_osd {
+            if report.osd_slots.len() != 1 || !report.osd_slots[0].present {
+                return Err(check_err("expected present osd_slots[0] in V3b report"));
+            }
+            let s0 = &report.osd_slots[0];
+            if s0.offset != OSD_SLOT0_OFFSET
+                || s0.byte_len != OSD_BYTE_LEN
+                || !s0.preceding_pad_clean
+            {
+                return Err(check_err(format!("unexpected V3b osd_slots[0]: {s0:?}")));
+            }
+        } else if !report.osd_slots.is_empty() {
+            return Err(check_err("unexpected osd_slots in V3a report"));
+        }
+    }
+    Ok(report)
+}
+
+fn run_v2(
+    raw_path: &Path,
+    map_path: &Path,
+    mem_path: &Path,
+    v2_path: &Path,
+    no_ms213x: bool,
+) -> Result<(), FwtoolError> {
+    let code = read_bytes(raw_path)?;
+    let v2_bytes = read_bytes(v2_path)?;
+    let map_text = read_text(map_path)?;
+    let mem_text = read_text(mem_path)?;
+
+    let syms = parse_map_symbols(&map_text);
+    let areas = parse_map_areas(&map_text);
+
+    for sym in FORBIDDEN_SYMBOLS {
+        if map_text.contains(sym) {
+            return Err(check_err(format!(
+                "forbidden symbol/module '{sym}' present in {}",
+                map_path.display()
+            )));
+        }
+    }
+    for req in ["__mcs51_genXINIT", "__mcs51_genXRAMCLEAR"] {
+        if !syms.contains_key(req) {
+            return Err(check_err(format!(
+                "required CRT symbol '{req}' missing from {}",
+                map_path.display()
+            )));
+        }
+    }
+
+    let l_pseg = syms
+        .get("l_PSEG")
+        .copied()
+        .unwrap_or_else(|| areas.get("PSEG").map_or(0, |a| a.1));
+    if l_pseg != 0 {
+        return Err(check_err(format!("l_PSEG must be 0, got {l_pseg}")));
+    }
+
+    let s_xseg = syms
+        .get("s_XSEG")
+        .copied()
+        .unwrap_or_else(|| areas.get("XSEG").map_or(0, |a| a.0));
+    let l_xseg = syms
+        .get("l_XSEG")
+        .copied()
+        .unwrap_or_else(|| areas.get("XSEG").map_or(0, |a| a.1));
+    let l_xiseg = syms
+        .get("l_XISEG")
+        .copied()
+        .unwrap_or_else(|| areas.get("XISEG").map_or(0, |a| a.1));
+    let xram_end = s_xseg + l_xseg + l_xiseg;
+    if xram_end > 0x1F00 {
+        return Err(check_err(format!(
+            "XSEG+XISEG end 0x{xram_end:04X} exceeds 0x1F00 limit"
+        )));
+    }
+
+    let stack_start = syms
+        .get("__start__stack")
+        .copied()
+        .ok_or_else(|| check_err("__start__stack missing from .map"))?;
+    let free_stack = 0x100usize.saturating_sub(stack_start as usize);
+    if free_stack < 48 {
+        return Err(check_err(format!(
+            "free stack {free_stack} B (< 48 B), __start__stack=0x{stack_start:02X}"
+        )));
+    }
+    if let Some(mem_avail) = parse_mem_free_stack(&mem_text)
+        && mem_avail < 48
+    {
+        return Err(check_err(format!(
+            ".mem reports only {mem_avail} B stack available (< 48 B)"
+        )));
+    }
+
+    let code_len = code.len();
+    if code_len == 0 || code_len > V2_MAX_CODE_LEN || code_len == 0x8000 {
+        return Err(check_err(format!(
+            "invalid code_len {code_len} (0x{code_len:04X})"
+        )));
+    }
+
+    for &(vec, name) in EXPECTED_VECTORS {
+        let &sym_addr = syms.get(name).ok_or_else(|| {
+            check_err(format!(
+                "ISR symbol '{name}' missing from {}",
+                map_path.display()
+            ))
+        })?;
+        let op = code[vec];
+        let tgt = u32::from(u16::from_be_bytes([code[vec + 1], code[vec + 2]]));
+        if op != 0x02 || tgt != sym_addr {
+            return Err(check_err(format!(
+                "vector 0x{vec:04X}: got {op:02X} {tgt:04X}, expected 02 {sym_addr:04X} ({name})"
+            )));
+        }
+    }
+
+    let (movx_sites, _, _) = scan_instructions(&code, &areas, false)?;
+    if !movx_sites.is_empty() {
+        let fmt: Vec<String> = movx_sites
+            .iter()
+            .map(|(pc, op)| format!("0x{pc:04X}:0x{op:02X}"))
+            .collect();
+        return Err(check_err(format!(
+            "MOVX @Ri instructions found in executable code: {}",
+            fmt.join(", ")
+        )));
+    }
+
+    let build_dir = raw_path.parent().unwrap_or_else(|| Path::new("."));
+    let usb_isr_reach = check_isr_oseg_and_calls(build_dir, false, &syms)?;
+    let mscf = check_mscf(&code, &v2_bytes, &syms, false)?;
+    let _ = roundtrip_verify(&v2_bytes)?;
+    let proto_rep = check_proto_container(&v2_bytes, ContainerKind::V2Flat, code_len, None)?;
+
+    let inspect_note = if no_ms213x {
+        run_edid_decode_bytes(&code[mscf.edid_addr..mscf.edid_addr + 256])?;
+        format!(
+            "v2_inspect=SKIP(--no-ms213x) hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid-decode=PASS",
+            proto_rep.stored_header_sum, proto_rep.stored_code_sum
+        )
+    } else {
+        let (cli_rep, edid_bytes) = verify_ms213x_cli_inspect(v2_path, "v2_flat", code_len, None)?;
+        run_edid_decode_bytes(&edid_bytes)?;
+        let edid_sum = &proto_rep.edids[0].summary;
+        let mon = edid_sum.monitor_name.as_deref().unwrap_or("None");
+        let cdate = cli_rep
+            .get("compile_date")
+            .and_then(|v| v.as_str())
+            .unwrap_or("None");
+        format!(
+            "v2_inspect=OK hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid={}/{}(edid-decode=PASS) compile_date={cdate}",
+            proto_rep.stored_header_sum, proto_rep.stored_code_sum, edid_sum.manufacturer, mon
+        )
+    };
+
+    println!(
+        "PASS static checks: code={code_len}B (0x{code_len:04X}) XSEG={l_xseg}B XISEG={l_xiseg}B \
+         XRAM_end=0x{xram_end:04X} PSEG={l_pseg}B stack_start=0x{stack_start:02X} free_stack={free_stack}B \
+         movx_ri=0 isr_vecs=4/4 usb_isr_fns={usb_isr_reach}(oseg=0,lib=0) \
+         mscf=0x{:04X}(tgt=0x{:02X},cap=0x{:02X},edid=0x{:04X},crc=0x{:04X}) {inspect_note}",
+        mscf.offset, mscf.target_id, mscf.cap_flags, mscf.edid_addr, mscf.crc16
+    );
+    Ok(())
+}
+
+fn run_v3(
+    code_path: &Path,
+    map_path: &Path,
+    v3_path: &Path,
+    no_ms213x: bool,
+) -> Result<(), FwtoolError> {
+    let code = read_bytes(code_path)?;
+    let v3_bytes = read_bytes(v3_path)?;
+    let map_text = read_text(map_path)?;
+
+    if code.len() != V3_BANKED_CODE_LEN {
+        return Err(check_err(format!(
+            "V3 banked .code must be {V3_BANKED_CODE_LEN} B, got {}",
+            code.len()
+        )));
+    }
+    if v3_bytes.len() != V3_TRAILER_END && v3_bytes.len() != OSD_SLOT0_PADDED_END {
+        return Err(check_err(format!(
+            "V3 packed .bin must be {V3_TRAILER_END} B (V3a) or {OSD_SLOT0_PADDED_END} B (V3b), got {}",
+            v3_bytes.len()
+        )));
+    }
+
+    let syms = parse_map_symbols(&map_text);
+    let areas = parse_map_areas(&map_text);
+
+    for sym in FORBIDDEN_SYMBOLS {
+        if map_text.contains(sym) {
+            return Err(check_err(format!(
+                "forbidden symbol/module '{sym}' present in {}",
+                map_path.display()
+            )));
+        }
+    }
+
+    for req in [
+        "__sdcc_gsinit_startup",
+        "__ms213xs_bank_init",
+        "__mcs51_genXINIT",
+        "__mcs51_genXRAMCLEAR",
+        "__sdcc_banked_call",
+        "__sdcc_banked_ret",
+        "__bank_shadow",
+        "sdcc_atomic_maybe_rollback",
+    ] {
+        if !syms.contains_key(req) {
+            return Err(check_err(format!(
+                "required banked CRT symbol '{req}' missing from {}",
+                map_path.display()
+            )));
+        }
+    }
+
+    if syms["__ms213xs_bank_init"] <= syms["__sdcc_gsinit_startup"] {
+        return Err(check_err(format!(
+            "GSINIT0/GSINIT1 ordering error: __ms213xs_bank_init=0x{:04X} <= __sdcc_gsinit_startup=0x{:04X}",
+            syms["__ms213xs_bank_init"], syms["__sdcc_gsinit_startup"]
+        )));
+    }
+
+    let mut home_end = 0u32;
+    for area_name in [
+        "HOME", "GSINIT0", "GSINIT1", "GSINIT2", "GSINIT3", "GSINIT4", "GSINIT5", "GSINIT",
+        "GSFINAL", "CSEG", "CONST", "XINIT",
+    ] {
+        if let Some(&(lo, ln)) = areas.get(area_name) {
+            let end = lo + ln;
+            if end > 0x8000 {
+                return Err(check_err(format!(
+                    "HOME-resident area {area_name} 0x{lo:X}+0x{ln:X} exceeds 0x8000"
+                )));
+            }
+            if end > home_end {
+                home_end = end;
+            }
+        }
+    }
+
+    for sym_name in [
+        "_main",
+        "_usb_isr",
+        "_timer0_isr",
+        "_int1_isr",
+        "_fps_lock_irq",
+        "__sdcc_banked_call",
+        "__sdcc_banked_ret",
+        "sdcc_atomic_maybe_rollback",
+    ] {
+        let &addr = syms.get(sym_name).ok_or_else(|| {
+            check_err(format!(
+                "missing symbol '{sym_name}' in {}",
+                map_path.display()
+            ))
+        })?;
+        if addr >= 0x8000 {
+            return Err(check_err(format!(
+                "symbol '{sym_name}' at 0x{addr:X} is not in HOME (< 0x8000)"
+            )));
+        }
+    }
+
+    let rst_tgt = u32::from(u16::from_be_bytes([code[1], code[2]]));
+    if code[0] != 0x02 || rst_tgt != syms["__sdcc_gsinit_startup"] {
+        return Err(check_err(format!(
+            "reset vector 0x0000: got {:02X} {rst_tgt:04X}, expected 02 {:04X}",
+            code[0], syms["__sdcc_gsinit_startup"]
+        )));
+    }
+    for &(vec, name) in EXPECTED_VECTORS {
+        let op = code[vec];
+        let tgt = u32::from(u16::from_be_bytes([code[vec + 1], code[vec + 2]]));
+        if op != 0x02 || tgt != syms[name] {
+            return Err(check_err(format!(
+                "vector 0x{vec:04X}: got {op:02X} {tgt:04X}, expected 02 {:04X} ({name})",
+                syms[name]
+            )));
+        }
+    }
+
+    let (b0_lo, b0_len) = areas.get("BANK0").copied().unwrap_or((0, 0));
+    let (b1_lo, b1_len) = areas.get("BANK1").copied().unwrap_or((0, 0));
+    if b0_lo != 0x08000 || b0_len == 0 || (b0_lo + b0_len) > 0xFFD0 {
+        return Err(check_err(format!(
+            "BANK0 out of bounds [0x08000, 0x0FFD0): 0x{b0_lo:05X}+0x{b0_len:X}"
+        )));
+    }
+    if b1_lo != 0x18000 || b1_len == 0 || (b1_lo + b1_len) > 0x20000 {
+        return Err(check_err(format!(
+            "BANK1 out of bounds [0x18000, 0x20000): 0x{b1_lo:05X}+0x{b1_len:X}"
+        )));
+    }
+    if code[V3_BANK0_MIRROR_DST..V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+        != code[V3_COMMON_MIRROR_SRC..V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN]
+    {
+        return Err(check_err(
+            "B0:FFD0..FFFF mirror does not match C:7FD0..7FFF",
+        ));
+    }
+
+    let l_pseg = syms
+        .get("l_PSEG")
+        .copied()
+        .unwrap_or_else(|| areas.get("PSEG").map_or(0, |a| a.1));
+    if l_pseg != 0 {
+        return Err(check_err(format!("l_PSEG must be 0, got {l_pseg}")));
+    }
+
+    let s_xseg = syms
+        .get("s_XSEG")
+        .copied()
+        .unwrap_or_else(|| areas.get("XSEG").map_or(0, |a| a.0));
+    let l_xseg = syms
+        .get("l_XSEG")
+        .copied()
+        .unwrap_or_else(|| areas.get("XSEG").map_or(0, |a| a.1));
+    let l_xiseg = syms
+        .get("l_XISEG")
+        .copied()
+        .unwrap_or_else(|| areas.get("XISEG").map_or(0, |a| a.1));
+    let xram_end = s_xseg + l_xseg + l_xiseg;
+    if xram_end > 0x1F00 {
+        return Err(check_err(format!(
+            "XSEG+XISEG end 0x{xram_end:04X} exceeds 0x1F00 limit"
+        )));
+    }
+
+    let stack_start = syms
+        .get("__start__stack")
+        .copied()
+        .ok_or_else(|| check_err("__start__stack missing from .map"))?;
+    let free_stack = 0x100usize.saturating_sub(stack_start as usize);
+    if free_stack < 48 {
+        return Err(check_err(format!(
+            "free stack {free_stack} B (< 48 B), __start__stack=0x{stack_start:02X}"
+        )));
+    }
+
+    let (movx_sites, sfr_ff_w, sfr_ff_r) = scan_instructions(&code, &areas, true)?;
+    if !movx_sites.is_empty() {
+        let fmt: Vec<String> = movx_sites
+            .iter()
+            .map(|(pc, op)| format!("0x{pc:05X}:0x{op:02X}"))
+            .collect();
+        return Err(check_err(format!(
+            "MOVX @Ri instructions found across banks: {}",
+            fmt.join(", ")
+        )));
+    }
+    if !sfr_ff_r.is_empty() {
+        let fmt: Vec<String> = sfr_ff_r
+            .iter()
+            .map(|(pc, op)| format!("0x{pc:05X}:0x{op:02X}"))
+            .collect();
+        return Err(check_err(format!(
+            "reads of write-only SFR 0xFF found: {}",
+            fmt.join(", ")
+        )));
+    }
+    if sfr_ff_w.len() != 3 {
+        let fmt: Vec<String> = sfr_ff_w
+            .iter()
+            .map(|(pc, op)| format!("0x{pc:05X}:0x{op:02X}"))
+            .collect();
+        return Err(check_err(format!(
+            "expected exactly 3 SFR 0xFF write sites (CRT), got {}: {}",
+            sfr_ff_w.len(),
+            fmt.join(", ")
+        )));
+    }
+
+    let build_dir = code_path.parent().unwrap_or_else(|| Path::new("."));
+    let usb_isr_reach = check_isr_oseg_and_calls(build_dir, true, &syms)?;
+    let mscf = check_mscf(&code, &v3_bytes, &syms, true)?;
+    let has_osd = (mscf.cap_flags & 0x40) != 0;
+
+    let (expected_kind, expected_kind_str, expected_file_size) = if has_osd {
+        if v3_bytes.len() != OSD_SLOT0_PADDED_END {
+            return Err(check_err(format!(
+                "MS_CAP_OSD requires {OSD_SLOT0_PADDED_END} B V3b container, got {} B",
+                v3_bytes.len()
+            )));
+        }
+        if v3_bytes[V3_TRAILER_END..OSD_SLOT0_OFFSET]
+            .iter()
+            .any(|&b| b != 0xFF)
+        {
+            return Err(check_err(
+                "V3b inter-section pad 0x18034..0x19FFF is not all 0xFF",
+            ));
+        }
+        if v3_bytes[OSD_SLOT0_OFFSET + OSD_BYTE_LEN..OSD_SLOT0_PADDED_END]
+            .iter()
+            .any(|&b| b != 0xFF)
+        {
+            return Err(check_err(
+                "V3b trailing page pad 0x1C71A..0x1C7FF is not all 0xFF",
+            ));
+        }
+        if v3_bytes[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_BYTE_LEN]
+            .iter()
+            .all(|&b| b == 0xFF)
+        {
+            return Err(check_err(
+                "V3b OSD slot 0 at 0x1A000..0x1C719 is blank 0xFF",
+            ));
+        }
+        (
+            ContainerKind::V3bBankedOsd,
+            "v3b_banked_osd",
+            OSD_SLOT0_PADDED_END,
+        )
+    } else {
+        if v3_bytes.len() != V3_TRAILER_END {
+            return Err(check_err(format!(
+                "non-OSD V3 build must be {V3_TRAILER_END} B V3a container, got {} B",
+                v3_bytes.len()
+            )));
+        }
+        (ContainerKind::V3Banked, "v3_banked", V3_TRAILER_END)
+    };
+
+    let _ = roundtrip_verify(&v3_bytes)?;
+    let proto_rep = check_proto_container(
+        &v3_bytes,
+        expected_kind,
+        V3_BANKED_CODE_LEN,
+        Some((expected_file_size, has_osd)),
+    )?;
+
+    let inspect_note = if no_ms213x {
+        run_edid_decode_bytes(&code[mscf.edid_addr..mscf.edid_addr + 256])?;
+        let v3_tag = if has_osd {
+            "v3b_inspect=SKIP(--no-ms213x,116736B)"
+        } else {
+            "v3_inspect=SKIP(--no-ms213x)"
+        };
+        format!(
+            "{v3_tag} hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid-decode=PASS",
+            proto_rep.stored_header_sum, proto_rep.stored_code_sum
+        )
+    } else {
+        let (cli_rep, edid_bytes) = verify_ms213x_cli_inspect(
+            v3_path,
+            expected_kind_str,
+            V3_BANKED_CODE_LEN,
+            Some((expected_file_size, has_osd)),
+        )?;
+        run_edid_decode_bytes(&edid_bytes)?;
+        let edid_sum = &proto_rep.edids[0].summary;
+        let mon = edid_sum.monitor_name.as_deref().unwrap_or("None");
+        let cdate = cli_rep
+            .get("compile_date")
+            .and_then(|v| v.as_str())
+            .unwrap_or("None");
+        let v3_tag = if has_osd {
+            "v3b_inspect=OK(116736B,osd_slot0=present)"
+        } else {
+            "v3_inspect=OK"
+        };
+        format!(
+            "{v3_tag} hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid={}/{}(edid-decode=PASS) compile_date={cdate}",
+            proto_rep.stored_header_sum, proto_rep.stored_code_sum, edid_sum.manufacturer, mon
+        )
+    };
+
+    let cseg_len = areas.get("CSEG").map_or(0, |a| a.1);
+    let const_len = areas.get("CONST").map_or(0, |a| a.1);
+    let xinit_len = areas.get("XINIT").map_or(0, |a| a.1);
+    println!(
+        "PASS V3 static checks: HOME_end=0x{home_end:04X} \
+         (CSEG={cseg_len}B CONST={const_len}B XINIT={xinit_len}B) \
+         BANK0={b0_len}B(end=0x{:05X}) BANK1={b1_len}B(end=0x{:05X}) \
+         XRAM_end=0x{xram_end:04X}(XSEG={l_xseg}B,XISEG={l_xiseg}B) PSEG={l_pseg}B \
+         stack_start=0x{stack_start:02X} free_stack={free_stack}B \
+         movx_ri=0 sfr_ff=(r:0,w:{}) isr_vecs=4/4 \
+         usb_isr_fns={usb_isr_reach}(HOME,oseg=0,lib=0) \
+         mscf=0x{:04X}(tgt=0x{:02X},cap=0x{:02X},edid=0x{:04X},crc=0x{:04X}) {inspect_note}",
+        b0_lo + b0_len,
+        b1_lo + b1_len,
+        sfr_ff_w.len(),
+        mscf.offset,
+        mscf.target_id,
+        mscf.cap_flags,
+        mscf.edid_addr,
+        mscf.crc16
+    );
+    Ok(())
+}
+
+/// Execute `check-static` subcommand.
+pub fn run_cli(args: CheckStaticArgs) -> Result<(), FwtoolError> {
+    if args.v3 && args.paths.len() == 3 {
+        return run_v3(
+            &args.paths[0],
+            &args.paths[1],
+            &args.paths[2],
+            args.no_ms213x,
+        );
+    }
+    if !args.v3 && args.paths.len() == 4 {
+        return run_v2(
+            &args.paths[0],
+            &args.paths[1],
+            &args.paths[2],
+            &args.paths[3],
+            args.no_ms213x,
+        );
+    }
+    Err(check_err(
+        "usage: ms213x-fwtool check-static [--no-ms213x] RAW MAP MEM V2BIN | --v3 [--no-ms213x] CODE MAP V3BIN",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_movx_ri_and_sfr_ff_sites() {
+        let mut code = vec![0x00u8; 0x20];
+        // MOVX A,@R0 at 0x001B
+        code[0x1B] = 0xE2;
+        // MOV 0xFF, A at 0x001C (2 bytes: F5 FF)
+        code[0x1C] = 0xF5;
+        code[0x1D] = 0xFF;
+        // MOV A, 0xFF at 0x001E (2 bytes: E5 FF)
+        code[0x1E] = 0xE5;
+        code[0x1F] = 0xFF;
+
+        let mut areas = BTreeMap::new();
+        areas.insert("HOME".to_string(), (0x0000, 0x0020));
+
+        let (movx, ffw, ffr) = scan_instructions(&code, &areas, true).unwrap();
+        assert_eq!(movx, vec![(0x1B, 0xE2)]);
+        assert_eq!(ffw, vec![(0x1C, 0xF5)]);
+        assert_eq!(ffr, vec![(0x1E, 0xE5)]);
+    }
+
+    #[test]
+    fn parses_asm_labels_and_calls() {
+        assert_eq!(parse_label_symbol("_usb_isr:"), Some("_usb_isr"));
+        assert_eq!(parse_label_symbol("_foo::"), Some("_foo"));
+        assert_eq!(parse_label_symbol("00101$:"), None);
+        assert_eq!(
+            parse_call_target("lcall _dma_read_xdata"),
+            Some("_dma_read_xdata")
+        );
+        assert_eq!(parse_call_target("ljmp _cfg_hid_cmd"), Some("_cfg_hid_cmd"));
+        assert_eq!(parse_call_target("mov a, r7"), None);
+    }
+}
