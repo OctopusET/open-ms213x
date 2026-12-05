@@ -60,6 +60,7 @@ Full register and wire definitions: [ms213x.h](../firmware/include/ms213x.h), [d
 - **Dual-pixel NV12**: halves S1/S2 width and `OTG_HTOTAL` (PLL3 still uses full `htotal`), stride is `sc_win_w / 4`.
 - **SDRAM fill DMA (`0xF120`, S)**: write `0x03`, poll bit 1 up to 250x with `spin2(1U)`, then write `0x00`.
 - **Stream stop**: clear V2 `0xF04C[1:0]` (MJPEG mux) and V3 `0xF04C[2:0]`; on S, park capture inside `uvc_s_video_park_isr()` on live EP7 halt.
+- **CSC and neutral VEHC**: MS2131S RGB->YUV CSC is unity-gain `BT.709 Full`; neutral VEHC stays bypassed (`0x11`) to avoid -1 LSB peak-chroma attenuation.
 
 ### USB DWC3, UVC, and UAC
 
@@ -67,4 +68,4 @@ Full register and wire definitions: [ms213x.h](../firmware/include/ms213x.h), [d
 - **EP5 ISOC (`0x82`)**: reject `SETSTALL`/`CLEARSTALL`; stop via `ENDTRANSFER | HIPRI_FORCERM | CMDIOC` and wait for `EPCmdCmplt` before clearing `AUD_SBLK_CTL`.
 - **EP7 Bulk (`0x83`)**: issue `ENDTRANSFER | HIPRI_FORCERM` before parking `ISO_PKT_SIZE16=0x80`/`ISO_CTL=0x80`; rewrite `DMA_EP7_LINK_TRB` on re-arm; gate `CLEAR_FEATURE(HALT)` on `stream_live != 0`.
 - **DWC3 registers**: mask `DCTL.ULSTCHNGREQ [8:5]` on unrelated writes; clear `GUSB2PHYCFG0` `SUSPHY|ENBLSLPM` around `DEPCMD` at `<= HS`.
-- **Open class layout**: UVC formats `1=YUY2, 2=MJPEG, 3=NV12, 4=RGB24` (`0..100` PU); UAC `IT=1 -> FU=2 (mute only) -> OT=3`.
+- **Open class layout**: UVC formats `1=YUY2, 2=MJPEG, 3=NV12, 4=RGB24` (PU brightness/contrast/hue/saturation `0..100`, sharpness `0..1`); UAC `IT=1 -> FU=2 (mute only) -> OT=3`.

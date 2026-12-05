@@ -2,18 +2,18 @@
 
 Open-source firmware and USB flasher for MacroSilicon MS2130, MS2131, MS2130S, and MS2131S HDMI capture chips.
 
-Always dump SPI NOR flash before writing; keep a 3.3V SPI programmer as fallback.
+Back up SPI flash before flashing.
 
 ## Status
 
 - [x] MS2130, MS2131, MS2130S, MS2131S USB 3.0/2.0 capture (up to 4K60 / 1440p144 / 1080p240)
 - [x] YUY2, MJPEG, S-series NV12/RGB24, HDMI TX loop-out (`MS2131`, `MS2131S`)
 - [x] HDMI-to-UAC 48/96 kHz audio, SPDIF/I2S out, UVC XU, `hsdaoh-raw`, V3b OSD splash
+- [x] UVC PU controls (`brightness`, `contrast`, `saturation`, `hue`, `sharpness`)
 - [x] USB flasher, `345f:0001` recovery, volatile `0xA0` config, offline `patch-fw` (`ms213x`)
-- [ ] UAC volume (`FU_VOLUME`) and 6-channel audio (currently 2ch + master mute)
-- [ ] Extra UVC PU controls (`sharpness`, `gamma`, `gain`, `white_balance`), still capture
+- [x] Custom PNG-to-OSD logo patching (`ms213x patch-fw --osd-png`)
+- [ ] 6-channel UAC audio (currently 2ch + master mute)
 - [ ] External `CJC8988` analog mic/line-out real-hardware verification
-- [ ] Custom PNG-to-OSD logo patching in `ms213x patch-fw`
 - [ ] HDMI CEC, IR, USB 3.0 LPM (HDCP not planned)
 
 ## Build
@@ -52,14 +52,6 @@ ms213x flash --verify-backup backup.bin --reboot build/firmware/artifacts/ms2131
 
 ```sh
 flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
-```
-
-### Live Linux check
-
-```sh
-v4l2-compliance -d /dev/videoX
-ffmpeg -f v4l2 -input_format mjpeg -video_size 1920x1080 -i /dev/videoX -frames:v 30 -f null -
-arecord -D plughw:CARD=MS213x,DEV=0 -f S16_LE -c 2 -r 48000 -d 3 -t raw /dev/null
 ```
 
 ## Hardware notes

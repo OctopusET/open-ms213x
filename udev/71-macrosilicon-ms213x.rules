@@ -1,26 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
-#
-# MacroSilicon / Ultrasemi MS213x USB video capture chips.
-#
-# Grants the logged-in user access to the HID and USB device nodes used by
-# ms213x, ms213x_flash, ms-tools, and hsdaoh, without running them as root.
-#
-# PID 345f:0001 is the 0xFC 0x01 HID-only recovery bootloader (also S-series
-# Mask ROM). It exposes interface 0 with bNumEndpoints = 0, so Linux usbhid
-# creates no hidraw node and ms213x accesses it via the usb device node.
-# PIDs 534d:2130 and 534d:2131 are non-S Mask ROM bootloaders.
-#
-# The filename must sort before /usr/lib/udev/rules.d/73-seat-late.rules or the
-# uaccess tag has no effect. See the udev page on the Arch wiki.
-#
-# Install:
-#   sudo cp udev/71-macrosilicon-ms213x.rules /etc/udev/rules.d/
-#   sudo udevadm control --reload
-#   sudo udevadm trigger
-# Then replug the device.
-#
-# Verify:
-#   getfacl /dev/bus/usb/<bus>/<dev>   should list a user: entry for you
+# Non-root USB and hidraw access for MacroSilicon MS213x capture chips
+# (including 345f:0001 and 534d:2130/2131 recovery bootloaders).
+# Must sort before 73-seat-late.rules for TAG+="uaccess".
 
 # USB device nodes, used by ms213x (345f:0001, Mask ROM) and libusb
 ACTION!="remove", SUBSYSTEM=="usb", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", MODE="0660", TAG+="uaccess"

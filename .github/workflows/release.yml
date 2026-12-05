@@ -280,10 +280,8 @@ jobs:
           fail_on_unmatched_files: true
           files: release-assets/*
           body: |
-            All 10 firmware variants (`MS2130`, `MS2131`, `MS2130S`, and `MS2131S`) have been verified on real silicon. Always take a full SPI NOR backup (`ms213x dump -o backup.bin --enter-hid-only --exit-hid-only` and/or an external 3.3V programmer) before flashing hardware (see README.md).
+            Back up SPI flash before flashing (see README.md).
 
-            ## Release Assets
-
-            - 10 firmware `.bin` images + `open-ms213x-${{ github.ref_name }}-firmware.tar.xz` + `MANIFEST.json`
-            - 5-platform `ms213x` CLI archives (`open-ms213x-${{ github.ref_name }}-<target>.{tar.xz,zip}`; Linux x86_64/aarch64 with udev rules, macOS x86_64/aarch64, Windows x86_64)
-            - `SHA256SUMS` + GitHub build provenance attestations
+            - 10 firmware `.bin` images, `open-ms213x-${{ github.ref_name }}-firmware.tar.xz`, and `MANIFEST.json`
+            - `ms213x` CLI archives for Linux (`x86_64`/`aarch64`, with udev rules), macOS (`x86_64`/`aarch64`), and Windows (`x86_64`)
+            - `SHA256SUMS` and build provenance attestations
