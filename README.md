@@ -48,7 +48,7 @@ ms213x flash --verify-backup backup.bin --reboot build/firmware/artifacts/ms2131
 
 - **Parked `345f:0001` / Mask ROM**: `ms213x flash --already-hid-only --force-skip-backup-check --reboot backup.bin`
 - **Pin-2 `SO` rescue**: hold SPI NOR pin 2 (`SO`) to `GND` on plug-in -> `534d:2130`/`2131` (non-S) or `345f:0001` (S), release, then flash above.
-- **External 3.3V `flashrom`**: cut USB VBUS first, 3.3V only (never 5V CH341A):
+- **External 3.3V `flashrom`**: disconnect USB first:
 
 ```sh
 flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
