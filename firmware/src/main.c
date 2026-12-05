@@ -43,8 +43,9 @@ static void usb_reenumerate(void) MS_NONBANKED
     recovery_mode = hid_only;
     EA = 1;
 
-    /* Hold pull-up off long enough for host xHCI to detect disconnect. */
-    spin2(100U);
+    /* Hold pull-up off ~400 ms (matching stock) so hosts detect disconnect. */
+    spin2(200U);
+    spin2(200U);
     XBYTE[REG_USB_REENUM_F21E] = 0x58U;
 
     EA = 0;
