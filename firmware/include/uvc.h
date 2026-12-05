@@ -60,6 +60,7 @@
 #define UVC_PU_CONTRAST_CONTROL             0x03U
 #define UVC_PU_HUE_CONTROL                  0x06U
 #define UVC_PU_SATURATION_CONTROL           0x07U
+#define UVC_PU_SHARPNESS_CONTROL            0x08U
 
 /* UVC 1.0 VideoStreaming selectors */
 #define UVC_VS_PROBE_CONTROL                0x01U
@@ -109,6 +110,7 @@ extern __xdata uint8_t cur_frame;
 extern __xdata uint8_t stream_fps;
 extern __xdata uint8_t uvc_qtab_req;
 extern __xdata uint8_t pu_val[4];
+extern __xdata uint8_t pu_sharpness_def;
 
 void uvc_init(void) MS_NONBANKED;
 void uvc_on_connect(void) MS_NONBANKED;

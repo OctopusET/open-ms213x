@@ -125,35 +125,34 @@ void cfg_init(void) MS_NONBANKED
 
     cfg_dirty = 0U;
     cfg_pu_dirty = 0U;
+    cfg_boot_valid = 0U;
 
     if (recovery_mode) {
         cfg_load_hard_defaults();
-        cfg_boot_valid = 0U;
         cfg_source = MS_CFG_SRC_RECOVERY;
-        return;
-    }
-
-    if (cfg_read_blob_byte(0U) == MS_CFG_MAGIC_0
-        && cfg_read_blob_byte(1U) == MS_CFG_MAGIC_1
-        && cfg_read_blob_byte(2U) == MS_CFG_MAGIC_2
-        && cfg_read_blob_byte(3U) == MS_CFG_MAGIC_3
-        && cfg_read_blob_byte(4U) == MS_CFG_SCHEMA_VER
-        && cfg_read_blob_byte(5U) == MS_CFG_BLOB_LEN
-        && cfg_read_blob_byte(11U) == MS_CFG_POLICY_OFS) {
-        stored_crc = (uint16_t)cfg_read_blob_byte(46U)
-                   | ((uint16_t)cfg_read_blob_byte(47U) << 8);
-        calc_crc = cfg_crc16_blob();
-        if (stored_crc == calc_crc) {
-            cfg_load_code_defaults();
-            cfg_boot_valid = 1U;
-            cfg_source = MS_CFG_SRC_CODE_DEFAULT;
-            return;
+    } else {
+        if (cfg_read_blob_byte(0U) == MS_CFG_MAGIC_0
+            && cfg_read_blob_byte(1U) == MS_CFG_MAGIC_1
+            && cfg_read_blob_byte(2U) == MS_CFG_MAGIC_2
+            && cfg_read_blob_byte(3U) == MS_CFG_MAGIC_3
+            && cfg_read_blob_byte(4U) == MS_CFG_SCHEMA_VER
+            && cfg_read_blob_byte(5U) == MS_CFG_BLOB_LEN
+            && cfg_read_blob_byte(11U) == MS_CFG_POLICY_OFS) {
+            stored_crc = (uint16_t)cfg_read_blob_byte(46U)
+                       | ((uint16_t)cfg_read_blob_byte(47U) << 8);
+            calc_crc = cfg_crc16_blob();
+            if (stored_crc == calc_crc) {
+                cfg_load_code_defaults();
+                cfg_boot_valid = 1U;
+                cfg_source = MS_CFG_SRC_CODE_DEFAULT;
+            }
+        }
+        if (cfg_boot_valid == 0U) {
+            cfg_load_hard_defaults();
+            cfg_source = MS_CFG_SRC_HARD_FALLBACK;
         }
     }
-
-    cfg_load_hard_defaults();
-    cfg_boot_valid = 0U;
-    cfg_source = MS_CFG_SRC_HARD_FALLBACK;
+    pu_sharpness_def = cfg_live.sharpness;
 }
 
 #if MS_ENABLE_UVC_XU

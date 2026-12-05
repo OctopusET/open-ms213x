@@ -512,7 +512,7 @@ fn suite3_four_mode_matrix(
         "4K30 Y444 scale mismatch"
     );
     ensure!(
-        x4k30[0xF6BE] == 0x00 && x4k30[0xF6BF] == 0x00 && x4k30[0xF6E9] == 0x00,
+        x4k30[0xF6BE] == 0x11 && x4k30[0xF6BF] == 0x11 && x4k30[0xF6E9] == 0x00,
         "4K30 Y444 VEHC/mute mismatch"
     );
 
@@ -807,7 +807,7 @@ fn suite6_ms213x_decoder_compat(
             vf: 30000,
             sc_in: (1920, 1080),
             sc_out: (1920, 1080),
-            proc: 0x00,
+            proc: 0x11,
         },
         Exp {
             name: "4k60_y420",
@@ -819,7 +819,7 @@ fn suite6_ms213x_decoder_compat(
             vf: 60000,
             sc_in: (1920, 1080),
             sc_out: (1920, 1080),
-            proc: 0x00,
+            proc: 0x11,
         },
     ];
 

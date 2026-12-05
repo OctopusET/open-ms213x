@@ -2427,7 +2427,7 @@ fn check16_bringup_regressions(
     ensure!((xi[0xF005] & 0x08) == 0x08, "H3: 0xF005 audio gate clear");
     ensure!((xi[0xF00D] & 0x08) == 0x08, "H3: 0xF00D audio reset clear");
     ensure!(
-        xi[0xF6BE] == 0x00 && xi[0xF6BF] == 0x00,
+        xi[0xF6BE] == 0x11 && xi[0xF6BF] == 0x11,
         "M1: no-signal VEHC 0xF6BE/BF=0x{:02X}/0x{:02X}",
         xi[0xF6BE],
         xi[0xF6BF]
@@ -2628,7 +2628,7 @@ fn check16_bringup_regressions(
     );
 
     println!(
-        "PASS M3 Check 16 ({target} silicon bring-up regressions): C1(bMaxBurst=0x0F)+C2(clocks/strobe/wd={})+C3(qtab_post_rst)+H1(zeroTRB/preHalt/0_PHY)+H2(F007b4)+H3(aud)+H4(F050=0)+M1(VEHC=0)+M3(COMMIT)=OK",
+        "PASS M3 Check 16 ({target} silicon bring-up regressions): C1(bMaxBurst=0x0F)+C2(clocks/strobe/wd={})+C3(qtab_post_rst)+H1(zeroTRB/preHalt/0_PHY)+H2(F007b4)+H3(aud)+H4(F050=0)+M1(VEHC=0x11)+M3(COMMIT)=OK",
         res_wd.model.f041_reads.len()
     );
     Ok(())

@@ -482,6 +482,26 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         ));
     }
 
+    // PU Sharpness (0x08, 0..1) in live YUY2 mode
+    script.extend([
+        HostStep::control_in("pu_shp_min", uvc_get(0x82, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_max", uvc_get(0x83, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_res", uvc_get(0x84, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_def", uvc_get(0x87, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_len", uvc_get(0x85, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_info", uvc_get(0x86, 0x08, 2, 0, 1, 0)),
+        uvc_set_step("pu_shp_set_1", 0x08, 2, 0, &1u16.to_le_bytes()),
+        HostStep::wait(8_000),
+        HostStep::snapshot("pu_shp_1"),
+        HostStep::control_in("pu_shp_get_1", uvc_get(0x81, 0x08, 2, 0, 2, 0)),
+        uvc_set_step("pu_shp_set_0", 0x08, 2, 0, &0u16.to_le_bytes()),
+        HostStep::wait(8_000),
+        HostStep::snapshot("pu_shp_0"),
+        HostStep::control_in("pu_shp_get_0", uvc_get(0x81, 0x08, 2, 0, 2, 0)),
+        uvc_set_step("pu_shp_oor_2", 0x08, 2, 0, &2u16.to_le_bytes()),
+        HostStep::control_in("vc_err_shp_oor", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+    ]);
+
     script.extend([
         HostStep::wait(8_000),
         HostStep::control_in("vc_bad_unit", uvc_get(0x81, 0x02, 9, 0, 2, 0)),
@@ -833,6 +853,55 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
             );
         }
     }
+
+    // PU Sharpness (0x08) verification
+    ensure!(
+        expect_data(&res, "pu_shp_min")? == [0, 0],
+        "PU sharpness min mismatch"
+    );
+    ensure!(
+        expect_data(&res, "pu_shp_max")? == [1, 0],
+        "PU sharpness max mismatch"
+    );
+    ensure!(
+        expect_data(&res, "pu_shp_res")? == [1, 0],
+        "PU sharpness res mismatch"
+    );
+    ensure!(
+        expect_data(&res, "pu_shp_def")? == [0, 0],
+        "PU sharpness def mismatch"
+    );
+    ensure!(
+        expect_data(&res, "pu_shp_len")? == [2, 0],
+        "PU sharpness len mismatch"
+    );
+    ensure!(
+        expect_data(&res, "pu_shp_info")? == [3],
+        "PU sharpness info mismatch"
+    );
+    expect_ok(&res, "pu_shp_set_1")?;
+    ensure!(
+        expect_data(&res, "pu_shp_get_1")? == [1, 0],
+        "PU sharpness get(1) mismatch"
+    );
+    ensure!(
+        (res.snapshot("pu_shp_1")?.x[0xF6B0] & 0x01) == 0x01,
+        "PU sharpness SET_CUR 1 did not set REG_SHARPNESS[0]"
+    );
+    expect_ok(&res, "pu_shp_set_0")?;
+    ensure!(
+        expect_data(&res, "pu_shp_get_0")? == [0, 0],
+        "PU sharpness get(0) mismatch"
+    );
+    ensure!(
+        (res.snapshot("pu_shp_0")?.x[0xF6B0] & 0x01) == 0x00,
+        "PU sharpness SET_CUR 0 did not clear REG_SHARPNESS[0]"
+    );
+    expect_stall(&res, "pu_shp_oor_2")?;
+    ensure!(
+        expect_data(&res, "vc_err_shp_oor")? == [0x04],
+        "PU sharpness OOR error code mismatch"
+    );
 
     // Fixed VC error codes
     expect_stall(&res, "vc_bad_unit")?;

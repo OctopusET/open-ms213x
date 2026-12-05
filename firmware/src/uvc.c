@@ -108,6 +108,7 @@ __xdata uint8_t cur_frame;
 __xdata uint8_t stream_fps;
 __xdata uint8_t uvc_qtab_req;
 __xdata uint8_t pu_val[4];
+__xdata uint8_t pu_sharpness_def;
 
 static __xdata uint8_t vs_probe[UVC_PROBE_LEN];
 static __xdata uint8_t vs_commit[UVC_PROBE_LEN];
@@ -432,6 +433,7 @@ static int8_t pu_selector_index(uint8_t cs) MS_NONBANKED
     case UVC_PU_CONTRAST_CONTROL:   return 1;
     case UVC_PU_HUE_CONTROL:        return 2;
     case UVC_PU_SATURATION_CONTROL: return 3;
+    case UVC_PU_SHARPNESS_CONTROL:  return 4;
     default:                        return -1;
     }
 }
@@ -828,12 +830,24 @@ void uvc_vc_setup(void) MS_NONBANKED
     }
 
     switch (req) {
-    case UVC_GET_CUR: val16 = pu_val[(uint8_t)idx]; break;
-    case UVC_GET_MIN: val16 = UVC_PU_MIN; break;
-    case UVC_GET_MAX: val16 = UVC_PU_MAX; break;
-    case UVC_GET_RES: val16 = UVC_PU_RES; break;
-    case UVC_GET_DEF: val16 = cfg_live.pu_def[(uint8_t)idx]; break;
-    case UVC_GET_LEN: val16 = 2U; break;
+    case UVC_GET_CUR:
+        val16 = (idx == 4) ? cfg_live.sharpness : pu_val[(uint8_t)idx];
+        break;
+    case UVC_GET_MIN:
+        val16 = UVC_PU_MIN;
+        break;
+    case UVC_GET_MAX:
+        val16 = (idx == 4) ? 1U : UVC_PU_MAX;
+        break;
+    case UVC_GET_RES:
+        val16 = UVC_PU_RES;
+        break;
+    case UVC_GET_DEF:
+        val16 = (idx == 4) ? pu_sharpness_def : cfg_live.pu_def[(uint8_t)idx];
+        break;
+    case UVC_GET_LEN:
+        val16 = 2U;
+        break;
     default:
         vc_error = UVC_ERR_INVALID_REQUEST;
         dwc.ep0_stall = 1U;
@@ -894,14 +908,19 @@ void uvc_vc_out_complete(void) MS_NONBANKED
 
     dma_read_xdata(DMA_EP0_OUT_BUF, buf, 2U);
     val = get_le16_x(buf);
-    if (val > UVC_PU_MAX) {
+    if (val > ((idx == 4) ? 1U : UVC_PU_MAX)) {
         vc_error = UVC_ERR_OUT_OF_RANGE;
         dwc.ep0_stall = 1U;
         return;
     }
 
-    pu_val[(uint8_t)idx] = (uint8_t)val;
-    pu_dirty |= (uint8_t)(1U << (uint8_t)idx);
+    if (idx == 4) {
+        cfg_live.sharpness = (uint8_t)val;
+        cfg_dirty |= CFG_DIRTY_SHARPNESS;
+    } else {
+        pu_val[(uint8_t)idx] = (uint8_t)val;
+        pu_dirty |= (uint8_t)(1U << (uint8_t)idx);
+    }
     vc_error = UVC_ERR_NO_ERROR;
 }
 

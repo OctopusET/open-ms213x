@@ -688,18 +688,15 @@ void sharpness_apply(void)
         XBYTE[REG_SHARPNESS] &= (uint8_t)~0x01U;
 }
 
-/* Clean color-range and sharpness policy:
+/* Clean VEHC bypass and sharpness policy:
  * - Sharpness driven by cfg_live.sharpness (off by default, eliminates stock ringing halos).
- * - Bypass VEHC (LUMA_PROC/CHROMA_PROC = 0x11) in raw_bypass_mode, S-series transparent
- *   RGB24 bypass, or when PU is neutral on full-range RGB, DVI, IT content, or colorbar.
- * - Engage VEHC (0x00) automatically when any PU slider moves off 50, on stock
- *   MJPEG VEHC midpoint mode, or on limited-range CE/YCbCr video. */
+ * - Always bypass VEHC (LUMA_PROC/CHROMA_PROC = 0x11) in raw_bypass_mode, S-series
+ *   transparent RGB24 bypass, or whenever PU sliders are neutral and stock MJPEG VEHC
+ *   midpoint mode is off (avoids neutral VEHC -1 LSB chroma loss on YCbCr/limited video).
+ * - Engage VEHC (0x00) only when any PU slider moves off 50 or stock MJPEG VEHC mode is on. */
 void vehc_range_apply(void)
 {
     uint8_t pu_neutral;
-    uint8_t full_range;
-    uint8_t q;
-    uint8_t yq;
 
     sharpness_apply();
     if ((raw_bypass_mode & RAW_BYPASS_VEHC_BIT) != 0U
@@ -724,33 +721,9 @@ void vehc_range_apply(void)
         || (cfg_live.mjpeg_vehc_mode != 0U && cur_format == UVC_FMT_MJPEG)) {
         XBYTE[REG_LUMA_PROC]   = 0x00U;
         XBYTE[REG_CHROMA_PROC] = 0x00U;
-        return;
-    }
-
-    if (signal_present == 0U) {
-        full_range = 0U;
-    } else if (rx_info.hdmi_flag == 0U) {
-        full_range = 1U;
-    } else if (rx_info.color_space == HDMI_RGB) {
-        q = rx_info.avi_q_yq & 0x03U;
-        if (q == 2U)
-            full_range = 1U;
-        else if (q == 1U)
-            full_range = 0U;
-        else
-            full_range = (rx_info.vic == 0U || rx_info.vic == 1U
-                       || rx_info.avi_it_content != 0U) ? 1U : 0U;
     } else {
-        yq = (rx_info.avi_q_yq >> 4) & 0x03U;
-        full_range = (yq == 1U) ? 1U : 0U;
-    }
-
-    if (full_range != 0U) {
         XBYTE[REG_LUMA_PROC]   = 0x11U;
         XBYTE[REG_CHROMA_PROC] = 0x11U;
-    } else {
-        XBYTE[REG_LUMA_PROC]   = 0x00U;
-        XBYTE[REG_CHROMA_PROC] = 0x00U;
     }
 }
 

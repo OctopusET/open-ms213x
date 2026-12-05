@@ -513,6 +513,17 @@ fn check2_boot_descriptors_and_hid_speeds(
             }
             by_if.entry(cur_if).or_default().push(d.as_slice());
         }
+        let if0 = by_if
+            .get(&0)
+            .ok_or_else(|| EmuError::Assertion(format!("{label} missing IF 0")))?;
+        let pu_desc: Vec<&&[u8]> = if0
+            .iter()
+            .filter(|d| d[1] == 0x24 && d[2] == 0x05)
+            .collect();
+        ensure(
+            pu_desc.len() == 1 && pu_desc[0].len() >= 11 && pu_desc[0][8] == 0x1F,
+            format!("{label} PU bmControls[0] mismatch"),
+        )?;
         let if1 = by_if
             .get(&1)
             .ok_or_else(|| EmuError::Assertion(format!("{label} missing IF 1")))?;
@@ -1301,6 +1312,22 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
         HostStep::snapshot("pu_non_neutral"),
         step_uvc_set("pu_brt_rst", 0x02, 2, 0, &50i16.to_le_bytes()),
         step_uvc_set("pu_con_rst", 0x03, 2, 0, &50u16.to_le_bytes()),
+        // 7B. PU Sharpness (0x08, 0..1) in live YUY2 mode
+        HostStep::control_in("pu_shp_min", uvc_get(0x82, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_max", uvc_get(0x83, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_res", uvc_get(0x84, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_def", uvc_get(0x87, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_len", uvc_get(0x85, 0x08, 2, 0, 2, 0)),
+        HostStep::control_in("pu_shp_info", uvc_get(0x86, 0x08, 2, 0, 1, 0)),
+        step_uvc_set("pu_shp_set_1", 0x08, 2, 0, &1u16.to_le_bytes()),
+        HostStep::wait(120_000),
+        HostStep::snapshot("pu_shp_1"),
+        HostStep::control_in("pu_shp_get_1", uvc_get(0x81, 0x08, 2, 0, 2, 0)),
+        step_uvc_set("pu_shp_set_0", 0x08, 2, 0, &0u16.to_le_bytes()),
+        HostStep::wait(120_000),
+        HostStep::snapshot("pu_shp_0"),
+        HostStep::control_in("pu_shp_get_0", uvc_get(0x81, 0x08, 2, 0, 2, 0)),
+        step_uvc_set("pu_shp_oor_2", 0x08, 2, 0, &2u16.to_le_bytes()),
         // 8. 0xF131[5] latch bug fix: 4K60 YUV420 -> unplug -> 1080p60 RGB
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u_420", is_unplugged.clone(), 1_500_000),
@@ -1685,6 +1712,31 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
     ensure(
         xpu[0xFC8E] == 0x00 && xpu[0xFC8F] == 0x00,
         "pu_non_neutral FC8E/8F",
+    )?;
+
+    // 7B. PU Sharpness (0x08) at S REG_SHARPNESS 0xFC80
+    ensure(
+        res.first_bytes("pu_shp_min")? == [0, 0]
+            && res.first_bytes("pu_shp_max")? == [1, 0]
+            && res.first_bytes("pu_shp_res")? == [1, 0]
+            && res.first_bytes("pu_shp_def")? == [0, 0]
+            && res.first_bytes("pu_shp_len")? == [2, 0]
+            && res.first_bytes("pu_shp_info")? == [3],
+        "S PU sharpness metadata mismatch",
+    )?;
+    ensure(
+        res.first_bytes("pu_shp_get_1")? == [1, 0]
+            && (res.snapshot("pu_shp_1")?.x[0xFC80] & 0x01) == 0x01,
+        "S PU sharpness SET_CUR 1 mismatch",
+    )?;
+    ensure(
+        res.first_bytes("pu_shp_get_0")? == [0, 0]
+            && (res.snapshot("pu_shp_0")?.x[0xFC80] & 0x01) == 0x00,
+        "S PU sharpness SET_CUR 0 mismatch",
+    )?;
+    ensure(
+        res.first("pu_shp_oor_2")?.outcome.is_stall(),
+        "S PU sharpness SET_CUR 2 did not STALL",
     )?;
 
     // 8. 0xF131[5] cleared after leaving 4K60 YUV420
@@ -2637,7 +2689,7 @@ fn check8_nosig_hold_stream(
         "parked0 F050/F005",
     )?;
     ensure(
-        (xp0[0xF016] & 0x40) == 0x40 && xp0[0xFC8E] == 0x00 && xp0[0xFC8F] == 0x00,
+        (xp0[0xF016] & 0x40) == 0x40 && xp0[0xFC8E] == 0x11 && xp0[0xFC8F] == 0x11,
         "parked0 F016/FC8E/8F",
     )?;
     ensure(
@@ -3891,8 +3943,8 @@ fn check12_s_bringup_regressions(
         format!("C5: idle 0xF007=0x{:02X} want 0x08", xi[0xF007]),
     )?;
     ensure(
-        xi[0xFC8E] == 0x00 && xi[0xFC8F] == 0x00,
-        "M1: no-signal VEHC must be 0x00",
+        xi[0xFC8E] == 0x11 && xi[0xFC8F] == 0x11,
+        "M1: no-signal VEHC must be 0x11",
     )?;
 
     let n_idle = res.snapshot("s_idle")?.ep7_cmd_count;
@@ -4220,7 +4272,7 @@ fn check12_s_bringup_regressions(
     println!(
         "PASS M5 Check 12 ({target} S bring-up regressions): \
 C1+C3+C5(F007b3)+C6(F005/F016/PLL23)+C7+C8(nosig_rearm)+\
-H1(zeroTRB/haltPark/0_PHY)+H4(F050=0)+M1(VEHC=0)+M3(COMMIT)+M4(unarmed={})=OK",
+H1(zeroTRB/haltPark/0_PHY)+H4(F050=0)+M1(VEHC=0x11)+M3(COMMIT)+M4(unarmed={})=OK",
         m.unarmed
     );
     Ok(())
