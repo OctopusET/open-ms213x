@@ -21,6 +21,7 @@ clap.workspace = true
 ms213x-chip.workspace = true
 ms213x-hid.workspace = true
 ms213x-proto.workspace = true
+png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

@@ -682,7 +682,21 @@ pub fn print_image_report(path: &str, r: &ImageReport) {
     print!("{}", format_image_report(path, r));
 }
 
-pub fn format_patch_summary(input: &str, output_path: &str, p: &PatchOutput) -> String {
+/// Summary metadata for a V3b OSD slot 0 replacement in `patch-fw`.
+#[derive(Debug, Clone)]
+pub struct OsdPatchInfo {
+    pub file_offset: usize,
+    pub byte_len: usize,
+    pub sha256: String,
+    pub source: String,
+}
+
+pub fn format_patch_summary_with_osd(
+    input: &str,
+    output_path: &str,
+    p: &PatchOutput,
+    osd: Option<&OsdPatchInfo>,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Input:        {input}");
     let _ = writeln!(
@@ -702,17 +716,30 @@ pub fn format_patch_summary(input: &str, output_path: &str, p: &PatchOutput) -> 
             mscf.caps.raw,
             mscf.caps
         );
+        let _ = writeln!(
+            out,
+            "Checksums:    MSCF crc16=0x{:04X} [OK]  hsum16=0x{:04X} [OK]  csum16=0x{:04X} [OK]",
+            p.mscf_crc16, p.header_sum, p.code_sum
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "Checksums:    hsum16=0x{:04X} [OK]  csum16=0x{:04X} [OK]",
+            p.header_sum, p.code_sum
+        );
     }
-    let _ = writeln!(
-        out,
-        "Checksums:    MSCF crc16=0x{:04X} [OK]  hsum16=0x{:04X} [OK]  csum16=0x{:04X} [OK]",
-        p.mscf_crc16, p.header_sum, p.code_sum
-    );
     if p.v3_mirror_synced {
         let _ = writeln!(out, "V3 Mirror:    B0:FFD0..FFFF synced from C:7FD0..7FFF");
     }
     if let Some(off) = p.edid_file_offset {
         let _ = writeln!(out, "EDID Patched: 256 B at file offset 0x{off:04X}");
+    }
+    if let Some(osd) = osd {
+        let _ = writeln!(
+            out,
+            "OSD Patched:  {} B at file offset 0x{:05X} (260x77 4bpp, {}, sha256={})",
+            osd.byte_len, osd.file_offset, osd.source, osd.sha256
+        );
     }
     if p.changes.is_empty() {
         let _ = writeln!(
@@ -729,8 +756,21 @@ pub fn format_patch_summary(input: &str, output_path: &str, p: &PatchOutput) -> 
     out
 }
 
-pub fn print_patch_summary(input: &str, output_path: &str, p: &PatchOutput) {
-    print!("{}", format_patch_summary(input, output_path, p));
+#[cfg(test)]
+pub fn format_patch_summary(input: &str, output_path: &str, p: &PatchOutput) -> String {
+    format_patch_summary_with_osd(input, output_path, p, None)
+}
+
+pub fn print_patch_summary(
+    input: &str,
+    output_path: &str,
+    p: &PatchOutput,
+    osd: Option<&OsdPatchInfo>,
+) {
+    print!(
+        "{}",
+        format_patch_summary_with_osd(input, output_path, p, osd)
+    );
 }
 
 pub fn print_dump_summary(path: &str, dump: &FirmwareDump) {

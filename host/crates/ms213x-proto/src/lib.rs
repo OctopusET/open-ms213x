@@ -155,4 +155,16 @@ pub enum ProtoError {
 
     #[error("failed to parse config profile: {0}")]
     ProfileParse(String),
+
+    #[error("invalid OSD image input: {0}")]
+    InvalidOsdInput(String),
+
+    #[error(
+        "OSD slot 0 patching requires a V3b banked+OSD container (>= {needed} bytes), got {kind} ({actual} bytes)"
+    )]
+    UnsupportedOsdContainer {
+        kind: image::ContainerKind,
+        actual: usize,
+        needed: usize,
+    },
 }

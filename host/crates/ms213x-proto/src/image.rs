@@ -28,9 +28,12 @@ pub const MAX_SPI_FLASH_LEN: usize = 0x100_0000;
 // V3b OSD bitmap slots (260x77, 4bpp grayscale/alpha = 130 B/row * 77 rows = 10010 B)
 pub const OSD_SLOT0_OFFSET: usize = 0x1A000;
 pub const OSD_SLOT1_OFFSET: usize = 0x1F000;
-pub const OSD_WIDTH: u16 = 260;
-pub const OSD_HEIGHT: u16 = 77;
-pub const OSD_BYTE_LEN: usize = 10_010;
+pub const OSD_LOGO_WIDTH: usize = 260;
+pub const OSD_LOGO_HEIGHT: usize = 77;
+pub const OSD_LOGO_RAW_LEN: usize = 10_010;
+pub const OSD_WIDTH: u16 = OSD_LOGO_WIDTH as u16;
+pub const OSD_HEIGHT: u16 = OSD_LOGO_HEIGHT as u16;
+pub const OSD_BYTE_LEN: usize = OSD_LOGO_RAW_LEN;
 pub const OSD_SLOT0_PADDED_END: usize = 0x1C800;
 pub const OSD_SLOT1_PADDED_END: usize = 0x21800;
 
@@ -1131,6 +1134,238 @@ pub fn roundtrip_verify(data: &[u8]) -> Result<RoundtripReport, ProtoError> {
     )))
 }
 
+/// Scaling mode when fitting an arbitrary RGBA image into the 260x77 V3b OSD canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsdFit {
+    /// Preserve aspect ratio and center on a black background (letterbox/pillarbox).
+    #[default]
+    Contain,
+    /// Stretch independently in X and Y to fill the entire 260x77 canvas.
+    Stretch,
+}
+
+impl OsdFit {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Contain => "contain",
+            Self::Stretch => "stretch",
+        }
+    }
+}
+
+impl fmt::Display for OsdFit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+fn rgba_pixel_to_luma(r: u8, g: u8, b: u8, a: u8) -> u8 {
+    let a32 = u32::from(a);
+    let r_comp = (u32::from(r) * a32 + 127) / 255;
+    let g_comp = (u32::from(g) * a32 + 127) / 255;
+    let b_comp = (u32::from(b) * a32 + 127) / 255;
+    ((54 * r_comp + 183 * g_comp + 19 * b_comp + 128) >> 8) as u8
+}
+
+fn resample_1d<F>(src_len: usize, dst_len: usize, dst_idx: usize, sample: F) -> f32
+where
+    F: Fn(usize) -> f32,
+{
+    if src_len == dst_len {
+        return sample(dst_idx);
+    }
+    if src_len > dst_len {
+        // Exact box/area average across the destination pixel's source footprint.
+        let start = (dst_idx as f64) * (src_len as f64) / (dst_len as f64);
+        let end = ((dst_idx + 1) as f64) * (src_len as f64) / (dst_len as f64);
+        let i_start = start.floor() as usize;
+        let i_end = (end.ceil() as usize).min(src_len);
+        let mut sum = 0.0f64;
+        let mut weight = 0.0f64;
+        for i in i_start..i_end {
+            let lo = start.max(i as f64);
+            let hi = end.min((i + 1) as f64);
+            let w = (hi - lo).max(0.0);
+            sum += f64::from(sample(i)) * w;
+            weight += w;
+        }
+        if weight > 0.0 {
+            (sum / weight) as f32
+        } else {
+            0.0
+        }
+    } else {
+        // Bilinear interpolation for upscaling.
+        let pos = ((dst_idx as f64) + 0.5) * (src_len as f64) / (dst_len as f64) - 0.5;
+        let clamped = pos.clamp(0.0, (src_len - 1) as f64);
+        let i0 = clamped.floor() as usize;
+        let i1 = (i0 + 1).min(src_len - 1);
+        let frac = clamped - (i0 as f64);
+        let v0 = f64::from(sample(i0));
+        let v1 = f64::from(sample(i1));
+        (v0 * (1.0 - frac) + v1 * frac) as f32
+    }
+}
+
+fn compute_osd_rect(width: u32, height: u32, fit: OsdFit) -> (usize, usize, usize, usize) {
+    match fit {
+        OsdFit::Stretch => (OSD_LOGO_WIDTH, OSD_LOGO_HEIGHT, 0, 0),
+        OsdFit::Contain => {
+            let w64 = u64::from(width);
+            let h64 = u64::from(height);
+            let cw = OSD_LOGO_WIDTH as u64;
+            let ch = OSD_LOGO_HEIGHT as u64;
+            let (dst_w, dst_h) = if w64 * ch >= h64 * cw {
+                let scaled_h = ((h64 * cw + w64 / 2) / w64).clamp(1, ch) as usize;
+                (OSD_LOGO_WIDTH, scaled_h)
+            } else {
+                let scaled_w = ((w64 * ch + h64 / 2) / h64).clamp(1, cw) as usize;
+                (scaled_w, OSD_LOGO_HEIGHT)
+            };
+            let off_x = (OSD_LOGO_WIDTH - dst_w) / 2;
+            let off_y = (OSD_LOGO_HEIGHT - dst_h) / 2;
+            (dst_w, dst_h, off_x, off_y)
+        }
+    }
+}
+
+/// Encode an RGBA8 image into the 10,010-byte 260x77 4bpp grayscale OSD splash format
+/// consumed by S-series V3b firmware (`firmware/src/osd.c`).
+///
+/// Pipeline:
+/// 1. Alpha-composite over black (`rgb * a / 255`) and convert to Rec.709 luma
+///    (`(54*r + 183*g + 19*b + 128) >> 8`).
+/// 2. Resize to `260x77` (`OsdFit::Contain` centered on black or `OsdFit::Stretch`), using
+///    exact area averaging when downscaling and bilinear interpolation when upscaling.
+/// 3. Quantize `0..255` -> `0..15` (with optional Floyd-Steinberg error diffusion inside the
+///    active image rectangle when `dither == true`).
+/// 4. Pack 2 pixels per byte in row-major order: even pixel in high nibble (`<< 4`), odd pixel
+///    in low nibble (`& 0x0F`), 130 bytes per row * 77 rows = 10,010 bytes.
+pub fn encode_osd_4bpp_from_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    fit: OsdFit,
+    dither: bool,
+) -> Result<[u8; OSD_LOGO_RAW_LEN], ProtoError> {
+    if width == 0 || height == 0 {
+        return Err(ProtoError::InvalidOsdInput(
+            "image dimensions must be non-zero".into(),
+        ));
+    }
+    let w = usize::try_from(width)
+        .map_err(|_| ProtoError::InvalidOsdInput("image width overflows usize".into()))?;
+    let h = usize::try_from(height)
+        .map_err(|_| ProtoError::InvalidOsdInput("image height overflows usize".into()))?;
+    let pixel_count = w.checked_mul(h).ok_or_else(|| {
+        ProtoError::InvalidOsdInput("image dimensions overflow pixel count".into())
+    })?;
+    let expected_len = pixel_count.checked_mul(4).ok_or_else(|| {
+        ProtoError::InvalidOsdInput("image dimensions overflow byte length".into())
+    })?;
+    if rgba.len() != expected_len {
+        return Err(ProtoError::InvalidOsdInput(format!(
+            "RGBA buffer length mismatch for {width}x{height}: expected {expected_len} bytes, got {}",
+            rgba.len()
+        )));
+    }
+
+    // 1. Alpha-composite over black + Rec.709 luma.
+    let mut src_luma = Vec::with_capacity(pixel_count);
+    for px in rgba.as_chunks::<4>().0 {
+        src_luma.push(rgba_pixel_to_luma(px[0], px[1], px[2], px[3]));
+    }
+
+    // 2. Two-pass separable resize onto 260x77 black canvas.
+    let (dst_w, dst_h, off_x, off_y) = compute_osd_rect(width, height, fit);
+    let mut horiz = vec![0.0f32; dst_w * h];
+    for y in 0..h {
+        let src_row = &src_luma[y * w..(y + 1) * w];
+        let dst_row = &mut horiz[y * dst_w..(y + 1) * dst_w];
+        for (dx, slot) in dst_row.iter_mut().enumerate() {
+            *slot = resample_1d(w, dst_w, dx, |sx| f32::from(src_row[sx]));
+        }
+    }
+
+    let mut canvas = vec![0.0f32; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT];
+    for dy in 0..dst_h {
+        let cy = off_y + dy;
+        for dx in 0..dst_w {
+            let cx = off_x + dx;
+            canvas[cy * OSD_LOGO_WIDTH + cx] =
+                resample_1d(h, dst_h, dy, |sy| horiz[sy * dst_w + dx]);
+        }
+    }
+
+    // 3. Quantize 0..255 -> 0..15 (optional Floyd-Steinberg dithering within active image rect).
+    let mut nibbles = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT];
+    if dither {
+        let x_end = off_x + dst_w;
+        let y_end = off_y + dst_h;
+        for y in off_y..y_end {
+            for x in off_x..x_end {
+                let idx = y * OSD_LOGO_WIDTH + x;
+                let old = canvas[idx].clamp(0.0, 255.0);
+                let q = (old / 17.0).round().clamp(0.0, 15.0) as u8;
+                nibbles[idx] = q;
+                let err = old - f32::from(q) * 17.0;
+                if x + 1 < x_end {
+                    canvas[idx + 1] += err * (7.0 / 16.0);
+                }
+                if y + 1 < y_end {
+                    let next_row = (y + 1) * OSD_LOGO_WIDTH;
+                    if x > off_x {
+                        canvas[next_row + x - 1] += err * (3.0 / 16.0);
+                    }
+                    canvas[next_row + x] += err * (5.0 / 16.0);
+                    if x + 1 < x_end {
+                        canvas[next_row + x + 1] += err * (1.0 / 16.0);
+                    }
+                }
+            }
+        }
+    } else {
+        for (dst, &val) in nibbles.iter_mut().zip(canvas.iter()) {
+            *dst = (val.clamp(0.0, 255.0) / 17.0).round().clamp(0.0, 15.0) as u8;
+        }
+    }
+
+    // 4. Pack 4bpp matching firmware/src/osd.c: high nibble = even x, low nibble = odd x.
+    let mut out = [0u8; OSD_LOGO_RAW_LEN];
+    let row_bytes = OSD_LOGO_WIDTH / 2;
+    for y in 0..OSD_LOGO_HEIGHT {
+        let nib_row = &nibbles[y * OSD_LOGO_WIDTH..(y + 1) * OSD_LOGO_WIDTH];
+        let out_row = &mut out[y * row_bytes..(y + 1) * row_bytes];
+        for (x_pair, out_byte) in out_row.iter_mut().enumerate() {
+            let hi = nib_row[x_pair * 2] & 0x0F;
+            let lo = nib_row[x_pair * 2 + 1] & 0x0F;
+            *out_byte = (hi << 4) | lo;
+        }
+    }
+
+    Ok(out)
+}
+
+/// Patch V3b OSD slot 0 (`0x01A000..0x01C71A`, 10,010 bytes) in place after validating
+/// the V3b container with [`validate_flash_image`] before and after mutation.
+pub fn patch_v3b_osd_slot0(
+    image: &mut [u8],
+    slot0: &[u8; OSD_LOGO_RAW_LEN],
+) -> Result<(), ProtoError> {
+    let info = validate_flash_image(image)?;
+    if info.container_kind != ContainerKind::V3bBankedOsd || image.len() < OSD_SLOT0_PADDED_END {
+        return Err(ProtoError::UnsupportedOsdContainer {
+            kind: info.container_kind,
+            actual: image.len(),
+            needed: OSD_SLOT0_PADDED_END,
+        });
+    }
+    image[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN].copy_from_slice(slot0);
+    let _ = validate_flash_image(image)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1607,5 +1842,280 @@ mod tests {
         let rep_v3b = parse_image(&packed_v3b).unwrap();
         assert_eq!(rep_v3b.container_kind, ContainerKind::V3bBankedOsd);
         assert!(rep_v3b.header_checksum_ok && rep_v3b.code_checksum_ok);
+    }
+
+    #[test]
+    fn encode_osd_4bpp_nibble_order_and_all_16_levels_match_firmware() {
+        // 260x77 image where every pixel (x, y) encodes a known 4-bit nibble.
+        // Verifies high nibble = even x, low nibble = odd x, row stride = 130 B,
+        // matching firmware/src/osd.c and ms213x-fwtool/src/osd.rs.
+        let mut rgba = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT * 4];
+        let mut expected = [0u8; OSD_LOGO_RAW_LEN];
+        let row_bytes = OSD_LOGO_WIDTH / 2;
+
+        for y in 0..OSD_LOGO_HEIGHT {
+            for x in 0..OSD_LOGO_WIDTH {
+                let nibble = ((x + y * 3) & 0x0F) as u8;
+                let luma = nibble * 17;
+                let off = (y * OSD_LOGO_WIDTH + x) * 4;
+                rgba[off] = luma;
+                rgba[off + 1] = luma;
+                rgba[off + 2] = luma;
+                rgba[off + 3] = 255;
+            }
+            for x_pair in 0..row_bytes {
+                let hi = (((x_pair * 2) + y * 3) & 0x0F) as u8;
+                let lo = (((x_pair * 2 + 1) + y * 3) & 0x0F) as u8;
+                expected[y * row_bytes + x_pair] = (hi << 4) | lo;
+            }
+        }
+
+        let encoded = encode_osd_4bpp_from_rgba(
+            OSD_LOGO_WIDTH as u32,
+            OSD_LOGO_HEIGHT as u32,
+            &rgba,
+            OsdFit::Contain,
+            false,
+        )
+        .unwrap();
+        assert_eq!(encoded, expected);
+
+        // Explicit asymmetric nibble check at (x=0, y=0) = 0xA, (x=1, y=0) = 0x3 -> 0xA3.
+        let mut asym = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT * 4];
+        asym[0..4].copy_from_slice(&[0xA * 17, 0xA * 17, 0xA * 17, 255]);
+        asym[4..8].copy_from_slice(&[0x3 * 17, 0x3 * 17, 0x3 * 17, 255]);
+        let asym_out = encode_osd_4bpp_from_rgba(
+            OSD_LOGO_WIDTH as u32,
+            OSD_LOGO_HEIGHT as u32,
+            &asym,
+            OsdFit::Stretch,
+            false,
+        )
+        .unwrap();
+        assert_eq!(asym_out[0], 0xA3);
+        assert!(asym_out[1..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn encode_osd_4bpp_alpha_over_black_and_rec709_luma() {
+        let mut rgba = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT * 4];
+        let set_px = |buf: &mut [u8], x: usize, px: [u8; 4]| {
+            buf[x * 4..x * 4 + 4].copy_from_slice(&px);
+        };
+        // (0,0): pure red -> (54*255+128)>>8 = 54 -> round(54/17) = 3
+        set_px(&mut rgba, 0, [255, 0, 0, 255]);
+        // (1,0): pure green -> (183*255+128)>>8 = 182 -> round(182/17) = 11 (0xB)
+        set_px(&mut rgba, 1, [0, 255, 0, 255]);
+        // (2,0): pure blue -> (19*255+128)>>8 = 19 -> round(19/17) = 1
+        set_px(&mut rgba, 2, [0, 0, 255, 255]);
+        // (3,0): transparent white -> composited over black = 0
+        set_px(&mut rgba, 3, [255, 255, 255, 0]);
+        // (4,0): 50% alpha white -> luma 128 -> round(128/17) = 8
+        set_px(&mut rgba, 4, [255, 255, 255, 128]);
+        // (5,0): opaque white -> luma 255 -> 15 (0xF)
+        set_px(&mut rgba, 5, [255, 255, 255, 255]);
+
+        let out = encode_osd_4bpp_from_rgba(
+            OSD_LOGO_WIDTH as u32,
+            OSD_LOGO_HEIGHT as u32,
+            &rgba,
+            OsdFit::Contain,
+            false,
+        )
+        .unwrap();
+        assert_eq!(out[0], 0x3B);
+        assert_eq!(out[1], 0x10);
+        assert_eq!(out[2], 0x8F);
+    }
+
+    #[test]
+    fn encode_osd_4bpp_contain_letterbox_pillarbox_and_stretch() {
+        let row_bytes = OSD_LOGO_WIDTH / 2;
+
+        // 1. Wide 520x50 white banner -> Contain letterboxes top/bottom black, Stretch fills all.
+        let wide_rgba = vec![255u8; 520 * 50 * 4];
+        let wide_contain =
+            encode_osd_4bpp_from_rgba(520, 50, &wide_rgba, OsdFit::Contain, false).unwrap();
+        // dst_w = 260, dst_h = 25, off_y = (77 - 25) / 2 = 26 -> rows 0..26 and 51..77 are black.
+        assert!(wide_contain[0..26 * row_bytes].iter().all(|&b| b == 0));
+        assert!(
+            wide_contain[26 * row_bytes..51 * row_bytes]
+                .iter()
+                .all(|&b| b == 0xFF)
+        );
+        assert!(wide_contain[51 * row_bytes..].iter().all(|&b| b == 0));
+
+        let wide_stretch =
+            encode_osd_4bpp_from_rgba(520, 50, &wide_rgba, OsdFit::Stretch, false).unwrap();
+        assert!(wide_stretch.iter().all(|&b| b == 0xFF));
+
+        // 2. Square 77x77 white image -> Contain pillarboxes left/right black (off_x = 91).
+        let sq_rgba = vec![255u8; 77 * 77 * 4];
+        let sq_contain =
+            encode_osd_4bpp_from_rgba(77, 77, &sq_rgba, OsdFit::Contain, false).unwrap();
+        for y in 0..OSD_LOGO_HEIGHT {
+            let row = &sq_contain[y * row_bytes..(y + 1) * row_bytes];
+            // Pixels 0..90 (bytes 0..45) are black; pixel 90=black, pixel 91=white -> byte 45 = 0x0F.
+            assert!(row[0..45].iter().all(|&b| b == 0));
+            assert_eq!(row[45], 0x0F);
+            // Pixels 92..168 (bytes 46..84) are white (0xFF).
+            assert!(row[46..84].iter().all(|&b| b == 0xFF));
+            // Pixels 168..260 (bytes 84..130) are black.
+            assert!(row[84..].iter().all(|&b| b == 0));
+        }
+
+        let sq_stretch =
+            encode_osd_4bpp_from_rgba(77, 77, &sq_rgba, OsdFit::Stretch, false).unwrap();
+        assert!(sq_stretch.iter().all(|&b| b == 0xFF));
+    }
+
+    #[test]
+    fn encode_osd_4bpp_dithering_and_invalid_input_guards() {
+        // Constant mid-gray 128 sits between 7*17=119 and 8*17=136.
+        let mut mid_rgba = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT * 4];
+        for px in mid_rgba.as_chunks_mut::<4>().0 {
+            *px = [128, 128, 128, 255];
+        }
+        let nodither = encode_osd_4bpp_from_rgba(
+            OSD_LOGO_WIDTH as u32,
+            OSD_LOGO_HEIGHT as u32,
+            &mid_rgba,
+            OsdFit::Contain,
+            false,
+        )
+        .unwrap();
+        assert!(nodither.iter().all(|&b| b == 0x88));
+
+        let dithered = encode_osd_4bpp_from_rgba(
+            OSD_LOGO_WIDTH as u32,
+            OSD_LOGO_HEIGHT as u32,
+            &mid_rgba,
+            OsdFit::Contain,
+            true,
+        )
+        .unwrap();
+        let mut count7 = 0usize;
+        let mut count8 = 0usize;
+        let mut sum = 0u64;
+        for &byte in &dithered {
+            for nib in [byte >> 4, byte & 0x0F] {
+                if nib == 7 {
+                    count7 += 1;
+                } else if nib == 8 {
+                    count8 += 1;
+                }
+                sum += u64::from(nib);
+            }
+        }
+        let total = OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT;
+        assert!(count7 > 1_000 && count8 > 1_000);
+        let mean = (sum as f64) / (total as f64);
+        assert!(
+            (mean - (128.0 / 17.0)).abs() < 0.05,
+            "dithered mean {mean} should approximate 128/17"
+        );
+
+        // Contain + dither must keep black pillarbox margins exact 0.
+        let mut sq_mid = vec![0u8; 77 * 77 * 4];
+        for px in sq_mid.as_chunks_mut::<4>().0 {
+            *px = [128, 128, 128, 255];
+        }
+        let sq_dith = encode_osd_4bpp_from_rgba(77, 77, &sq_mid, OsdFit::Contain, true).unwrap();
+        let row_bytes = OSD_LOGO_WIDTH / 2;
+        for y in 0..OSD_LOGO_HEIGHT {
+            let row = &sq_dith[y * row_bytes..(y + 1) * row_bytes];
+            assert!(row[0..45].iter().all(|&b| b == 0));
+            assert_eq!(row[45] >> 4, 0);
+            assert!(row[84..].iter().all(|&b| b == 0));
+        }
+
+        // Invalid dimensions and mismatched buffer lengths must fail cleanly.
+        assert!(matches!(
+            encode_osd_4bpp_from_rgba(0, 10, &[], OsdFit::Contain, false),
+            Err(ProtoError::InvalidOsdInput(_))
+        ));
+        assert!(matches!(
+            encode_osd_4bpp_from_rgba(10, 0, &[], OsdFit::Contain, false),
+            Err(ProtoError::InvalidOsdInput(_))
+        ));
+        assert!(matches!(
+            encode_osd_4bpp_from_rgba(4, 4, &[0u8; 60], OsdFit::Contain, false),
+            Err(ProtoError::InvalidOsdInput(_))
+        ));
+    }
+
+    #[test]
+    fn patch_v3b_osd_slot0_succeeds_on_v3b_and_rejects_v2_v3a_and_corrupt() {
+        let mut new_slot0 = [0u8; OSD_LOGO_RAW_LEN];
+        for (i, b) in new_slot0.iter_mut().enumerate() {
+            *b = ((i * 7 + 3) & 0xFF) as u8;
+        }
+
+        // 1. Valid V3b (116,736 B) patches slot 0 while preserving header, code, trailer, and pad.
+        let (orig_v3b, _, _) =
+            make_synthetic_v3_image(OSD_SLOT0_PADDED_END, 1, [0x14, 0x1A, 0x05, 0x15]);
+        let mut patched = orig_v3b.clone();
+        patch_v3b_osd_slot0(&mut patched, &new_slot0).unwrap();
+        assert_eq!(&patched[..OSD_SLOT0_OFFSET], &orig_v3b[..OSD_SLOT0_OFFSET]);
+        assert_eq!(
+            &patched[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN],
+            &new_slot0
+        );
+        assert_eq!(
+            &patched[OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN..],
+            &orig_v3b[OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN..]
+        );
+        let rep = parse_image(&patched).unwrap();
+        assert_eq!(rep.container_kind, ContainerKind::V3bBankedOsd);
+        assert!(rep.header_checksum_ok && rep.code_checksum_ok);
+        assert_eq!(rep.osd_slots[0].sha256, sha256_hex(&new_slot0));
+
+        // 2. Rejects V2 flat image.
+        let mut v2 = pack_v2(&vec![0x55u8; 0x1000], &PackOptions::default()).unwrap();
+        assert!(matches!(
+            patch_v3b_osd_slot0(&mut v2, &new_slot0),
+            Err(ProtoError::UnsupportedOsdContainer {
+                kind: ContainerKind::V2Flat,
+                ..
+            })
+        ));
+
+        // 3. Rejects V3a exact image (98,356 B, no OSD).
+        let (mut v3a_exact, _, _) =
+            make_synthetic_v3_image(V3_TRAILER_END, 0, [0x14, 0x1A, 0x05, 0x15]);
+        assert!(matches!(
+            patch_v3b_osd_slot0(&mut v3a_exact, &new_slot0),
+            Err(ProtoError::UnsupportedOsdContainer {
+                kind: ContainerKind::V3Banked,
+                ..
+            })
+        ));
+
+        // 4. Rejects V3a 256 KiB dump with blank OSD slot.
+        let (mut v3a_dump, _, _) = make_synthetic_v3_image(0x40000, 0, [0x14, 0x1A, 0x05, 0x15]);
+        assert!(matches!(
+            patch_v3b_osd_slot0(&mut v3a_dump, &new_slot0),
+            Err(ProtoError::UnsupportedOsdContainer {
+                kind: ContainerKind::V3Banked,
+                ..
+            })
+        ));
+
+        // 5. Rejects corrupt V3b image without modifying slot 0.
+        let mut corrupt_v3b = orig_v3b.clone();
+        corrupt_v3b[HEADER_LEN] ^= 0x01;
+        let before_slot0 =
+            corrupt_v3b[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN].to_vec();
+        assert!(matches!(
+            patch_v3b_osd_slot0(&mut corrupt_v3b, &new_slot0),
+            Err(ProtoError::CorruptInputImage {
+                header_ok: true,
+                code_ok: false,
+            })
+        ));
+        assert_eq!(
+            &corrupt_v3b[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN],
+            before_slot0.as_slice()
+        );
     }
 }

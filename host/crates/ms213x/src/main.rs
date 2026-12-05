@@ -18,6 +18,7 @@ use ms213x_hid::{DeviceSelector, TransportError};
 use ms213x_proto::cfg::{
     CfgKey, EdidMode, MjpegQDefault, MjpegVehcMode, NosigMode, parse_bool_str,
 };
+use ms213x_proto::image::OsdFit;
 
 /// Diagnostic, offline firmware patcher, and open-firmware config CLI for MacroSilicon MS213x devices.
 #[derive(Debug, Parser)]
@@ -154,7 +155,7 @@ pub enum Command {
         extract_edid: Option<PathBuf>,
     },
 
-    /// Strictly offline open-firmware MSCF, header, and EDID patcher (zero USB access).
+    /// Strictly offline open-firmware MSCF, header, EDID, and V3b OSD patcher (zero USB access).
     PatchFw(Box<PatchFwArgs>),
 
     /// Volatile RAM open-firmware configuration over HID opcode 0xA0 (reverts on replug).
@@ -283,6 +284,22 @@ pub struct PatchFwArgs {
     /// Override PU defaults as B,C,H,S (4 values each 0..=100).
     #[arg(long, value_name = "B,C,H,S", value_parser = parse_pu_def_arg)]
     pub pu_def: Option<[u8; 4]>,
+
+    /// Replace V3b OSD slot 0 (0x1A000..0x1C71A) by encoding a PNG image to 260x77 4bpp.
+    #[arg(long, value_name = "PNG", conflicts_with = "osd_raw")]
+    pub osd_png: Option<PathBuf>,
+
+    /// Scaling mode for --osd-png when fitting into 260x77 (contain or stretch).
+    #[arg(long, value_enum, default_value_t = OsdFitArg::Contain)]
+    pub osd_fit: OsdFitArg,
+
+    /// Apply Floyd-Steinberg dithering when quantizing --osd-png to 4bpp grayscale.
+    #[arg(long)]
+    pub osd_dither: bool,
+
+    /// Replace V3b OSD slot 0 (0x1A000..0x1C71A) from a raw 10,010-byte 4bpp bitmap.
+    #[arg(long, value_name = "RAW", conflicts_with = "osd_png")]
+    pub osd_raw: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -341,6 +358,21 @@ pub enum PeekSpace {
     Xdata,
     Sfr,
     Idata,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OsdFitArg {
+    Contain,
+    Stretch,
+}
+
+impl From<OsdFitArg> for OsdFit {
+    fn from(arg: OsdFitArg) -> Self {
+        match arg {
+            OsdFitArg::Contain => Self::Contain,
+            OsdFitArg::Stretch => Self::Stretch,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -597,6 +629,10 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 spdif_out,
                 edid_mode,
                 pu_def,
+                osd_png,
+                osd_fit,
+                osd_dither,
+                osd_raw,
             } = *args;
             let opts = cmd::patch_fw::PatchFwOptions {
                 input,
@@ -617,6 +653,10 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 spdif_out,
                 edid_mode,
                 pu_def,
+                osd_png,
+                osd_fit: osd_fit.into(),
+                osd_dither,
+                osd_raw,
             };
             cmd::patch_fw::run(&selector, opts, cli.json).map(|()| 0)
         }
@@ -701,9 +741,72 @@ mod tests {
                 assert_eq!(args.spdif_out, Some(true));
                 assert_eq!(args.edid_mode, Some(EdidMode::Fallback));
                 assert_eq!(args.pu_def, Some([45, 55, 50, 60]));
+                assert_eq!(args.osd_png, None);
+                assert_eq!(args.osd_raw, None);
+                assert_eq!(args.osd_fit, OsdFitArg::Contain);
+                assert!(!args.osd_dither);
             }
             other => panic!("expected PatchFw, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn clap_parses_patch_fw_osd_flags_and_rejects_png_plus_raw_conflict() {
+        let cli_png = Cli::try_parse_from([
+            "ms213x",
+            "patch-fw",
+            "in.bin",
+            "-o",
+            "out.bin",
+            "--osd-png",
+            "logo.png",
+            "--osd-fit",
+            "stretch",
+            "--osd-dither",
+        ])
+        .unwrap();
+        match cli_png.command {
+            Command::PatchFw(args) => {
+                assert_eq!(args.osd_png, Some(PathBuf::from("logo.png")));
+                assert_eq!(args.osd_raw, None);
+                assert_eq!(args.osd_fit, OsdFitArg::Stretch);
+                assert!(args.osd_dither);
+            }
+            other => panic!("expected PatchFw, got {other:?}"),
+        }
+
+        let cli_raw = Cli::try_parse_from([
+            "ms213x",
+            "patch-fw",
+            "in.bin",
+            "-o",
+            "out.bin",
+            "--osd-raw",
+            "logo.raw",
+        ])
+        .unwrap();
+        match cli_raw.command {
+            Command::PatchFw(args) => {
+                assert_eq!(args.osd_png, None);
+                assert_eq!(args.osd_raw, Some(PathBuf::from("logo.raw")));
+                assert_eq!(args.osd_fit, OsdFitArg::Contain);
+                assert!(!args.osd_dither);
+            }
+            other => panic!("expected PatchFw, got {other:?}"),
+        }
+
+        let conflict = Cli::try_parse_from([
+            "ms213x",
+            "patch-fw",
+            "in.bin",
+            "-o",
+            "out.bin",
+            "--osd-png",
+            "logo.png",
+            "--osd-raw",
+            "logo.raw",
+        ]);
+        assert!(conflict.is_err());
     }
 
     #[test]
