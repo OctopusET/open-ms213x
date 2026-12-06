@@ -16,26 +16,17 @@ concurrency:
 
 jobs:
   host:
-    name: Host (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+    name: Host (Linux)
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             meson ninja-build libudev-dev pkg-config
-
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: brew install meson ninja
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -55,19 +46,11 @@ jobs:
         working-directory: host
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build and test host via Meson (Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Build and test host via Meson
         run: |
           meson setup build -Dhost=enabled -Dfirmware=disabled -Dcargo_profile=debug
           meson compile -C build
           meson test -C build --suite host --print-errorlogs
-
-      - name: Build and test host on Windows
-        if: runner.os == 'Windows'
-        working-directory: host
-        run: |
-          cargo test --workspace
-          cargo build --bin ms213x
 
   firmware:
     name: Firmware (SDCC 4.6.0, emu, parity)

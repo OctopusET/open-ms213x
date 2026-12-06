@@ -133,121 +133,20 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  build-cli:
-    name: Build CLI (${{ matrix.asset_target }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - asset_target: x86_64-linux-gnu
-            os: ubuntu-latest
-            rust_target: x86_64-unknown-linux-gnu
-            archive: tar.xz
-            include_udev: true
-          - asset_target: aarch64-linux-gnu
-            os: ubuntu-26.04-arm
-            rust_target: aarch64-unknown-linux-gnu
-            archive: tar.xz
-            include_udev: true
-          - asset_target: x86_64-macos
-            os: macos-latest
-            rust_target: x86_64-apple-darwin
-            archive: tar.xz
-            include_udev: false
-          - asset_target: aarch64-macos
-            os: macos-latest
-            rust_target: aarch64-apple-darwin
-            archive: tar.xz
-            include_udev: false
-          - asset_target: x86_64-windows
-            os: windows-latest
-            rust_target: x86_64-pc-windows-msvc
-            archive: zip
-            include_udev: false
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libudev-dev pkg-config xz-utils
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "host -> target"
-          key: ${{ matrix.rust_target }}
-
-      - name: Build ms213x CLI
-        working-directory: host
-        run: cargo build --release --locked --target ${{ matrix.rust_target }} --bin ms213x
-
-      - name: Package Unix archive
-        if: runner.os != 'Windows'
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-          ASSET_TARGET: ${{ matrix.asset_target }}
-          RUST_TARGET: ${{ matrix.rust_target }}
-          INCLUDE_UDEV: ${{ matrix.include_udev }}
-        run: |
-          pkg="open-ms213x-${TAG}-${ASSET_TARGET}"
-          mkdir -p release-cli "staging/${pkg}"
-          cp "host/target/${RUST_TARGET}/release/ms213x" "staging/${pkg}/ms213x"
-          chmod 0755 "staging/${pkg}/ms213x"
-          cp LICENSE README.md "staging/${pkg}/"
-          if [ "$INCLUDE_UDEV" = "true" ]; then
-            mkdir -p "staging/${pkg}/udev"
-            cp udev/71-macrosilicon-ms213x.rules "staging/${pkg}/udev/"
-          fi
-          tar -cJf "release-cli/${pkg}.tar.xz" -C staging "${pkg}"
-
-      - name: Package Windows archive
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          TAG: ${{ github.ref_name }}
-          ASSET_TARGET: ${{ matrix.asset_target }}
-          RUST_TARGET: ${{ matrix.rust_target }}
-        run: |
-          $pkg = "open-ms213x-$env:TAG-$env:ASSET_TARGET"
-          New-Item -ItemType Directory -Force -Path "release-cli", "staging\$pkg" | Out-Null
-          Copy-Item "host\target\$env:RUST_TARGET\release\ms213x.exe" "staging\$pkg\ms213x.exe"
-          Copy-Item "LICENSE", "README.md" "staging\$pkg\"
-          Compress-Archive -Path "staging\$pkg" -DestinationPath "release-cli\$pkg.zip" -Force
-
-      - name: Upload CLI release artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-cli-${{ matrix.asset_target }}
-          path: release-cli/*
-          retention-days: 7
-          if-no-files-found: error
-
   publish:
     name: Publish GitHub Release
-    needs: [build-firmware, build-cli]
+    needs: [build-firmware]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - name: Download all release artifacts
+      - name: Download firmware release artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: release-*
+          name: release-firmware
           path: release-assets
-          merge-multiple: true
 
       - name: Generate SHA256SUMS
         run: |
@@ -300,5 +199,5 @@ jobs:
             ### Other assets
 
             - `open-ms213x-${{ github.ref_name }}-firmware.tar.xz` and `MANIFEST.json`
-            - `ms213x` CLI archives for Linux (`x86_64`/`aarch64`, with udev rules), macOS (`x86_64`/`aarch64`), and Windows (`x86_64`)
             - `SHA256SUMS` and build provenance attestations
+            - Build the `ms213x` host CLI from source with `meson` or `cargo` (see README.md)
