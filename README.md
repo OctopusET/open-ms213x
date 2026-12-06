@@ -44,6 +44,21 @@ ms213x flash --dry-run --verify-backup backup.bin --exit-hid-only
 ms213x flash --verify-backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
 ```
 
+### Firmware images
+
+| File | Chip | Description |
+|---|---|---|
+| `ms2130.bin` | MS2130 | Base capture (`345f:2130`, flat V2) |
+| `ms2131.bin` | MS2131 | Base capture + HDMI TX loop-out (`345f:2131`, flat V2) |
+| `ms2130s.bin` | MS2130S | Base capture + NV12/RGB24 (`345f:2132`, V3a) |
+| `ms2131s.bin` | MS2131S | Base capture + HDMI TX + NV12/RGB24 + CJC8988 (`345f:2133`, V3a) |
+| `ms2131s-osd.bin` | MS2131S | `ms2131s` + no-signal OSD splash (V3b, patchable via `--osd-png`) |
+| `ms2131-xu.bin` | MS2131 | `ms2131` + UVC Extension Unit (`0xA0` config over UVC XU) |
+| `ms2131s-xu.bin` | MS2131S | `ms2131s` + UVC Extension Unit (`0xA0` config over UVC XU) |
+| `fosdem-ms2130s.bin` | MS2130S | `ms2130s` with `nosig=hold_stream` |
+| `fosdem-ms2131s-spdif.bin` | MS2131S | `ms2131s` with `nosig=hold_stream` + SPDIF/I2S output |
+| `hsdaoh-raw.bin` | MS2131 | `ms2131` with `raw_bypass=3` (VEHC/1:1 + raw 4:2:2/RGB24) |
+
 ### Recovery
 
 - **Parked `345f:0001` / Mask ROM**: `ms213x flash --already-hid-only --force-skip-backup-check --reboot backup.bin`
