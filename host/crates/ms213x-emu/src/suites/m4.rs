@@ -1283,6 +1283,12 @@ fn stress_s_hid_concurrency(
     ));
     script.push(HostStep::wait(50_000));
     script.push(HostStep::m4_irq_rand(None));
+    // Drain out of any active EA=0 0xE000 quartet critical section before stopping simulation.
+    script.push(HostStep::hdmi_wait_cond(
+        "hc_ea_idle",
+        WaitCond::new(|c, _m| (c.sfr[0xA8] & 0x80) != 0),
+        5_000,
+    ));
     script.push(HostStep::snapshot("hc_end"));
 
     let res = run_m4_sim(code, flash_bytes, script, v3, syms, 4, 16_000_000, true)?;
