@@ -3217,8 +3217,8 @@ fn check11_osd_v3b_splash(
     )?;
     ensure(xmid[0x1F00] == 0x01, "yuy2_mid 0x1F00 != 0x01")?;
     ensure(
-        sm_mid.sdram_fills.len() == 1,
-        "yuy2_mid expected 1 SDRAM fill",
+        sm_mid.sdram_fills.len() > 1,
+        "yuy2_mid expected full clear + SMPTE color-bar SDRAM fills",
     )?;
     let f0 = &sm_mid.sdram_fills[0];
     ensure(
@@ -3228,6 +3228,18 @@ fn check11_osd_v3b_splash(
             && f0.bytes == [0x00, 0x80, 0x00, 0x80],
         format!("yuy2_mid fill mismatch: {f0:?}"),
     )?;
+    // Verify SMPTE RP 219 75% yellow, cyan, red bars and 100% white reference were DMA-filled.
+    for (name, exp_bytes) in [
+        ("75% yellow", [168u8, 44, 168, 136]),
+        ("75% cyan", [145u8, 147, 145, 44]),
+        ("75% red", [51u8, 109, 51, 212]),
+        ("100% white", [235u8, 128, 235, 128]),
+    ] {
+        ensure(
+            sm_mid.sdram_fills.iter().any(|f| f.bytes == exp_bytes),
+            format!("yuy2_mid missing SMPTE {name} bar fill"),
+        )?;
+    }
 
     let mut exp_f5_mid = vec![0x01u8];
     exp_f5_mid.extend_from_slice(&v3_bytes[0..8]);
@@ -3277,24 +3289,32 @@ fn check11_osd_v3b_splash(
         (xnd[0xFCB9] & 0x01) == 0x00 && xnd[0xF058] == 0x00,
         "nv12_done unmute/close",
     )?;
+    let yuy2_fill_count = sm_yd.sdram_fills.len();
     ensure(
-        sm_nd.sdram_fills.len() == 3,
+        sm_nd.sdram_fills.len() > yuy2_fill_count + 2,
         format!(
-            "expected 1 YUY2 + 2 NV12 fills, got {}",
+            "expected NV12 clear + SMPTE fills after YUY2 ({yuy2_fill_count}), got {}",
             sm_nd.sdram_fills.len()
         ),
     )?;
+    let nv12_fills = &sm_nd.sdram_fills[yuy2_fill_count..];
     ensure(
-        sm_nd.sdram_fills[1].base == 0x000000
-            && sm_nd.sdram_fills[1].cnt == 0x0A0000
-            && sm_nd.sdram_fills[1].word == 0x0000_0000,
-        "NV12 Y fill mismatch",
+        nv12_fills[0].base == 0x000000
+            && nv12_fills[0].cnt == 0x0A0000
+            && nv12_fills[0].word == 0x0000_0000,
+        "NV12 Y clear fill mismatch",
     )?;
     ensure(
-        sm_nd.sdram_fills[2].base == 0x0A0000
-            && sm_nd.sdram_fills[2].cnt == 0x040000
-            && sm_nd.sdram_fills[2].word == 0x8080_8080,
-        "NV12 UV fill mismatch",
+        nv12_fills[1].base == 0x0A0000
+            && nv12_fills[1].cnt == 0x040000
+            && nv12_fills[1].word == 0x8080_8080,
+        "NV12 UV clear fill mismatch",
+    )?;
+    ensure(
+        nv12_fills
+            .iter()
+            .any(|f| f.base >= 0x0A0000 && f.bytes == [44, 136, 44, 136]),
+        "NV12 missing SMPTE 75% yellow UV fill",
     )?;
     let exp_nv12 = expected_osd_nv12_words(logo_bytes, 1280, 720, false);
     ensure(
@@ -3461,7 +3481,7 @@ fn check11_osd_v3b_splash(
     let srw = res_rw.snapshot("rgb24_done")?;
     let xrw = &srw.x[..];
     ensure(
-        m_rw.sdram_fills.len() == 1 && !m_rw.sdram_fill_disable_ics.is_empty(),
+        !m_rw.sdram_fills.is_empty() && !m_rw.sdram_fill_disable_ics.is_empty(),
         "4D missing SDRAM fill",
     )?;
     let fill_span = m_rw.sdram_fill_disable_ics[0] - m_rw.sdram_fills[0].ic;
