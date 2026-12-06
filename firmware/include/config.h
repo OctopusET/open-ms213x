@@ -94,7 +94,7 @@
 #define MS_FW_VER_MAJOR         0U
 #endif
 #ifndef MS_FW_VER_MINOR
-#define MS_FW_VER_MINOR         1U
+#define MS_FW_VER_MINOR         2U
 #endif
 #ifndef MS_FW_VER_PATCH
 #define MS_FW_VER_PATCH         0U

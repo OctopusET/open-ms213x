@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "ms213x"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "ms213x-chip",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "ms213x-chip"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ms213x-hid",
  "ms213x-proto",
@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "ms213x-emu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "ms213x-fwtool",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "ms213x-fwtool"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "ms213x-proto",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "ms213x-hid"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hidapi",
  "ms213x-proto",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "ms213x-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",

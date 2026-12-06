@@ -368,7 +368,7 @@ fn check_offline_patch_and_fallback(
         )));
     }
     let cap_flags = orig_blob[7];
-    if &orig_blob[8..11] != b"\x00\x01\x00" || orig_blob[11] != 22 {
+    if &orig_blob[8..11] != b"\x00\x02\x00" || orig_blob[11] != 22 {
         return Err(EmuError::Assertion(
             "unexpected MSCF fw_ver/policy_ofs".into(),
         ));
@@ -559,7 +559,7 @@ fn check_offline_patch_and_fallback(
         return Err(EmuError::Assertion("SS serial_override mismatch".into()));
     }
     let info = hid_cfg_reply(&res, "info", numbered)?;
-    let exp_info = [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 1];
+    let exp_info = [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 2];
     if info != exp_info {
         return Err(EmuError::Assertion(format!(
             "patched GET_INFO={}",
@@ -763,7 +763,7 @@ fn check_offline_patch_and_fallback(
         0, 0, 0, 0, 0, 0, 0, 50, 50, 50, 50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0,
         0, 0, 0,
     ];
-    if hid_cfg_reply(&res_bad, "info0", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 2, 0, 1]
+    if hid_cfg_reply(&res_bad, "info0", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 2, 0, 2]
         || read_24b_body(&res_bad, "live", numbered)? != hard_def
         || read_24b_body(&res_bad, "def", numbered)? != hard_def
         || hid_cfg_reply(&res_bad, "set0", numbered)? != [0xA0, 0x83, 0, 1, 0, 0, 0, 0]
@@ -1064,7 +1064,7 @@ fn check_hid_0xa0_and_recovery(
         )));
     }
 
-    if hid_cfg_reply(&res, "info0", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 1]
+    if hid_cfg_reply(&res, "info0", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 2]
         || read_24b_body(&res, "live0", numbered)? != compiled_body
         || read_24b_body(&res, "def0", numbered)? != compiled_body
         || hid_cfg_reply(&res, "live_tail", numbered)?
@@ -1131,7 +1131,7 @@ fn check_hid_0xa0_and_recovery(
         }
     }
 
-    if hid_cfg_reply(&res, "info_ram", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 1, 0, 1] {
+    if hid_cfg_reply(&res, "info_ram", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 1, 0, 2] {
         return Err(EmuError::Assertion("info_ram mismatch".into()));
     }
     let xs = &res.snapshot("after_sets")?.x;
@@ -1163,7 +1163,7 @@ fn check_hid_0xa0_and_recovery(
 
     if hid_cfg_reply(&res, "reset", numbered)? != [0xA0, 0x84, 0, 0, 0, 0, 0, 0]
         || hid_cfg_reply(&res, "info_rst", numbered)?
-            != [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 1]
+            != [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 2]
         || read_24b_body(&res, "live1", numbered)? != compiled_body
         || r16(res.first_bytes("pu0_def_rst")?, 0) != u16::from(compiled_body[7])
     {
@@ -1246,7 +1246,7 @@ fn check_hid_0xa0_and_recovery(
             "HID-only mode must ignore serial_override".into(),
         ));
     }
-    if hid_cfg_reply(&res_rec, "info", true)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 3, 0, 1]
+    if hid_cfg_reply(&res_rec, "info", true)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 3, 0, 2]
         || hid_cfg_reply(&res_rec, "live0", true)? != [0xA0, 0x81, 0, 0, 0, 0, 0, 0]
         || hid_cfg_reply(&res_rec, "set0", true)? != [0xA0, 0x83, 0, 0, 0, 0, 0, 4]
         || hid_cfg_reply(&res_rec, "rst", true)? != [0xA0, 0x84, 0, 0, 0, 0, 0, 4]
