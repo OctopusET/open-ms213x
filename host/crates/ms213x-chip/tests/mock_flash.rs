@@ -3,8 +3,9 @@
 #![forbid(unsafe_code)]
 
 use ms213x_chip::{
-    ChipError, Device, DryRunOptions, DumpScope, FlashOptions, FlashReadMethod, FlashWriteMethod,
-    HidOnlyOrigin, WriteMode, dump_firmware_with_hid_only, run_dry_run, run_flash,
+    ChipError, Device, DryRunOptions, DumpScope, FlashEvent, FlashOptions, FlashReadMethod,
+    FlashWriteMethod, HidOnlyOrigin, WriteMode, dump_firmware_with_hid_only, run_dry_run,
+    run_flash,
 };
 use ms213x_hid::{DeviceSelector, MockBackend, MockOpenCfg, MockTransport};
 use ms213x_proto::cfg::{
@@ -1065,4 +1066,65 @@ fn mask_rom_534d_2130_and_2131_rescue_and_dump_enter_hid_only() {
     .unwrap();
     assert_eq!(dump.bytes, v3_img);
     assert!(dump.image.unwrap().code_checksum_ok);
+}
+
+#[test]
+fn enter_hid_only_tolerates_immediate_disconnect_eproto_and_preserves_timeout_error() {
+    // 1. Stock V2 MS2130 drops USB before SET_FEATURE status finishes, returning EPROTO while
+    //    successfully re-enumerating into 345f:0001.
+    let v2_img = build_v2_image(0x4000, 0x42, None);
+    let mut v2_flash = vec![0xFFu8; 0x10000];
+    v2_flash[..v2_img.len()].copy_from_slice(&v2_img);
+    let fast_drop = MockTransport::for_model(ChipModel::Ms2130)
+        .with_topology(8, 34, "8-1.3", "usb-0000:c3:00.4-1.3")
+        .with_flash(v2_flash.clone())
+        .with_0xfc_disconnect_error(true);
+    let backend = MockBackend::new(vec![fast_drop]);
+    let mut logs = Vec::new();
+    let dry = run_dry_run(
+        &backend,
+        &DryRunOptions {
+            expect_sha256: Some(sha256_hex(&v2_flash)),
+            read_len: Some(v2_flash.len() as u32),
+            reenum_timeout_secs: 5.0,
+            ..DryRunOptions::default()
+        },
+        &mut |ev| {
+            if let FlashEvent::Log(msg) = ev {
+                logs.push(msg);
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(dry.pid, 0x0001);
+    assert_eq!(dry.sha256, sha256_hex(&v2_flash));
+    assert_eq!(dry.matched, Some(true));
+    assert!(logs.iter().any(|l| l.contains("EPROTO")));
+
+    // 2. If 0xFC fails with EPROTO and the device never re-enumerates, ReenumTimeout still fires
+    //    and reports the underlying transport error.
+    let stuck = MockTransport::for_model(ChipModel::Ms2130)
+        .with_topology(8, 35, "8-1.4", "usb-0000:c3:00.4-1.4")
+        .with_flash(v2_flash)
+        .with_ignore_0xfc(true)
+        .with_0xfc_disconnect_error(true);
+    let backend_stuck = MockBackend::new(vec![stuck]);
+    let err = run_dry_run(
+        &backend_stuck,
+        &DryRunOptions {
+            reenum_timeout_secs: 0.5,
+            ..DryRunOptions::default()
+        },
+        &mut |_| {},
+    )
+    .unwrap_err();
+    match err {
+        ChipError::ReenumTimeout { last_error, .. } => {
+            assert!(
+                last_error.as_deref().is_some_and(|m| m.contains("EPROTO")),
+                "expected EPROTO in timeout last_error, got {last_error:?}"
+            );
+        }
+        other => panic!("expected ReenumTimeout, got {other:?}"),
+    }
 }

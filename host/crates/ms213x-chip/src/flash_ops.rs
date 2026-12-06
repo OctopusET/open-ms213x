@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use ms213x_hid::{DeviceBackend, DeviceSelector, Transport, TransportKind, phys_port_prefix};
+use ms213x_hid::{
+    DeviceBackend, DeviceSelector, Transport, TransportError, TransportKind, phys_port_prefix,
+};
 use ms213x_proto::ProtoError;
 use ms213x_proto::cfg::MscfTarget;
 use ms213x_proto::chip::{ChipFamily, ChipModel, is_hid_only_pid, pid_to_target_id};
@@ -460,7 +462,11 @@ impl<T: Transport> Device<T> {
 
         let clear_rep =
             encode_flash_report(FlashCmd::HidOnlySet { enabled: false }, self.info.framing)?;
-        self.transport.send_flash_cmd(&clear_rep)?;
+        match self.transport.send_flash_cmd(&clear_rep) {
+            Ok(()) => {}
+            Err(TransportError::Hid(_) | TransportError::Usb(_)) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
 
         // Stock 0xFC 0x00 clears hid_only without re-enumerating, disabling wIndex=0 HID
         // routing. Route final volatile restores via RECIP_DEVICE (0x20) + wIndex=orig_iface.
@@ -813,11 +819,21 @@ where
         "Sending 0xFC 0x01 to {} ({:04x}:{:04x}) to enter HID-only mode...",
         usb.path, usb.vid, usb.pid
     )));
-    dev.send_enter_hid_only_cmd()?;
+    let mut last_error: Option<String> = None;
+    match dev.send_enter_hid_only_cmd() {
+        Ok(()) => {}
+        Err(ChipError::Transport(TransportError::Hid(msg) | TransportError::Usb(msg))) => {
+            // Stock V2 and open firmware can drop USB before the SET_FEATURE status stage finishes.
+            on_event(FlashEvent::Log(format!(
+                "0xFC 0x01 returned transport error during disconnect ({msg}); waiting for HID-only re-enumeration..."
+            )));
+            last_error = Some(msg);
+        }
+        Err(e) => return Err(e),
+    }
     drop(dev);
 
     let deadline = backend.monotonic_secs() + reenum_timeout_secs;
-    let mut last_error: Option<String> = None;
 
     while backend.monotonic_secs() < deadline {
         backend.sleep(Duration::from_millis(150));

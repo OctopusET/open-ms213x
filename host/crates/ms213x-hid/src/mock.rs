@@ -139,6 +139,7 @@ pub struct MockTransport {
     corrupt_write_offset: Option<usize>,
     readonly_stub: bool,
     ignore_0xfc: bool,
+    fc_disconnect_error: bool,
     stall_unknown_opcode: bool,
     open_cfg: Option<MockOpenCfg>,
     burst_buf: [u8; 4096],
@@ -227,6 +228,7 @@ impl MockTransport {
             corrupt_write_offset: None,
             readonly_stub: false,
             ignore_0xfc: false,
+            fc_disconnect_error: false,
             stall_unknown_opcode: false,
             open_cfg: None,
             burst_buf: [0u8; 4096],
@@ -419,6 +421,12 @@ impl MockTransport {
     /// Ignore `0xFC` HID-only switch so re-enumeration timeout handling can be verified.
     pub fn with_ignore_0xfc(mut self, ignore: bool) -> Self {
         self.ignore_0xfc = ignore;
+        self
+    }
+
+    /// Return a HID transport error (e.g. `EPROTO`) when `0xFC` triggers immediate USB disconnect.
+    pub fn with_0xfc_disconnect_error(mut self, enabled: bool) -> Self {
+        self.fc_disconnect_error = enabled;
         self
     }
 
@@ -962,6 +970,12 @@ impl Transport for MockTransport {
             }
             OP_HID_ONLY_SET => {
                 if self.ignore_0xfc {
+                    if self.fc_disconnect_error {
+                        return Err(TransportError::Hid(
+                            "flash send_feature_report failed: ioctl (GFEATURE): EPROTO: Protocol error"
+                                .into(),
+                        ));
+                    }
                     return Ok(());
                 }
                 let flag = report[2] != 0;
@@ -974,6 +988,12 @@ impl Transport for MockTransport {
                 self.hid_only = flag;
                 if !was_hid_only {
                     self.reenumerate();
+                }
+                if self.fc_disconnect_error {
+                    return Err(TransportError::Hid(
+                        "flash send_feature_report failed: ioctl (GFEATURE): EPROTO: Protocol error"
+                            .into(),
+                    ));
                 }
             }
             OP_ERASE_SECTOR => {
