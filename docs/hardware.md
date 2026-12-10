@@ -49,6 +49,8 @@ Full register and wire definitions: [ms213x.h](../firmware/include/ms213x.h), [d
 - **AUPLL lock**: keep `0xFC01[4] = 0` (`0x06`); setting bit 4 unlocks AUPLL and breaks both RX FIFO and TX audio CTS.
 - **Stale ACR and 2% CTS hysteresis**: `PDEC_ACR_N`/`CTS` stay latched after audio stops. Gate on `PDEC_AUD_STS[7]` or `AUD_FIFO_STS[4:0]`, keep `locked_audio_fs_100hz = 0` in P4 fallback, and suppress `ACR_CTS_CHG_ISTS`-only changes within `<= 2%` while still servicing `AFIFO_ISTS`.
 - **32-bit HDMI RX access**: `0xE000..0xEFFF` commits on byte `+3`; bracket with `EA = 0` so USB HID peeks cannot split a quartet. Clear `HDMI_ICLR = 0x70000000` before reading `IREG_RDATA`.
+- **Deep color (`0xE0BC[31:28]`, PHY `0x03[6:5]`)**: scale `in_timing.pixclk` by `8/bpc` (keep `locked_tmds` raw TMDS for ACR audio) and program `PHY_SYSTEM_CONFIG[6:5]` before MDT width checks so 4K 10/12-bit locks cleanly.
+- **88.2-192 kHz RX audio FIFO wedge**: `REG_AUD_FIFO_STS` (`0xE27C`) can latch `0x1D` (`fill = 0`) until non-disruptive PHY CDR registers (`0x08`, `0x31`/`0x51`/`0x71`) are rewritten and `AUD_FIFO_CTRL[0]` is pulsed.
 - **Non-S `MS2131` TX idle-stall**: run `fracpll_pulse_on()` after TX unmute so loop-out locks without an active UVC stream.
 - **CJC8988 I2C**: clear `0xD2A1[2]` and `PIN_MUX[7,4]` before the 9-clock bus-clear and init, then restore `PIN_MUX`.
 
@@ -60,7 +62,10 @@ Full register and wire definitions: [ms213x.h](../firmware/include/ms213x.h), [d
 - **Dual-pixel NV12**: halves S1/S2 width and `OTG_HTOTAL` (PLL3 still uses full `htotal`), stride is `sc_win_w / 4`.
 - **SDRAM fill DMA (`0xF120`, S)**: write `0x03`, poll bit 1 up to 250x with `spin2(1U)`, then write `0x00`.
 - **Stream stop**: clear V2 `0xF04C[1:0]` (MJPEG mux) and V3 `0xF04C[2:0]`; on S, park capture inside `uvc_s_video_park_isr()` on live EP7 halt.
-- **CSC and neutral VEHC**: MS2131S RGB->YUV CSC is unity-gain `BT.709 Full`; neutral VEHC stays bypassed (`0x11`) to avoid -1 LSB peak-chroma attenuation.
+- **CSC and neutral VEHC**: MS2131S RGB->YUV CSC is unity-gain `BT.709 Full`; on V2 (`0xF039`), bit 5 (`0x20`) selects BT.709 and bit 4 (`0x10`) enables Full-to-Limited (`0..255 -> 16..234`, `0xB4` full RGB/DVI vs `0xA4` limited RGB). Neutral VEHC stays bypassed (`0x11`) to avoid -1 LSB peak-chroma attenuation.
+- **V2 hardware aspect-ratio (`0xF62E`/`0xF63A`/`0xF646` + `0xF668..0xF66B`)**: `REG_OTG_WIN2` (`0xF63A`) is the full outer UVC frame DE; `REG_OTG_WIN1` (`0xF62E`) and `REG_OTG_WIN3` (`0xF646`) define the centered active picture box; `0xF668..0xF66B` (`0x10, 0x80, 0x80, 0x02`) sets the limited-black border fill. Write post-scaler display size (`sc_disp_w/h`) to `REG_SCALE_WIN_W/H` (`0xF660/0xF662`) to avoid a 2-px trailing upscale edge artifact.
+- **V3 OTG aspect limits (`0xF640`/`0xF648`)**: `REG_S_OTG_WIN2` (`0xF648`) is outer DE and `REG_S_OTG_WIN1` (`0xF640`) is inner active readout with fixed `(Y=0, Cb=128, Cr=128)` fill (`0xF668..0xF66B` is RAZWI on S), but top letterboxing (`WIN1.vs >= WIN2.vs + 2`) stalls at 0 B and NV12 pillarbox drops `pad_x` bytes/frame; `aspect_mode` remains V2-only (`MS_CAP_ASPECT_MODE = 0x80`).
+- **V2 MJPEG live frame size**: `0xF828..0xF82A` holds the live 24-bit LE encoded JPEG byte count (`0xF82B` is status).
 
 ### USB DWC3, UVC, and UAC
 

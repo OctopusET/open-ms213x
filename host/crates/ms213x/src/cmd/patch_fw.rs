@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use ms213x_hid::DeviceSelector;
 use ms213x_proto::cfg::{
-    EdidMode, MjpegQDefault, MjpegVehcMode, MscfProfile, NosigMode, PatchChange, PatchOutput,
-    PatchRequest, patch_firmware_image,
+    AspectMode, EdidMode, MjpegQDefault, MjpegVehcMode, MscfProfile, NosigMode, PatchChange,
+    PatchOutput, PatchRequest, patch_firmware_image,
 };
 use ms213x_proto::image::{
     OSD_LOGO_RAW_LEN, OSD_SLOT0_OFFSET, OsdFit, encode_osd_4bpp_from_rgba, parse_image,
@@ -38,6 +38,7 @@ pub struct PatchFwOptions {
     pub spdif_out: Option<bool>,
     pub edid_mode: Option<EdidMode>,
     pub pu_def: Option<[u8; 4]>,
+    pub aspect_mode: Option<AspectMode>,
     pub osd_png: Option<PathBuf>,
     pub osd_fit: OsdFit,
     pub osd_dither: bool,
@@ -285,6 +286,7 @@ pub fn run(selector: &DeviceSelector, opts: PatchFwOptions, json: bool) -> Resul
         spdif_out_mode: opts.spdif_out,
         edid_mode: opts.edid_mode,
         pu_def: opts.pu_def,
+        aspect_mode: opts.aspect_mode,
     };
     profile.merge_override(&cli_overrides);
     profile

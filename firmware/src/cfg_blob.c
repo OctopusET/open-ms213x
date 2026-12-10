@@ -6,6 +6,7 @@
 typedef char cfg_assert_body_len[(sizeof(struct ms_cfg_body) == MS_CFG_BODY_LEN) ? 1 : -1];
 typedef char cfg_assert_blob_len[(sizeof(struct ms_cfg_blob) == MS_CFG_BLOB_LEN) ? 1 : -1];
 typedef char cfg_assert_body_ofs[(offsetof(struct ms_cfg_blob, body) == MS_CFG_POLICY_OFS) ? 1 : -1];
+typedef char cfg_assert_aspect_ofs[(offsetof(struct ms_cfg_body, aspect_mode) == CFG_KEY_ASPECT_MODE) ? 1 : -1];
 typedef char cfg_assert_crc_ofs[(offsetof(struct ms_cfg_blob, crc16) == 46U) ? 1 : -1];
 
 /* Dedicated TU prevents SDCC from constant-folding offline-patched MSCF bytes.
@@ -36,7 +37,8 @@ const __code struct ms_cfg_blob ms_cfg_default = {
             (uint8_t)MS_PU_DEF_SATURATION
         },
         { 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU },
-        { 0U, 0U, 0U, 0U, 0U }
+        (MS_ASPECT_CAPABLE && (MS_ASPECT_MODE_DEFAULT != 0U)) ? 1U : 0U,
+        { 0U, 0U, 0U, 0U }
     },
     0xFFFFU
 };

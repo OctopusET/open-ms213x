@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use ms213x_proto::cfg::{
-    CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES, CAP_SPDIF_OUT, CAP_UVC_XU, MSCF_BLOB_LEN, MSCF_EDID_LEN,
-    MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, MscfBlob, MscfBody, MscfCaps, MscfTarget, TARGET_MS2131,
-    TARGET_MS2131S, V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN,
+    AspectMode, CAP_ASPECT_MODE, CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES, CAP_SPDIF_OUT, CAP_UVC_XU,
+    MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, MscfBlob, MscfBody,
+    MscfCaps, MscfTarget, TARGET_MS2131, TARGET_MS2131S, V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC,
+    V3_MIRROR_LEN,
 };
 use ms213x_proto::edid::EDID_HEADER;
 use ms213x_proto::image::{
@@ -589,4 +590,98 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
         &patched2_bytes[V3_TRAILER_END..OSD_SLOT0_PADDED_END],
         &orig_img[V3_TRAILER_END..OSD_SLOT0_PADDED_END]
     );
+}
+
+#[test]
+fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
+    let dir = tmp_dir("aspect_mode");
+    let edid = make_edid_256(0x21, 0x57, 0x7001);
+
+    // Build V2 image with CAP_ASPECT_MODE (0x80).
+    let code_len = 0x1000usize;
+    let mut v2_img = vec![0xFFu8; HEADER_LEN + code_len + TRAILER_LEN];
+    v2_img[0..16].copy_from_slice(&[
+        0x3C, 0xC3, 0x10, 0x00, 0x34, 0x5F, 0x21, 0x31, 0x80, 0x00, 0x00, 0x00, 26, 12, 10, 0,
+    ]);
+    let mscf = make_mscf_bytes(
+        TARGET_MS2131,
+        CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_ASPECT_MODE,
+        0x0400,
+    );
+    v2_img[HEADER_LEN + 0x0200..HEADER_LEN + 0x0200 + MSCF_BLOB_LEN].copy_from_slice(&mscf);
+    v2_img[HEADER_LEN + 0x0400..HEADER_LEN + 0x0400 + edid.len()].copy_from_slice(&edid);
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr.copy_from_slice(&v2_img[..HEADER_LEN]);
+    let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+    let csum = sum16(&v2_img[HEADER_LEN..HEADER_LEN + code_len]);
+    let tr = HEADER_LEN + code_len;
+    v2_img[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+    v2_img[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+
+    let v2_in = dir.join("v2_aspect_in.bin");
+    let v2_out = dir.join("v2_aspect_out.bin");
+    let v3_in = dir.join("v3_no_aspect_in.bin");
+    let v3_out = dir.join("v3_no_aspect_out.bin");
+    std::fs::write(&v2_in, &v2_img).unwrap();
+    std::fs::write(&v3_in, build_v3b_image(&edid)).unwrap();
+    let _ = std::fs::remove_file(&v3_out);
+
+    // 1. V2 image with CAP_ASPECT_MODE patches cleanly with --aspect-mode aspect.
+    let patch_v2 = Command::new(bin_path())
+        .arg("--json")
+        .arg("patch-fw")
+        .arg(&v2_in)
+        .arg("-o")
+        .arg(&v2_out)
+        .args(["--aspect-mode", "aspect"])
+        .output()
+        .expect("run ms213x patch-fw --aspect-mode aspect");
+    assert!(
+        patch_v2.status.success(),
+        "patch-fw failed: stderr={}",
+        String::from_utf8_lossy(&patch_v2.stderr)
+    );
+    let patch_val: serde_json::Value = serde_json::from_slice(&patch_v2.stdout).unwrap();
+    assert_eq!(patch_val["mscf"]["caps"]["aspect_mode"], true);
+    assert_eq!(patch_val["mscf"]["body"]["aspect_mode"], "aspect");
+    assert_eq!(patch_val["changes"][0]["field"], "aspect_mode");
+    assert_eq!(patch_val["changes"][0]["before"], "stretch");
+    assert_eq!(patch_val["changes"][0]["after"], "aspect");
+
+    let rep = parse_image(&std::fs::read(&v2_out).unwrap()).unwrap();
+    assert_eq!(rep.mscf.unwrap().body.aspect_mode, AspectMode::Aspect);
+
+    // 2. Human inspect displays aspect_mode in both Caps and Policy lines.
+    let inspect_v2 = Command::new(bin_path())
+        .arg("inspect")
+        .arg(&v2_out)
+        .output()
+        .expect("run ms213x inspect");
+    assert!(inspect_v2.status.success());
+    let inspect_stdout = String::from_utf8(inspect_v2.stdout).unwrap();
+    assert!(inspect_stdout.contains("  Caps:       0x83 (hdmi_tx, spdif_out, aspect_mode)"));
+    assert!(inspect_stdout.contains("aspect_mode=aspect"));
+
+    // 3. V3 image without CAP_ASPECT_MODE rejects --aspect-mode aspect cleanly.
+    let reject_v3 = Command::new(bin_path())
+        .arg("patch-fw")
+        .arg(&v3_in)
+        .arg("-o")
+        .arg(&v3_out)
+        .args(["--aspect-mode", "aspect"])
+        .output()
+        .expect("run ms213x patch-fw --aspect-mode aspect on V3");
+    assert_eq!(reject_v3.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&reject_v3.stderr).contains("CAP_ASPECT_MODE"));
+    assert!(
+        !v3_out.exists(),
+        "output must not be created when CAP_ASPECT_MODE is missing"
+    );
+
+    // 4. Local validation on `config set aspect_mode <invalid>` fails fast (exit code 2).
+    let bad_val = Command::new(bin_path())
+        .args(["config", "set", "aspect_mode", "bogus"])
+        .output()
+        .expect("run config set aspect_mode bogus");
+    assert_eq!(bad_val.status.code(), Some(2));
 }

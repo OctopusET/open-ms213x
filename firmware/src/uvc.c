@@ -77,7 +77,8 @@ static const __code uint8_t xu_key_tbl[UVC_XU_NUM_CONTROLS] = {
     CFG_KEY_SHARPNESS,
     CFG_KEY_MJPEG_Q,
     CFG_KEY_SPDIF_OUT,
-    CFG_KEY_EDID_MODE
+    CFG_KEY_EDID_MODE,
+    CFG_KEY_ASPECT_MODE
 };
 
 static const __code uint8_t xu_max_tbl[UVC_XU_NUM_CONTROLS] = {
@@ -90,7 +91,12 @@ static const __code uint8_t xu_max_tbl[UVC_XU_NUM_CONTROLS] = {
 #else
     0U,
 #endif
+    1U,
+#if MS_ASPECT_CAPABLE
     1U
+#else
+    0U
+#endif
 };
 #endif
 

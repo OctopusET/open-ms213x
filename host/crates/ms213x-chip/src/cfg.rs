@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use ms213x_hid::{Transport, TransportError};
 use ms213x_proto::cfg::{
-    CfgKey, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile, MscfSource,
+    AspectMode, CfgKey, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile, MscfSource,
     validate_cfg_key_value,
 };
 use ms213x_proto::chip::ChipFamily;
@@ -139,7 +139,7 @@ impl<T: Transport> Device<T> {
         Ok(decode_cfg_set_key(key_id, &payload)?)
     }
 
-    /// Set one volatile RAM policy key (`0..=10`) via `0xA0 0x03` (`SET_KEY`). Reverts on replug.
+    /// Set one volatile RAM policy key (`0..=10` or `19`) via `0xA0 0x03` (`SET_KEY`). Reverts on replug.
     ///
     /// Mandatory pre-flight: validates `(key_id, val)` locally and runs `probe_open_cfg()` first,
     /// refusing stock firmware and recovery mode before ever transmitting `0xA0 0x03`.
@@ -149,6 +149,11 @@ impl<T: Transport> Device<T> {
         if key == CfgKey::SpdifOutMode && val != 0 && !info.caps.spdif_out {
             return Err(ChipError::OpenCfgUnsupportedFeature(
                 "spdif_out_mode=true requires CAP_SPDIF_OUT in firmware build",
+            ));
+        }
+        if key == CfgKey::AspectMode && val != 0 && !info.caps.aspect_mode {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "aspect_mode=aspect requires CAP_ASPECT_MODE in firmware build",
             ));
         }
         self.send_set_key_unchecked(key_id, val)
@@ -172,7 +177,7 @@ impl<T: Transport> Device<T> {
     }
 
     /// Validate `profile` locally, run the mandatory open-firmware pre-flight check, and apply
-    /// all runtime policy keys (`0..=10`) to volatile RAM via `0xA0 0x03`.
+    /// all runtime policy keys (`0..=10`, `19`) to volatile RAM via `0xA0 0x03`.
     ///
     /// Header-only fields (`vid`, `pid`, `video_name`, `audio_name`, `serial`) are never sent
     /// over `0xA0` and are reported in `skipped_header_fields`.
@@ -186,6 +191,11 @@ impl<T: Transport> Device<T> {
         if profile.spdif_out_mode == Some(true) && !info.caps.spdif_out {
             return Err(ChipError::OpenCfgUnsupportedFeature(
                 "spdif_out_mode=true requires CAP_SPDIF_OUT in firmware build",
+            ));
+        }
+        if profile.aspect_mode == Some(AspectMode::Aspect) && !info.caps.aspect_mode {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "aspect_mode=aspect requires CAP_ASPECT_MODE in firmware build",
             ));
         }
 

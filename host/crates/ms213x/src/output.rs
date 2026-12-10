@@ -636,14 +636,15 @@ fn format_image_report(path: &str, r: &ImageReport) -> String {
         let b = &mscf.body;
         let _ = writeln!(
             out,
-            "  Policy:     nosig={} raw_bypass={} sharpness={} mjpeg_q={} mjpeg_vehc={} spdif_out={} edid_mode={}",
+            "  Policy:     nosig={} raw_bypass={} sharpness={} mjpeg_q={} mjpeg_vehc={} spdif_out={} edid_mode={} aspect_mode={}",
             b.nosig_mode,
             b.raw_bypass_mode,
             b.sharpness,
             b.mjpeg_q_default,
             b.mjpeg_vehc_mode,
             b.spdif_out_mode,
-            b.edid_mode
+            b.edid_mode,
+            b.aspect_mode
         );
         let _ = writeln!(
             out,
@@ -1193,7 +1194,81 @@ mod tests {
         let img_txt = format_image_report("open.bin", &rep);
         assert!(img_txt.contains("MSCF Config:  schema=v1 len=48 target=ms2131s (0x33) fw=1.2.3"));
         assert!(img_txt.contains("EDID Slot:  code=0x0200 (file 0x0230), 256 B"));
+        assert!(img_txt.contains("aspect_mode=stretch"));
         assert!(img_txt.contains("PU Default: brightness=50 contrast=50 hue=50 saturation=50"));
+    }
+
+    #[test]
+    fn format_chip_info_and_image_report_display_aspect_mode_cap_and_policy() {
+        use ms213x_hid::MockOpenCfg;
+        use ms213x_proto::cfg::{
+            AspectMode, CAP_ASPECT_MODE, CAP_HDMI_TX, CAP_SPDIF_OUT, MSCF_BLOB_LEN, MSCF_EDID_LEN,
+            MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, MscfBlob, MscfBody, MscfCaps, MscfTarget,
+            TARGET_MS2131,
+        };
+        use ms213x_proto::image::{
+            HEADER_LEN, MagicClass, TRAILER_LEN, compute_header_sum, parse_image,
+        };
+
+        let cap_flags = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_ASPECT_MODE;
+        let body = MscfBody {
+            aspect_mode: AspectMode::Aspect,
+            ..Default::default()
+        };
+        let open_cfg = MockOpenCfg::new(TARGET_MS2131, cap_flags, 0, 4, &body);
+        let dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131).with_open_cfg(open_cfg))
+                .unwrap();
+        let info_txt = format_chip_info(dev.info());
+        assert!(info_txt.contains(
+            "Open FW Cfg:  schema=v1 target=ms2131 (0x31) fw=0.4 source=code_default caps=0x83 (hdmi_tx, spdif_out, aspect_mode)"
+        ));
+        let info_json = serde_json::to_value(dev.info()).unwrap();
+        assert_eq!(info_json["open_cfg"]["caps"]["raw"], 0x83);
+        assert_eq!(info_json["open_cfg"]["caps"]["aspect_mode"], true);
+
+        let blob = MscfBlob {
+            schema_ver: MSCF_SCHEMA_VER,
+            struct_len: MSCF_BLOB_LEN as u8,
+            target_id: TARGET_MS2131,
+            target: MscfTarget::Ms2131,
+            caps: MscfCaps::from_bits(cap_flags),
+            fw_ver: [0, 4, 0],
+            policy_offset: MSCF_POLICY_OFFSET,
+            edid_code_addr: 0x0200,
+            edid_len: MSCF_EDID_LEN,
+            meta_reserved: [0; 6],
+            body,
+            stored_crc16: 0,
+            computed_crc16: 0,
+            crc_ok: true,
+            code_offset: None,
+        };
+        let raw_blob = blob.to_bytes().unwrap();
+
+        let code_len = 0x0400usize;
+        let mut img = vec![0xFFu8; HEADER_LEN + code_len + TRAILER_LEN];
+        img[0..16].copy_from_slice(&[
+            0x3C, 0xC3, 0x04, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x00, 26, 12, 10, 0,
+        ]);
+        img[HEADER_LEN + 0x40..HEADER_LEN + 0x40 + MSCF_BLOB_LEN].copy_from_slice(&raw_blob);
+        let mut hdr = [0u8; HEADER_LEN];
+        hdr.copy_from_slice(&img[..HEADER_LEN]);
+        let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+        let csum = img[HEADER_LEN..HEADER_LEN + code_len]
+            .iter()
+            .fold(0u16, |acc, &b| acc.wrapping_add(u16::from(b)));
+        let tr = HEADER_LEN + code_len;
+        img[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+        img[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+
+        let rep = parse_image(&img).unwrap();
+        let img_txt = format_image_report("open_v2.bin", &rep);
+        assert!(img_txt.contains("  Caps:       0x83 (hdmi_tx, spdif_out, aspect_mode)"));
+        assert!(img_txt.contains("edid_mode=auto aspect_mode=aspect"));
+        let rep_json = serde_json::to_value(&rep).unwrap();
+        assert_eq!(rep_json["mscf"]["caps"]["aspect_mode"], true);
+        assert_eq!(rep_json["mscf"]["body"]["aspect_mode"], "aspect");
     }
 
     #[test]

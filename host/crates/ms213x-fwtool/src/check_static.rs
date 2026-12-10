@@ -184,9 +184,14 @@ fn check_mscf(
             "invalid MSCF target_id 0x{target_id:02X}"
         )));
     }
-    if (cap_flags & 0x90) != 0 {
+    if (cap_flags & 0x10) != 0 {
         return Err(check_err(format!(
-            "unexpected FLASH_SAVE/reserved bits set in cap_flags 0x{cap_flags:02X}"
+            "unexpected FLASH_SAVE bit set in cap_flags 0x{cap_flags:02X}"
+        )));
+    }
+    if v3 && (cap_flags & 0x80) != 0 {
+        return Err(check_err(format!(
+            "unexpected CAP_ASPECT_MODE/reserved bit set in V3 cap_flags 0x{cap_flags:02X}"
         )));
     }
     if !v3 && (cap_flags & 0x40) != 0 {

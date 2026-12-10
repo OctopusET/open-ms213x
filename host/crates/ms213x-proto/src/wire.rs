@@ -12,9 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ProtoError;
-use crate::cfg::{
-    MSCF_BODY_LEN, MSCF_MAX_SET_KEY, MscfCaps, MscfSource, MscfTarget, validate_cfg_key_value,
-};
+use crate::cfg::{CfgKey, MSCF_BODY_LEN, MscfCaps, MscfSource, MscfTarget, validate_cfg_key_value};
 use crate::chip::{ChipFamily, is_s_series_pid};
 
 /// hidapi feature report buffer length for 8-byte vendor commands: `[report_id, payload[0..8]]`.
@@ -411,7 +409,7 @@ pub fn validate_readonly_report(
                 }
             }
             OPEN_CFG_SUB_SET_KEY => {
-                if report[3] > MSCF_MAX_SET_KEY {
+                if CfgKey::from_id(report[3]).is_none() {
                     return Err(ProtoError::InvalidOpenCfgKey(report[3]));
                 }
             }
@@ -905,7 +903,7 @@ pub fn cfg_get_default_req(
     ])
 }
 
-/// Build `0xA0 0x03` (`SET_KEY`) 9-byte HID feature report for volatile RAM key `0..=10`.
+/// Build `0xA0 0x03` (`SET_KEY`) 9-byte HID feature report for a volatile RAM key (`0..=10` or `19`).
 pub fn cfg_set_key_req(
     framing: Framing,
     key_id: u8,
@@ -1471,6 +1469,53 @@ mod tests {
         validate_xfer8_report(&set_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
         assert!(cfg_set_key_req(Framing::NumberedReport1, 11, 0).is_err());
         assert!(cfg_set_key_req(Framing::NumberedReport1, 1, 4).is_err());
+
+        // Non-contiguous key 19 (aspect_mode) is accepted for values 0..=1 and rejected for >= 2;
+        // serial_override offsets 11..=18 and keys >= 20 remain rejected in both encoder and validator.
+        for val in [0u8, 1] {
+            let aspect_req = cfg_set_key_req(Framing::UnnumberedReport0, 19, val).unwrap();
+            assert_eq!(
+                aspect_req,
+                [0x00, OP_OPEN_CFG, OPEN_CFG_SUB_SET_KEY, 19, val, 0, 0, 0, 0]
+            );
+            assert!(!is_strictly_readonly_report(&aspect_req));
+            validate_xfer8_report(&aspect_req, 0x345F, 0x2131, Framing::UnnumberedReport0).unwrap();
+        }
+        assert_eq!(
+            cfg_set_key_req(Framing::UnnumberedReport0, 19, 2),
+            Err(ProtoError::InvalidOpenCfgValue {
+                key: "aspect_mode",
+                value: 2,
+                expected: "0 (stretch) or 1 (aspect)",
+            })
+        );
+        for bad_key in (11u8..=18).chain([20u8, 21, 255]) {
+            assert_eq!(
+                cfg_set_key_req(Framing::NumberedReport1, bad_key, 0),
+                Err(ProtoError::InvalidOpenCfgKey(bad_key))
+            );
+            let raw_bad = [
+                0x01,
+                OP_OPEN_CFG,
+                OPEN_CFG_SUB_SET_KEY,
+                bad_key,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ];
+            assert_eq!(
+                validate_xfer8_report(&raw_bad, 0x345F, 0x2133, Framing::NumberedReport1),
+                Err(ProtoError::InvalidOpenCfgKey(bad_key))
+            );
+        }
+        let parsed_aspect = decode_cfg_get_info(&[0xA0, 0x80, 1, 0x31, 0x83, 0, 0, 4]).unwrap();
+        assert!(parsed_aspect.caps.aspect_mode);
+        assert_eq!(
+            parsed_aspect.caps.labels(),
+            vec!["hdmi_tx", "spdif_out", "aspect_mode"]
+        );
 
         for forbidden_sub in [0x05u8, 0x06, 0xFF] {
             let bad = [0x01, OP_OPEN_CFG, forbidden_sub, 0, 0, 0, 0, 0, 0];

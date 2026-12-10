@@ -47,6 +47,7 @@ void s_capture_ctl_apply(void);
 #else
 void pixclk_set_divider(uint8_t div);
 void video_housekeeping_poll(void);
+void video_aspect_reapply(void);
 #endif
 void out_timing_apply(const __xdata struct video_timing *t);
 void copy_timing_code(__xdata struct video_timing *dst,

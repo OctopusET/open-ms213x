@@ -20,7 +20,8 @@ use std::time::Duration;
 
 use ms213x_proto::ProtoError;
 use ms213x_proto::cfg::{
-    CAP_SPDIF_OUT, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, validate_cfg_key_value,
+    CAP_ASPECT_MODE, CAP_SPDIF_OUT, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody,
+    validate_cfg_key_value,
 };
 use ms213x_proto::chip::{
     ChipFamily, ChipModel, is_hid_only_pid, is_s_series_pid, lookup_known_device,
@@ -839,7 +840,9 @@ impl Transport for MockTransport {
                         ];
                         if cfg.recovery {
                             p[7] = 4; // recovery
-                        } else if key_id == 5 && val == 1 && (cfg.cap_flags & CAP_SPDIF_OUT) == 0 {
+                        } else if (key_id == 5 && val == 1 && (cfg.cap_flags & CAP_SPDIF_OUT) == 0)
+                            || (key_id == 19 && val == 1 && (cfg.cap_flags & CAP_ASPECT_MODE) == 0)
+                        {
                             p[7] = 3; // unsupported
                         } else {
                             match validate_cfg_key_value(key_id, val) {
@@ -1469,6 +1472,24 @@ mod tests {
             decode_cfg_set_key(5, &rep1),
             Err(ProtoError::OpenCfgDevice(OpenCfgErr::Unsupported))
         );
+
+        // Key 19 (aspect_mode) allows 0 and rejects 1 when CAP_ASPECT_MODE is absent,
+        // and accepts 1 when CAP_ASPECT_MODE is present.
+        let req_asp0 = cfg_set_key_req(Framing::UnnumberedReport0, 19, 0).unwrap();
+        let rep_asp0 = reply_payload(&mock.xfer8(&req_asp0).unwrap());
+        assert_eq!(decode_cfg_set_key(19, &rep_asp0).unwrap(), 0);
+
+        let req_asp1 = cfg_set_key_req(Framing::UnnumberedReport0, 19, 1).unwrap();
+        let rep_asp1 = reply_payload(&mock.xfer8(&req_asp1).unwrap());
+        assert_eq!(
+            decode_cfg_set_key(19, &rep_asp1),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Unsupported))
+        );
+
+        let cfg_cap = MockOpenCfg::new(TARGET_MS2130, CAP_ASPECT_MODE, 0, 4, &MscfBody::default());
+        let mut mock_cap = MockTransport::for_model(ChipModel::Ms2130).with_open_cfg(cfg_cap);
+        let rep_cap1 = reply_payload(&mock_cap.xfer8(&req_asp1).unwrap());
+        assert_eq!(decode_cfg_set_key(19, &rep_cap1).unwrap(), 1);
     }
 
     #[test]

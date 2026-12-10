@@ -29,11 +29,11 @@ pub const MSCF_META_RESERVED_LEN: usize = 6;
 /// Fixed length of `serial_override` inside `struct ms_cfg_body`.
 pub const MSCF_SERIAL_LEN: usize = 8;
 /// Fixed length of `reserved` inside `struct ms_cfg_body`.
-pub const MSCF_BODY_RESERVED_LEN: usize = 5;
+pub const MSCF_BODY_RESERVED_LEN: usize = 4;
 /// Expected embedded EDID slot length in bytes.
 pub const MSCF_EDID_LEN: u16 = 256;
-/// Highest runtime-writable `SET_KEY` ID (`0..=10`).
-pub const MSCF_MAX_SET_KEY: u8 = 10;
+/// Highest runtime-writable `SET_KEY` ID (non-contiguous: `0..=10` and `19`; validate with `CfgKey::from_id`).
+pub const MSCF_MAX_SET_KEY: u8 = 19;
 
 // V3 banked container HOME boundary and mirror region (C:7FD0..7FFF -> B0:FFD0..FFFF).
 pub const V3_HOME_END: usize = 0x8000;
@@ -55,6 +55,7 @@ pub const CAP_UVC_XU: u8 = 0x08;
 pub const CAP_FLASH_SAVE: u8 = 0x10;
 pub const CAP_S_SERIES: u8 = 0x20;
 pub const CAP_OSD: u8 = 0x40;
+pub const CAP_ASPECT_MODE: u8 = 0x80;
 
 /// Compute CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, no reflect, xorout `0x0000`).
 pub fn crc16_ccitt_false(data: &[u8]) -> u16 {
@@ -135,6 +136,8 @@ pub struct MscfCaps {
     pub flash_save: bool,
     pub s_series: bool,
     pub osd: bool,
+    #[serde(default)]
+    pub aspect_mode: bool,
 }
 
 impl MscfCaps {
@@ -148,6 +151,7 @@ impl MscfCaps {
             flash_save: (bits & CAP_FLASH_SAVE) != 0,
             s_series: (bits & CAP_S_SERIES) != 0,
             osd: (bits & CAP_OSD) != 0,
+            aspect_mode: (bits & CAP_ASPECT_MODE) != 0,
         }
     }
 
@@ -177,6 +181,9 @@ impl MscfCaps {
         }
         if self.osd {
             names.push("osd");
+        }
+        if self.aspect_mode {
+            names.push("aspect_mode");
         }
         names
     }
@@ -472,7 +479,60 @@ impl fmt::Display for EdidMode {
     }
 }
 
-/// Runtime-mutable policy key (`key_id` `0..=10`, matching `body` byte offsets `0..=10`).
+/// Hardware aspect-ratio scaling mode (`body[19]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AspectMode {
+    #[default]
+    Stretch = 0,
+    Aspect = 1,
+}
+
+impl AspectMode {
+    pub const fn from_raw(raw: u8) -> Result<Self, ProtoError> {
+        match raw {
+            0 => Ok(Self::Stretch),
+            1 => Ok(Self::Aspect),
+            value => Err(ProtoError::InvalidOpenCfgValue {
+                key: "aspect_mode",
+                value,
+                expected: "0 (stretch) or 1 (aspect)",
+            }),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Stretch => 0,
+            Self::Aspect => 1,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stretch => "stretch",
+            Self::Aspect => "aspect",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, ProtoError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "stretch" => Ok(Self::Stretch),
+            "1" | "aspect" => Ok(Self::Aspect),
+            _ => Err(ProtoError::InvalidMscf(format!(
+                "invalid aspect_mode '{s}' (expected stretch or aspect)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for AspectMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Runtime-mutable policy key (`key_id` `0..=10` or `19`, matching `body` byte offsets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CfgKey {
@@ -487,10 +547,11 @@ pub enum CfgKey {
     PuContrast = 8,
     PuHue = 9,
     PuSaturation = 10,
+    AspectMode = 19,
 }
 
 impl CfgKey {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::NosigMode,
         Self::RawBypassMode,
         Self::Sharpness,
@@ -502,6 +563,7 @@ impl CfgKey {
         Self::PuContrast,
         Self::PuHue,
         Self::PuSaturation,
+        Self::AspectMode,
     ];
 
     pub const fn id(self) -> u8 {
@@ -521,6 +583,7 @@ impl CfgKey {
             8 => Some(Self::PuContrast),
             9 => Some(Self::PuHue),
             10 => Some(Self::PuSaturation),
+            19 => Some(Self::AspectMode),
             _ => None,
         }
     }
@@ -538,6 +601,7 @@ impl CfgKey {
             Self::PuContrast => "pu_contrast",
             Self::PuHue => "pu_hue",
             Self::PuSaturation => "pu_saturation",
+            Self::AspectMode => "aspect_mode",
         }
     }
 
@@ -562,6 +626,7 @@ impl CfgKey {
             "pu_contrast" | "pu-contrast" | "contrast" => Some(Self::PuContrast),
             "pu_hue" | "pu-hue" | "hue" => Some(Self::PuHue),
             "pu_saturation" | "pu-saturation" | "saturation" => Some(Self::PuSaturation),
+            "aspect_mode" | "aspect-mode" | "aspect" => Some(Self::AspectMode),
             _ => None,
         }
     }
@@ -628,6 +693,10 @@ impl CfgKey {
                     })
                 }
             }
+            Self::AspectMode => {
+                let _ = AspectMode::from_raw(value)?;
+                Ok(())
+            }
         }
     }
 
@@ -658,6 +727,7 @@ impl CfgKey {
                 self.validate_raw_value(v)?;
                 Ok(v)
             }
+            Self::AspectMode => Ok(AspectMode::parse_str(s)?.to_raw()),
         }
     }
 
@@ -684,6 +754,9 @@ impl CfgKey {
             Self::PuBrightness | Self::PuContrast | Self::PuHue | Self::PuSaturation => {
                 raw.to_string()
             }
+            Self::AspectMode => AspectMode::from_raw(raw)
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| format!("invalid({raw})")),
         }
     }
 
@@ -700,6 +773,7 @@ impl CfgKey {
             Self::PuContrast => body.pu_def[1],
             Self::PuHue => body.pu_def[2],
             Self::PuSaturation => body.pu_def[3],
+            Self::AspectMode => body.aspect_mode.to_raw(),
         }
     }
 
@@ -717,6 +791,7 @@ impl CfgKey {
             Self::PuContrast => body.pu_def[1] = raw,
             Self::PuHue => body.pu_def[2] = raw,
             Self::PuSaturation => body.pu_def[3] = raw,
+            Self::AspectMode => body.aspect_mode = AspectMode::from_raw(raw)?,
         }
         Ok(())
     }
@@ -738,7 +813,7 @@ pub fn parse_bool_str(key: &'static str, s: &str) -> Result<bool, ProtoError> {
     }
 }
 
-/// Validate a raw `key_id` (`0..=10`) and value byte before transmitting `0xA0 0x03`.
+/// Validate a raw `key_id` (`0..=10` or `19`) and value byte before transmitting `0xA0 0x03`.
 pub fn validate_cfg_key_value(key_id: u8, val: u8) -> Result<CfgKey, ProtoError> {
     let key = CfgKey::from_id(key_id).ok_or(ProtoError::InvalidOpenCfgKey(key_id))?;
     key.validate_raw_value(val)?;
@@ -757,6 +832,8 @@ pub struct MscfBody {
     pub edid_mode: EdidMode,
     pub pu_def: [u8; 4],
     pub serial_override: Option<String>,
+    #[serde(default)]
+    pub aspect_mode: AspectMode,
     pub reserved: [u8; MSCF_BODY_RESERVED_LEN],
 }
 
@@ -772,6 +849,7 @@ impl Default for MscfBody {
             edid_mode: EdidMode::Auto,
             pu_def: [50, 50, 50, 50],
             serial_override: None,
+            aspect_mode: AspectMode::Stretch,
             reserved: [0u8; MSCF_BODY_RESERVED_LEN],
         }
     }
@@ -820,8 +898,10 @@ impl MscfBody {
             )));
         };
 
+        let aspect_mode = AspectMode::from_raw(raw[19])?;
+
         let mut reserved = [0u8; MSCF_BODY_RESERVED_LEN];
-        reserved.copy_from_slice(&raw[19..24]);
+        reserved.copy_from_slice(&raw[20..24]);
 
         Ok(Self {
             nosig_mode,
@@ -833,6 +913,7 @@ impl MscfBody {
             edid_mode,
             pu_def,
             serial_override,
+            aspect_mode,
             reserved,
         })
     }
@@ -867,7 +948,8 @@ impl MscfBody {
         } else {
             out[11..19].fill(0xFF);
         }
-        out[19..24].copy_from_slice(&self.reserved);
+        out[19] = self.aspect_mode.to_raw();
+        out[20..24].copy_from_slice(&self.reserved);
         Ok(out)
     }
 
@@ -891,6 +973,7 @@ impl MscfBody {
             spdif_out_mode: Some(self.spdif_out_mode),
             edid_mode: Some(self.edid_mode),
             pu_def: Some(self.pu_def),
+            aspect_mode: Some(self.aspect_mode),
         }
     }
 
@@ -922,6 +1005,7 @@ impl MscfBody {
                 .then_some(self.spdif_out_mode),
             edid_mode: (self.edid_mode != default.edid_mode).then_some(self.edid_mode),
             pu_def: (self.pu_def != default.pu_def).then_some(self.pu_def),
+            aspect_mode: (self.aspect_mode != default.aspect_mode).then_some(self.aspect_mode),
         }
     }
 
@@ -1373,6 +1457,8 @@ pub struct MscfProfile {
     pub edid_mode: Option<EdidMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pu_def: Option<[u8; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_mode: Option<AspectMode>,
 }
 
 /// Supported profile text serialization formats.
@@ -1546,6 +1632,9 @@ impl MscfProfile {
         if overrides.pu_def.is_some() {
             self.pu_def = overrides.pu_def;
         }
+        if overrides.aspect_mode.is_some() {
+            self.aspect_mode = overrides.aspect_mode;
+        }
     }
 
     /// Return the names of present fields that only take effect via offline `patch-fw`
@@ -1570,7 +1659,7 @@ impl MscfProfile {
         out
     }
 
-    /// Expand all present runtime-writable policy fields (`0..=10`) into `(CfgKey, raw_u8)` pairs.
+    /// Expand all present runtime-writable policy fields (`0..=10`, `19`) into `(CfgKey, raw_u8)` pairs.
     pub fn policy_key_values(&self) -> Result<Vec<(CfgKey, u8)>, ProtoError> {
         self.validate()?;
         let mut pairs = Vec::new();
@@ -1601,6 +1690,9 @@ impl MscfProfile {
             pairs.push((CfgKey::PuHue, pu[2]));
             pairs.push((CfgKey::PuSaturation, pu[3]));
         }
+        if let Some(v) = self.aspect_mode {
+            pairs.push((CfgKey::AspectMode, v.to_raw()));
+        }
         Ok(pairs)
     }
 
@@ -1618,6 +1710,7 @@ impl MscfProfile {
             && self.spdif_out_mode.is_none()
             && self.edid_mode.is_none()
             && self.pu_def.is_none()
+            && self.aspect_mode.is_none()
     }
 }
 
@@ -1727,6 +1820,12 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
     if req.profile.spdif_out_mode == Some(true) && !mscf.caps.spdif_out {
         return Err(ProtoError::InvalidMscf(
             "spdif_out_mode=true requires CAP_SPDIF_OUT (cap_flags bit 1) in target firmware"
+                .into(),
+        ));
+    }
+    if req.profile.aspect_mode == Some(AspectMode::Aspect) && !mscf.caps.aspect_mode {
+        return Err(ProtoError::InvalidMscf(
+            "aspect_mode=aspect requires CAP_ASPECT_MODE (cap_flags bit 7) in target firmware"
                 .into(),
         ));
     }
@@ -1913,6 +2012,16 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
             });
         }
         mscf.body.serial_override = parsed;
+    }
+    if let Some(v) = req.profile.aspect_mode {
+        if before_body.aspect_mode != v {
+            changes.push(PatchChange {
+                field: "aspect_mode".into(),
+                before: before_body.aspect_mode.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.aspect_mode = v;
     }
 
     let mscf_bytes = mscf.to_bytes()?;
@@ -2143,7 +2252,8 @@ mod tests {
         blob.body.edid_mode = EdidMode::Fallback;
         blob.body.pu_def = [40, 55, 50, 60];
         blob.body.serial_override = Some("20260105".into());
-        blob.body.reserved = [1, 2, 3, 4, 5];
+        blob.body.aspect_mode = AspectMode::Aspect;
+        blob.body.reserved = [2, 3, 4, 5];
 
         let raw = blob.to_bytes().unwrap();
         assert_eq!(&raw[0..4], b"MSCF");
@@ -2164,7 +2274,8 @@ mod tests {
         assert_eq!(raw[28], 1);
         assert_eq!(&raw[29..33], &[40, 55, 50, 60]);
         assert_eq!(&raw[33..41], b"20260105");
-        assert_eq!(&raw[41..46], &[1, 2, 3, 4, 5]);
+        assert_eq!(raw[41], 1);
+        assert_eq!(&raw[42..46], &[2, 3, 4, 5]);
 
         let parsed = MscfBlob::from_bytes(&raw).unwrap();
         assert!(parsed.crc_ok);
@@ -2209,6 +2320,7 @@ mod tests {
             spdif_out_mode: Some(true),
             edid_mode: Some(EdidMode::Fallback),
             pu_def: Some([48, 52, 50, 55]),
+            aspect_mode: Some(AspectMode::Aspect),
         };
 
         let json = profile.to_json_pretty().unwrap();
@@ -2227,19 +2339,25 @@ mod tests {
         assert_eq!(p_int.pid, Some(0x2133));
         assert_eq!(p_int.serial.as_deref(), Some("auto"));
         assert_eq!(p_int.mjpeg_q_default, Some(MjpegQDefault::Q25));
+        assert_eq!(p_int.aspect_mode, None);
 
         let toml_hex_int = "vid = 0x345f\npid = 0x2130\nnosig_mode = \"colorbar\"\n";
         let p_toml = MscfProfile::from_toml_str(toml_hex_int).unwrap();
         assert_eq!(p_toml.vid, Some(0x345F));
         assert_eq!(p_toml.pid, Some(0x2130));
         assert_eq!(p_toml.nosig_mode, Some(NosigMode::Colorbar));
+        assert_eq!(p_toml.aspect_mode, None);
     }
 
     #[test]
     fn patch_v2_updates_header_mscf_edid_and_preserves_hsum_byte_0b() {
         let orig_edid = make_valid_edid_256(0x21, 0x57, 0x1001);
         let new_edid = make_valid_edid_256(0x38, 0xA3, 0x2002);
-        let blob = make_sample_blob(TARGET_MS2131, CAP_HDMI_TX | CAP_SPDIF_OUT, 0x0400);
+        let blob = make_sample_blob(
+            TARGET_MS2131,
+            CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_ASPECT_MODE,
+            0x0400,
+        );
         let img = pack_synthetic_v2(0x1000, 0x0200, 0x0400, &blob, &orig_edid);
 
         let req = PatchRequest {
@@ -2257,6 +2375,7 @@ mod tests {
                 spdif_out_mode: Some(true),
                 edid_mode: Some(EdidMode::Fallback),
                 pu_def: Some([45, 55, 50, 60]),
+                aspect_mode: Some(AspectMode::Aspect),
             },
             edid: Some(new_edid.clone()),
         };
@@ -2290,6 +2409,7 @@ mod tests {
         assert_eq!(m.body.edid_mode, EdidMode::Fallback);
         assert_eq!(m.body.pu_def, [45, 55, 50, 60]);
         assert_eq!(m.body.serial_override.as_deref(), Some("20261125"));
+        assert_eq!(m.body.aspect_mode, AspectMode::Aspect);
     }
 
     #[test]
@@ -2404,6 +2524,57 @@ mod tests {
             ),
             Err(ProtoError::InvalidMscf(_))
         ));
+
+        // Unsupported aspect_mode=aspect when CAP_ASPECT_MODE is absent (V2 without cap and V3 S-series)
+        assert!(matches!(
+            patch_firmware_image(
+                &img,
+                &PatchRequest {
+                    profile: MscfProfile {
+                        aspect_mode: Some(AspectMode::Aspect),
+                        ..Default::default()
+                    },
+                    edid: None,
+                }
+            ),
+            Err(ProtoError::InvalidMscf(ref m)) if m.contains("CAP_ASPECT_MODE")
+        ));
+
+        let v3_blob = make_sample_blob(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_S_SERIES | CAP_OSD,
+            0x7F00,
+        );
+        let v3_img = pack_synthetic_v3(0x0200, 0x7F00, &v3_blob, &orig_edid, false);
+        assert!(matches!(
+            patch_firmware_image(
+                &v3_img,
+                &PatchRequest {
+                    profile: MscfProfile {
+                        aspect_mode: Some(AspectMode::Aspect),
+                        ..Default::default()
+                    },
+                    edid: None,
+                }
+            ),
+            Err(ProtoError::InvalidMscf(ref m)) if m.contains("CAP_ASPECT_MODE")
+        ));
+        // Setting aspect_mode=stretch remains permitted without CAP_ASPECT_MODE.
+        let v3_stretch = patch_firmware_image(
+            &v3_img,
+            &PatchRequest {
+                profile: MscfProfile {
+                    aspect_mode: Some(AspectMode::Stretch),
+                    ..Default::default()
+                },
+                edid: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            v3_stretch.report.mscf.unwrap().body.aspect_mode,
+            AspectMode::Stretch
+        );
     }
 
     #[test]
@@ -2486,25 +2657,32 @@ mod tests {
         assert_eq!(CAP_FLASH_SAVE, 0x10);
         assert_eq!(CAP_S_SERIES, 0x20);
         assert_eq!(CAP_OSD, 0x40);
+        assert_eq!(CAP_ASPECT_MODE, 0x80);
 
         let empty = MscfCaps::from_bits(0x00);
         assert_eq!(empty.to_bits(), 0x00);
-        assert!(!empty.uvc_xu && !empty.osd);
+        assert!(!empty.uvc_xu && !empty.osd && !empty.aspect_mode);
         assert!(empty.labels().is_empty());
         assert!(empty.active_names().is_empty());
         assert_eq!(empty.to_string(), "none");
 
         let only_osd = MscfCaps::from_bits(CAP_OSD);
         assert!(only_osd.osd);
-        assert!(!only_osd.uvc_xu && !only_osd.hdmi_tx);
+        assert!(!only_osd.uvc_xu && !only_osd.hdmi_tx && !only_osd.aspect_mode);
         assert_eq!(only_osd.labels(), vec!["osd"]);
         assert_eq!(only_osd.to_string(), "osd");
 
         let only_xu = MscfCaps::from_bits(CAP_UVC_XU);
         assert!(only_xu.uvc_xu);
-        assert!(!only_xu.osd);
+        assert!(!only_xu.osd && !only_xu.aspect_mode);
         assert_eq!(only_xu.labels(), vec!["uvc_xu"]);
         assert_eq!(only_xu.to_string(), "uvc_xu");
+
+        let only_aspect = MscfCaps::from_bits(CAP_ASPECT_MODE);
+        assert!(only_aspect.aspect_mode);
+        assert!(!only_aspect.osd && !only_aspect.uvc_xu);
+        assert_eq!(only_aspect.labels(), vec!["aspect_mode"]);
+        assert_eq!(only_aspect.to_string(), "aspect_mode");
 
         let all = MscfCaps::from_bits(
             CAP_HDMI_TX
@@ -2513,9 +2691,10 @@ mod tests {
                 | CAP_UVC_XU
                 | CAP_FLASH_SAVE
                 | CAP_S_SERIES
-                | CAP_OSD,
+                | CAP_OSD
+                | CAP_ASPECT_MODE,
         );
-        assert_eq!(all.to_bits(), 0x7F);
+        assert_eq!(all.to_bits(), 0xFF);
         assert!(
             all.hdmi_tx
                 && all.spdif_out
@@ -2524,6 +2703,7 @@ mod tests {
                 && all.flash_save
                 && all.s_series
                 && all.osd
+                && all.aspect_mode
         );
         assert_eq!(
             all.labels(),
@@ -2535,12 +2715,13 @@ mod tests {
                 "flash_save",
                 "s_series",
                 "osd",
+                "aspect_mode",
             ]
         );
         assert_eq!(all.active_names(), all.labels());
         assert_eq!(
             all.to_string(),
-            "hdmi_tx, spdif_out, ext_codec, uvc_xu, flash_save, s_series, osd"
+            "hdmi_tx, spdif_out, ext_codec, uvc_xu, flash_save, s_series, osd, aspect_mode"
         );
 
         let v3b_caps =
@@ -2554,6 +2735,7 @@ mod tests {
         assert_eq!(json["flash_save"], false);
         assert_eq!(json["s_series"], true);
         assert_eq!(json["osd"], true);
+        assert_eq!(json["aspect_mode"], false);
         let roundtrip: MscfCaps = serde_json::from_value(json).unwrap();
         assert_eq!(roundtrip, v3b_caps);
     }
@@ -2647,6 +2829,7 @@ mod tests {
                 spdif_out_mode: Some(true),
                 edid_mode: Some(EdidMode::Fallback),
                 pu_def: Some([48, 52, 50, 56]),
+                aspect_mode: None,
             },
             edid: Some(new_edid.clone()),
         };
@@ -2736,5 +2919,63 @@ mod tests {
         // Bad EDID header rejected.
         code[edid_off] = 0xAA;
         assert!(stamp_mscf_in_code(&mut code, edid_off as u16, Some(mscf_off), false).is_err());
+    }
+
+    #[test]
+    fn aspect_mode_codec_key_19_and_body_diff_roundtrip() {
+        assert_eq!(AspectMode::default(), AspectMode::Stretch);
+        assert_eq!(AspectMode::Stretch.to_raw(), 0);
+        assert_eq!(AspectMode::Aspect.to_raw(), 1);
+        assert_eq!(AspectMode::from_raw(0).unwrap(), AspectMode::Stretch);
+        assert_eq!(AspectMode::from_raw(1).unwrap(), AspectMode::Aspect);
+        assert!(AspectMode::from_raw(2).is_err());
+        assert_eq!(
+            AspectMode::parse_str("stretch").unwrap(),
+            AspectMode::Stretch
+        );
+        assert_eq!(AspectMode::parse_str("0").unwrap(), AspectMode::Stretch);
+        assert_eq!(AspectMode::parse_str("aspect").unwrap(), AspectMode::Aspect);
+        assert_eq!(AspectMode::parse_str("1").unwrap(), AspectMode::Aspect);
+        assert!(AspectMode::parse_str("pillarbox").is_err());
+
+        assert_eq!(CfgKey::AspectMode.id(), 19);
+        assert_eq!(CfgKey::from_id(19), Some(CfgKey::AspectMode));
+        for bad_id in (11u8..=18).chain([20u8, 24, 255]) {
+            assert_eq!(CfgKey::from_id(bad_id), None);
+        }
+        assert_eq!(CfgKey::parse_name("aspect_mode"), Some(CfgKey::AspectMode));
+        assert_eq!(CfgKey::parse_name("aspect-mode"), Some(CfgKey::AspectMode));
+        assert_eq!(CfgKey::parse_name("aspect"), Some(CfgKey::AspectMode));
+        assert_eq!(CfgKey::AspectMode.parse_value("aspect").unwrap(), 1);
+        assert_eq!(CfgKey::AspectMode.format_raw_value(0), "stretch");
+        assert_eq!(CfgKey::AspectMode.format_raw_value(1), "aspect");
+
+        let def = MscfBody::default();
+        let mut live = def.clone();
+        CfgKey::AspectMode.set_raw(&mut live, 1).unwrap();
+        assert_eq!(live.aspect_mode, AspectMode::Aspect);
+        assert_eq!(CfgKey::AspectMode.get_raw(&live), 1);
+
+        let raw = live.to_bytes().unwrap();
+        assert_eq!(raw[19], 1);
+        assert_eq!(&raw[20..24], &[0, 0, 0, 0]);
+        assert_eq!(MscfBody::from_bytes(&raw).unwrap(), live);
+
+        let mut bad_raw = raw;
+        bad_raw[19] = 2;
+        assert!(MscfBody::from_bytes(&bad_raw).is_err());
+
+        let diff_entries = live.diff_entries(&def);
+        assert_eq!(diff_entries.len(), 1);
+        assert_eq!(diff_entries[0].key, "aspect_mode");
+        assert_eq!(diff_entries[0].live, "aspect");
+        assert_eq!(diff_entries[0].default, "stretch");
+
+        let diff_prof = live.diff_profile(&def);
+        assert_eq!(diff_prof.aspect_mode, Some(AspectMode::Aspect));
+        assert_eq!(
+            diff_prof.policy_key_values().unwrap(),
+            vec![(CfgKey::AspectMode, 1)]
+        );
     }
 }

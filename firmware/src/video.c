@@ -37,6 +37,7 @@
 #define IN_FMT_A_420            0x20U
 #define IN_FMT_A_MASK           0x23U
 #define IN_FMT_B_BASE           0xA4U
+#define IN_FMT_B_FULL_RGB       0x10U
 #define IN_COLOUR_YCBCR         0x02U
 #define IN_COLOUR_LINE_X2       0x20U
 #define IN_WIN_CUSTOM           0x80U
@@ -75,8 +76,14 @@ __xdata struct video_timing out_timing;
 __xdata uint16_t in_vfreq_x100;
 __xdata uint8_t in_predec_4k;
 static __xdata uint16_t pixel_clk_rate;
+static __xdata uint32_t vid_pclk32;
 #if MS_IS_S_SERIES
 static __xdata uint16_t pll3_cur_10k;
+#else
+static __xdata uint16_t otg_in_hs;
+static __xdata uint16_t otg_in_he;
+static __xdata uint16_t otg_in_vs;
+static __xdata uint16_t otg_in_ve;
 #endif
 
 static void write_le16_reg(uint16_t addr, uint16_t val)
@@ -318,6 +325,19 @@ static uint16_t abs_diff_u16(uint16_t a, uint16_t b)
 }
 #endif
 
+static void scale_in_pixclk_dc(uint8_t cd)
+{
+    if (cd == 1U) {
+        vid_pclk32 = (uint32_t)in_timing.pixclk << 2;
+        in_timing.pixclk = (uint16_t)(vid_pclk32 / 5UL);
+    } else if (cd == 2U) {
+        vid_pclk32 = (uint32_t)in_timing.pixclk << 1;
+        in_timing.pixclk = (uint16_t)(vid_pclk32 / 3UL);
+    } else if (cd >= 3U) {
+        in_timing.pixclk >>= 1;
+    }
+}
+
 void input_colour_format_apply(const __xdata struct hdmi_info *info,
                                const __xdata struct video_timing *meas)
 {
@@ -330,6 +350,7 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
     in_timing.hactive    = meas->hactive;
     in_timing.vactive    = meas->vactive;
     in_timing.pixclk     = meas->pixclk;
+    scale_in_pixclk_dc(info->color_depth);
     in_timing.vfreq      = meas->vfreq;
     in_timing.hoffset    = meas->hoffset;
     in_timing.voffset    = meas->voffset;
@@ -375,6 +396,7 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
     in_timing.hactive    = meas->hactive;
     in_timing.vactive    = meas->vactive;
     in_timing.pixclk     = meas->pixclk;
+    scale_in_pixclk_dc(info->color_depth);
     in_timing.vfreq      = meas->vfreq;
     in_timing.hoffset    = meas->hoffset;
     in_timing.voffset    = meas->voffset;
@@ -466,6 +488,13 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
             format_b |= CSC_BYPASS;
     }
 
+    if (info->color_space == HDMI_RGB) {
+        uint8_t q = info->avi_q_yq & 0x03U;
+        if (q == 2U || info->hdmi_flag == 0U
+            || (q == 0U && (info->vic == 0U || info->vic == 1U)))
+            format_b |= IN_FMT_B_FULL_RGB;
+    }
+
     /* Restore bit 4 (0x10) when leaving transparent raw 4:2:2 mode. */
     XBYTE[REG_IN_FORMAT_A] = (XBYTE[REG_IN_FORMAT_A] & (uint8_t)~IN_FMT_A_MASK)
                            | 0x10U | format_a;
@@ -542,6 +571,18 @@ void out_timing_apply(const __xdata struct video_timing *t)
     uint8_t pol = (uint8_t)~(uint8_t)(t->polarity << 4);
 
     ve = (uint16_t)(vs + t->vactive);
+    if (sc_disp_w != 0U && sc_disp_h != 0U
+        && sc_disp_w <= t->hactive && sc_disp_h <= t->vactive) {
+        otg_in_hs = (uint16_t)(hs + sc_pad_x);
+        otg_in_he = (uint16_t)(otg_in_hs + sc_disp_w);
+        otg_in_vs = (uint16_t)(vs + sc_pad_y);
+        otg_in_ve = (uint16_t)(otg_in_vs + sc_disp_h);
+    } else {
+        otg_in_hs = hs;
+        otg_in_he = he;
+        otg_in_vs = vs;
+        otg_in_ve = ve;
+    }
 
     /* Progressive output: clear bit 0 and apply inverted H/V sync polarity to [6:5]. */
     XBYTE[REG_OTG_CTRL] &= (uint8_t)~0x01U;
@@ -552,9 +593,9 @@ void out_timing_apply(const __xdata struct video_timing *t)
     write_le16_reg(REG_OTG_HSYNC,  t->hsyncwidth);
     write_le16_reg(REG_OTG_VSYNC,  t->vsyncwidth);
 
-    otg_write_win(REG_OTG_WIN3, hs, he, vs, ve);
     otg_write_win(REG_OTG_WIN2, hs, he, vs, ve);
-    otg_write_win(REG_OTG_WIN1, hs, he, vs, ve);
+    otg_write_win(REG_OTG_WIN3, otg_in_hs, otg_in_he, otg_in_vs, otg_in_ve);
+    otg_write_win(REG_OTG_WIN1, otg_in_hs, otg_in_he, otg_in_vs, otg_in_ve);
 #endif
 }
 
@@ -851,6 +892,10 @@ void video_init(void)
 #if !MS_IS_S_SERIES
     XBYTE[REG_PIC_F65F]    = (XBYTE[REG_PIC_F65F] & (uint8_t)~0x3FU) | 0x06U;
     XBYTE[REG_PIC_F65A]   &= (uint8_t)~0x7EU;
+    XBYTE[REG_OTG_BORDER_Y]    = 0x10U;
+    XBYTE[REG_OTG_BORDER_CB]   = 0x80U;
+    XBYTE[REG_OTG_BORDER_CR]   = 0x80U;
+    XBYTE[REG_OTG_BORDER_CTRL] = 0x02U;
 #endif
     XBYTE[REG_PIC_F6B5]   &= (uint8_t)~0x02U;
     XBYTE[REG_PIC_F6B4]    = 0x7AU;
@@ -1016,8 +1061,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     }
 #endif
 #else
-    out_timing_apply(&out_timing);
     scaler_window_apply();
+    out_timing_apply(&out_timing);
 #endif
 
     if (cur_format == UVC_FMT_MJPEG) {
@@ -1223,6 +1268,16 @@ void video_capture_resume(void)
 }
 
 #if !MS_IS_S_SERIES
+void video_aspect_reapply(void)
+{
+    uint8_t cap_active = video_capture_pause();
+
+    scaler_window_apply();
+    out_timing_apply(&out_timing);
+    if (cap_active != 0U)
+        video_capture_resume();
+}
+
 #define STALL_POLLS             1428U
 
 static void capture_restart(void)

@@ -18,8 +18,8 @@ use ms213x_proto::image::{HEADER_LEN, MagicClass, V3_BANKED_CODE_LEN, compute_he
 use crate::EmuError;
 use crate::fixtures::{
     CFG_DESC_RECOVERY, build_dirty_hdmi20_edid_256, expected_qtab_raster_row, expected_qtab_row,
-    gd, hid_get, hid_set, make_flash_with_serial, make_vs_probe_q, parse_tlv, r16, r16_be,
-    utf16_desc, uvc_get, uvc_set,
+    gd, hdmi_mode, hid_get, hid_set, make_flash_with_serial, make_vs_probe, make_vs_probe_q,
+    parse_tlv, r16, r16_be, utf16_desc, uvc_get, uvc_set,
 };
 use crate::periph::{ChipModelConfig, HostStep, StepOutcome, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
@@ -39,7 +39,7 @@ pub struct CfgArgs {
 const PU_SELECTORS: [u8; 4] = [0x02, 0x03, 0x06, 0x07];
 const UVC_XU_GUID: &[u8; 16] = b"MS213XCFGXU00001";
 const UVC_XU_ENTITY: u8 = 4;
-const UVC_XU_KEY_OFS: [usize; 6] = [0, 1, 2, 3, 5, 6];
+const UVC_XU_KEY_OFS: [usize; 7] = [0, 1, 2, 3, 5, 6, 19];
 
 fn target_id(target: &str) -> Result<u8, EmuError> {
     match target {
@@ -403,6 +403,11 @@ fn check_offline_patch_and_fallback(
             "CAP_S_SERIES mismatch on {target}"
         )));
     }
+    if ((cap_flags & 0x80) != 0) == v3 {
+        return Err(EmuError::Assertion(format!(
+            "CAP_ASPECT_MODE mismatch on {target}: cap_flags=0x{cap_flags:02X}"
+        )));
+    }
 
     // Build offline-patched .bin: mutate MSCF fields + fallback_edid byte + checksums.
     let mut patched_bin = bin_bytes.to_vec();
@@ -417,6 +422,7 @@ fn check_offline_patch_and_fallback(
     new_body[6] = 1; // edid_mode = 1 (force fallback EDID)
     new_body[7..11].copy_from_slice(&[60, 40, 55, 45]);
     new_body[11..19].copy_from_slice(b"20260105");
+    new_body[19] = u8::from(!v3); // aspect_mode = 1 on V2, 0 on V3
 
     patched_bin[p_mscf + 22..p_mscf + 46].copy_from_slice(&new_body);
     let new_crc = crc16_ccitt_false(&patched_bin[p_mscf..p_mscf + 46]);
@@ -795,6 +801,7 @@ fn check_hid_0xa0_and_recovery(
         .expect("24-byte body");
     let has_tx = (cap_flags & 0x01) != 0;
     let has_spdif = (cap_flags & 0x02) != 0;
+    let has_aspect = (cap_flags & 0x80) != 0;
     let numbered = v3;
     let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
     let flash_bytes = make_flash_with_serial(v3);
@@ -866,6 +873,18 @@ fn check_hid_0xa0_and_recovery(
         4,
     ));
     script.extend(hid_cfg_steps(
+        "key_18",
+        [0xA0, 0x03, 18, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "key_20",
+        [0xA0, 0x03, 20, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
         "key_ff",
         [0xA0, 0x03, 0xFF, 0, 0, 0, 0, 0],
         numbered,
@@ -881,6 +900,7 @@ fn check_hid_0xa0_and_recovery(
         (6, 2),
         (7, 101),
         (10, 255),
+        (19, 2),
     ] {
         script.extend(hid_cfg_steps(
             &format!("oor_{k}"),
@@ -889,6 +909,18 @@ fn check_hid_0xa0_and_recovery(
             4,
         ));
     }
+    script.extend(hid_cfg_steps(
+        "aspect_1",
+        [0xA0, 0x03, 19, 1, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "aspect_0",
+        [0xA0, 0x03, 19, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
     script.extend(hid_cfg_steps(
         "spdif_1",
         [0xA0, 0x03, 5, 1, 0, 0, 0, 0],
@@ -1083,17 +1115,40 @@ fn check_hid_0xa0_and_recovery(
         || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x85, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "key_18", numbered)? != [0xA0, 0x83, 18, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "key_20", numbered)? != [0xA0, 0x83, 20, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_ff", numbered)? != [0xA0, 0x83, 0xFF, 0, 0, 0, 0, 1]
     {
         return Err(EmuError::Assertion(
             "HID 0xA0 read/error reply mismatch".into(),
         ));
     }
-    for k in [0u8, 1, 2, 3, 4, 5, 6, 7, 10] {
+    for k in [0u8, 1, 2, 3, 4, 5, 6, 7, 10, 19] {
         let rep = hid_cfg_reply(&res, &format!("oor_{k}"), numbered)?;
         if rep != [0xA0, 0x83, k, 0, 0, 0, 0, 2] {
             return Err(EmuError::Assertion(format!("oor_{k}: {}", hex_str(rep))));
         }
+    }
+    let rep_asp1 = hid_cfg_reply(&res, "aspect_1", numbered)?;
+    let rep_asp0 = hid_cfg_reply(&res, "aspect_0", numbered)?;
+    if has_aspect {
+        if rep_asp1 != [0xA0, 0x83, 19, 1, 0, 0, 0, 0]
+            || rep_asp0 != [0xA0, 0x83, 19, 0, 0, 0, 0, 0]
+        {
+            return Err(EmuError::Assertion(format!(
+                "V2 aspect_mode SET_KEY reply mismatch: {} / {}",
+                hex_str(rep_asp1),
+                hex_str(rep_asp0)
+            )));
+        }
+    } else if rep_asp1 != [0xA0, 0x83, 19, 0, 0, 0, 0, 3]
+        || rep_asp0 != [0xA0, 0x83, 19, 0, 0, 0, 0, 0]
+    {
+        return Err(EmuError::Assertion(format!(
+            "V3 unsupported aspect_mode reply mismatch: {} / {}",
+            hex_str(rep_asp1),
+            hex_str(rep_asp0)
+        )));
     }
 
     let rep_sp1 = hid_cfg_reply(&res, "spdif_1", numbered)?;
@@ -1668,11 +1723,11 @@ fn audit_xu_cfg_descriptor(
         || xu[2] != 0x06
         || xu[3] != UVC_XU_ENTITY
         || &xu[4..20] != UVC_XU_GUID
-        || xu[20] != 6
+        || xu[20] != 7
         || xu[21] != 1
         || xu[22] != 2
         || xu[23] != 1
-        || xu[24] != 0x3F
+        || xu[24] != 0x7F
         || xu[25] != 0
     {
         return Err(EmuError::Assertion(format!(
@@ -1702,6 +1757,7 @@ fn check_uvc_xu(
 
     let has_tx = (cap_flags & 0x01) != 0;
     let has_spdif = (cap_flags & 0x02) != 0;
+    let has_aspect = (cap_flags & 0x80) != 0;
     let numbered = v3;
     let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
     let buf_cap: usize = if v3 { 2048 } else { 768 };
@@ -1712,10 +1768,10 @@ fn check_uvc_xu(
 
     let mscf_off = find_mscf(code, v3)?;
     let compiled_body = &code[mscf_off + 22..mscf_off + 46];
-    let exp_max: [u8; 6] = [1, 3, 1, 4, u8::from(has_spdif), 1];
-    let mut exp_def = [0u8; 6];
+    let exp_max: [u8; 7] = [1, 3, 1, 4, u8::from(has_spdif), 1, u8::from(has_aspect)];
+    let mut exp_def = [0u8; 7];
     for (i, &k) in UVC_XU_KEY_OFS.iter().enumerate() {
-        exp_def[i] = if k == 5 && !has_spdif {
+        exp_def[i] = if (k == 5 && !has_spdif) || (k == 19 && !has_aspect) {
             0
         } else {
             compiled_body[k]
@@ -1761,7 +1817,7 @@ fn check_uvc_xu(
         }
     }
 
-    // 2. SS descriptor + all 8 UVC requests across CS 1..6 + live HW effect + STALLs + 0 SPI writes
+    // 2. SS descriptor + all 8 UVC requests across CS 1..7 + live HW effect + STALLs + 0 SPI writes
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("cfg", gd(2, 0, buf_cap as u16, 0)),
@@ -1773,7 +1829,7 @@ fn check_uvc_xu(
         HostStep::control_in("cfg_live", gd(2, 0, buf_cap as u16, 0)),
         HostStep::snapshot("before_xu"),
     ];
-    for cs in 1..=6u8 {
+    for cs in 1..=7u8 {
         script.push(HostStep::control_in(
             format!("len_{cs}"),
             uvc_get(0x85, cs, UVC_XU_ENTITY, 0, 2, 0),
@@ -1810,10 +1866,11 @@ fn check_uvc_xu(
     script.push(uvc_set_step("set_cs1_1", 1, UVC_XU_ENTITY, 0, &[1]));
     script.push(uvc_set_step("set_cs5_0", 5, UVC_XU_ENTITY, 0, &[0]));
     script.push(uvc_set_step("set_cs6_1", 6, UVC_XU_ENTITY, 0, &[1]));
+    script.push(uvc_set_step("set_cs7_0", 7, UVC_XU_ENTITY, 0, &[0]));
     script.push(HostStep::wait(60_000));
     script.push(HostStep::snapshot("xu_hw_1"));
 
-    for cs in 1..=6u8 {
+    for cs in 1..=7u8 {
         script.push(HostStep::control_in(
             format!("cur1_{cs}"),
             uvc_get(0x81, cs, UVC_XU_ENTITY, 0, 1, 0),
@@ -1841,6 +1898,19 @@ fn check_uvc_xu(
     } else {
         script.push(HostStep::control_in(
             "err_cs5_1",
+            uvc_get(0x81, 0x02, 0, 0, 1, 0),
+        ));
+    }
+
+    script.push(uvc_set_step("set_cs7_1", 7, UVC_XU_ENTITY, 0, &[1]));
+    if has_aspect {
+        script.push(HostStep::control_in(
+            "cur_cs7_1",
+            uvc_get(0x81, 7, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+    } else {
+        script.push(HostStep::control_in(
+            "err_cs7_1",
             uvc_get(0x81, 0x02, 0, 0, 1, 0),
         ));
     }
@@ -1896,8 +1966,8 @@ fn check_uvc_xu(
         HostStep::control_in("err_unit5", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
         HostStep::control_in("bad_cs0", uvc_get(0x81, 0, UVC_XU_ENTITY, 0, 1, 0)),
         HostStep::control_in("err_cs0", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
-        HostStep::control_in("bad_cs7", uvc_get(0x81, 7, UVC_XU_ENTITY, 0, 1, 0)),
-        HostStep::control_in("err_cs7", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_in("bad_cs8", uvc_get(0x81, 8, UVC_XU_ENTITY, 0, 1, 0)),
+        HostStep::control_in("err_cs8", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
         HostStep::control_in("bad_wlo", uvc_get(0x81, 1, UVC_XU_ENTITY, 0, 1, 1)),
         HostStep::control_in("err_wlo", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
         HostStep::control_in("bad_len1", uvc_get(0x85, 1, UVC_XU_ENTITY, 0, 1, 0)),
@@ -1910,7 +1980,7 @@ fn check_uvc_xu(
         ),
         HostStep::control_in("err_set0", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
     ]);
-    for (cs, bad_v) in [(1u8, 2u8), (2, 4), (3, 2), (4, 5), (5, 2), (6, 2)] {
+    for (cs, bad_v) in [(1u8, 2u8), (2, 4), (3, 2), (4, 5), (5, 2), (6, 2), (7, 2)] {
         script.push(uvc_set_step(
             format!("oor_cs{cs}"),
             cs,
@@ -1932,7 +2002,7 @@ fn check_uvc_xu(
         4,
     ));
     script.push(HostStep::wait(50_000));
-    for cs in 1..=6u8 {
+    for cs in 1..=7u8 {
         script.push(HostStep::control_in(
             format!("cur_rst_{cs}"),
             uvc_get(0x81, cs, UVC_XU_ENTITY, 0, 1, 0),
@@ -1983,7 +2053,7 @@ fn check_uvc_xu(
         )));
     }
 
-    for (i, cs) in (1..=6u8).enumerate() {
+    for (i, cs) in (1..=7u8).enumerate() {
         if res.first_bytes(&format!("len_{cs}"))? != [0x01, 0x00]
             || res.first_bytes(&format!("info_{cs}"))? != [0x03]
             || res.first_bytes(&format!("min_{cs}"))? != [0x00]
@@ -1997,7 +2067,7 @@ fn check_uvc_xu(
             )));
         }
     }
-    for (cs, want_v) in [(1u8, 1u8), (2, 0), (3, 1), (4, 3), (5, 0), (6, 1)] {
+    for (cs, want_v) in [(1u8, 1u8), (2, 0), (3, 1), (4, 3), (5, 0), (6, 1), (7, 0)] {
         if res.first_bytes(&format!("cur1_{cs}"))? != [want_v]
             || res.first_bytes(&format!("def1_{cs}"))? != [exp_def[usize::from(cs - 1)]]
         {
@@ -2040,6 +2110,22 @@ fn check_uvc_xu(
         ));
     }
 
+    if has_aspect {
+        if res.first("set_cs7_1")?.outcome != StepOutcome::Ok
+            || res.first_bytes("cur_cs7_1")? != [1]
+        {
+            return Err(EmuError::Assertion(
+                "XU CS 7 aspect_mode enable failed on V2".into(),
+            ));
+        }
+    } else if res.first("set_cs7_1")?.outcome != StepOutcome::Stall
+        || res.first_bytes("err_cs7_1")? != [0x04]
+    {
+        return Err(EmuError::Assertion(
+            "XU CS 7 unsupported aspect_mode did not STALL/0x04 on V3".into(),
+        ));
+    }
+
     if has_tx {
         let fb_addr = sym_u16(syms, "_fallback_edid")?;
         let fb_ref = &code[fb_addr..fb_addr + 256];
@@ -2056,7 +2142,7 @@ fn check_uvc_xu(
     for (name, err_name, exp_err) in [
         ("bad_unit5", "err_unit5", 0x05u8),
         ("bad_cs0", "err_cs0", 0x06),
-        ("bad_cs7", "err_cs7", 0x06),
+        ("bad_cs8", "err_cs8", 0x06),
         ("bad_wlo", "err_wlo", 0x06),
         ("bad_len1", "err_len1", 0x07),
         ("bad_set2", "err_set2", 0x04),
@@ -2069,7 +2155,7 @@ fn check_uvc_xu(
             )));
         }
     }
-    for cs in 1..=6u8 {
+    for cs in 1..=7u8 {
         if res.first(&format!("oor_cs{cs}"))?.outcome != StepOutcome::Stall
             || res.first_bytes(&format!("err_oor_cs{cs}"))? != [0x04]
         {
@@ -2085,13 +2171,13 @@ fn check_uvc_xu(
     }
 
     // 3. Offline-patched GET_DEF verification + P2.1==0 recovery STALL check
-    let patched_def: [u8; 6] = [1, 3, 1, 2, u8::from(has_spdif), 1];
+    let patched_def: [u8; 7] = [1, 3, 1, 2, u8::from(has_spdif), 1, u8::from(has_aspect)];
     let mut script_pdef = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
     ];
-    for cs in 1..=6u8 {
+    for cs in 1..=7u8 {
         script_pdef.push(HostStep::control_in(
             format!("pdef_{cs}"),
             uvc_get(0x87, cs, UVC_XU_ENTITY, 0, 1, 0),
@@ -2106,7 +2192,7 @@ fn check_uvc_xu(
         0xFF,
         6_000_000,
     )?;
-    for (i, cs) in (1..=6u8).enumerate() {
+    for (i, cs) in (1..=7u8).enumerate() {
         if res_pdef.first_bytes(&format!("pdef_{cs}"))? != [patched_def[i]] {
             return Err(EmuError::Assertion(format!(
                 "patched GET_DEF CS {cs} mismatch"
@@ -2159,6 +2245,232 @@ fn check_uvc_xu(
     Ok(true)
 }
 
+/// Verify V2 hardware aspect-ratio pillarbox, letterbox, 1080i, guards, and live 0xA0 toggle.
+fn check_v2_aspect_ratio(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let flash_bytes = make_flash_with_serial(false);
+
+    let is_locked = WaitCond::new(move |c, _m| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
+    });
+    let is_unplugged = WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+
+    let m_480p = hdmi_mode("480p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 480p60_rgb fixture".into()))?;
+    let m_1080i = hdmi_mode("1080p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 1080p60_rgb fixture".into()))?
+        .with_overrides(
+            true,
+            &[
+                (0xE09C, 0x0002_3181),
+                (0xE148, 0x2C72_0000),
+                (0xE14C, 0x0898_0000),
+                (0xE160, 0x0006_1A80),
+                (0xE168, 540),
+                (0xE170, 563),
+                (0xE180, 0x0000_110F),
+                (0xE184, 0x0118_0780),
+                (0xE188, 0x002C_0058),
+                (0xE18C, 0x0017_021C),
+                (0xE190, 0x0005_0002),
+                (0xE194, 0x0000_000F),
+                (0xE198, 0x0118_0780),
+                (0xE19C, 0x002C_0058),
+                (0xE3A4, 0x0508_A800),
+            ],
+        );
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ];
+    script.extend(hid_cfg_steps(
+        "asp_init_nosig0",
+        [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "asp_init_raw0",
+        [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(uvc_set_step(
+        "c_1080p",
+        2,
+        0,
+        1,
+        &make_vs_probe(1, 1, 166_666, 0),
+    ));
+    script.push(HostStep::ep7_in(700_000));
+
+    // 1. Pillarbox (640x480 -> 1920x1080) + live 0xA0 0x03 19 toggle
+    script.push(HostStep::hdmi_raw_mode("480p", m_480p));
+    script.push(HostStep::hdmi_wait_cond(
+        "lock_480p",
+        is_locked.clone(),
+        2_500_000,
+    ));
+    script.extend(hid_cfg_steps(
+        "asp_on1",
+        [0xA0, 0x03, 19, 1, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("pillar_on"));
+
+    script.extend(hid_cfg_steps(
+        "asp_off",
+        [0xA0, 0x03, 19, 0, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("pillar_off"));
+
+    script.extend(hid_cfg_steps(
+        "asp_on2",
+        [0xA0, 0x03, 19, 1, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("pillar_on2"));
+
+    // 2. Guard: raw_bypass_mode != 0 forces full-frame even with aspect_mode == 1
+    script.extend(hid_cfg_steps(
+        "raw3_on",
+        [0xA0, 0x03, 1, 3, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("guard_raw"));
+    script.extend(hid_cfg_steps(
+        "raw3_off",
+        [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("after_raw_off"));
+
+    // 3. Guard: no-signal colorbar forces full-frame even with aspect_mode == 1
+    script.push(HostStep::hdmi_unplug());
+    script.push(HostStep::hdmi_wait_cond(
+        "unplug_cb",
+        is_unplugged.clone(),
+        1_500_000,
+    ));
+    script.push(HostStep::snapshot("guard_nosig"));
+
+    // 4. Letterbox (1920x1080 -> 1600x1200) -> 1600x900, pad_y=150
+    script.push(uvc_set_step(
+        "c_1600x1200",
+        2,
+        0,
+        1,
+        &make_vs_probe(1, 4, 166_666, 0),
+    ));
+    script.push(HostStep::wait(150_000));
+    script.push(HostStep::hdmi_mode("1080p60_rgb", false));
+    script.push(HostStep::hdmi_wait_cond(
+        "lock_1080p",
+        is_locked.clone(),
+        2_500_000,
+    ));
+    script.push(HostStep::snapshot("letterbox_1080_1600"));
+
+    // 5. 1080i interlaced input (vactive already doubled to 1080 -> NOT squashed!)
+    script.push(HostStep::hdmi_unplug());
+    script.push(HostStep::hdmi_wait_cond(
+        "unplug_1080p",
+        is_unplugged,
+        1_500_000,
+    ));
+    script.push(uvc_set_step(
+        "c_1080p_i",
+        2,
+        0,
+        1,
+        &make_vs_probe(1, 1, 166_666, 0),
+    ));
+    script.push(HostStep::wait(150_000));
+    script.push(HostStep::hdmi_raw_mode("1080i60", m_1080i));
+    script.push(HostStep::hdmi_wait_cond("lock_1080i", is_locked, 2_500_000));
+    script.push(HostStep::snapshot("ilace_1080i_1080p"));
+
+    script.push(uvc_set_step(
+        "c_1600x1200_i",
+        2,
+        0,
+        1,
+        &make_vs_probe(1, 4, 166_666, 0),
+    ));
+    script.push(HostStep::wait(150_000));
+    script.push(HostStep::snapshot("ilace_1080i_1600"));
+
+    let res = run_emu(code, &flash_bytes, script, false, 4, 0xFF, 32_000_000)?;
+
+    let read_win = |x: &[u8], base: usize| -> (u16, u16, u16, u16) {
+        (
+            r16(x, base),
+            r16(x, base + 2),
+            r16(x, base + 4),
+            r16(x, base + 6),
+        )
+    };
+    let assert_otg = |tag: &str,
+                      exp_win2: (u16, u16, u16, u16),
+                      exp_in: (u16, u16, u16, u16),
+                      exp_sc_wh: (u16, u16)|
+     -> Result<(), EmuError> {
+        let x = &res.snapshot(tag)?.x[..];
+        let w1 = read_win(x, 0xF62E);
+        let w2 = read_win(x, 0xF63A);
+        let w3 = read_win(x, 0xF646);
+        let sc = (r16(x, 0xF660), r16(x, 0xF662));
+        if x[0xF668..=0xF66B] != [0x10, 0x80, 0x80, 0x02] {
+            return Err(EmuError::Assertion(format!(
+                "{target}/{tag}: border regs {:02X?} != [10, 80, 80, 02]",
+                &x[0xF668..=0xF66B]
+            )));
+        }
+        if w2 != exp_win2 || w1 != exp_in || w3 != exp_in || sc != exp_sc_wh {
+            return Err(EmuError::Assertion(format!(
+                "{target}/{tag}: W1={w1:?} W2={w2:?} W3={w3:?} F660/62={sc:?}, want W2={exp_win2:?} W1/W3={exp_in:?} F660/62={exp_sc_wh:?}"
+            )));
+        }
+        Ok(())
+    };
+
+    // 1920x1080: hs=96, he=2016, vs=20, ve=1100; pillarbox 4:3 -> 1440x1080, pad_x=240
+    let full_1080 = (96, 2016, 20, 1100);
+    let pillar_1080 = (96 + 240, 96 + 1680, 20, 1100);
+    // 1600x1200: hs=248, he=1848, vs=20, ve=1220; letterbox 16:9 -> 1600x900, pad_y=150
+    let full_1600 = (248, 1848, 20, 1220);
+    let letter_1600 = (248, 1848, 20 + 150, 20 + 150 + 900);
+
+    assert_otg("pillar_on", full_1080, pillar_1080, (1440, 1080))?;
+    assert_otg("pillar_off", full_1080, full_1080, (1920, 1080))?;
+    assert_otg("pillar_on2", full_1080, pillar_1080, (1440, 1080))?;
+    assert_otg("guard_raw", full_1080, full_1080, (1920, 1080))?;
+    assert_otg("after_raw_off", full_1080, pillar_1080, (1440, 1080))?;
+    assert_otg("guard_nosig", full_1080, full_1080, (1920, 1080))?;
+    assert_otg("letterbox_1080_1600", full_1600, letter_1600, (1600, 900))?;
+    assert_otg("ilace_1080i_1080p", full_1080, full_1080, (1920, 1080))?;
+    assert_otg("ilace_1080i_1600", full_1600, letter_1600, (1600, 900))?;
+    Ok(())
+}
+
 /// Run the MSCF + HID `0xA0` + UVC XU end-to-end suite.
 pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     if crc16_ccitt_false(b"123456789") != 0x29B1 {
@@ -2192,6 +2504,8 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     )?;
     if args.v3 {
         check_s_rgb24_bypass_regressions(&code, &syms, &args.target)?;
+    } else {
+        check_v2_aspect_ratio(&code, &syms, &args.target)?;
     }
     let xu_ok = check_uvc_xu(
         &code,
@@ -2205,12 +2519,14 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     let mut extra = String::new();
     if args.v3 {
         extra.push_str(", s_rgb24(M1/M2/M3)=OK");
+    } else {
+        extra.push_str(", v2_aspect(pillar/letter/1080i/guards/toggle)=OK");
     }
     if xu_ok {
-        extra.push_str(", uvc_xu(SS/HS+8reqs+HW+STALLs)=OK");
+        extra.push_str(", uvc_xu(SS/HS+8reqs+7cs+HW+STALLs)=OK");
     }
     println!(
-        "PASS MSCF + HID 0xA0 E2E ({}, tgt=0x{:02X}, cap=0x{:02X}): offline_patch(9fields+EDID+serial)=OK, corrupt_crc_fallback=OK, 0xA0(INFO/LIVE/DEF/SET/RESET+errs+0_SPI_wr)=OK, recovery(src=3,err=4)=OK, cfg_apply_EA0={}<=48{}",
+        "PASS MSCF + HID 0xA0 E2E ({}, tgt=0x{:02X}, cap=0x{:02X}): offline_patch(10fields+EDID+serial)=OK, corrupt_crc_fallback=OK, 0xA0(INFO/LIVE/DEF/SET/RESET+errs+0_SPI_wr)=OK, recovery(src=3,err=4)=OK, cfg_apply_EA0={}<=48{}",
         args.target, exp_tid, cap_flags, ea0_insns, extra
     );
     Ok(())

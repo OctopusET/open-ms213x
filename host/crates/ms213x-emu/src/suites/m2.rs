@@ -412,8 +412,9 @@ fn suite3_four_mode_matrix(
         "1080p60 VM_CFG non-zero"
     );
     ensure!(
-        x[0xF038] == 0x00 && x[0xF039] == 0xA4 && x[0xF030] == 0x10,
-        "1080p60 F030/F038/F039 mismatch"
+        x[0xF038] == 0x00 && x[0xF039] == 0xB4 && x[0xF030] == 0x10,
+        "1080p60 F030/F038/F039 mismatch (F039=0x{:02X})",
+        x[0xF039]
     );
     ensure!((x[0xF007] & 0x73) == 0x03, "1080p60 F007 mismatch");
     ensure!(
@@ -468,8 +469,9 @@ fn suite3_four_mode_matrix(
     // 720p60 DVI (stale AVI Y=2 forced to RGB)
     let xd = &res.snapshot("m_720p60_dvi")?.x[..];
     ensure!(
-        (xd[0xF038] & 0x02) == 0 && xd[0xF039] == 0xA4,
-        "720p60 DVI not forced RGB"
+        (xd[0xF038] & 0x02) == 0 && xd[0xF039] == 0xB4,
+        "720p60 DVI not forced Full RGB (F039=0x{:02X})",
+        xd[0xF039]
     );
     ensure!(
         get_le32(xd, 0xE0B0) == 0 && get_le32(xd, 0xE0B4) == 0,
@@ -1310,6 +1312,277 @@ fn suite8_verifier_regressions(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Suite 9: V2 RGB Full/Limited CSC, Deep Color 10b/4K10b + Pure-GCP, and
+//          Debounced 0xE27C=0x1D Audio FIFO Wedge Recovery
+// ---------------------------------------------------------------------------
+fn suite9_rgb_csc_deep_color_and_afifo_wedge(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+) -> Result<(), EmuError> {
+    use std::sync::{Arc, Mutex};
+
+    let sig_addr = *syms
+        .get("_signal_present")
+        .ok_or_else(|| EmuError::Assertion("missing _signal_present".into()))?
+        as usize;
+    let rx_st_addr = *syms
+        .get("_rx_state")
+        .ok_or_else(|| EmuError::Assertion("missing _rx_state".into()))?
+        as usize;
+    let in_timing_addr = *syms
+        .get("_in_timing")
+        .ok_or_else(|| EmuError::Assertion("missing _in_timing".into()))?
+        as usize;
+    let locked_tmds_addr = *syms
+        .get("_locked_tmds")
+        .ok_or_else(|| EmuError::Assertion("missing _locked_tmds".into()))?
+        as usize;
+    let rx_info_addr = *syms
+        .get("_rx_info")
+        .ok_or_else(|| EmuError::Assertion("missing _rx_info".into()))?
+        as usize;
+
+    let is_locked_unmuted = WaitCond::new(move |c: &C51, _m: &ChipModel| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
+    });
+    let is_unplugged =
+        WaitCond::new(move |c: &C51, _m: &ChipModel| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+
+    // 9A modes: Limited RGB (Q=1, VIC=16), CE default RGB (Q=0, VIC=16), IT default RGB (Q=0, VIC=0)
+    let mode_rgb_q1 = make_corrupt_mode(&[(0xE3A4, 0x1004_A800)])?;
+    let mode_rgb_ce_q0 = make_corrupt_mode(&[(0xE3A4, 0x1000_A800)])?;
+    let mode_rgb_it_q0 = make_corrupt_mode(&[(0xE3A4, 0x0000_A800)])?;
+
+    // 9B mode: 1080p60 10-bit deep color (TMDS 185.68 MHz > 170 MHz -> scaled pixclk 148.54 MHz)
+    let mode_1080p_10b = make_corrupt_mode(&[
+        (0xE09C, 0x0002_7BC2),
+        (0xE0BC, 0x5000_0300),
+        (0xE380, 0x0000_0050),
+    ])?;
+
+    // 9C mode: 4K30 Y444 10-bit deep color starting with pre-divider Hact=4800 (> 4096)
+    let mode_4k30_10b_pre = hdmi_mode("4k30_y444")
+        .ok_or_else(|| EmuError::Assertion("missing 4k30_y444 fixture".into()))?
+        .with_overrides(
+            true,
+            &[
+                (0xE0BC, 0x5000_0300),
+                (0xE380, 0x0000_0050),
+                (0xE184, 0x0230_12C0),
+                (0xE198, 0x0230_12C0),
+                (0xE14C, 0x14F0_0000),
+            ],
+        );
+
+    let marks: Arc<Mutex<BTreeMap<&'static str, (usize, usize)>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let mark_aud = |tag: &'static str| {
+        let marks = Arc::clone(&marks);
+        WaitCond::new(move |_c: &C51, m: &ChipModel| {
+            marks
+                .lock()
+                .expect("lock")
+                .insert(tag, (m.aud_fifo_resets, m.ireg_log.len()));
+            true
+        })
+    };
+    let wait_aud_reset = {
+        let marks = Arc::clone(&marks);
+        WaitCond::new(move |_c: &C51, m: &ChipModel| {
+            let prev = marks
+                .lock()
+                .expect("lock")
+                .get("before_wedge")
+                .map_or(usize::MAX, |v| v.0);
+            m.aud_fifo_resets > prev
+        })
+    };
+
+    let script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        uvc_set_step("commit_1080p60", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
+        HostStep::ep7_in(700_000),
+        // 9A: Limited RGB (Q=1) and CE default (Q=0, VIC=16) -> 0xF039 == 0xA4; IT (Q=0, VIC=0) -> 0xB4
+        HostStep::hdmi_raw_mode("rgb_q1", mode_rgb_q1),
+        HostStep::hdmi_wait_cond("lock_rgb_q1", is_locked_unmuted.clone(), 2_000_000),
+        HostStep::snapshot("rgb_q1"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_q1", is_unplugged.clone(), 1_000_000),
+        HostStep::hdmi_raw_mode("rgb_ce_q0", mode_rgb_ce_q0),
+        HostStep::hdmi_wait_cond("lock_rgb_ce_q0", is_locked_unmuted.clone(), 2_000_000),
+        HostStep::snapshot("rgb_ce_q0"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_ce", is_unplugged.clone(), 1_000_000),
+        HostStep::hdmi_raw_mode("rgb_it_q0", mode_rgb_it_q0),
+        HostStep::hdmi_wait_cond("lock_rgb_it_q0", is_locked_unmuted.clone(), 2_000_000),
+        HostStep::snapshot("rgb_it_q0"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_it", is_unplugged.clone(), 1_000_000),
+        // 9B: 1080p60 10-bit deep color lock & pixclk scaling + pure-GCP 10b -> 12b transition
+        HostStep::hdmi_raw_mode("1080p_10b", mode_1080p_10b),
+        HostStep::hdmi_wait_cond("lock_1080p_10b", is_locked_unmuted.clone(), 2_000_000),
+        HostStep::snapshot("dc_1080p_10b"),
+        // Pure-GCP transition to 12-bit (no AVI_CKS_CHG_ISTS / no CLK_CHANGE_ISTS)
+        HostStep::poke_xram(0xE0BF, 0x60),
+        HostStep::poke_xram(0xE380, 0x60),
+        HostStep::hdmi_wait_cond(
+            "gcp_12b_phy",
+            WaitCond::new(move |c: &C51, m: &ChipModel| {
+                c.x[rx_info_addr + 8] == 2
+                    && (m.ireg.get(&0x03).copied().unwrap_or(0) & 0x0060) == 0x0040
+            }),
+            1_000_000,
+        ),
+        HostStep::snapshot("dc_gcp_12b"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_dc10", is_unplugged, 1_000_000),
+        // 9C: 4K30 10-bit deep color with pre-divider Hact=4800 (> 4096)
+        HostStep::hdmi_raw_mode("4k30_10b_pre", mode_4k30_10b_pre),
+        HostStep::hdmi_wait_cond(
+            "phy_cd1_before_timing",
+            WaitCond::new(|_c: &C51, m: &ChipModel| {
+                (m.ireg.get(&0x03).copied().unwrap_or(0) & 0x0060) == 0x0020
+            }),
+            2_000_000,
+        ),
+        // Simulate hardware PHY 5:4 divider taking effect: Hact 4800 -> 3840, Htot 5360 -> 4400
+        HostStep::poke_xram(0xE184, 0x00),
+        HostStep::poke_xram(0xE185, 0x0F),
+        HostStep::poke_xram(0xE198, 0x00),
+        HostStep::poke_xram(0xE199, 0x0F),
+        HostStep::poke_xram(0xE14E, 0x30),
+        HostStep::poke_xram(0xE14F, 0x11),
+        HostStep::hdmi_wait_cond("lock_4k30_10b", is_locked_unmuted, 2_500_000),
+        HostStep::snapshot("dc_4k30_10b"),
+        // 9D: Audio FIFO wedge recovery (0xE27C = 0x1D)
+        // First with CTS=0, N=0 (no audio clock) -> must NOT trigger recovery
+        HostStep::hdmi_wait_cond("mark_zero_acr", mark_aud("before_zero_acr"), 50_000),
+        HostStep::hdmi_acr(0x00, 0x1D, 0, 0, 0),
+        HostStep::wait(400_000),
+        HostStep::hdmi_wait_cond("mark_before_wedge", mark_aud("before_wedge"), 50_000),
+        // Now inject valid ACR (CTS=148500, N=6144, trig_mask=0) with wedged FIFO 0x1D
+        HostStep::hdmi_acr(0x00, 0x1D, 148_500, 6_144, 0),
+        HostStep::hdmi_wait_cond("afifo_wedge_recov", wait_aud_reset, 2_000_000),
+        HostStep::hdmi_wait_cond("mark_after_wedge", mark_aud("after_wedge"), 50_000),
+        // Hold 0xE27C=0x1D during 1.0 s cooldown -> must NOT re-trigger immediately
+        HostStep::wait(400_000),
+        HostStep::hdmi_wait_cond("mark_after_cd", mark_aud("after_cd"), 50_000),
+    ];
+
+    let mut opts = ProfileOptions::v2(4);
+    opts.max_insns = Some(30_000_000);
+    let res = run_profile(code, flash_bytes, script, opts)?;
+    let m = &res.model;
+
+    // Verify 9A
+    let x_q1 = &res.snapshot("rgb_q1")?.x[..];
+    ensure!(
+        x_q1[0xF038] == 0x00 && x_q1[0xF039] == 0xA4 && x_q1[0xF030] == 0x10,
+        "Limited RGB (Q=1) F039=0x{:02X} want 0xA4",
+        x_q1[0xF039]
+    );
+    let x_ce = &res.snapshot("rgb_ce_q0")?.x[..];
+    ensure!(
+        x_ce[0xF038] == 0x00 && x_ce[0xF039] == 0xA4 && x_ce[0xF030] == 0x10,
+        "CE default RGB (Q=0, VIC=16) F039=0x{:02X} want 0xA4",
+        x_ce[0xF039]
+    );
+    let x_it = &res.snapshot("rgb_it_q0")?.x[..];
+    ensure!(
+        x_it[0xF038] == 0x00 && x_it[0xF039] == 0xB4 && x_it[0xF030] == 0x10,
+        "IT default RGB (Q=0, VIC=0) F039=0x{:02X} want 0xB4",
+        x_it[0xF039]
+    );
+
+    // Verify 9B: 1080p60 10b pixclk scaling (not falsely halved) + pure-GCP 10b -> 12b
+    let x10 = &res.snapshot("dc_1080p_10b")?.x[..];
+    let pclk_10b = r16(x10, in_timing_addr + 9);
+    let tmds_10b = r16(x10, locked_tmds_addr);
+    ensure!(
+        x10[rx_info_addr + 8] == 1,
+        "1080p 10b color_depth={} want 1",
+        x10[rx_info_addr + 8]
+    );
+    ensure!(
+        tmds_10b == 18568 && (14850..=14856).contains(&pclk_10b),
+        "1080p 10b pixclk scaling mismatch: locked_tmds={tmds_10b}, in_timing.pixclk={pclk_10b}"
+    );
+    ensure!(
+        r16(x10, 0xF606) == 1920 && r16(x10, 0xF65B) == 0x1000,
+        "1080p 10b falsely halved sc_win_w={} hscale=0x{:04X}",
+        r16(x10, 0xF606),
+        r16(x10, 0xF65B)
+    );
+
+    let x12 = &res.snapshot("dc_gcp_12b")?.x[..];
+    let pclk_12b = r16(x12, in_timing_addr + 9);
+    ensure!(
+        x12[rx_info_addr + 8] == 2 && (12375..=12382).contains(&pclk_12b),
+        "pure-GCP 12b transition mismatch: cd={}, pixclk={pclk_12b}",
+        x12[rx_info_addr + 8]
+    );
+
+    // Verify 9C: 4K30 10b lock
+    let x4k10 = &res.snapshot("dc_4k30_10b")?.x[..];
+    ensure!(
+        x4k10[sig_addr] == 1
+            && x4k10[rx_info_addr + 8] == 1
+            && r16(x4k10, 0xF604) == 1920
+            && r16(x4k10, 0xF60C) == 1080,
+        "4K30 10b lock mismatch: sig={} cd={} sc_in={}x{}",
+        x4k10[sig_addr],
+        x4k10[rx_info_addr + 8],
+        r16(x4k10, 0xF604),
+        r16(x4k10, 0xF60C)
+    );
+
+    // Verify 9D: 0xE27C=0x1D audio FIFO wedge recovery & cooldown
+    let mk = marks.lock().expect("lock");
+    let (rst0, ireg0) = mk["before_zero_acr"];
+    let (rst1, ireg1) = mk["before_wedge"];
+    let (rst2, ireg2) = mk["after_wedge"];
+    let (rst3, _ireg3) = mk["after_cd"];
+    ensure!(
+        rst1 == rst0 && ireg1 == ireg0,
+        "spurious AFIFO recovery with zero CTS/N: rst {rst0}->{rst1}, ireg {ireg0}->{ireg1}"
+    );
+    ensure!(
+        rst2 == rst1 + 1,
+        "expected 1 AFIFO wedge reset, got {} -> {}",
+        rst1,
+        rst2
+    );
+    ensure!(
+        rst3 == rst2,
+        "AFIFO wedge recovery re-triggered inside cooldown: {} -> {}",
+        rst2,
+        rst3
+    );
+    let wedge_iregs = &m.ireg_log[ireg1..ireg2];
+    ensure!(
+        wedge_iregs.contains(&('W', 0x08, 0x0020))
+            && wedge_iregs
+                .iter()
+                .any(|&(op, idx, _)| op == 'W' && idx == 0x31)
+            && wedge_iregs
+                .iter()
+                .any(|&(op, idx, _)| op == 'W' && idx == 0x51)
+            && wedge_iregs
+                .iter()
+                .any(|&(op, idx, _)| op == 'W' && idx == 0x71),
+        "AFIFO wedge recovery missing PHY CDR writes (0x08/0x31/0x51/0x71): {wedge_iregs:?}"
+    );
+
+    println!(
+        "PASS M2 Suite 9 (RGB Full/Limited CSC + Deep Color 10b/4K10b/GCP + AFIFO 0x1D wedge): Q1/CE=0xA4, IT=0xB4, 10b_pclk={pclk_10b}, 12b_gcp={pclk_12b}, 4K10b=OK, afifo_wedge_recov=1/1 (cooldown OK)"
+    );
+    Ok(())
+}
+
 /// Run the M2 HDMI RX / EDID verification suite.
 pub fn run(args: &M2Args) -> Result<(), EmuError> {
     let code = fs::read(&args.raw).map_err(|source| EmuError::IoPath {
@@ -1332,7 +1605,8 @@ pub fn run(args: &M2Args) -> Result<(), EmuError> {
     suite6_ms213x_decoder_compat(&mode_snaps)?;
     suite7_recovery_zero_hdmi(&code, &flash_bytes)?;
     suite8_verifier_regressions(&code, &flash_bytes, &syms, &map_text)?;
+    suite9_rgb_csc_deep_color_and_afifo_wedge(&code, &flash_bytes, &syms)?;
 
-    println!("PASS ms2131 HDMI RX/EDID emulator suite (all 8 suites)");
+    println!("PASS ms2131 HDMI RX/EDID emulator suite (all 9 suites)");
     Ok(())
 }

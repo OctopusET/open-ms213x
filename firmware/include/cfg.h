@@ -38,6 +38,9 @@
 /* Compile-time SPDIF/I2S output capability gate. */
 #define MS_SPDIF_CAPABLE        (MS_ENABLE_SPDIF_I2S_OUT && (!MS_IS_S_SERIES || MS_HAS_HDMI_TX))
 
+/* Compile-time hardware aspect-ratio (pillarbox/letterbox) capability gate. */
+#define MS_ASPECT_CAPABLE       (!MS_IS_S_SERIES)
+
 /* Capability bitmask (read-only metadata describing compiled-in features). */
 #define MS_CAP_HDMI_TX          0x01U
 #define MS_CAP_SPDIF_OUT        0x02U
@@ -46,14 +49,16 @@
 #define MS_CAP_FLASH_SAVE       0x10U
 #define MS_CAP_S_SERIES         0x20U
 #define MS_CAP_OSD              0x40U
+#define MS_CAP_ASPECT_MODE      0x80U
 
 #define MS_CAP_FLAGS_VAL ( \
-    (MS_HAS_HDMI_TX                    ? MS_CAP_HDMI_TX   : 0U) | \
-    (MS_SPDIF_CAPABLE                  ? MS_CAP_SPDIF_OUT : 0U) | \
-    (MS_HAS_EXT_CODEC                  ? MS_CAP_EXT_CODEC : 0U) | \
-    (MS_ENABLE_UVC_XU                  ? MS_CAP_UVC_XU    : 0U) | \
-    (MS_IS_S_SERIES                    ? MS_CAP_S_SERIES  : 0U) | \
-    ((MS_IS_S_SERIES && MS_ENABLE_OSD) ? MS_CAP_OSD       : 0U)   \
+    (MS_HAS_HDMI_TX                    ? MS_CAP_HDMI_TX     : 0U) | \
+    (MS_SPDIF_CAPABLE                  ? MS_CAP_SPDIF_OUT   : 0U) | \
+    (MS_HAS_EXT_CODEC                  ? MS_CAP_EXT_CODEC   : 0U) | \
+    (MS_ENABLE_UVC_XU                  ? MS_CAP_UVC_XU      : 0U) | \
+    (MS_IS_S_SERIES                    ? MS_CAP_S_SERIES    : 0U) | \
+    ((MS_IS_S_SERIES && MS_ENABLE_OSD) ? MS_CAP_OSD         : 0U) | \
+    (MS_ASPECT_CAPABLE                 ? MS_CAP_ASPECT_MODE : 0U)   \
 )
 
 /* Active config source reported by HID 0xA0 0x00 GET_INFO. */
@@ -75,7 +80,7 @@
 #define CFG_ERR_UNSUPPORTED         3U
 #define CFG_ERR_RECOVERY            4U
 
-/* Policy key IDs (matching byte offsets 0..10 in struct ms_cfg_body). */
+/* Policy key IDs (matching byte offsets 0..10 and 19 in struct ms_cfg_body). */
 #define CFG_KEY_NOSIG_MODE          0U
 #define CFG_KEY_RAW_BYPASS          1U
 #define CFG_KEY_SHARPNESS           2U
@@ -87,6 +92,7 @@
 #define CFG_KEY_PU_CONTRAST         8U
 #define CFG_KEY_PU_HUE              9U
 #define CFG_KEY_PU_SATURATION       10U
+#define CFG_KEY_ASPECT_MODE         19U
 
 /* Dirty handoff bits (set in usb_isr, consumed in main loop). */
 #define CFG_DIRTY_NOSIG             0x01U
@@ -97,6 +103,7 @@
 #define CFG_DIRTY_SPDIF             0x20U
 #define CFG_DIRTY_EDID              0x40U
 #define CFG_DIRTY_PU                0x80U
+#define CFG_DIRTY2_ASPECT           0x01U
 
 /* Mutable 24-byte policy body (mirrored in __xdata cfg_live). */
 struct ms_cfg_body {
@@ -109,7 +116,8 @@ struct ms_cfg_body {
     uint8_t edid_mode;           /* 0=auto DDC filter on TX chips, 1=force fallback EDID */
     uint8_t pu_def[4];           /* 0..100 Brightness/Contrast/Hue/Saturation defaults */
     uint8_t serial_override[8];  /* 8 ASCII digits '0'..'9', or 0xFF x 8 = flash/fallback */
-    uint8_t reserved[5];         /* 0x00 */
+    uint8_t aspect_mode;         /* 0=stretch, 1=aspect (pillarbox/letterbox if supported) */
+    uint8_t reserved[4];         /* 0x00 */
 };
 
 /* Discoverable 48-byte __code default block (defined in dedicated src/cfg_blob.c). */
@@ -134,6 +142,7 @@ extern const __code struct ms_cfg_blob ms_cfg_default;
 extern __xdata struct ms_cfg_body cfg_live;
 extern __xdata uint8_t cfg_source;
 extern volatile __xdata uint8_t cfg_dirty;
+extern volatile __xdata uint8_t cfg_dirty2;
 
 void cfg_init(void) MS_NONBANKED;
 void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED;

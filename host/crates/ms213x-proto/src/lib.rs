@@ -120,7 +120,7 @@ pub enum ProtoError {
     #[error("open-firmware config body offset {0} out of valid range 0..24")]
     InvalidOpenCfgOffset(u8),
 
-    #[error("open-firmware config key_id {0} out of valid range 0..=10")]
+    #[error("open-firmware config key_id {0} is not a valid runtime key (expected 0..=10 or 19)")]
     InvalidOpenCfgKey(u8),
 
     #[error("invalid value {value} for {key} (expected {expected})")]

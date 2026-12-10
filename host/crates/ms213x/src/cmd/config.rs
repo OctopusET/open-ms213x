@@ -56,7 +56,7 @@ fn resolve_get_key(name: &str) -> Result<ResolvedGetKey, CliError> {
         "pu_def" | "pu-def" => Ok(ResolvedGetKey::PuDef),
         "serial" | "serial_override" | "serial-override" => Ok(ResolvedGetKey::Serial),
         _ => Err(CliError::usage(format!(
-            "unknown config key '{name}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, pu_def, serial)"
+            "unknown config key '{name}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, pu_def, serial)"
         ))),
     }
 }
@@ -76,7 +76,7 @@ fn resolve_set_op(key: &str, value: &str) -> Result<ResolvedSetOp, CliError> {
     }
     let k = CfgKey::parse_name(&lower).ok_or_else(|| {
         CliError::usage(format!(
-            "unknown writable config key '{key}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, pu_def)"
+            "unknown writable config key '{key}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, pu_def)"
         ))
     })?;
     let raw = k
@@ -479,7 +479,10 @@ fn write_profile_file(path: &PathBuf, content: &str) -> Result<(), CliError> {
 mod tests {
     use super::*;
     use ms213x_hid::{MockOpenCfg, MockTransport};
-    use ms213x_proto::cfg::{CAP_HDMI_TX, CAP_S_SERIES, CAP_SPDIF_OUT, TARGET_MS2131S};
+    use ms213x_proto::cfg::{
+        AspectMode, CAP_ASPECT_MODE, CAP_HDMI_TX, CAP_S_SERIES, CAP_SPDIF_OUT, TARGET_MS2131,
+        TARGET_MS2131S,
+    };
     use ms213x_proto::chip::ChipModel;
     use ms213x_proto::wire::is_strictly_readonly_report;
 
@@ -738,5 +741,95 @@ mod tests {
                 rep
             );
         }
+    }
+
+    #[test]
+    fn config_aspect_mode_get_set_diff_and_cap_gate() {
+        // V3 device without CAP_ASPECT_MODE rejects aspect_mode=aspect before sending 0xA0 0x03.
+        let mut v3_dev = open_fw_device(CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_S_SERIES, false);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let v3_err = run_with_device(
+            &mut v3_dev,
+            ConfigCommand::Set {
+                key: "aspect_mode".into(),
+                value: "aspect".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap_err();
+        assert_eq!(v3_err.code, 1);
+        assert!(v3_err.message.contains("CAP_ASPECT_MODE"));
+
+        // V2 device with CAP_ASPECT_MODE supports get/set/diff/export for aspect_mode.
+        let v2_cfg = MockOpenCfg::new(
+            TARGET_MS2131,
+            CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_ASPECT_MODE,
+            0,
+            4,
+            &MscfBody::default(),
+        );
+        let mut v2_dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131).with_open_cfg(v2_cfg))
+                .unwrap();
+
+        out.clear();
+        run_with_device(
+            &mut v2_dev,
+            ConfigCommand::Set {
+                key: "aspect_mode".into(),
+                value: "aspect".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("Set aspect_mode = aspect")
+        );
+
+        out.clear();
+        run_with_device(
+            &mut v2_dev,
+            ConfigCommand::Get {
+                key: Some("aspect_mode".into()),
+            },
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let got: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(got["key"], "aspect_mode");
+        assert_eq!(got["value"], "aspect");
+
+        out.clear();
+        run_with_device(&mut v2_dev, ConfigCommand::Diff, false, &mut out, &mut err).unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("aspect_mode: aspect (default stretch)")
+        );
+
+        out.clear();
+        run_with_device(
+            &mut v2_dev,
+            ConfigCommand::Export {
+                out: None,
+                format: Some(ExportFormat::Toml),
+                all: false,
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let parsed = MscfProfile::from_toml_str(&String::from_utf8(out).unwrap()).unwrap();
+        assert_eq!(parsed.aspect_mode, Some(AspectMode::Aspect));
     }
 }

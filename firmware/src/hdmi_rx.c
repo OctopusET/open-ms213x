@@ -4,6 +4,7 @@
 #include "cfg.h"
 #include "board.h"
 #include "uvc.h"
+#include "uac.h"
 #include "video.h"
 #include "scaler.h"
 #include "audio.h"
@@ -64,6 +65,10 @@
 #define AVI_CKS_CHG_ISTS            (1UL << 24)
 #define VSI_CKS_CHG_ISTS            (1UL << 27)
 #define AFIFO_ERR_MASK              0x18UL
+#define AUD_FIFO_STS_MASK           0x1FUL
+#define AUD_FIFO_STS_WEDGED         0x1DUL
+#define AFIFO_WEDGE_TICKS           5U
+#define AFIFO_RECOV_COOLDOWN        100U
 #define MDT_CHANGE_MASK             0x2045UL
 #define MDT_VALID_ISTS              0xFE6FUL
 
@@ -112,6 +117,10 @@ static __xdata uint8_t phy_reinit_retries;
 static __xdata uint8_t md_recheck_ticks;
 static __xdata uint8_t unmute_ticks;
 static __xdata uint8_t last_raw_bypass;
+static __xdata uint8_t rx_phy_cd;
+static __xdata uint8_t rx_dc_tmp;
+static __xdata uint8_t afifo_wedge_ticks;
+static __xdata uint8_t afifo_recov_cd;
 static __xdata uint32_t rx_scratch32;
 
 /* Ascending +0..+3 byte-lane accessors: DWC HDMI RX commits side-effects on +3.
@@ -325,11 +334,13 @@ static void rx_phy_reinit(void)
     phy_ireg_update(PHY_EQCTRL1_CH0, 0x0007U, 0x0004U);
     phy_ireg_update(PHY_EQCTRL1_CH1, 0x0007U, 0x0004U);
     phy_ireg_update(PHY_EQCTRL1_CH2, 0x0007U, 0x0004U);
+    rx_phy_cd = 0U;
 }
 
 static void rx_phy_default(void)
 {
     phy_ireg_update(PHY_SYSTEM_CONFIG, PHY_SYSCFG_COLOR_DEPTH, 0U);
+    rx_phy_cd = 0U;
     hdmi_rx_write32(REG_SNPS_PHYG3_CTRL, PHYG3_CTRL_REPROGRAM);
     hdmi_rx_write32(REG_SNPS_PHYG3_CTRL, PHYG3_CTRL_NORMAL);
     phy_eq_default();
@@ -354,6 +365,9 @@ void hdmirx_init(uint32_t clk_hz)
     phy_reinit_retries = 0U;
     md_recheck_ticks = 0U;
     unmute_ticks = 0U;
+    rx_phy_cd = 0U;
+    afifo_wedge_ticks = 0U;
+    afifo_recov_cd = 0U;
 
     rx_info.hdmi_flag = 0U;
     rx_info.vic = 0U;
@@ -618,11 +632,23 @@ static uint8_t hdmi_rx_read_tmp_timing(void)
     return 1U;
 }
 
+static uint8_t hdmi_rx_read_color_depth(void)
+{
+    uint8_t dcm;
+
+    rx_scratch32 = hdmi_rx_read32(REG_HDMI_STS);
+    dcm = (uint8_t)(rx_scratch32 >> 28);
+    if (dcm < 4U || dcm > 7U)
+        return 0U;
+    rx_scratch32 = hdmi_rx_read32(REG_PDEC_GCP_AVMUTE);
+    if (((rx_scratch32 >> 4) & 0x0FUL) == 0UL)
+        return 0U;
+    return (uint8_t)(dcm - 4U);
+}
+
 /* Reads InfoFrame and link status into static tmp_info, one 32-bit reg at a time. */
 static void hdmi_rx_read_tmp_config(void)
 {
-    uint8_t dcm;
-    uint8_t cd;
     uint8_t c;
     uint8_t itc;
     uint8_t vfmt;
@@ -647,11 +673,7 @@ static void hdmi_rx_read_tmp_config(void)
     tmp_info.avi_q_yq     |= (uint8_t)((rx_scratch32 >> 26) & 0x30UL);
     tmp_info.avi_it_content = (itc != 0U) ? (uint8_t)(((rx_scratch32 >> 28) & 0x03UL) + 1U) : 0U;
 
-    dcm = (uint8_t)(hdmi_rx_read32(REG_HDMI_STS) >> 28);
-    cd  = (dcm >= 4U) ? (uint8_t)(dcm - 4U) : 0U;
-    if (((hdmi_rx_read32(REG_PDEC_GCP_AVMUTE) >> 4) & 0x0FUL) == 0UL)
-        cd = 0U;
-    tmp_info.color_depth = cd;
+    tmp_info.color_depth = hdmi_rx_read_color_depth();
 
     rx_scratch32 = hdmi_rx_read32(REG_PDEC_VSI_PAYLOAD0);
     vfmt = (uint8_t)((rx_scratch32 >> 5) & 0x07UL);
@@ -719,6 +741,7 @@ static void hdmi_rx_pixel_clk_config(uint8_t color_depth)
                         (uint16_t)color_depth << PHY_SYSCFG_CD_SHIFT);
         hdmi_rx_write32(REG_SNPS_PHYG3_CTRL, PHYG3_CTRL_NORMAL);
     }
+    rx_phy_cd = color_depth;
 }
 
 static void hdmi_rx_set_avmute_black_color(uint8_t cs)
@@ -775,6 +798,8 @@ static void rx_drop_lock(void)
     mdt_clean_ticks = 0U;
     md_recheck_ticks = 0U;
     unmute_ticks = 0U;
+    afifo_wedge_ticks = 0U;
+    afifo_recov_cd = 0U;
 }
 
 static void rx_enter_nosig(void)
@@ -830,9 +855,16 @@ static void rx_enter_nosig(void)
     in_timing.vsyncwidth = video_modes[VIDEO_MODE_1080P_IDX].vsyncwidth;
     in_vfreq_x100 = 6000U;
     scaler_window_apply();
+#if !MS_IS_S_SERIES
+    out_timing_apply(&out_timing);
+#endif
     vehc_range_apply();
     if (cap_active != 0U)
         video_capture_resume();
+#if !MS_IS_S_SERIES
+    else if ((XBYTE[REG_SYS_F004] & 0x01U) != 0U)
+        XBYTE[REG_OTG_STROBE] |= 0x01U;
+#endif
 
     locked_tmds = 0U;
     tmds_sample0 = 0U;
@@ -842,6 +874,8 @@ static void rx_enter_nosig(void)
     phy_reinit_retries = 0U;
     md_recheck_ticks = 0U;
     unmute_ticks = 0U;
+    afifo_wedge_ticks = 0U;
+    afifo_recov_cd = 0U;
     rx_state = RX_ST_NO_SIGNAL;
 }
 
@@ -853,10 +887,17 @@ static void rx_apply_video_stage(void)
     input_colour_format_apply(&rx_info, &meas_timing);
     in_vfreq_x100 = (in_timing.vfreq >= VFREQ_MIN_X100) ? in_timing.vfreq : VFREQ_MIN_X100;
     scaler_window_apply();
+#if !MS_IS_S_SERIES
+    out_timing_apply(&out_timing);
+#endif
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
     vehc_range_apply();
     if (cap_active != 0U)
         video_capture_resume();
+#if !MS_IS_S_SERIES
+    else if ((XBYTE[REG_SYS_F004] & 0x01U) != 0U)
+        XBYTE[REG_OTG_STROBE] |= 0x01U;
+#endif
 }
 
 static void rx_commit_lock(void)
@@ -936,6 +977,57 @@ static void rx_step_bringup(void)
     rx_state = RX_ST_MDT_DEBOUNCE;
 }
 
+static void rx_afifo_wedge_poll(void)
+{
+    uint8_t cur_mode;
+
+    if (afifo_recov_cd != 0U) {
+        afifo_recov_cd--;
+        afifo_wedge_ticks = 0U;
+        return;
+    }
+    if (signal_present == 0U) {
+        afifo_wedge_ticks = 0U;
+        return;
+    }
+    rx_scratch32 = hdmi_rx_read32(REG_AUD_FIFO_STS);
+    if ((rx_scratch32 & AUD_FIFO_STS_MASK) != AUD_FIFO_STS_WEDGED) {
+        afifo_wedge_ticks = 0U;
+        return;
+    }
+    if (alt_aud == 0U) {
+        rx_scratch32 = hdmi_rx_read32(REG_PDEC_ACR_CTS) & 0x000FFFFFUL;
+        if (rx_scratch32 == 0UL) {
+            afifo_wedge_ticks = 0U;
+            return;
+        }
+        rx_scratch32 = hdmi_rx_read32(REG_PDEC_ACR_N) & 0x000FFFFFUL;
+        if (rx_scratch32 == 0UL) {
+            afifo_wedge_ticks = 0U;
+            return;
+        }
+    }
+    afifo_wedge_ticks++;
+    if (afifo_wedge_ticks < AFIFO_WEDGE_TICKS)
+        return;
+
+    /* Non-disruptive PHY CDR recovery (0x08/0x31/0x51/0x71) + audio FIFO reset. */
+    afifo_wedge_ticks = 0U;
+    afifo_recov_cd = AFIFO_RECOV_COOLDOWN;
+    phy_ireg_write(PHY_MAIN_FSM_OVERRIDE2, 0x0020U);
+    cur_mode = (uint8_t)(hdmi_rx_read32(REG_PHY_MODE) & 0x03U);
+    if (cur_mode == 1U)
+        ireg_write_triple(PHY_EQ_WORD_P1);
+    else if (cur_mode == 2U)
+        ireg_write_triple(PHY_EQ_WORD_P2);
+    else
+        phy_eq_default();
+    hdmi_rx_write32(REG_AFIFO_ICLR, AFIFO_ERR_MASK);
+    hdmi_rx_audio_fifo_reset(1U);
+    delay_units(100U);
+    hdmi_rx_audio_fifo_reset(0U);
+}
+
 static void rx_step_locked(void)
 {
     uint8_t aud_reconf = 0U;
@@ -995,6 +1087,14 @@ static void rx_step_locked(void)
                                               ((pdec_evt & ACR_N_CHG_ISTS) != 0UL) ? 1U : 0U);
         }
     }
+    rx_dc_tmp = hdmi_rx_read_color_depth();
+    if (rx_dc_tmp != rx_info.color_depth) {
+        rx_info.color_depth = rx_dc_tmp;
+        rx_apply_video_stage();
+#if MS_HAS_HDMI_TX
+        hdmi_tx_apply();
+#endif
+    }
     if (aud_reconf == 0U) {
         rx_scratch32 = hdmi_rx_read32(REG_AFIFO_ISTS) & AFIFO_ERR_MASK;
         if (rx_scratch32 != 0UL) {
@@ -1006,11 +1106,17 @@ static void rx_step_locked(void)
     }
 
     audio_watchdog_poll();
+    rx_afifo_wedge_poll();
 
     if (raw_bypass_mode != last_raw_bypass) {
         last_raw_bypass = raw_bypass_mode;
         input_colour_format_apply(&rx_info, &meas_timing);
         scaler_window_apply();
+#if !MS_IS_S_SERIES
+        out_timing_apply(&out_timing);
+        if ((XBYTE[REG_SYS_F004] & 0x01U) != 0U)
+            XBYTE[REG_OTG_STROBE] |= 0x01U;
+#endif
         vehc_range_apply();
     }
 
@@ -1035,6 +1141,11 @@ void hdmi_rx_reapply_raw_bypass(void)
     if (rx_state == RX_ST_LOCKED)
         input_colour_format_apply(&rx_info, &meas_timing);
     scaler_window_apply();
+#if !MS_IS_S_SERIES
+    out_timing_apply(&out_timing);
+    if ((XBYTE[REG_SYS_F004] & 0x01U) != 0U)
+        XBYTE[REG_OTG_STROBE] |= 0x01U;
+#endif
     vehc_range_apply();
 #if MS_IS_S_SERIES
     if (cur_format == UVC_FMT_RGB24 && video_running != 0U)
@@ -1141,6 +1252,13 @@ void hdmi_rx_poll(void)
         rx_scratch32 = hdmi_rx_read32(REG_MD_ISTS) & MDT_CHANGE_MASK;
         if (rx_scratch32 != 0UL) {
             hdmi_rx_write32(REG_MD_ICLR, rx_scratch32);
+            mdt_clean_ticks = 0U;
+            break;
+        }
+        rx_dc_tmp = hdmi_rx_read_color_depth();
+        if (rx_dc_tmp != rx_phy_cd) {
+            hdmi_rx_pixel_clk_config(rx_dc_tmp);
+            hdmi_rx_write32(REG_MD_ICLR, MDT_VALID_ISTS);
             mdt_clean_ticks = 0U;
             break;
         }

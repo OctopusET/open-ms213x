@@ -643,6 +643,7 @@ fn check5_scaler_matrix(
     let assert_sc = |tag: &str,
                      in_wh: (u16, u16),
                      win_wh: (u16, u16),
+                     disp_wh: (u16, u16),
                      hsc: u16,
                      vsc: u16,
                      hdec: u8,
@@ -656,8 +657,8 @@ fn check5_scaler_matrix(
         let got_vs = r16(x, 0xF65D);
         ensure!(got_in == in_wh, "{tag}: in={got_in:?} want {in_wh:?}");
         ensure!(
-            got_win == win_wh && got_owin == win_wh,
-            "{tag}: win={got_win:?}/{got_owin:?} want {win_wh:?}"
+            got_win == win_wh && got_owin == disp_wh,
+            "{tag}: win={got_win:?} want {win_wh:?}, owin={got_owin:?} want {disp_wh:?}"
         );
         ensure!(
             (got_win.0 & 1) == 0,
@@ -689,6 +690,7 @@ fn check5_scaler_matrix(
         "1080_to_1080",
         (1920, 1080),
         (1920, 1080),
+        (1920, 1080),
         0x1000,
         0x1000,
         0x04,
@@ -697,6 +699,7 @@ fn check5_scaler_matrix(
     assert_sc(
         "1080_to_720",
         (1920, 1080),
+        (1280, 720),
         (1280, 720),
         0x1000,
         0x1000,
@@ -707,6 +710,7 @@ fn check5_scaler_matrix(
         "1080_to_480",
         (1920, 1080),
         (640, 480),
+        (640, 480),
         0x1000,
         0x1000,
         0x10,
@@ -716,6 +720,7 @@ fn check5_scaler_matrix(
         "1080_to_1600x1200",
         (1920, 1080),
         (1600, 1080),
+        (1600, 1200),
         0x1000,
         0x0E66,
         0x08,
@@ -725,6 +730,7 @@ fn check5_scaler_matrix(
         "720_to_1080",
         (1280, 720),
         (1280, 720),
+        (1920, 1080),
         0x0AAB,
         0x0AAB,
         0x04,
@@ -734,6 +740,7 @@ fn check5_scaler_matrix(
         "480_to_1080",
         (640, 480),
         (640, 480),
+        (1920, 1080),
         0x0555,
         0x071C,
         0x04,
@@ -742,6 +749,7 @@ fn check5_scaler_matrix(
     assert_sc(
         "4k30_to_720",
         (1920, 1080),
+        (1280, 720),
         (1280, 720),
         0x1000,
         0x1000,
@@ -752,6 +760,7 @@ fn check5_scaler_matrix(
         "4k60_to_480",
         (1920, 1080),
         (640, 480),
+        (640, 480),
         0x1000,
         0x1000,
         0x10,
@@ -761,6 +770,7 @@ fn check5_scaler_matrix(
         "1440_to_1080",
         (2560, 1440),
         (1280, 1080),
+        (1920, 1080),
         0x0AAB,
         0x1000,
         0x08,
@@ -770,6 +780,7 @@ fn check5_scaler_matrix(
         "1366_even",
         (1366, 768),
         (682, 768),
+        (1920, 1080),
         0x05AF,
         0x0B61,
         0x10,

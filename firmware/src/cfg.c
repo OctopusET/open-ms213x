@@ -15,6 +15,7 @@
 __xdata struct ms_cfg_body cfg_live;
 __xdata uint8_t cfg_source;
 volatile __xdata uint8_t cfg_dirty;
+volatile __xdata uint8_t cfg_dirty2;
 
 static __xdata uint8_t cfg_boot_valid;
 static volatile __xdata uint8_t cfg_pu_dirty;
@@ -76,7 +77,14 @@ static void cfg_sanitize_live(void) MS_NONBANKED
             cfg_live.serial_override[i] = 0xFFU;
     }
 
-    for (i = 0U; i < 5U; i++)
+#if MS_ASPECT_CAPABLE
+    if (cfg_live.aspect_mode > 1U)
+        cfg_live.aspect_mode = 0U;
+#else
+    cfg_live.aspect_mode = 0U;
+#endif
+
+    for (i = 0U; i < 4U; i++)
         cfg_live.reserved[i] = 0U;
 }
 
@@ -124,6 +132,7 @@ void cfg_init(void) MS_NONBANKED
     uint16_t calc_crc;
 
     cfg_dirty = 0U;
+    cfg_dirty2 = 0U;
     cfg_pu_dirty = 0U;
     cfg_boot_valid = 0U;
 
@@ -168,6 +177,13 @@ uint8_t cfg_get_default_key(uint8_t key) MS_NONBANKED
         v = cfg_hard_default_byte(key);
     if (key == CFG_KEY_SPDIF_OUT) {
 #if MS_SPDIF_CAPABLE
+        return (v <= 1U) ? v : 0U;
+#else
+        return 0U;
+#endif
+    }
+    if (key == CFG_KEY_ASPECT_MODE) {
+#if MS_ASPECT_CAPABLE
         return (v <= 1U) ? v : 0U;
 #else
         return 0U;
@@ -238,6 +254,15 @@ uint8_t cfg_set_key_val(uint8_t key, uint8_t val) MS_NONBANKED
         if (val > 100U) err = CFG_ERR_RANGE;
         else dbit = CFG_DIRTY_PU;
         break;
+    case CFG_KEY_ASPECT_MODE:
+        if (val > 1U) {
+            err = CFG_ERR_RANGE;
+#if !MS_ASPECT_CAPABLE
+        } else if (val != 0U) {
+            err = CFG_ERR_UNSUPPORTED;
+#endif
+        }
+        break;
     default:
         err = CFG_ERR_BAD_KEY;
         break;
@@ -256,7 +281,10 @@ uint8_t cfg_set_key_val(uint8_t key, uint8_t val) MS_NONBANKED
     else if (key == CFG_KEY_PU_SATURATION)
         cfg_pu_dirty |= 0x08U;
     cfg_source = MS_CFG_SRC_RAM_OVERRIDE;
-    cfg_dirty |= dbit;
+    if (key == CFG_KEY_ASPECT_MODE)
+        cfg_dirty2 |= CFG_DIRTY2_ASPECT;
+    else
+        cfg_dirty |= dbit;
     return CFG_ERR_OK;
 }
 
@@ -355,6 +383,7 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
         }
         cfg_pu_dirty = 0x0FU;
         cfg_dirty = 0xFFU;
+        cfg_dirty2 = CFG_DIRTY2_ASPECT;
         buf[7] = CFG_ERR_OK;
         return;
     }
@@ -373,6 +402,9 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
 void cfg_apply_pending(void) MS_NONBANKED
 {
     uint8_t dirty;
+#if MS_ASPECT_CAPABLE
+    uint8_t dirty2;
+#endif
     uint8_t pu_mask;
     uint8_t b, c, h, s;
     uint8_t q_def;
@@ -381,12 +413,21 @@ void cfg_apply_pending(void) MS_NONBANKED
     EA = 0;
     dirty = cfg_dirty;
     cfg_dirty = 0U;
+#if MS_ASPECT_CAPABLE
+    dirty2 = cfg_dirty2;
+#endif
+    cfg_dirty2 = 0U;
     pu_mask = cfg_pu_dirty;
     cfg_pu_dirty = 0U;
     EA = 1;
 
+#if MS_ASPECT_CAPABLE
+    if (dirty == 0U && dirty2 == 0U)
+        return;
+#else
     if (dirty == 0U)
         return;
+#endif
 
     if (dirty & CFG_DIRTY_NOSIG)
         nosig_mode = cfg_live.nosig_mode;
@@ -467,5 +508,10 @@ void cfg_apply_pending(void) MS_NONBANKED
 #if MS_HAS_HDMI_TX
     if (dirty & CFG_DIRTY_EDID)
         edid_filter_on_mode_change();
+#endif
+
+#if MS_ASPECT_CAPABLE
+    if (dirty2 & CFG_DIRTY2_ASPECT)
+        video_aspect_reapply();
 #endif
 }

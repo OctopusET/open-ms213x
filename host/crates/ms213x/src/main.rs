@@ -16,7 +16,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use ms213x_chip::{ChipError, WriteMode};
 use ms213x_hid::{DeviceSelector, TransportError};
 use ms213x_proto::cfg::{
-    CfgKey, EdidMode, MjpegQDefault, MjpegVehcMode, NosigMode, parse_bool_str,
+    AspectMode, CfgKey, EdidMode, MjpegQDefault, MjpegVehcMode, NosigMode, parse_bool_str,
 };
 use ms213x_proto::image::OsdFit;
 
@@ -285,6 +285,10 @@ pub struct PatchFwArgs {
     #[arg(long, value_name = "B,C,H,S", value_parser = parse_pu_def_arg)]
     pub pu_def: Option<[u8; 4]>,
 
+    /// Override hardware aspect-ratio mode (stretch or aspect; requires CAP_ASPECT_MODE).
+    #[arg(long, value_name = "MODE", value_parser = parse_aspect_mode_arg)]
+    pub aspect_mode: Option<AspectMode>,
+
     /// Replace V3b OSD slot 0 (0x1A000..0x1C71A) by encoding a PNG image to 260x77 4bpp.
     #[arg(long, value_name = "PNG", conflicts_with = "osd_raw")]
     pub osd_png: Option<PathBuf>,
@@ -306,13 +310,13 @@ pub struct PatchFwArgs {
 pub enum ConfigCommand {
     /// Read live volatile RAM config (all keys or one named key).
     Get {
-        /// Optional single key name (e.g. nosig_mode, raw_bypass_mode, pu_brightness, pu_def, serial).
+        /// Optional single key name (e.g. nosig_mode, raw_bypass_mode, aspect_mode, pu_brightness, pu_def, serial).
         key: Option<String>,
     },
 
     /// Set one volatile RAM key via 0xA0 0x03 (reverts on replug; refused on stock firmware).
     Set {
-        /// Key name (e.g. nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, pu_brightness, pu_def).
+        /// Key name (e.g. nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, aspect_mode, pu_brightness, pu_def).
         key: String,
 
         /// New value.
@@ -425,6 +429,10 @@ fn parse_mjpeg_vehc_arg(s: &str) -> Result<MjpegVehcMode, String> {
 
 fn parse_edid_mode_arg(s: &str) -> Result<EdidMode, String> {
     EdidMode::parse_str(s).map_err(|e| e.to_string())
+}
+
+fn parse_aspect_mode_arg(s: &str) -> Result<AspectMode, String> {
+    AspectMode::parse_str(s).map_err(|e| e.to_string())
 }
 
 fn parse_pu_def_arg(s: &str) -> Result<[u8; 4], String> {
@@ -629,6 +637,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 spdif_out,
                 edid_mode,
                 pu_def,
+                aspect_mode,
                 osd_png,
                 osd_fit,
                 osd_dither,
@@ -653,6 +662,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 spdif_out,
                 edid_mode,
                 pu_def,
+                aspect_mode,
                 osd_png,
                 osd_fit: osd_fit.into(),
                 osd_dither,
@@ -721,6 +731,8 @@ mod tests {
             "fallback",
             "--pu-def",
             "45,55,50,60",
+            "--aspect-mode",
+            "aspect",
             "--edid",
             "edid.bin",
             "--profile",
@@ -741,6 +753,7 @@ mod tests {
                 assert_eq!(args.spdif_out, Some(true));
                 assert_eq!(args.edid_mode, Some(EdidMode::Fallback));
                 assert_eq!(args.pu_def, Some([45, 55, 50, 60]));
+                assert_eq!(args.aspect_mode, Some(AspectMode::Aspect));
                 assert_eq!(args.osd_png, None);
                 assert_eq!(args.osd_raw, None);
                 assert_eq!(args.osd_fit, OsdFitArg::Contain);

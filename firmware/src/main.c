@@ -106,7 +106,7 @@ void main(void)
             erase_pending = 0;
         }
         if (!recovery_mode) {
-            if (cfg_dirty != 0U)
+            if (cfg_dirty != 0U || cfg_dirty2 != 0U)
                 cfg_apply_pending();
             EA = 0;
             now_tick = tick_count;

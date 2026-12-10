@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
 #include "board.h"
+#include "cfg.h"
 #include "uvc.h"
 #include "video.h"
 #include "mjpeg.h"
@@ -41,6 +42,12 @@ static __xdata uint8_t  sc_predec;
 static __xdata uint8_t  sc_fps;
 static volatile __xdata uint32_t sc_num32;
 static volatile __xdata uint32_t sc_den32;
+#if !MS_IS_S_SERIES
+__xdata uint16_t sc_disp_w;
+__xdata uint16_t sc_disp_h;
+__xdata uint16_t sc_pad_x;
+__xdata uint16_t sc_pad_y;
+#endif
 #if MS_IS_S_SERIES
 static __xdata uint16_t sc1_in_w;
 static __xdata uint16_t sc2_out_w;
@@ -548,20 +555,63 @@ static void s_direct_mjpeg_vtotal_adjust(void)
     WRITE_LE16(REG_S_SC_F664, delay_lines);
 }
 #else
-static void scaler_compute_win(void)
+static uint16_t sc_aspect_scale(uint16_t a, uint16_t b, uint16_t d)
 {
-    uint16_t tot_fps;
+    sc_num32 = (uint32_t)a * (uint32_t)b;
+    sc_num32 += (uint32_t)(d >> 1);
+    sc_den32 = (uint32_t)d;
+    sc_num32 /= sc_den32;
+    return (sc_num32 > 0xFFFFUL) ? 0xFFFFU : (uint16_t)sc_num32;
+}
+
+static void scaler_compute_aspect(void)
+{
+    uint16_t tmp;
 
     if (sc_src_w < 2U) sc_src_w = 640U;
     if (sc_src_h < 2U) sc_src_h = 480U;
     if (sc_dst_w < 2U) sc_dst_w = 640U;
     if (sc_dst_h < 2U) sc_dst_h = 480U;
-    if (sc_fps == 0U)  sc_fps = 30U;
 
-    sc_win_w = (sc_src_w < sc_dst_w) ? sc_src_w : sc_dst_w;
+    sc_disp_w = sc_dst_w;
+    sc_disp_h = sc_dst_h;
+    sc_pad_x = 0U;
+    sc_pad_y = 0U;
+
+    if (cfg_live.aspect_mode == 0U || signal_present == 0U || raw_bypass_mode != 0U)
+        return;
+
+    /* Integer aspect scaling (in_timing.vactive is already frame height on 1080i). */
+    tmp = sc_aspect_scale(sc_src_w, sc_dst_h, sc_src_h);
+    if (tmp < sc_dst_w) {
+        tmp &= (uint16_t)~1U;
+        if (tmp < 64U)
+            tmp = 64U;
+        if ((uint16_t)(sc_dst_w - tmp) <= 4U)
+            tmp = sc_dst_w;
+        sc_disp_w = tmp;
+        sc_pad_x = (uint16_t)(((sc_dst_w - tmp) >> 1) & (uint16_t)~1U);
+    } else if (tmp > sc_dst_w) {
+        tmp = sc_aspect_scale(sc_dst_w, sc_src_h, sc_src_w) & (uint16_t)~1U;
+        if (tmp < 64U)
+            tmp = 64U;
+        if (tmp > sc_dst_h || (uint16_t)(sc_dst_h - tmp) <= 4U)
+            tmp = sc_dst_h;
+        sc_disp_h = tmp;
+        sc_pad_y = (uint16_t)(((sc_dst_h - tmp) >> 1) & (uint16_t)~1U);
+    }
+}
+
+static void scaler_compute_win(void)
+{
+    uint16_t tot_fps;
+
+    if (sc_fps == 0U) sc_fps = 30U;
+
+    sc_win_w = (sc_src_w < sc_disp_w) ? sc_src_w : sc_disp_w;
     if (sc_win_w > OTG_WIN_MAX_W)
         sc_win_w = OTG_WIN_MAX_W;
-    sc_win_h = (sc_src_h < sc_dst_h) ? sc_src_h : sc_dst_h;
+    sc_win_h = (sc_src_h < sc_disp_h) ? sc_src_h : sc_disp_h;
     if (sc_win_h > OTG_WIN_MAX_H)
         sc_win_h = OTG_WIN_MAX_H;
 
@@ -571,7 +621,7 @@ static void scaler_compute_win(void)
 
     if ((raw_bypass_mode & RAW_BYPASS_VEHC_BIT) == 0U) {
         /* 2560-wide rule: clean 3:2 horizontal upscale (1280 -> 1920, HSCALE=0x0AAB). */
-        if (sc_src_w == 2560U && sc_src_h >= 1080U && sc_dst_w == 1920U && sc_dst_h == 1080U
+        if (sc_src_w == 2560U && sc_src_h >= 1080U && sc_disp_w == 1920U && sc_disp_h == 1080U
             && sc_in_vf >= 4900U && sc_fps > 50U) {
             sc_win_w = 1280U;
         } else {
@@ -596,6 +646,7 @@ static void scaler_apply_state(void)
     if (sc_predec == 0U)
         XBYTE[REG_IN_WIN_CTRL] &= (uint8_t)~IN_WIN_CUSTOM;
 
+    scaler_compute_aspect();
     scaler_compute_win();
 
     /* Stage A: Pre-SDRAM downscaler / decimator (0xF601..0xF60F). */
@@ -619,11 +670,11 @@ static void scaler_apply_state(void)
     else                 sel = 0x44U;
     XBYTE[REG_SCALER_VDECIM] = sel;
 
-    /* Stage B: Post-SDRAM Q12 upscaler (0xF65B..0xF663). */
-    WRITE_LE16(REG_HSCALE,      scale_ratio_q12(sc_win_w, sc_dst_w));
-    WRITE_LE16(REG_VSCALE,      scale_ratio_q12(sc_win_h, sc_dst_h));
-    WRITE_LE16(REG_SCALE_WIN_W, sc_win_w);
-    WRITE_LE16(REG_SCALE_WIN_H, sc_win_h);
+    /* Stage B: Post-SDRAM Q12 upscaler (0xF65B..0xF663); write disp size to 0xF660/0xF662. */
+    WRITE_LE16(REG_HSCALE,      scale_ratio_q12(sc_win_w, sc_disp_w));
+    WRITE_LE16(REG_VSCALE,      scale_ratio_q12(sc_win_h, sc_disp_h));
+    WRITE_LE16(REG_SCALE_WIN_W, sc_disp_w);
+    WRITE_LE16(REG_SCALE_WIN_H, sc_disp_h);
 
     /* Commit both latches only when OTG/scaler clocks are active; preserve 0xF600[7]. */
     sctl = (XBYTE[REG_SCALER_STROBE] & (uint8_t)~0x80U)
@@ -805,8 +856,8 @@ void frame_rate_apply(void)
 
     out_timing.vfreq = (uint16_t)stream_fps * 100U;
     pixclk_set_divider(div);
-    out_timing_apply(&out_timing);
     scaler_window_apply();
+    out_timing_apply(&out_timing);
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 #endif
 

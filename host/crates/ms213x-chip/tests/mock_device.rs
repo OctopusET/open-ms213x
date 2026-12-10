@@ -6,10 +6,10 @@ use ms213x_chip::{ChipError, Device, DumpScope, EdidReadResult, FlashReadMethod}
 use ms213x_hid::{MockOpenCfg, MockTransport, Transport, TransportError};
 use ms213x_proto::ProtoError;
 use ms213x_proto::cfg::{
-    CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES, CAP_SPDIF_OUT, CAP_UVC_XU, CfgKey, EdidMode, MSCF_BLOB_LEN,
-    MSCF_EDID_LEN, MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, MjpegQDefault, MjpegVehcMode, MscfBlob,
-    MscfBody, MscfCaps, MscfProfile, MscfSource, MscfTarget, NosigMode, TARGET_MS2130,
-    TARGET_MS2130S, TARGET_MS2131, TARGET_MS2131S,
+    AspectMode, CAP_ASPECT_MODE, CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES, CAP_SPDIF_OUT, CAP_UVC_XU,
+    CfgKey, EdidMode, MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER,
+    MjpegQDefault, MjpegVehcMode, MscfBlob, MscfBody, MscfCaps, MscfProfile, MscfSource,
+    MscfTarget, NosigMode, TARGET_MS2130, TARGET_MS2130S, TARGET_MS2131, TARGET_MS2131S,
 };
 use ms213x_proto::chip::{ChipFamily, ChipModel};
 use ms213x_proto::image::{
@@ -1127,6 +1127,60 @@ fn open_cfg_refuses_stock_echo_stock_stall_and_recovery_before_mutating() {
         rep.applied
             .iter()
             .any(|k| k.key == "spdif_out_mode" && k.raw_value == 0)
+    );
+    assert!(
+        rep.applied
+            .iter()
+            .any(|k| k.key == "aspect_mode" && k.raw_value == 0)
+    );
+
+    // Device lacking CAP_ASPECT_MODE (e.g. V3 S-series) allows aspect_mode=stretch (0)
+    // and rejects aspect_mode=aspect (1) via both set_cfg_field and apply_cfg_profile.
+    let v3_no_aspect = MockOpenCfg::new(
+        TARGET_MS2131S,
+        CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_S_SERIES | CAP_OSD,
+        0,
+        4,
+        &MscfBody::default(),
+    );
+    let mut v3_dev =
+        Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(v3_no_aspect))
+            .unwrap();
+    assert!(!v3_dev.info().open_cfg.unwrap().caps.aspect_mode);
+    assert_eq!(v3_dev.set_cfg_field(CfgKey::AspectMode, 0).unwrap(), 0);
+    assert!(matches!(
+        v3_dev.set_cfg_field(CfgKey::AspectMode, 1),
+        Err(ChipError::OpenCfgUnsupportedFeature(_))
+    ));
+    assert!(matches!(
+        v3_dev.apply_cfg_profile(&MscfProfile {
+            aspect_mode: Some(AspectMode::Aspect),
+            ..Default::default()
+        }),
+        Err(ChipError::OpenCfgUnsupportedFeature(_))
+    ));
+
+    // V2 device with CAP_ASPECT_MODE allows setting/reading/resetting key 19 (aspect_mode).
+    let v2_aspect = MockOpenCfg::new(
+        TARGET_MS2131,
+        CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_ASPECT_MODE,
+        0,
+        4,
+        &MscfBody::default(),
+    );
+    let mut v2_dev =
+        Device::probe(MockTransport::for_model(ChipModel::Ms2131).with_open_cfg(v2_aspect))
+            .unwrap();
+    assert!(v2_dev.info().open_cfg.unwrap().caps.aspect_mode);
+    assert_eq!(v2_dev.set_cfg_field(CfgKey::AspectMode, 1).unwrap(), 1);
+    assert_eq!(
+        v2_dev.read_live_cfg().unwrap().aspect_mode,
+        AspectMode::Aspect
+    );
+    v2_dev.reset_ram_cfg().unwrap();
+    assert_eq!(
+        v2_dev.read_live_cfg().unwrap().aspect_mode,
+        AspectMode::Stretch
     );
 }
 

@@ -36,7 +36,8 @@
 #define UVC_XU_CS_MJPEG_Q_DEFAULT   4U
 #define UVC_XU_CS_SPDIF_OUT_MODE    5U
 #define UVC_XU_CS_EDID_MODE         6U
-#define UVC_XU_NUM_CONTROLS         6U
+#define UVC_XU_CS_ASPECT_MODE       7U
+#define UVC_XU_NUM_CONTROLS         7U
 #else
 #define UVC_VC_ENTITY_MAX       UVC_VC_ENTITY_OT
 #endif

@@ -594,6 +594,10 @@ SBIT(SPIM_DONE,  0xC8, 7);
 #define REG_PIC_F65F            0xF65FU
 #define REG_SCALE_WIN_W         0xF660U
 #define REG_SCALE_WIN_H         0xF662U
+#define REG_OTG_BORDER_Y        0xF668U
+#define REG_OTG_BORDER_CB       0xF669U
+#define REG_OTG_BORDER_CR       0xF66AU
+#define REG_OTG_BORDER_CTRL     0xF66BU
 #define REG_VEHC_BASE           0xF6B0U
 #endif
 
