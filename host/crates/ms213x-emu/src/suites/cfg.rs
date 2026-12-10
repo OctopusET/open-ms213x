@@ -243,8 +243,8 @@ fn run_emu(
 }
 
 /// Verify every `EA=0` critical section inside `_cfg_apply_pending` in `cfg.asm` is <= 48 insns.
-fn check_cfg_apply_ea0_static(build_dir: &Path) -> Result<usize, EmuError> {
-    let asm_path = build_dir.join("cfg.asm");
+fn check_cfg_apply_ea0_static(map_path: &Path) -> Result<usize, EmuError> {
+    let asm_path = super::variant_sibling(map_path, "cfg.asm");
     let text = fs::read_to_string(&asm_path).map_err(|source| EmuError::IoPath {
         path: asm_path.clone(),
         source,
@@ -3766,8 +3766,7 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     })?;
     let syms = parse_map_symbols_file(&args.map)?;
 
-    let build_dir = args.map.parent().unwrap_or_else(|| Path::new("."));
-    let ea0_insns = check_cfg_apply_ea0_static(build_dir)?;
+    let ea0_insns = check_cfg_apply_ea0_static(&args.map)?;
     let (patched_code, exp_tid, cap_flags) =
         check_offline_patch_and_fallback(&bin_bytes, &syms, &args.target, args.v3)?;
     check_hid_0xa0_and_recovery(

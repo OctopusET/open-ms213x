@@ -2161,10 +2161,7 @@ fn check15_edid_filter_fuzz_regressions(
         .get("_edid_fsm_state")
         .ok_or_else(|| EmuError::Assertion("missing _edid_fsm_state".into()))?
         as usize;
-    let rst_path = map_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("edid_filter.rst");
+    let rst_path = super::variant_sibling(map_path, "edid_filter.rst");
     let rst_text = fs::read_to_string(&rst_path).map_err(|source| EmuError::IoPath {
         path: rst_path,
         source,

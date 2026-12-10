@@ -474,7 +474,6 @@ version = "0.3.1"
 dependencies = [
  "clap",
  "ms213x-proto",
- "serde",
  "serde_json",
  "thiserror",
 ]

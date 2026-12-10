@@ -2,15 +2,14 @@
 
 #![forbid(unsafe_code)]
 
-//! Firmware build driver (`sdcc-build`, `stage`), `3C C3` container packer (`mkimage`),
-//! static binary/map analyzer (`check-static`), and OSD bitmap generator (`gen-osd-logo`).
+//! MS213x `3C C3` container packer (`mkimage`), static binary/map analyzer (`check-static`),
+//! and OSD bitmap generator (`gen-osd-logo`).
 
 pub mod check_static;
 pub mod ihex;
 pub mod map;
 pub mod mkimage;
 pub mod osd;
-pub mod sdcc_build;
 
 use std::path::PathBuf;
 

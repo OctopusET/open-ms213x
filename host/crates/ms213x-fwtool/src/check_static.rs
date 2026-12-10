@@ -23,7 +23,28 @@ use ms213x_proto::image::{
 
 use crate::FwtoolError;
 use crate::map::{parse_map_areas, parse_map_symbols, parse_mem_free_stack};
-use crate::sdcc_build::find_in_path;
+
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    let p = Path::new(name);
+    if p.components().count() > 1 {
+        return p.is_file().then(|| p.to_path_buf());
+    }
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+        #[cfg(windows)]
+        {
+            let cand_exe = dir.join(format!("{name}.exe"));
+            if cand_exe.is_file() {
+                return Some(cand_exe);
+            }
+        }
+    }
+    None
+}
 
 /// CLI arguments for `ms213x-fwtool check-static`.
 #[derive(Debug, Clone, Args)]
@@ -34,6 +55,9 @@ pub struct CheckStaticArgs {
     /// Skip external `ms213x` CLI cross-check (in-process `ms213x-proto` checks still run).
     #[arg(long)]
     pub no_ms213x: bool,
+    /// Optional filename prefix filtering `.asm` files in the build directory.
+    #[arg(long)]
+    pub asm_prefix: Option<String>,
     /// Positional artifact paths: V2 `[RAW, MAP, MEM, BIN]` or V3 `[CODE, MAP, BIN]`.
     pub paths: Vec<PathBuf>,
 }
@@ -435,6 +459,7 @@ fn check_isr_oseg_and_calls(
     build_dir: &Path,
     v3: bool,
     syms: &BTreeMap<String, u32>,
+    asm_prefix: Option<&str>,
 ) -> Result<usize, FwtoolError> {
     let mut asm_files: Vec<PathBuf> = Vec::new();
     for entry in fs::read_dir(build_dir).map_err(|source| FwtoolError::IoPath {
@@ -444,6 +469,14 @@ fn check_isr_oseg_and_calls(
         let entry = entry?;
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) == Some("asm") {
+            if let Some(pfx) = asm_prefix {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !name.starts_with(pfx) {
+                    continue;
+                }
+            }
             asm_files.push(path);
         }
     }
@@ -948,6 +981,7 @@ fn run_v2(
     mem_path: &Path,
     v2_path: &Path,
     no_ms213x: bool,
+    asm_prefix: Option<&str>,
 ) -> Result<(), FwtoolError> {
     let code = read_bytes(raw_path)?;
     let v2_bytes = read_bytes(v2_path)?;
@@ -1055,7 +1089,7 @@ fn run_v2(
     }
 
     let build_dir = raw_path.parent().unwrap_or_else(|| Path::new("."));
-    let usb_isr_reach = check_isr_oseg_and_calls(build_dir, false, &syms)?;
+    let usb_isr_reach = check_isr_oseg_and_calls(build_dir, false, &syms, asm_prefix)?;
     let mscf = check_mscf(&code, &v2_bytes, &syms, false)?;
     let _ = roundtrip_verify(&v2_bytes)?;
     let proto_rep = check_proto_container(&v2_bytes, ContainerKind::V2Flat, code_len, None)?;
@@ -1096,6 +1130,7 @@ fn run_v3(
     map_path: &Path,
     v3_path: &Path,
     no_ms213x: bool,
+    asm_prefix: Option<&str>,
 ) -> Result<(), FwtoolError> {
     let code = read_bytes(code_path)?;
     let v3_bytes = read_bytes(v3_path)?;
@@ -1302,7 +1337,7 @@ fn run_v3(
     }
 
     let build_dir = code_path.parent().unwrap_or_else(|| Path::new("."));
-    let usb_isr_reach = check_isr_oseg_and_calls(build_dir, true, &syms)?;
+    let usb_isr_reach = check_isr_oseg_and_calls(build_dir, true, &syms, asm_prefix)?;
     let mscf = check_mscf(&code, &v3_bytes, &syms, true)?;
     let has_osd = (mscf.cap_flags & 0x40) != 0;
 
@@ -1422,12 +1457,14 @@ fn run_v3(
 
 /// Execute `check-static` subcommand.
 pub fn run_cli(args: CheckStaticArgs) -> Result<(), FwtoolError> {
+    let asm_prefix = args.asm_prefix.as_deref();
     if args.v3 && args.paths.len() == 3 {
         return run_v3(
             &args.paths[0],
             &args.paths[1],
             &args.paths[2],
             args.no_ms213x,
+            asm_prefix,
         );
     }
     if !args.v3 && args.paths.len() == 4 {
@@ -1437,10 +1474,11 @@ pub fn run_cli(args: CheckStaticArgs) -> Result<(), FwtoolError> {
             &args.paths[2],
             &args.paths[3],
             args.no_ms213x,
+            asm_prefix,
         );
     }
     Err(check_err(
-        "usage: ms213x-fwtool check-static [--no-ms213x] RAW MAP MEM V2BIN | --v3 [--no-ms213x] CODE MAP V3BIN",
+        "usage: ms213x-fwtool check-static [--no-ms213x] [--asm-prefix PFX] RAW MAP MEM V2BIN | --v3 [--no-ms213x] [--asm-prefix PFX] CODE MAP V3BIN",
     ))
 }
 

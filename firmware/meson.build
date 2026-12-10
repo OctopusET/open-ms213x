@@ -100,9 +100,7 @@ if build_firmware
     install: false,
   )
 
-  fw_deps = files(
-    'crt/crt_ms213x.asm',
-    'crt/crt_ms213xs.asm',
+  fw_headers = files(
     'include/audio.h',
     'include/board.h',
     'include/cfg.h',
@@ -123,29 +121,14 @@ if build_firmware
     'include/usb_desc.h',
     'include/uvc.h',
     'include/video.h',
-    'src/audio.c',
-    'src/board.c',
-    'src/cfg.c',
-    'src/cfg_blob.c',
-    'src/dwc3.c',
-    'src/edid.c',
-    'src/edid_filter.c',
-    'src/hdmi_rx.c',
-    'src/hdmi_tx.c',
-    'src/hid.c',
-    'src/irq.c',
-    'src/main.c',
-    'src/mjpeg.c',
-    'src/osd.c',
-    'src/scaler.c',
-    'src/sfr_win.c',
-    'src/spi.c',
-    'src/uac.c',
-    'src/usb.c',
-    'src/usb_desc.c',
-    'src/uvc.c',
-    'src/video.c',
   )
+
+  fw_isr_srcs = [
+    'irq', 'sfr_win', 'spi', 'dwc3', 'usb', 'usb_desc',
+    'cfg_blob', 'cfg', 'hid', 'uvc', 'uac',
+  ]
+  fw_bank0_srcs = ['video', 'scaler', 'mjpeg']
+  fw_bank1_base_srcs = ['hdmi_rx', 'edid', 'audio']
 
   if build_host
     ms213x_test_env = {'MS213X': ms213x_bin_path}
@@ -329,57 +312,208 @@ if build_firmware
 
   fw_install_dir = get_option('datadir') / 'open-ms213x' / 'firmware'
   fw_src_dir = meson.current_source_dir()
+  fw_inc_dir = fw_src_dir / 'include'
+  fw_build_dir = meson.current_build_dir()
   fw_exec_py = ['-c', 'import subprocess, sys; raise SystemExit(subprocess.call(sys.argv[1:]))']
+
+  any_osd = false
+  foreach vname : selected_variants
+    if variant_specs[vname]['osd'] == 1
+      any_osd = true
+    endif
+  endforeach
+
+  osd_logo_target = disabler()
+  if any_osd
+    osd_logo_target = custom_target(
+      'fw-osd-logo',
+      output: 'osd_logo.bin',
+      command: [fwtool_bin, 'gen-osd-logo', '@OUTPUT@'],
+      build_by_default: false,
+    )
+  endif
 
   foreach vname : selected_variants
     spec = variant_specs[vname]
-    v_work_dir = meson.current_build_dir() / vname
     v_banked = spec['banked'] == 1
     v_target = spec['target']
+    v_prefix = vname + '__'
+
+    v_cflags = [
+      '-mmcs51',
+      v_banked ? '--model-huge' : '--model-large',
+      '--opt-code-size',
+      '--norestartseqatomics',
+      '--Werror',
+      '-DMS_IS_S_SERIES=' + spec['s_series'].to_string(),
+      '-DMS_BANKED=' + spec['banked'].to_string(),
+      '-DMS_HAS_HDMI_TX=' + spec['hdmi_tx'].to_string(),
+      '-DMS_DEFAULT_PID=' + spec['pid'],
+      '-DMS_CPU_MHZ=' + spec['cpu_mhz'],
+      '-DMS_MJPEG_QTAB_ZIGZAG=' + spec['qtab_zigzag'].to_string(),
+      '-DMS_HAS_EXT_CODEC=' + spec['ext_codec'].to_string(),
+      '-DMS_ENABLE_SPDIF_I2S_OUT=' + spec['spdif'].to_string(),
+      '-DMS_ENABLE_UVC_XU=' + spec['xu'].to_string(),
+      '-DMS_ENABLE_OSD=' + spec['osd'].to_string(),
+      '-DMS_MJPEG_STOCK_VEHC=0',
+      '-DMS_NOSIG_MODE_DEFAULT=' + spec['nosig'].to_string(),
+      '-DMS_RAW_BYPASS_DEFAULT=' + spec['raw_bypass'].to_string(),
+      '-DMS_SHARPNESS_DEFAULT=0',
+      '-DMS_MJPEG_Q_DEFAULT=0',
+      '-DMS_EDID_MODE_DEFAULT=0',
+      '-DMS_SPDIF_OUT_DEFAULT=' + spec['spdif'].to_string(),
+      '-DMS_PU_DEF_BRIGHTNESS=50',
+      '-DMS_PU_DEF_CONTRAST=50',
+      '-DMS_PU_DEF_HUE=50',
+      '-DMS_PU_DEF_SATURATION=50',
+      '-I' + fw_inc_dir,
+    ]
+
+    crt_stem = v_banked ? 'crt_ms213xs' : 'crt_ms213x'
+    crt_rel = custom_target(
+      'fw-' + vname + '-' + crt_stem,
+      input: files('crt' / (crt_stem + '.asm')),
+      output: v_prefix + crt_stem + '.rel',
+      command: [sdas8051, '-plosgffw', '@OUTPUT@', '@INPUT@'],
+    )
+
+    main_obj = custom_target(
+      'fw-' + vname + '-main',
+      input: files('src/main.c'),
+      output: [v_prefix + 'main.rel', v_prefix + 'main.asm'],
+      depend_files: fw_headers,
+      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT@'],
+    )
+    board_obj = custom_target(
+      'fw-' + vname + '-board',
+      input: files('src/board.c'),
+      output: [v_prefix + 'board.rel', v_prefix + 'board.asm'],
+      depend_files: fw_headers,
+      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT@'],
+    )
+
+    isr_rels = []
+    foreach stem : fw_isr_srcs
+      obj = custom_target(
+        'fw-' + vname + '-' + stem,
+        input: files('src' / (stem + '.c')),
+        output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
+        depend_files: fw_headers,
+        command: [sdcc] + v_cflags + ['--nooverlay', '-c', '-o', '@OUTPUT0@', '@INPUT@'],
+      )
+      isr_rels += [obj[0]]
+    endforeach
+
+    bank0_flags = v_banked ? ['--codeseg', 'BANK0', '--constseg', 'CONST'] : []
+    bank0_rels = []
+    foreach stem : fw_bank0_srcs
+      obj = custom_target(
+        'fw-' + vname + '-' + stem,
+        input: files('src' / (stem + '.c')),
+        output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
+        depend_files: fw_headers,
+        command: [sdcc] + v_cflags + bank0_flags + ['-c', '-o', '@OUTPUT0@', '@INPUT@'],
+      )
+      bank0_rels += [obj[0]]
+    endforeach
+
+    bank1_srcs = fw_bank1_base_srcs
+    if spec['hdmi_tx'] == 1
+      bank1_srcs += ['hdmi_tx', 'edid_filter']
+    endif
+    if spec['osd'] == 1
+      bank1_srcs += ['osd']
+    endif
+    bank1_flags = v_banked ? ['--codeseg', 'BANK1', '--constseg', 'CONST'] : []
+    bank1_rels = []
+    foreach stem : bank1_srcs
+      obj = custom_target(
+        'fw-' + vname + '-' + stem,
+        input: files('src' / (stem + '.c')),
+        output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
+        depend_files: fw_headers,
+        command: [sdcc] + v_cflags + bank1_flags + ['-c', '-o', '@OUTPUT0@', '@INPUT@'],
+      )
+      bank1_rels += [obj[0]]
+    endforeach
 
     v_osd_png = spec.get('osd_png', '')
     fw_base_output = v_osd_png != '' ? (vname + '.base.bin') : (vname + '.bin')
 
-    fw_target = custom_target(
-      'fw-' + vname,
-      output: fw_base_output,
-      depend_files: fw_deps,
-      command: [
-        fwtool_bin,
-        'sdcc-build',
-        '--sdcc', sdcc.full_path(),
-        '--sdas', sdas8051.full_path(),
-        '--sdld', sdld.full_path(),
-        '--sdobjcopy', sdobjcopy.full_path(),
-        '--sdcc-lib-huge', sdcc_lib_huge,
-        '--fw-dir', fw_src_dir,
-        '--work-dir', v_work_dir,
-        '--output', '@OUTPUT@',
-        '--variant', vname,
-        '--banked', spec['banked'].to_string(),
-        '--s-series', spec['s_series'].to_string(),
-        '--hdmi-tx', spec['hdmi_tx'].to_string(),
-        '--has-ext-codec', spec['ext_codec'].to_string(),
-        '--default-pid', spec['pid'],
-        '--cpu-mhz', spec['cpu_mhz'],
-        '--qtab-zigzag', spec['qtab_zigzag'].to_string(),
-        '--nosig', spec['nosig'].to_string(),
-        '--raw-bypass', spec['raw_bypass'].to_string(),
-        '--spdif-out', spec['spdif'].to_string(),
-        '--spdif-default', spec['spdif'].to_string(),
-        '--uvc-xu', spec['xu'].to_string(),
-        '--osd', spec['osd'].to_string(),
-      ],
-      build_by_default: true,
-      install: v_osd_png == '' and get_option('install_firmware'),
-      install_dir: fw_install_dir,
-    )
+    if not v_banked
+      # Link crt_ms213x.rel first so DPTR-only startup overrides mcs51.lib.
+      v_link_target = custom_target(
+        'fw-' + vname + '-link',
+        input: [crt_rel, main_obj[0], board_obj[0]] + bank0_rels + bank1_rels + isr_rels,
+        output: [vname + '.ihx', vname + '.map', vname + '.mem'],
+        command: [
+          sdcc, '-mmcs51', '--model-large',
+          '--iram-size', '256',
+          '--xram-loc', '0x0000', '--xram-size', '0x1F00',
+          '--code-loc', '0x0000', '--code-size', '0xFC00',
+          '--norestartseqatomics', '--Werror',
+          '-o', '@OUTPUT0@', '@INPUT@',
+        ],
+      )
+      v_unstamped = custom_target(
+        'fw-' + vname + '-raw',
+        input: [v_link_target[0]],
+        output: vname + '.unstamped.raw',
+        command: [sdobjcopy, '-I', 'ihex', '-O', 'binary', '--gap-fill', '0xFF', '@INPUT@', '@OUTPUT@'],
+      )
+      fw_target = custom_target(
+        'fw-' + vname,
+        input: [v_unstamped, v_link_target[1]],
+        output: [fw_base_output, vname + '.raw'],
+        command: [
+          fwtool_bin, 'mkimage',
+          '--map', '@INPUT1@',
+          '--code-out', '@OUTPUT1@',
+          '@INPUT0@', '@OUTPUT0@',
+        ],
+        build_by_default: true,
+        install: v_osd_png == '' and get_option('install_firmware'),
+        install_dir: [fw_install_dir, false],
+      )
+    else
+      # main.rel MUST precede crt_ms213xs.rel so __interrupt_vect stays at C:0x0000..0x001D.
+      v_link_target = custom_target(
+        'fw-' + vname + '-link',
+        input: [main_obj[0], crt_rel, board_obj[0]] + isr_rels + bank0_rels + bank1_rels,
+        output: [vname + '.ihx', vname + '.map'],
+        command: [
+          sdld, '-n', '-muwx', '-i', '@OUTPUT0@',
+          '-I', '0x0100', '-X', '0x1f00',
+          '-b', 'HOME=0x0000', '-b', 'BANK0=0x08000', '-b', 'BANK1=0x18000',
+          '-b', 'XSEG=0x0000', '-b', 'PSEG=0x0000', '-b', 'ISEG=0x0000', '-b', 'BSEG=0x0000',
+          '-k', sdcc_lib_huge,
+          '-l', 'mcs51', '-l', 'libsdcc', '-l', 'libint', '-l', 'liblong', '-l', 'libfloat',
+          '@INPUT@',
+        ],
+      )
+      mk_inputs = [v_link_target[0], v_link_target[1]]
+      mk_cmd = [fwtool_bin, 'mkimage', '--v3', '--map', '@INPUT1@', '--code-out', '@OUTPUT1@']
+      if spec['osd'] == 1
+        mk_inputs += [osd_logo_target]
+        mk_cmd += ['--osd', '@INPUT2@']
+      endif
+      mk_cmd += ['@INPUT0@', '@OUTPUT0@']
+      fw_target = custom_target(
+        'fw-' + vname,
+        input: mk_inputs,
+        output: [fw_base_output, vname + '.code'],
+        command: mk_cmd,
+        build_by_default: true,
+        install: v_osd_png == '' and get_option('install_firmware'),
+        install_dir: [fw_install_dir, false],
+      )
+    endif
 
     if v_osd_png != ''
       ms213x_patch_cmd = build_host ? [ms213x_bin] : [sys_ms213x]
       fw_final_target = custom_target(
         'fw-' + vname + '-osd-patch',
-        input: [fw_target],
+        input: [fw_target[0]],
         output: vname + '.bin',
         depend_files: [v_osd_png],
         command: ms213x_patch_cmd + [
@@ -396,24 +530,24 @@ if build_firmware
       fw_bin_targets += [fw_final_target]
       v_bin_dep = fw_final_target
     else
-      fw_bin_targets += [fw_target]
+      fw_bin_targets += [fw_target[0]]
       v_bin_dep = fw_target
     endif
 
-    v_ihx = v_work_dir / (vname + '.ihx')
-    v_map = v_work_dir / (vname + '.map')
-    v_mem = v_work_dir / (vname + '.mem')
-    v_bin = v_osd_png != '' ? (meson.current_build_dir() / (vname + '.bin')) : (v_work_dir / (vname + '.bin'))
+    v_ihx = fw_build_dir / (vname + '.ihx')
+    v_map = fw_build_dir / (vname + '.map')
+    v_mem = fw_build_dir / (vname + '.mem')
+    v_bin = fw_build_dir / (vname + '.bin')
 
     if not v_banked
-      v_raw = v_work_dir / (vname + '.raw')
+      v_raw = fw_build_dir / (vname + '.raw')
 
       test(
         'fw-static-' + vname,
         py3,
-        args: fw_exec_py + [fwtool_bin, 'check-static'] + ms213x_test_flags + [v_raw, v_map, v_mem, v_bin],
+        args: fw_exec_py + [fwtool_bin, 'check-static', '--asm-prefix', v_prefix] + ms213x_test_flags + [v_raw, v_map, v_mem, v_bin],
         env: ms213x_test_env,
-        depends: [fw_target, fwtool_bin] + ms213x_test_deps,
+        depends: [v_link_target, fw_target, v_bin_dep, fwtool_bin] + ms213x_test_deps,
         suite: 'firmware',
         timeout: 60,
       )
@@ -424,7 +558,7 @@ if build_firmware
             'fw-m1-' + vname,
             py3,
             args: fw_exec_py + [emu_bin, 'm1', v_raw, v_ihx, v_map],
-            depends: [fw_target, emu_bin],
+            depends: [v_link_target, fw_target, emu_bin],
             suite: 'firmware',
             timeout: 300,
           )
@@ -433,7 +567,7 @@ if build_firmware
             py3,
             args: fw_exec_py + [emu_bin, 'm2', '--fw-dir', fw_src_dir] + ms213x_test_flags + [v_raw, v_ihx, v_map, v_bin],
             env: ms213x_test_env,
-            depends: [fw_target, emu_bin] + ms213x_test_deps,
+            depends: [v_link_target, fw_target, v_bin_dep, emu_bin] + ms213x_test_deps,
             suite: 'firmware',
             timeout: 300,
           )
@@ -441,7 +575,7 @@ if build_firmware
             'fw-m3-' + vname,
             py3,
             args: fw_exec_py + [emu_bin, 'm3', '--target', 'ms2131', '--fw-dir', fw_src_dir, v_raw, v_ihx, v_map, v_bin],
-            depends: [fw_target, emu_bin],
+            depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
             suite: 'firmware',
             timeout: 300,
           )
@@ -450,7 +584,7 @@ if build_firmware
             'fw-m3-' + vname,
             py3,
             args: fw_exec_py + [emu_bin, 'm3', '--target', 'ms2130', '--fw-dir', fw_src_dir, v_raw, v_ihx, v_map, v_bin],
-            depends: [fw_target, emu_bin],
+            depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
             suite: 'firmware',
             timeout: 300,
           )
@@ -462,7 +596,7 @@ if build_firmware
           'fw-m4-' + vname,
           py3,
           args: fw_exec_py + [emu_bin, 'm4', '--target', v_target, '--fw-dir', fw_src_dir, v_raw, v_map, v_bin],
-          depends: [fw_target, emu_bin],
+          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
           suite: 'firmware',
           timeout: 600,
         )
@@ -472,7 +606,7 @@ if build_firmware
         'fw-cfg-' + vname,
         py3,
         args: fw_exec_py + [emu_bin, 'cfg', '--target', v_target, v_raw, v_map, v_bin],
-        depends: [fw_target, emu_bin],
+        depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
         suite: 'firmware',
         timeout: 300,
       )
@@ -482,20 +616,20 @@ if build_firmware
           'fw-flash-' + vname,
           py3,
           args: fw_exec_py + [emu_bin, 'flash', '--target', v_target, v_raw, v_map, v_bin],
-          depends: [fw_target, emu_bin],
+          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
           suite: 'firmware',
           timeout: 300,
         )
       endif
     else
-      v_code = v_work_dir / (vname + '.code')
+      v_code = fw_build_dir / (vname + '.code')
 
       test(
         'fw-static-' + vname,
         py3,
-        args: fw_exec_py + [fwtool_bin, 'check-static', '--v3'] + ms213x_test_flags + [v_code, v_map, v_bin],
+        args: fw_exec_py + [fwtool_bin, 'check-static', '--v3', '--asm-prefix', v_prefix] + ms213x_test_flags + [v_code, v_map, v_bin],
         env: ms213x_test_env,
-        depends: [fw_target, v_bin_dep, fwtool_bin] + ms213x_test_deps,
+        depends: [v_link_target, fw_target, v_bin_dep, fwtool_bin] + ms213x_test_deps,
         suite: 'firmware',
         timeout: 60,
       )
@@ -506,7 +640,7 @@ if build_firmware
           py3,
           args: fw_exec_py + [emu_bin, 'm5', '--target', v_target, '--fw-dir', fw_src_dir] + ms213x_test_flags + [v_code, v_ihx, v_map, v_bin],
           env: ms213x_test_env,
-          depends: [fw_target, emu_bin] + ms213x_test_deps,
+          depends: [v_link_target, fw_target, v_bin_dep, emu_bin] + ms213x_test_deps,
           suite: 'firmware',
           timeout: 600,
         )
@@ -517,7 +651,7 @@ if build_firmware
           'fw-m4-' + vname,
           py3,
           args: fw_exec_py + [emu_bin, 'm4', '--v3', '--target', v_target, '--fw-dir', fw_src_dir, v_code, v_map, v_bin],
-          depends: [fw_target, emu_bin],
+          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
           suite: 'firmware',
           timeout: 600,
         )
@@ -527,7 +661,7 @@ if build_firmware
         'fw-cfg-' + vname,
         py3,
         args: fw_exec_py + [emu_bin, 'cfg', '--v3', '--target', v_target, v_code, v_map, v_bin],
-        depends: [fw_target, v_bin_dep, emu_bin],
+        depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
         suite: 'firmware',
         timeout: 300,
       )
@@ -537,7 +671,7 @@ if build_firmware
           'fw-codec-' + vname,
           py3,
           args: fw_exec_py + [emu_bin, 'codec', v_code, v_map, v_bin],
-          depends: [fw_target, emu_bin],
+          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
           suite: 'firmware',
           timeout: 120,
         )
@@ -548,7 +682,7 @@ if build_firmware
           'fw-flash-' + vname,
           py3,
           args: fw_exec_py + [emu_bin, 'flash', '--v3', '--target', v_target, v_code, v_map, v_bin],
-          depends: [fw_target, emu_bin],
+          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
           suite: 'firmware',
           timeout: 300,
         )
@@ -556,7 +690,23 @@ if build_firmware
     endif
   endforeach
 
-  stage_cmd = [fwtool_bin, 'stage', '--stamp', '@OUTPUT@', fw_artifacts_dir]
+  stage_py = '''
+import os, pathlib, shutil, sys
+stamp, dst_dir = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+srcs = [pathlib.Path(p) for p in sys.argv[3:]]
+dst_dir.mkdir(parents=True, exist_ok=True)
+wanted = {s.name: s for s in srcs}
+for old in dst_dir.glob("*.bin"):
+    if old.name not in wanted:
+        old.unlink()
+for name, src in sorted(wanted.items()):
+    dst = dst_dir / name
+    tmp = dst_dir / f".{name}.tmp.{os.getpid()}"
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+stamp.write_text("".join(n + "\n" for n in sorted(wanted)), encoding="utf-8")
+'''
+  stage_cmd = [py3, '-c', stage_py, '@OUTPUT@', fw_artifacts_dir]
   if fw_bin_targets.length() > 0
     stage_cmd += ['@INPUT@']
   endif

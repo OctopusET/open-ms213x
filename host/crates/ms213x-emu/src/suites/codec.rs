@@ -477,10 +477,7 @@ fn test_recovery_isolation(
     )?;
 
     // Locate _recovery_mode BSEG bit in board.rst and verify HID-only polling touches 0 I2C / 0 banks.
-    let board_rst = map_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("board.rst");
+    let board_rst = super::variant_sibling(map_path, "board.rst");
     let bit_addr = parse_recovery_mode_bit(&board_rst)?;
     cpu.ram[0x20 + (bit_addr >> 3)] |= 1 << (bit_addr & 7);
 
