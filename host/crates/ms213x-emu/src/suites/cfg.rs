@@ -371,7 +371,7 @@ fn check_offline_patch_and_fallback(
         )));
     }
     let cap_flags = orig_blob[7];
-    if &orig_blob[8..11] != b"\x00\x03\x00" || orig_blob[11] != 22 {
+    if &orig_blob[8..11] != b"\x00\x03\x01" || orig_blob[11] != 22 {
         return Err(EmuError::Assertion(
             "unexpected MSCF fw_ver/policy_ofs".into(),
         ));
