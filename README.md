@@ -9,7 +9,7 @@ Back up SPI flash before flashing.
 
 - [x] MS2130, MS2131, MS2130S, MS2131S USB 3.0/2.0 capture (up to 4K60 / 1440p144 / 1080p240)
 - [x] YUY2, MJPEG, S-series NV12/RGB24, V2 Full-RGB CSC, V2 hardware pillarbox/letterbox, deinterlace bypass, HDMI TX loop-out (MS2131, MS2131S)
-- [x] HDMI-to-UAC 48/96 kHz audio, UVC Extension Unit, `hsdaoh-raw`, V3b OSD splash
+- [x] HDMI-to-UAC 48/96 kHz audio, UVC Extension Unit, raw 4:2:2/RGB24 bypass, V3b OSD splash
 - [x] UVC PU controls (brightness, contrast, saturation, hue, sharpness)
 - [x] Live runtime EDID + HPD pulse, HDR10 DRM detection, XRAM telemetry and VSYNC (`ms213x status`, `edid`)
 - [x] USB flasher (safe `0xFE` erase), 345f:0001 recovery, volatile `0xA0` config, offline `patch` (`--splash`)
@@ -66,12 +66,17 @@ ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
 | `ms2131.bin` | MS2131 | Base capture + HDMI TX loop-out (345f:2131, flat V2) |
 | `ms2130s.bin` | MS2130S | Base capture + NV12/RGB24 (345f:2132, V3a) |
 | `ms2131s.bin` | MS2131S | Base capture + HDMI TX + NV12/RGB24 + CJC8988 (345f:2133, V3a) |
-| `ms2131s-osd.bin` | MS2131S | `ms2131s` + no-signal OSD splash (V3b, patchable via `--splash`) |
+| `ms2130-xu.bin` | MS2130 | `ms2130` + UVC Extension Unit (`0xA0` config over UVC XU) |
 | `ms2131-xu.bin` | MS2131 | `ms2131` + UVC Extension Unit (`0xA0` config over UVC XU) |
-| `ms2131s-xu.bin` | MS2131S | `ms2131s` + UVC Extension Unit (`0xA0` config over UVC XU) |
-| `fosdem-ms2130s.bin` | MS2130S | `ms2130s` with `nosig=hold_stream` |
-| `fosdem-ms2131s-spdif.bin` | MS2131S | `ms2131s` with `nosig=hold_stream` + SPDIF/I2S output |
-| `hsdaoh-raw.bin` | MS2131 | `ms2131` with `raw_bypass=3` (VEHC 1:1 + raw 4:2:2/RGB24) |
+| `ms2130s-xu.bin` | MS2130S | `ms2130s` + UVC Extension Unit (V3a) |
+| `ms2131s-xu.bin` | MS2131S | `ms2131s` + UVC Extension Unit (V3a) |
+| `ms2130s-xu-osd.bin` | MS2130S | `ms2130s` + UVC XU + V3b no-signal OSD splash (`--splash`) |
+| `ms2131s-xu-osd.bin` | MS2131S | `ms2131s` + UVC XU + V3b no-signal OSD splash (`--splash`) |
+| `ms2130s-xu-hold.bin` | MS2130S | `ms2130s` + UVC XU + `nosig=hold_stream` |
+| `ms2131-xu-hold.bin` | MS2131 | `ms2131` + UVC XU + `nosig=hold_stream` |
+| `ms2131s-xu-osd-spdif-hold.bin` | MS2131S | `ms2131s` + UVC XU + V3b OSD + SPDIF/I2S + `nosig=hold_stream` |
+| `ms2130-raw3.bin` | MS2130 | `ms2130` + `raw_bypass=3` (VEHC 1:1 + raw 4:2:2/RGB24) |
+| `ms2131-raw3.bin` | MS2131 | `ms2131` + `raw_bypass=3` (VEHC 1:1 + raw 4:2:2/RGB24) |
 
 ### Recovery
 

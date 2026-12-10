@@ -82,10 +82,16 @@ jobs:
           tag = sys.argv[1]
           commit = sys.argv[2]
           art_dir = Path("build/firmware/artifacts")
+          stamp = Path("build/firmware/artifacts.stamp")
           ms213x = Path("build/host/ms213x")
+          expected = sorted(
+              line.strip() for line in stamp.read_text(encoding="utf-8").splitlines() if line.strip()
+          )
           bins = sorted(art_dir.glob("*.bin"))
-          if len(bins) != 10:
-              raise SystemExit(f"expected 10 firmware binaries, found {len(bins)}")
+          if not expected or [b.name for b in bins] != expected:
+              raise SystemExit(
+                  f"staged firmware mismatch: expected {expected}, found {[b.name for b in bins]}"
+              )
 
           variants = []
           for b in bins:
@@ -185,16 +191,21 @@ jobs:
 
             | File | Chip | Description |
             |---|---|---|
-            | `ms2130.bin` | MS2130 | Base capture (`345f:2130`, flat V2) |
-            | `ms2131.bin` | MS2131 | Base capture + HDMI TX loop-out (`345f:2131`, flat V2) |
-            | `ms2130s.bin` | MS2130S | Base capture + NV12/RGB24 (`345f:2132`, V3a) |
-            | `ms2131s.bin` | MS2131S | Base capture + HDMI TX + NV12/RGB24 + CJC8988 (`345f:2133`, V3a) |
-            | `ms2131s-osd.bin` | MS2131S | `ms2131s` + no-signal OSD splash (V3b, patchable via `--osd-png`) |
+            | `ms2130.bin` | MS2130 | Base capture (345f:2130, flat V2) |
+            | `ms2131.bin` | MS2131 | Base capture + HDMI TX loop-out (345f:2131, flat V2) |
+            | `ms2130s.bin` | MS2130S | Base capture + NV12/RGB24 (345f:2132, V3a) |
+            | `ms2131s.bin` | MS2131S | Base capture + HDMI TX + NV12/RGB24 + CJC8988 (345f:2133, V3a) |
+            | `ms2130-xu.bin` | MS2130 | `ms2130` + UVC Extension Unit (`0xA0` config over UVC XU) |
             | `ms2131-xu.bin` | MS2131 | `ms2131` + UVC Extension Unit (`0xA0` config over UVC XU) |
-            | `ms2131s-xu.bin` | MS2131S | `ms2131s` + UVC Extension Unit (`0xA0` config over UVC XU) |
-            | `fosdem-ms2130s.bin` | MS2130S | `ms2130s` with `nosig=hold_stream` |
-            | `fosdem-ms2131s-spdif.bin` | MS2131S | `ms2131s` with `nosig=hold_stream` + SPDIF/I2S output |
-            | `hsdaoh-raw.bin` | MS2131 | `ms2131` with `raw_bypass=3` (VEHC/1:1 + raw 4:2:2/RGB24) |
+            | `ms2130s-xu.bin` | MS2130S | `ms2130s` + UVC Extension Unit (V3a) |
+            | `ms2131s-xu.bin` | MS2131S | `ms2131s` + UVC Extension Unit (V3a) |
+            | `ms2130s-xu-osd.bin` | MS2130S | `ms2130s` + UVC XU + V3b no-signal OSD splash (`--splash`) |
+            | `ms2131s-xu-osd.bin` | MS2131S | `ms2131s` + UVC XU + V3b no-signal OSD splash (`--splash`) |
+            | `ms2130s-xu-hold.bin` | MS2130S | `ms2130s` + UVC XU + `nosig=hold_stream` |
+            | `ms2131-xu-hold.bin` | MS2131 | `ms2131` + UVC XU + `nosig=hold_stream` |
+            | `ms2131s-xu-osd-spdif-hold.bin` | MS2131S | `ms2131s` + UVC XU + V3b OSD + SPDIF/I2S + `nosig=hold_stream` |
+            | `ms2130-raw3.bin` | MS2130 | `ms2130` + `raw_bypass=3` (VEHC 1:1 + raw 4:2:2/RGB24) |
+            | `ms2131-raw3.bin` | MS2131 | `ms2131` + `raw_bypass=3` (VEHC 1:1 + raw 4:2:2/RGB24) |
 
             ### Other assets
 

@@ -172,33 +172,21 @@ if build_firmware
       'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0,
       'default_policy': true, 'base_desc': true,
     },
-    'fosdem-ms2130s': {
-      'target': 'ms2130s', 'banked': 1, 's_series': 1, 'hdmi_tx': 0, 'ext_codec': 0,
-      'pid': '0x2132U', 'cpu_mhz': '24U', 'qtab_zigzag': 0,
-      'nosig': 1, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0,
-      'default_policy': false, 'base_desc': true,
-    },
-    'fosdem-ms2131s-spdif': {
-      'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
-      'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
-      'nosig': 1, 'raw_bypass': 0, 'spdif': 1, 'xu': 0, 'osd': 0,
-      'default_policy': false, 'base_desc': true,
-    },
-    'hsdaoh-raw': {
-      'target': 'ms2131', 'banked': 0, 's_series': 0, 'hdmi_tx': 1, 'ext_codec': 0,
-      'pid': '0x2131U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
-      'nosig': 0, 'raw_bypass': 3, 'spdif': 0, 'xu': 0, 'osd': 0,
-      'default_policy': false, 'base_desc': true,
-    },
-    'ms2131s-osd': {
-      'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
-      'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
-      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 1,
-      'default_policy': true, 'base_desc': true,
+    'ms2130-xu': {
+      'target': 'ms2130', 'banked': 0, 's_series': 0, 'hdmi_tx': 0, 'ext_codec': 0,
+      'pid': '0x2130U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 0,
+      'default_policy': true, 'base_desc': false,
     },
     'ms2131-xu': {
       'target': 'ms2131', 'banked': 0, 's_series': 0, 'hdmi_tx': 1, 'ext_codec': 0,
       'pid': '0x2131U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 0,
+      'default_policy': true, 'base_desc': false,
+    },
+    'ms2130s-xu': {
+      'target': 'ms2130s', 'banked': 1, 's_series': 1, 'hdmi_tx': 0, 'ext_codec': 0,
+      'pid': '0x2132U', 'cpu_mhz': '24U', 'qtab_zigzag': 0,
       'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 0,
       'default_policy': true, 'base_desc': false,
     },
@@ -207,6 +195,48 @@ if build_firmware
       'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
       'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 0,
       'default_policy': true, 'base_desc': false,
+    },
+    'ms2130s-xu-osd': {
+      'target': 'ms2130s', 'banked': 1, 's_series': 1, 'hdmi_tx': 0, 'ext_codec': 0,
+      'pid': '0x2132U', 'cpu_mhz': '24U', 'qtab_zigzag': 0,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 1,
+      'default_policy': true, 'base_desc': false,
+    },
+    'ms2131s-xu-osd': {
+      'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
+      'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 1,
+      'default_policy': true, 'base_desc': false,
+    },
+    'ms2130s-xu-hold': {
+      'target': 'ms2130s', 'banked': 1, 's_series': 1, 'hdmi_tx': 0, 'ext_codec': 0,
+      'pid': '0x2132U', 'cpu_mhz': '24U', 'qtab_zigzag': 0,
+      'nosig': 1, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 0,
+      'default_policy': false, 'base_desc': false,
+    },
+    'ms2131-xu-hold': {
+      'target': 'ms2131', 'banked': 0, 's_series': 0, 'hdmi_tx': 1, 'ext_codec': 0,
+      'pid': '0x2131U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
+      'nosig': 1, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 0,
+      'default_policy': false, 'base_desc': false,
+    },
+    'ms2131s-xu-osd-spdif-hold': {
+      'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
+      'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
+      'nosig': 1, 'raw_bypass': 0, 'spdif': 1, 'xu': 1, 'osd': 1,
+      'default_policy': false, 'base_desc': false,
+    },
+    'ms2130-raw3': {
+      'target': 'ms2130', 'banked': 0, 's_series': 0, 'hdmi_tx': 0, 'ext_codec': 0,
+      'pid': '0x2130U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
+      'nosig': 0, 'raw_bypass': 3, 'spdif': 0, 'xu': 0, 'osd': 0,
+      'default_policy': false, 'base_desc': true,
+    },
+    'ms2131-raw3': {
+      'target': 'ms2131', 'banked': 0, 's_series': 0, 'hdmi_tx': 1, 'ext_codec': 0,
+      'pid': '0x2131U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
+      'nosig': 0, 'raw_bypass': 3, 'spdif': 0, 'xu': 0, 'osd': 0,
+      'default_policy': false, 'base_desc': true,
     },
   }
 
