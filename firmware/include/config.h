@@ -89,6 +89,15 @@
 #error "MS_ENABLE_OSD requires S-series target"
 #endif
 
+/* Optional S-series 6-channel (5.1) UAC-only mode (Alt 1 = 48k/16b/6ch + 6ch EDID). */
+#ifndef MS_UAC_6CH
+#define MS_UAC_6CH              0
+#endif
+
+#if MS_UAC_6CH && !MS_IS_S_SERIES
+#error "MS_UAC_6CH requires S-series target"
+#endif
+
 /* Semantic firmware version embedded in MSCF header and reported by HID 0xA0. */
 #ifndef MS_FW_VER_MAJOR
 #define MS_FW_VER_MAJOR         0U

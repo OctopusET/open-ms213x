@@ -1788,6 +1788,30 @@ fn audit_xu_cfg_descriptor(
     Ok(())
 }
 
+/// Detect V3 6-channel UAC-only builds (`MS_UAC_6CH=1`) from IF 3 descriptors:
+/// only Alt 0 + Alt 1 are present and Alt 1 advertises 6-channel PCM.
+fn is_v3_uac_6ch_cfg(cfg: &[u8]) -> bool {
+    let Ok(tlvs) = parse_tlv(cfg) else {
+        return false;
+    };
+    let mut cur_if: i16 = -1;
+    let mut cur_alt: u8 = 0;
+    let mut if3_alts: Vec<u8> = Vec::new();
+    let mut alt1_ch: Option<u8> = None;
+    for (_pos, d) in &tlvs {
+        if d.len() >= 9 && d[1] == 0x04 {
+            cur_if = i16::from(d[2]);
+            cur_alt = d[3];
+            if cur_if == 3 {
+                if3_alts.push(cur_alt);
+            }
+        } else if cur_if == 3 && cur_alt == 1 && d.len() >= 5 && d[1] == 0x24 && d[2] == 0x02 {
+            alt1_ch = Some(d[4]);
+        }
+    }
+    if3_alts == [0, 1] && alt1_ch == Some(6)
+}
+
 /// Verify optional UVC 1.0 Extension Unit (`bUnitID=4`) when `MS_CAP_UVC_XU` (`0x08`) is set.
 fn check_uvc_xu(
     code: &[u8],
@@ -1807,10 +1831,6 @@ fn check_uvc_xu(
     let numbered = v3;
     let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
     let buf_cap: usize = if v3 { 2048 } else { 768 };
-    let exp_ss_len: usize = if v3 { 1520 } else { 716 };
-    let exp_hs_len: usize = if v3 { 1176 } else { 678 };
-    let exp_ss_hid: usize = if v3 { 1498 } else { 694 };
-    let exp_hs_hid: usize = if v3 { 1160 } else { 662 };
 
     let mscf_off = find_mscf(code, v3)?;
     let compiled_body = &code[mscf_off + 22..mscf_off + 46];
@@ -1842,6 +1862,13 @@ fn check_uvc_xu(
     )?;
     let hs_cfg = res_hs.first_bytes("cfg")?;
     let hs_osc = res_hs.first_bytes("osc")?;
+    let uac_6ch = v3 && is_v3_uac_6ch_cfg(hs_cfg);
+    let ss_trim = if uac_6ch { 98 } else { 0 };
+    let hs_trim = if uac_6ch { 86 } else { 0 };
+    let exp_ss_len: usize = if v3 { 1520 - ss_trim } else { 716 };
+    let exp_hs_len: usize = if v3 { 1176 - hs_trim } else { 678 };
+    let exp_ss_hid: usize = if v3 { 1498 - ss_trim } else { 694 };
+    let exp_hs_hid: usize = if v3 { 1160 - hs_trim } else { 662 };
     audit_xu_cfg_descriptor(
         hs_cfg,
         res_hs.first_bytes("hid_desc")?,

@@ -2460,6 +2460,10 @@ fn check7_uac_3alts_and_tx_or_isolation(
         (xa3[0xD2A2], xa3[0xD2A4], xa3[0xD2A6]) == (0x00, 0x00, 0x00),
         "Alt 3 6ch must clear 0xD2A2/A4/A6 to 00!",
     )?;
+    ensure(
+        (xa3[0xD28E] & 0x03) == 0x02,
+        "Alt 3 6ch must route MUX4=2 (HDMI RX direct)!",
+    )?;
     ensure(r16(xa3, 0xF706) == 576, "Alt 3 F706 != 576")?;
 
     let ep5_flags_addr = sym_addr(syms, "_dwc")? + 5 * 8 + 4;

@@ -208,6 +208,18 @@ if build_firmware
       'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 1,
       'default_policy': true, 'base_desc': false,
     },
+    'ms2130s-6ch': {
+      'target': 'ms2130s', 'banked': 1, 's_series': 1, 'hdmi_tx': 0, 'ext_codec': 0,
+      'pid': '0x2132U', 'cpu_mhz': '24U', 'qtab_zigzag': 0,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0, 'uac_6ch': 1,
+      'default_policy': false, 'base_desc': false,
+    },
+    'ms2131s-6ch': {
+      'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
+      'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0, 'uac_6ch': 1,
+      'default_policy': false, 'base_desc': false,
+    },
     'ms2130s-xu-hold': {
       'target': 'ms2130s', 'banked': 1, 's_series': 1, 'hdmi_tx': 0, 'ext_codec': 0,
       'pid': '0x2132U', 'cpu_mhz': '24U', 'qtab_zigzag': 0,
@@ -266,12 +278,16 @@ if build_firmware
     opt_xu = get_option('xu')
     opt_osd = get_option('osd') or composed_splash != ''
     opt_spdif = get_option('spdif')
+    opt_uac_6ch = get_option('uac_6ch')
     opt_nosig = get_option('nosig')
     opt_raw = get_option('raw_bypass')
     opt_out = get_option('name').strip()
 
     if opt_osd and base['s_series'] == 0
       error('-Dosd / -Dsplash (V3b flash OSD splash) is only supported on S-series chips (ms2130s, ms2131s)')
+    endif
+    if opt_uac_6ch and base['s_series'] == 0
+      error('-Duac_6ch (6-channel UAC-only mode) is only supported on S-series chips (ms2130s, ms2131s)')
     endif
     if composed_splash != '' and not fs.is_file(composed_splash)
       error('-Dsplash file not found: ' + composed_splash)
@@ -296,6 +312,9 @@ if build_firmware
       if opt_spdif
         composed_name += '-spdif'
       endif
+      if opt_uac_6ch
+        composed_name += '-6ch'
+      endif
       if opt_nosig == 'hold_stream'
         composed_name += '-hold'
       endif
@@ -319,15 +338,16 @@ if build_firmware
         'spdif': opt_spdif ? 1 : 0,
         'xu': opt_xu ? 1 : 0,
         'osd': opt_osd ? 1 : 0,
-        'default_policy': opt_nosig == 'colorbar' and opt_raw == 0 and not opt_spdif,
-        'base_desc': not opt_xu,
+        'uac_6ch': opt_uac_6ch ? 1 : 0,
+        'default_policy': opt_nosig == 'colorbar' and opt_raw == 0 and not opt_spdif and not opt_uac_6ch,
+        'base_desc': not opt_xu and not opt_uac_6ch,
         'splash': composed_splash,
       },
     }
     selected_variants = [composed_name]
   else
-    if get_option('xu') or get_option('osd') or get_option('spdif') or composed_splash != '' or get_option('nosig') != 'colorbar' or get_option('raw_bypass') != 0 or get_option('name') != ''
-      error('Feature options (-Dxu, -Dosd, -Dsplash, -Dspdif, -Dnosig, -Draw_bypass, -Dname) require -Dchip=<ms2130|ms2131|ms2130s|ms2131s>')
+    if get_option('xu') or get_option('osd') or get_option('spdif') or get_option('uac_6ch') or composed_splash != '' or get_option('nosig') != 'colorbar' or get_option('raw_bypass') != 0 or get_option('name') != ''
+      error('Feature options (-Dxu, -Dosd, -Dsplash, -Dspdif, -Duac_6ch, -Dnosig, -Draw_bypass, -Dname) require -Dchip=<ms2130|ms2131|ms2130s|ms2131s>')
     endif
     selected_variants = get_option('presets')
   endif
@@ -361,6 +381,7 @@ if build_firmware
       '-DMS_ENABLE_SPDIF_I2S_OUT=' + spec['spdif'].to_string(),
       '-DMS_ENABLE_UVC_XU=' + spec['xu'].to_string(),
       '-DMS_ENABLE_OSD=' + spec['osd'].to_string(),
+      '-DMS_UAC_6CH=' + spec.get('uac_6ch', 0).to_string(),
       '-DMS_MJPEG_STOCK_VEHC=0',
       '-DMS_NOSIG_MODE_DEFAULT=' + spec['nosig'].to_string(),
       '-DMS_RAW_BYPASS_DEFAULT=' + spec['raw_bypass'].to_string(),

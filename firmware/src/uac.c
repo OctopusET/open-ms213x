@@ -20,10 +20,15 @@ static __xdata uint8_t uac_reply[2];
 uint16_t uac_alt_pkt_len(uint8_t alt) MS_NONBANKED
 {
 #if MS_IS_S_SERIES
+#if MS_UAC_6CH
+    (void)alt;
+    return 576U;
+#else
     /* Alt 1: 96k/24b/2ch (576 B), Alt 2: 48k/16b/2ch (192 B), Alt 3: 48k/16b/6ch (576 B). */
     if (alt == 1U || alt == 3U)
         return 576U;
     return 192U;
+#endif
 #else
     (void)alt;
     return DMA_AUD_IN_PKT_LEN;
@@ -65,10 +70,17 @@ void uac_on_set_config(uint8_t cfg) MS_NONBANKED
 void uac_on_set_interface(uint8_t alt) MS_NONBANKED
 {
 #if MS_IS_S_SERIES
+#if MS_UAC_6CH
+    if (alt > 1U) {
+        dwc.ep0_stall = 1U;
+        return;
+    }
+#else
     if (alt > 3U) {
         dwc.ep0_stall = 1U;
         return;
     }
+#endif
     if (alt == 0U) {
         alt_aud = 0U;
         dwc3_audio_in_stop();

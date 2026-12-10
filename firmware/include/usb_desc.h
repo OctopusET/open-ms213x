@@ -12,10 +12,17 @@
 #endif
 
 #if MS_IS_S_SERIES
-#define CFG_DESC_M5_SS_LEN          (1494U + UVC_XU_DESC_LEN)
-#define CFG_DESC_M5_HS_LEN          (1150U + UVC_XU_DESC_LEN)
-#define CFG_DESC_M5_SS_HID_OFS      (1472U + UVC_XU_DESC_LEN)
-#define CFG_DESC_M5_HS_HID_OFS      (1134U + UVC_XU_DESC_LEN)
+#if MS_UAC_6CH
+#define UAC_6CH_SS_TRIM             98U
+#define UAC_6CH_HS_TRIM             86U
+#else
+#define UAC_6CH_SS_TRIM             0U
+#define UAC_6CH_HS_TRIM             0U
+#endif
+#define CFG_DESC_M5_SS_LEN          (1494U - UAC_6CH_SS_TRIM + UVC_XU_DESC_LEN)
+#define CFG_DESC_M5_HS_LEN          (1150U - UAC_6CH_HS_TRIM + UVC_XU_DESC_LEN)
+#define CFG_DESC_M5_SS_HID_OFS      (1472U - UAC_6CH_SS_TRIM + UVC_XU_DESC_LEN)
+#define CFG_DESC_M5_HS_HID_OFS      (1134U - UAC_6CH_HS_TRIM + UVC_XU_DESC_LEN)
 #define STR_PROD_DEFAULT_LEN        32U
 #define STR_PROD_RECOVERY_LEN       34U
 #else

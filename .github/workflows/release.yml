@@ -201,6 +201,8 @@ jobs:
             | `ms2131s-xu.bin` | MS2131S | `ms2131s` + UVC Extension Unit (V3a) |
             | `ms2130s-xu-osd.bin` | MS2130S | `ms2130s` + UVC XU + V3b no-signal OSD splash (`--splash`) |
             | `ms2131s-xu-osd.bin` | MS2131S | `ms2131s` + UVC XU + V3b no-signal OSD splash (`--splash`) |
+            | `ms2130s-6ch.bin` | MS2130S | `ms2130s` + 6ch (5.1) UAC-only Alt 1 + 6ch EDID |
+            | `ms2131s-6ch.bin` | MS2131S | `ms2131s` + 6ch (5.1) UAC-only Alt 1 + 6ch EDID |
             | `ms2130s-xu-hold.bin` | MS2130S | `ms2130s` + UVC XU + `nosig=hold_stream` |
             | `ms2131-xu-hold.bin` | MS2131 | `ms2131` + UVC XU + `nosig=hold_stream` |
             | `ms2131s-xu-osd-spdif-hold.bin` | MS2131S | `ms2131s` + UVC XU + V3b OSD + SPDIF/I2S + `nosig=hold_stream` |

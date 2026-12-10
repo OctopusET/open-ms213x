@@ -88,6 +88,10 @@ static void audio_s_rate_set(uint32_t rate_hz)
     XBYTE[REG_SYS_F00D]     |= 0x04U;
 }
 
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+static void audio_s_in_route(uint8_t sel);
+#endif
+
 void audio_s_apply_alt(void)
 {
     uint8_t alt = alt_aud;
@@ -97,6 +101,15 @@ void audio_s_apply_alt(void)
         return;
     }
 
+#if MS_UAC_6CH
+    /* 6ch-only build: Alt 1 = 48 kHz / 16-bit / 6 ch (HDMI RX direct). */
+    audio_s_rate_set(48000UL);
+    XBYTE[REG_AUD_CTRL] = (XBYTE[REG_AUD_CTRL] & 0x0FU) | 0x40U;
+    XBYTE[REG_AUD_CH_EN_D2A2] = 0x00U;
+    XBYTE[REG_AUD_CH_EN_D2A4] = 0x00U;
+    XBYTE[REG_AUD_CH_EN_D2A6] = 0x00U;
+    XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x03U) | 0x02U;
+#else
     if (alt == 1U) {
         /* Alt 1: 96 kHz / 24-bit / 2 ch */
         audio_s_rate_set(96000UL);
@@ -104,6 +117,9 @@ void audio_s_apply_alt(void)
         XBYTE[REG_AUD_CH_EN_D2A2] = 0x09U;
         XBYTE[REG_AUD_CH_EN_D2A4] = 0x09U;
         XBYTE[REG_AUD_CH_EN_D2A6] = 0x09U;
+#if MS_HAS_EXT_CODEC
+        audio_s_in_route((mic_plugged != 0U) ? 11U : 6U);
+#endif
     } else if (alt == 2U) {
         /* Alt 2: 48 kHz / 16-bit / 2 ch */
         audio_s_rate_set(48000UL);
@@ -111,14 +127,19 @@ void audio_s_apply_alt(void)
         XBYTE[REG_AUD_CH_EN_D2A2] = 0x09U;
         XBYTE[REG_AUD_CH_EN_D2A4] = 0x09U;
         XBYTE[REG_AUD_CH_EN_D2A6] = 0x09U;
+#if MS_HAS_EXT_CODEC
+        audio_s_in_route((mic_plugged != 0U) ? 11U : 6U);
+#endif
     } else {
-        /* Alt 3: 48 kHz / 16-bit / 6 ch */
+        /* Alt 3: 48 kHz / 16-bit / 6 ch (bypass 2ch MIX2 -> MUX4 = HDMI RX direct). */
         audio_s_rate_set(48000UL);
         XBYTE[REG_AUD_CTRL] = (XBYTE[REG_AUD_CTRL] & 0x0FU) | 0x40U;
         XBYTE[REG_AUD_CH_EN_D2A2] = 0x00U;
         XBYTE[REG_AUD_CH_EN_D2A4] = 0x00U;
         XBYTE[REG_AUD_CH_EN_D2A6] = 0x00U;
+        XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x03U) | 0x02U;
     }
+#endif
 
     XBYTE[REG_AUD_CLK_F0B1] |= 0x02U;
     XBYTE[REG_AUD_CLK_F0B1] &= (uint8_t)~0x02U;
@@ -533,14 +554,26 @@ void audio_codec_poll(void)
             mic_low_cnt++;
             if (mic_low_cnt >= MIC_PLUG_DEBOUNCE) {
                 mic_plugged = 1U;
-                audio_s_in_route(11U);
+#if MS_UAC_6CH
+                if (alt_aud == 0U)
+                    audio_s_in_route(11U);
+#else
+                if (alt_aud != 3U)
+                    audio_s_in_route(11U);
+#endif
             }
         }
     } else {
         mic_low_cnt = 0U;
         if (mic_plugged != 0U) {
             mic_plugged = 0U;
-            audio_s_in_route(6U);
+#if MS_UAC_6CH
+            if (alt_aud == 0U)
+                audio_s_in_route(6U);
+#else
+            if (alt_aud != 3U)
+                audio_s_in_route(6U);
+#endif
         }
     }
 }

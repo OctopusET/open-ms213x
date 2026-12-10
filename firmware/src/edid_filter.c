@@ -49,8 +49,13 @@ static __xdata uint8_t ddc_cooldown;
 /* Verified edid-decode 1.32.0 --check PASS CTA-861 Rev 3 synthesis for DVI sinks. */
 static const __code uint8_t dvi_cta_prefix[21] = {
     0x02, 0x03, 0x15, 0xC0,
+#if MS_IS_S_SERIES && MS_UAC_6CH
+    0x23, 0x0D, 0x07, 0x07,
+    0x83, 0x0F, 0x00, 0x00,
+#else
     0x23, 0x09, 0x07, 0x07,
     0x83, 0x01, 0x00, 0x00,
+#endif
     0x65, 0x03, 0x0C, 0x00, 0x10, 0x00,
     0xE2, 0x00, 0x4A
 };
@@ -187,8 +192,13 @@ static void ef_handle_adb(uint8_t p, uint8_t len)
 
         if (((s0 >> 3) & 0x0FU) != 1U)
             continue;
+#if MS_IS_S_SERIES && MS_UAC_6CH
+        if ((s0 & 0x07U) > 5U)
+            s0 = (s0 & 0xF8U) | 0x05U;
+#else
         if ((s0 & 0x07U) > 1U)
             s0 = (s0 & 0xF8U) | 0x01U;
+#endif
         s1 &= 0x7FU;
         s2 &= 0x07U;
 
@@ -324,13 +334,21 @@ static void ef_append_required(void)
 
     if (ef_has_adb == 0U && ef_out_pos <= 123U) {
         edid_cta_tmp[ef_out_pos++] = 0x23U;
+#if MS_IS_S_SERIES && MS_UAC_6CH
+        edid_cta_tmp[ef_out_pos++] = 0x0DU;
+#else
         edid_cta_tmp[ef_out_pos++] = 0x09U;
+#endif
         edid_cta_tmp[ef_out_pos++] = 0x07U;
         edid_cta_tmp[ef_out_pos++] = 0x07U;
     }
     if (ef_has_spk == 0U && ef_out_pos <= 123U) {
         edid_cta_tmp[ef_out_pos++] = 0x83U;
+#if MS_IS_S_SERIES && MS_UAC_6CH
+        edid_cta_tmp[ef_out_pos++] = 0x0FU;
+#else
         edid_cta_tmp[ef_out_pos++] = 0x01U;
+#endif
         edid_cta_tmp[ef_out_pos++] = 0x00U;
         edid_cta_tmp[ef_out_pos++] = 0x00U;
     }
@@ -517,7 +535,11 @@ static uint8_t edid_filter_256(uint8_t has_cta)
             /* Accept only valid 3-byte Speaker Allocation DB; never expand len < 3. */
             if (len == 3U && ef_has_spk == 0U && ef_out_pos <= 123U) {
                 edid_cta_tmp[ef_out_pos++] = 0x83U;
+#if MS_IS_S_SERIES && MS_UAC_6CH
+                edid_cta_tmp[ef_out_pos++] = (edid_blk1[p + 1U] & 0x0FU) | 0x01U;
+#else
                 edid_cta_tmp[ef_out_pos++] = 0x01U;
+#endif
                 edid_cta_tmp[ef_out_pos++] = 0x00U;
                 edid_cta_tmp[ef_out_pos++] = 0x00U;
                 ef_has_spk = 1U;

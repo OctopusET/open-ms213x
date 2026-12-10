@@ -9,11 +9,10 @@ Back up SPI flash before flashing.
 
 - [x] MS2130, MS2131, MS2130S, MS2131S USB 3.0/2.0 capture (up to 4K60 / 1440p144 / 1080p240)
 - [x] YUY2, MJPEG, S-series NV12/RGB24, V2 Full-RGB CSC, V2 hardware pillarbox/letterbox, deinterlace bypass, HDMI TX loop-out (MS2131, MS2131S)
-- [x] HDMI-to-UAC 48/96 kHz audio, SPDIF output (MS2131 pin 73 verified), UVC Extension Unit, raw 4:2:2/RGB24 bypass, V3b OSD splash
+- [x] HDMI-to-UAC 48/96 kHz 2ch and S-series 48 kHz 6ch (5.1) audio, SPDIF output (MS2131 pin 73 verified), UVC Extension Unit, raw 4:2:2/RGB24 bypass, V3b OSD splash
 - [x] UVC PU controls (brightness, contrast, saturation, hue, sharpness)
 - [x] Live runtime EDID + HPD pulse, HDR10 DRM detection, XRAM telemetry and VSYNC (`ms213x status`, `edid`)
 - [x] USB flasher (safe `0xFE` erase), 345f:0001 recovery, volatile `0xA0` config, offline `patch` (`--splash`)
-- [ ] 6-channel UAC audio (currently 2ch + master mute)
 - [ ] External CJC8988 analog mic/line-out real-hardware verification
 - [ ] HDMI CEC, IR, USB 3.0 LPM (HDCP not planned)
 
@@ -30,7 +29,8 @@ cargo install --path host/crates/ms213x
 
 To build a single custom image, set `-Dchip=ms2130|ms2131|ms2130s|ms2131s`
 along with `-Dxu`, `-Dosd` / `-Dsplash=<file>` (S-series only), `-Dspdif`,
-`-Dnosig=colorbar|hold_stream`, `-Draw_bypass=0..3`, and `-Dname=<name>`:
+`-Duac_6ch` (S-series 5.1 UAC-only + 6ch EDID), `-Dnosig=colorbar|hold_stream`,
+`-Draw_bypass=0..3`, and `-Dname=<name>`:
 
 ```sh
 meson setup build-custom -Dchip=ms2131s -Dxu=true -Dspdif=true -Dnosig=hold_stream -Dsplash=splash.png
@@ -71,6 +71,8 @@ ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
 | `ms2131s-xu.bin` | MS2131S | `ms2131s` + UVC Extension Unit (V3a) |
 | `ms2130s-xu-osd.bin` | MS2130S | `ms2130s` + UVC XU + V3b no-signal OSD splash (`--splash`) |
 | `ms2131s-xu-osd.bin` | MS2131S | `ms2131s` + UVC XU + V3b no-signal OSD splash (`--splash`) |
+| `ms2130s-6ch.bin` | MS2130S | `ms2130s` + 6ch (5.1) UAC-only Alt 1 + 6ch EDID |
+| `ms2131s-6ch.bin` | MS2131S | `ms2131s` + 6ch (5.1) UAC-only Alt 1 + 6ch EDID |
 | `ms2130s-xu-hold.bin` | MS2130S | `ms2130s` + UVC XU + `nosig=hold_stream` |
 | `ms2131-xu-hold.bin` | MS2131 | `ms2131` + UVC XU + `nosig=hold_stream` |
 | `ms2131s-xu-osd-spdif-hold.bin` | MS2131S | `ms2131s` + UVC XU + V3b OSD + SPDIF/I2S + `nosig=hold_stream` |

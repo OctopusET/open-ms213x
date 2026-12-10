@@ -230,3 +230,9 @@ firmware over USB HID.
   3=NV12, 4=RGB24, with Processing Unit controls for brightness, contrast, hue,
   saturation (0..100), and sharpness (0..1). UAC topology is
   IT=1 -> FU=2 (master mute only) -> OT=3.
+- **S-series 6-channel (5.1) UAC**: Hardware emits 6ch 48 kHz 16-bit PCM
+  (576 B/ms, `AUD_CTRL = 0x40`, `0xD2A2/A4/A6 = 0x00`, `MUX4 = 2` HDMI RX
+  direct) in CEA-861 slot order (`FL, FR, LFE, FC, BL, BR`; ch2/ch3 swapped vs
+  Windows `FL, FR, FC, LFE, BL, BR`). Because Windows `usbaudio.sys` latches a
+  single alt setting, `-Duac_6ch=true` exposes only Alt 1 (6ch) plus a 6ch LPCM
+  / 5.1 (`0x0F`) speaker-allocation EDID.

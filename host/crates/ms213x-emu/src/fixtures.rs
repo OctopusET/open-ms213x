@@ -1096,8 +1096,43 @@ pub fn load_edid_ref(fw_dir: Option<&Path>) -> Result<Vec<u8>, EmuError> {
         }
     }
 
+    // Resolve `#if MS_IS_S_SERIES && MS_UAC_6CH ... #else ... #endif` blocks
+    // for the default (2ch) build, rejecting any unexpected preprocessor lines.
+    let mut filtered = String::with_capacity(cleaned.len());
+    let mut in_uac6ch_if = false;
+    let mut in_else = false;
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let dir = rest.trim();
+            if dir == "if MS_IS_S_SERIES && MS_UAC_6CH" && !in_uac6ch_if {
+                in_uac6ch_if = true;
+                in_else = false;
+            } else if dir == "else" && in_uac6ch_if && !in_else {
+                in_else = true;
+            } else if dir == "endif" && in_uac6ch_if {
+                in_uac6ch_if = false;
+                in_else = false;
+            } else {
+                return Err(EmuError::Assertion(format!(
+                    "unsupported preprocessor directive in fallback_edid: '{trimmed}'"
+                )));
+            }
+            continue;
+        }
+        if !in_uac6ch_if || in_else {
+            filtered.push_str(line);
+            filtered.push('\n');
+        }
+    }
+    if in_uac6ch_if {
+        return Err(EmuError::Assertion(
+            "unterminated #if in fallback_edid".into(),
+        ));
+    }
+
     let mut vals = Vec::with_capacity(256);
-    for tok in cleaned.split(',') {
+    for tok in filtered.split(',') {
         let t = tok.trim().trim_end_matches(['u', 'U', 'l', 'L']);
         if t.is_empty() {
             continue;
