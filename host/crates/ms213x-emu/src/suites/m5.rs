@@ -3073,7 +3073,7 @@ fn check11_osd_v3b_splash(
         ));
         let patch_res = (|| -> Result<(), EmuError> {
             let patch_proc = Command::new(&ms213x)
-                .args(["--json", "patch-fw"])
+                .args(["--json", "patch"])
                 .arg(v3bin_path)
                 .arg("-o")
                 .arg(&patched_path)

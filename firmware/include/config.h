@@ -94,10 +94,10 @@
 #define MS_FW_VER_MAJOR         0U
 #endif
 #ifndef MS_FW_VER_MINOR
-#define MS_FW_VER_MINOR         3U
+#define MS_FW_VER_MINOR         4U
 #endif
 #ifndef MS_FW_VER_PATCH
-#define MS_FW_VER_PATCH         1U
+#define MS_FW_VER_PATCH         0U
 #endif
 
 /* Behavioral policy defaults compiled into the MSCF __code block. */

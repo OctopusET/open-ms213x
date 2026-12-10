@@ -368,7 +368,7 @@ fn cli_inspect_corrupt_mscf_crc_and_config_local_validation() {
         .output()
         .expect("config set serial");
     assert_eq!(bad_serial.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&bad_serial.stderr).contains("patch-fw"));
+    assert!(String::from_utf8_lossy(&bad_serial.stderr).contains("patch"));
 
     let bad_range = Command::new(bin_path())
         .args(["config", "set", "raw_bypass_mode", "9"])
@@ -744,23 +744,23 @@ fn cli_edid_write_validates_file_and_flags_before_usb() {
 
     // Corrupt EDID file must fail locally with exit code 1 before touching USB.
     let bad_edid = Command::new(bin_path())
-        .args(["edid", "--write"])
+        .args(["edid", "write"])
         .arg(&bad_edid_path)
         .output()
-        .expect("run ms213x edid --write bad_edid.bin");
+        .expect("run ms213x edid write bad_edid.bin");
     assert_eq!(bad_edid.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&bad_edid.stderr).contains("EDID"));
 
-    // Out-of-range --hold-ms and conflicting flags must fail with clap exit code 2.
+    // Out-of-range --hold-ms and unknown flag must fail with clap exit code 2.
     let bad_hold = Command::new(bin_path())
-        .args(["edid", "--hpd-pulse", "--hold-ms", "50"])
+        .args(["edid", "pulse", "--hold-ms", "50"])
         .output()
-        .expect("run ms213x edid --hpd-pulse --hold-ms 50");
+        .expect("run ms213x edid pulse --hold-ms 50");
     assert_eq!(bad_hold.status.code(), Some(2));
 
-    let conflict = Command::new(bin_path())
-        .args(["edid", "--restore", "--hpd-pulse"])
+    let bad_flag = Command::new(bin_path())
+        .args(["edid", "restore", "--bad-flag"])
         .output()
-        .expect("run ms213x edid --restore --hpd-pulse");
-    assert_eq!(conflict.status.code(), Some(2));
+        .expect("run ms213x edid restore --bad-flag");
+    assert_eq!(bad_flag.status.code(), Some(2));
 }

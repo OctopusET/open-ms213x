@@ -139,29 +139,24 @@ where
 {
     if !args.reenum_timeout.is_finite() || args.reenum_timeout <= 0.0 {
         return Err(CliError::usage(
-            "--reenum-timeout must be a positive finite number of seconds",
+            "--timeout must be a positive finite number of seconds",
         ));
     }
 
     if args.dry_run {
         if args.image.is_some() {
             return Err(CliError::usage(
-                "positional IMAGE cannot be combined with --dry-run (pass --verify-backup <FILE> instead)",
+                "positional IMAGE cannot be combined with --dry-run (pass --backup <FILE> instead)",
             ));
         }
         if args.force_skip_backup_check {
             return Err(CliError::usage(
-                "--force-skip-backup-check cannot be combined with --dry-run",
+                "--no-backup-check cannot be combined with --dry-run",
             ));
         }
         if args.allow_target_mismatch {
             return Err(CliError::usage(
-                "--allow-target-mismatch cannot be combined with --dry-run",
-            ));
-        }
-        if args.reboot {
-            return Err(CliError::usage(
-                "--reboot cannot be combined with --dry-run (use --exit-hid-only)",
+                "--force-target cannot be combined with --dry-run",
             ));
         }
         if args.read_len == Some(0) {

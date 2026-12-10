@@ -122,7 +122,7 @@ pub enum ChipError {
     },
 
     #[error(
-        "refusing to flash without --verify-backup <backup.bin> (pass --force-skip-backup-check only if intentionally recovering a wiped/foreign flash)"
+        "refusing to flash without --backup <backup.bin> (pass --no-backup-check only if intentionally recovering a wiped/foreign flash)"
     )]
     BackupRequired,
 
@@ -201,10 +201,10 @@ fn format_readback_mismatch(
 ) -> String {
     let restore = match backup_hint {
         Some(b) => format!(
-            "Restore backup immediately before unplugging:\n  ms213x flash --force-skip-backup-check --already-hid-only --path {device_path} --yes {b}"
+            "Restore backup immediately before unplugging:\n  ms213x flash --no-backup-check --in-recovery --path {device_path} --yes {b}"
         ),
         None => format!(
-            "Restore your known-good backup before unplugging:\n  ms213x flash --force-skip-backup-check --already-hid-only --path {device_path} --yes <backup.bin>"
+            "Restore your known-good backup before unplugging:\n  ms213x flash --no-backup-check --in-recovery --path {device_path} --yes <backup.bin>"
         ),
     };
     format!(

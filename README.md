@@ -11,7 +11,7 @@ Back up SPI flash before flashing.
 - [x] HDMI-to-UAC 48/96 kHz audio, SPDIF/I2S out, UVC XU, `hsdaoh-raw`, V3b OSD splash
 - [x] UVC PU controls (`brightness`, `contrast`, `saturation`, `hue`, `sharpness`)
 - [x] Live runtime EDID + HPD pulse, HDR10 DRM detection, XRAM telemetry/VSYNC (`ms213x status`, `edid`)
-- [x] USB flasher (safe `0xFE` erase), `345f:0001` recovery, volatile `0xA0` config, offline `patch-fw` (`ms213x`, `--osd-png`)
+- [x] USB flasher (safe `0xFE` erase), `345f:0001` recovery, volatile `0xA0` config, offline `patch` (`ms213x`, `--splash`)
 - [ ] 6-channel UAC audio (currently 2ch + master mute)
 - [ ] External `CJC8988` analog mic/line-out real-hardware verification
 - [ ] HDMI CEC, IR, USB 3.0 LPM (HDCP not planned)
@@ -26,12 +26,12 @@ meson setup build && meson compile -C build && meson test -C build
 cargo install --path host/crates/ms213x
 ```
 
-Or compose a single custom firmware image with `-Dchip=ms2130|ms2131|ms2130s|ms2131s`
-plus `-Dxu`, `-Dosd` (S-series only), `-Dosd_png=<file>`, `-Dspdif`,
-`-Dnosig=colorbar|hold_stream`, `-Draw_bypass=0..3`, and `-Doutput_name=<name>`:
+Or compose a single firmware image with `-Dchip=ms2130|ms2131|ms2130s|ms2131s`
+plus `-Dxu`, `-Dosd` / `-Dsplash=<file>` (S-series only), `-Dspdif`,
+`-Dnosig=colorbar|hold_stream`, `-Draw_bypass=0..3`, and `-Dname=<name>`:
 
 ```sh
-meson setup build-custom -Dchip=ms2131s -Dxu=true -Dosd=true -Dspdif=true -Dnosig=hold_stream -Dosd_png=splash.png
+meson setup build-custom -Dchip=ms2131s -Dxu=true -Dspdif=true -Dnosig=hold_stream -Dsplash=splash.png
 meson compile -C build-custom && meson test -C build-custom
 ```
 
@@ -48,10 +48,10 @@ CLI (`ms213x <cmd> --help` for flags):
 
 ```sh
 ms213x list && ms213x info
-ms213x status --watch 100 --json
-ms213x dump -o backup.bin --enter-hid-only --exit-hid-only
-ms213x flash --dry-run --verify-backup backup.bin --exit-hid-only
-ms213x flash --verify-backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
+ms213x status -w 100 --json
+ms213x dump -o backup.bin --recovery
+ms213x flash --dry-run --backup backup.bin --reboot
+ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
 ```
 
 ### Firmware images
@@ -62,7 +62,7 @@ ms213x flash --verify-backup backup.bin --reboot build/firmware/artifacts/ms2131
 | `ms2131.bin` | MS2131 | Base capture + HDMI TX loop-out (`345f:2131`, flat V2) |
 | `ms2130s.bin` | MS2130S | Base capture + NV12/RGB24 (`345f:2132`, V3a) |
 | `ms2131s.bin` | MS2131S | Base capture + HDMI TX + NV12/RGB24 + CJC8988 (`345f:2133`, V3a) |
-| `ms2131s-osd.bin` | MS2131S | `ms2131s` + no-signal OSD splash (V3b, patchable via `--osd-png`) |
+| `ms2131s-osd.bin` | MS2131S | `ms2131s` + no-signal OSD splash (V3b, patchable via `--splash`) |
 | `ms2131-xu.bin` | MS2131 | `ms2131` + UVC Extension Unit (`0xA0` config over UVC XU) |
 | `ms2131s-xu.bin` | MS2131S | `ms2131s` + UVC Extension Unit (`0xA0` config over UVC XU) |
 | `fosdem-ms2130s.bin` | MS2130S | `ms2130s` with `nosig=hold_stream` |
@@ -71,7 +71,7 @@ ms213x flash --verify-backup backup.bin --reboot build/firmware/artifacts/ms2131
 
 ### Recovery
 
-- **Parked `345f:0001` / Mask ROM**: `ms213x flash --already-hid-only --force-skip-backup-check --reboot backup.bin`
+- **Parked `345f:0001` / Mask ROM**: `ms213x flash --in-recovery --no-backup-check --reboot backup.bin`
 - **Pin-2 `SO` rescue**: hold SPI NOR pin 2 (`SO`) to `GND` on plug-in -> `534d:2130`/`2131` (non-S) or `345f:0001` (S), release, then flash above.
 - **External 3.3V `flashrom`**: disconnect USB first:
 

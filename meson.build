@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 project('open-ms213x',
-  version: '0.3.1',
+  version: '0.4.0',
   license: 'GPL-2.0-only',
   meson_version: '>= 1.1',
 )
@@ -85,6 +85,6 @@ subdir('udev')
 summary({
   'host': build_host,
   'firmware': build_firmware,
-  'firmware_variants': build_firmware ? selected_variants : [],
+  'images': build_firmware ? selected_variants : [],
   'udev': install_udev,
 }, section: 'open-ms213x', bool_yn: true)

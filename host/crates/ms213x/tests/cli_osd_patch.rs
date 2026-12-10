@@ -186,7 +186,7 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
         .arg(&in_path)
         .arg("-o")
         .arg(&out_rgba)
-        .arg("--osd-png")
+        .arg("--splash")
         .arg(&rgba_path)
         .output()
         .expect("run patch-fw --osd-png rgba");
@@ -233,7 +233,7 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
         .arg(&in_path)
         .arg("-o")
         .arg(&out_gray_contain)
-        .arg("--osd-png")
+        .arg("--splash")
         .arg(&gray_path)
         .output()
         .unwrap();
@@ -253,9 +253,9 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
         .arg(&in_path)
         .arg("-o")
         .arg(&out_gray_stretch_dither)
-        .arg("--osd-png")
+        .arg("--splash")
         .arg(&gray_path)
-        .args(["--osd-fit", "stretch", "--osd-dither"])
+        .args(["--splash-fit", "stretch", "--splash-dither"])
         .output()
         .unwrap();
     assert!(res_gsd.status.success());
@@ -290,9 +290,9 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
         .arg(&in_path)
         .arg("-o")
         .arg(&out_indexed)
-        .arg("--osd-png")
+        .arg("--splash")
         .arg(&indexed_path)
-        .args(["--osd-fit", "stretch"])
+        .args(["--splash-fit", "stretch"])
         .output()
         .unwrap();
     assert!(
@@ -320,7 +320,7 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
         .arg(&in_path)
         .arg("-o")
         .arg(&out_raw)
-        .arg("--osd-raw")
+        .arg("--splash-raw")
         .arg(&raw_path)
         .output()
         .unwrap();
@@ -376,7 +376,7 @@ fn cli_patch_fw_standalone_osd_without_mscf_and_combined_mscf_edid_osd() {
         .arg(&stock_in)
         .arg("-o")
         .arg(&stock_out)
-        .arg("--osd-png")
+        .arg("--splash")
         .arg(&ga16_path)
         .output()
         .unwrap();
@@ -413,7 +413,7 @@ fn cli_patch_fw_standalone_osd_without_mscf_and_combined_mscf_edid_osd() {
         .args(["--nosig", "hold_stream", "--video", "CustomOSD"])
         .arg("--edid")
         .arg(&edid_path)
-        .arg("--osd-png")
+        .arg("--splash")
         .arg(&ga16_path)
         .output()
         .unwrap();
@@ -496,7 +496,7 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
             .arg(in_fw)
             .arg("-o")
             .arg(&bad_out)
-            .arg("--osd-png")
+            .arg("--splash")
             .arg(&png_path)
             .output()
             .unwrap();
@@ -524,9 +524,9 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
         .arg(&v3a_exact_path)
         .arg("-o")
         .arg(&conflict_out)
-        .arg("--osd-png")
+        .arg("--splash")
         .arg(&png_path)
-        .arg("--osd-raw")
+        .arg("--splash-raw")
         .arg(&raw_ok_path)
         .output()
         .unwrap();
@@ -547,7 +547,7 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
         .arg(&v3b_path)
         .arg("-o")
         .arg(&bad_raw_out)
-        .arg("--osd-raw")
+        .arg("--splash-raw")
         .arg(&raw_bad_path)
         .output()
         .unwrap();
@@ -560,7 +560,7 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
         .arg(&v3b_path)
         .arg("-o")
         .arg(&bad_png_out)
-        .arg("--osd-png")
+        .arg("--splash")
         .arg(&corrupt_png_path)
         .output()
         .unwrap();

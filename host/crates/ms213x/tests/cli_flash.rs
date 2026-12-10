@@ -111,17 +111,16 @@ fn cli_flash_and_dump_help_and_usage_validation() {
     let help_txt = String::from_utf8(flash_help.stdout).unwrap();
     for flag in [
         "--dry-run",
-        "--verify-backup",
+        "--backup",
         "--expect-sha256",
         "--save-dump",
         "--read-len",
-        "--force-skip-backup-check",
-        "--allow-target-mismatch",
-        "--already-hid-only",
-        "--exit-hid-only",
+        "--no-backup-check",
+        "--force-target",
+        "--in-recovery",
         "--reboot",
         "--write-mode",
-        "--reenum-timeout",
+        "--timeout",
         "--yes",
         "--port",
     ] {
@@ -134,8 +133,8 @@ fn cli_flash_and_dump_help_and_usage_validation() {
         .unwrap();
     assert!(dump_help.status.success());
     let dump_txt = String::from_utf8(dump_help.stdout).unwrap();
-    assert!(dump_txt.contains("--enter-hid-only"));
-    assert!(dump_txt.contains("--exit-hid-only"));
+    assert!(dump_txt.contains("--recovery"));
+    assert!(dump_txt.contains("--stay-in-recovery"));
 
     // 2. Missing IMAGE without --dry-run -> usage exit code 2.
     let no_img = Command::new(bin_path()).arg("flash").output().unwrap();
@@ -161,16 +160,16 @@ fn cli_flash_and_dump_help_and_usage_validation() {
         .unwrap();
     assert_eq!(bad_sha.status.code(), Some(2));
 
-    // 5. dump --exit-hid-only without --enter-hid-only -> usage exit code 2.
+    // 5. dump --stay-in-recovery without --recovery -> usage exit code 2.
     let bad_dump = Command::new(bin_path())
-        .args(["dump", "-o", "out.bin", "--exit-hid-only"])
+        .args(["dump", "-o", "out.bin", "--stay-in-recovery"])
         .output()
         .unwrap();
     assert_eq!(bad_dump.status.code(), Some(2));
 
-    // 6. patch-fw rejects --port offline selector -> usage exit code 2.
+    // 6. patch rejects --port offline selector -> usage exit code 2.
     let bad_patch = Command::new(bin_path())
-        .args(["patch-fw", "--port", "1-2", "in.bin", "-o", "out.bin"])
+        .args(["patch", "--port", "1-2", "in.bin", "-o", "out.bin"])
         .output()
         .unwrap();
     assert_eq!(bad_patch.status.code(), Some(2));
@@ -183,14 +182,14 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
     let valid_path = dir.join("valid_v2.bin");
     std::fs::write(&valid_path, &valid_v2).unwrap();
 
-    // 1. Missing --verify-backup (and no --force-skip-backup-check) refused BEFORE USB.
+    // 1. Missing --backup (and no --no-backup-check) refused BEFORE USB.
     let no_backup = Command::new(bin_path())
         .args(["flash", "--yes"])
         .arg(&valid_path)
         .output()
         .unwrap();
     assert_eq!(no_backup.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&no_backup.stderr).contains("--verify-backup"));
+    assert!(String::from_utf8_lossy(&no_backup.stderr).contains("--backup"));
 
     // 2. Corrupt checksum image refused BEFORE USB.
     let mut bad_csum = valid_v2.clone();
@@ -198,7 +197,7 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
     let bad_csum_path = dir.join("bad_csum.bin");
     std::fs::write(&bad_csum_path, &bad_csum).unwrap();
     let out_csum = Command::new(bin_path())
-        .args(["flash", "--force-skip-backup-check", "--yes"])
+        .args(["flash", "--no-backup-check", "--yes"])
         .arg(&bad_csum_path)
         .output()
         .unwrap();
@@ -210,7 +209,7 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
     let bad_mirror_path = dir.join("bad_mirror.bin");
     std::fs::write(&bad_mirror_path, &bad_mirror).unwrap();
     let out_mirror = Command::new(bin_path())
-        .args(["flash", "--force-skip-backup-check", "--yes"])
+        .args(["flash", "--no-backup-check", "--yes"])
         .arg(&bad_mirror_path)
         .output()
         .unwrap();
@@ -222,7 +221,7 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
     let bad_mscf_path = dir.join("bad_mscf.bin");
     std::fs::write(&bad_mscf_path, &bad_mscf).unwrap();
     let out_mscf = Command::new(bin_path())
-        .args(["flash", "--force-skip-backup-check", "--yes"])
+        .args(["flash", "--no-backup-check", "--yes"])
         .arg(&bad_mscf_path)
         .output()
         .unwrap();
@@ -231,7 +230,7 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
 
     // 5. Non-TTY live flash without --yes refused BEFORE USB (stdin piped /dev/null).
     let no_yes = Command::new(bin_path())
-        .args(["flash", "--verify-backup"])
+        .args(["flash", "--backup"])
         .arg(&valid_path)
         .arg(&valid_path)
         .stdin(Stdio::null())

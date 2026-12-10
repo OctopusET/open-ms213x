@@ -29,41 +29,38 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
-    #[command(flatten)]
-    pub selector: SelectorArgs,
-
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Debug, Args, Clone, Default)]
-pub struct SelectorArgs {
-    /// USB vendor ID in hex (e.g. 345f or 0x345f; device filter, or header override in patch-fw).
-    #[arg(long, global = true, value_parser = parse_u16_hex)]
-    pub vid: Option<u16>,
-
-    /// USB product ID in hex (e.g. 2133 or 0x2133; device filter, or header override in patch-fw).
-    #[arg(long, global = true, value_parser = parse_u16_hex)]
-    pub pid: Option<u16>,
-
-    /// USB serial string (device filter, or 8-digit/"auto" serial override in patch-fw).
-    #[arg(long, global = true)]
-    pub serial: Option<String>,
-
-    /// Filter by exact OS HID or USB device path (e.g. /dev/hidraw0 or /dev/bus/usb/001/005).
-    #[arg(long, global = true)]
-    pub path: Option<String>,
-
+pub struct DeviceArgs {
     /// Filter by USB physical port (e.g. 1-2.3 or usb-0000:00:14.0-2.3).
-    #[arg(long, global = true, value_name = "PORT")]
+    #[arg(long, value_name = "PORT")]
     pub port: Option<String>,
 
+    /// Filter by exact OS HID or USB device path (e.g. /dev/hidraw0 or /dev/bus/usb/001/005).
+    #[arg(long)]
+    pub path: Option<String>,
+
     /// Select device by zero-based index from `ms213x list`.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub index: Option<usize>,
+
+    /// Filter by USB vendor ID in hex (e.g. 345f or 0x345f).
+    #[arg(long, value_parser = parse_u16_hex)]
+    pub vid: Option<u16>,
+
+    /// Filter by USB product ID in hex (e.g. 2133 or 0x2133).
+    #[arg(long, value_parser = parse_u16_hex)]
+    pub pid: Option<u16>,
+
+    /// Filter by USB serial string.
+    #[arg(long)]
+    pub serial: Option<String>,
 }
 
-impl SelectorArgs {
+impl DeviceArgs {
     pub fn to_selector(&self) -> DeviceSelector {
         DeviceSelector {
             vid: self.vid,
@@ -78,65 +75,50 @@ impl SelectorArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Enumerate attached MacroSilicon HID devices (zero USB writes).
-    List,
+    /// Enumerate attached MacroSilicon devices (zero USB writes).
+    List {
+        #[command(flatten)]
+        device: DeviceArgs,
+    },
 
     /// Probe connected device identity, silicon ID, info block, and framing.
-    Info,
+    Info {
+        #[command(flatten)]
+        device: DeviceArgs,
+    },
 
-    /// Read live status (auto-uses safe 32-byte XRAM telemetry on open firmware; --full for raw MMIO registers).
+    /// Read live status (uses safe 32-byte XRAM telemetry on open firmware; --full for raw MMIO).
     Status {
-        /// Poll continuously every N milliseconds (minimum 100 ms on open firmware, 200 ms for --full or stock firmware).
-        #[arg(long, value_name = "MS")]
+        #[command(flatten)]
+        device: DeviceArgs,
+
+        /// Poll continuously every N milliseconds (min 100 ms on open FW, 200 ms for --full or stock FW).
+        #[arg(short = 'w', long, value_name = "MS")]
         watch: Option<u64>,
 
-        /// Read all low-level HDMI, audio, scaler, PLL, MJPEG, TX, and OSD registers (heavy; refused during active capture unless --force).
+        /// Read all low-level HDMI, audio, scaler, PLL, MJPEG, TX, and OSD registers (refused while capturing unless --force).
         #[arg(long)]
         full: bool,
 
-        /// Allow --full register reads while video capture is active (may saturate 8051 and drop frames on V2).
-        #[arg(long, requires = "full")]
+        /// Allow --full register reads while video capture is active (may drop frames on V2).
+        #[arg(short = 'f', long, requires = "full")]
         force: bool,
     },
 
-    /// Read live EDID from device RAM, or upload/restore runtime EDID and pulse HPD on open firmware.
+    /// Read, upload, or restore live EDID and pulse HPD (defaults to `read`).
     Edid {
-        /// Write raw EDID binary to this file when reading live EDID.
-        #[arg(
-            long,
-            value_name = "FILE",
-            conflicts_with_all = ["write", "restore", "hpd_pulse"]
-        )]
-        raw: Option<PathBuf>,
+        #[command(flatten)]
+        device: DeviceArgs,
 
-        /// Upload a 128-byte or 256-byte EDID binary to volatile RAM and pulse HPD (open firmware only).
-        #[arg(
-            long,
-            value_name = "PATH",
-            conflicts_with_all = ["raw", "restore", "hpd_pulse"]
-        )]
-        write: Option<PathBuf>,
-
-        /// Restore compiled fallback / auto-DDC EDID and pulse HPD (open firmware only).
-        #[arg(long, conflicts_with_all = ["raw", "write", "hpd_pulse"])]
-        restore: bool,
-
-        /// Re-pulse HDMI RX HPD while keeping the active EDID (open firmware only).
-        #[arg(long, conflicts_with_all = ["raw", "write", "restore"])]
-        hpd_pulse: bool,
-
-        /// HPD low hold duration in milliseconds for --write/--restore/--hpd-pulse (100..=1000, default 300).
-        #[arg(
-            long,
-            value_name = "MS",
-            default_value_t = EDID_HPD_HOLD_DEFAULT_MS,
-            value_parser = parse_hold_ms_arg
-        )]
-        hold_ms: u16,
+        #[command(subcommand)]
+        action: Option<EdidCommand>,
     },
 
     /// Dump SPI flash contents to a file (strictly zero-write by default).
     Dump {
+        #[command(flatten)]
+        device: DeviceArgs,
+
         /// Output file path.
         #[arg(short = 'o', long = "out", value_name = "FILE")]
         out: PathBuf,
@@ -153,24 +135,27 @@ pub enum Command {
         #[arg(long)]
         image_only: bool,
 
-        /// Send 0xFC 0x01 to enter HID-only mode and configure SPI pads/controller before dumping (not zero-write).
+        /// Enter HID-only recovery (0xFC 0x01) before dumping and exit afterward (unless --stay-in-recovery).
         #[arg(long)]
-        enter_hid_only: bool,
+        recovery: bool,
 
-        /// Send 0xFC 0x00 + 0xB6 DD FF 5A to exit HID-only mode after dumping (requires --enter-hid-only).
-        #[arg(long)]
-        exit_hid_only: bool,
+        /// Keep the device in HID-only recovery after dumping (requires --recovery).
+        #[arg(long, requires = "recovery")]
+        stay_in_recovery: bool,
 
-        /// Seconds to wait for HID-only USB re-enumeration after 0xFC 0x01 (default: 10.0).
+        /// Seconds to wait for USB re-enumeration in recovery mode.
         #[arg(long, default_value_t = 10.0, value_name = "SECS")]
-        reenum_timeout: f64,
+        timeout: f64,
     },
 
-    /// Guarded SPI NOR flasher and HID-only dry-run verifier (sector-by-sector erase, 100% SHA-256 readback).
+    /// Guarded SPI NOR flasher and dry-run verifier (sector erase, 100% SHA-256 readback).
     Flash(Box<FlashArgs>),
 
     /// Read raw bytes from XDATA (0x0100..=0xFFFF), IDATA (0x00..=0xFF), or whitelisted SFR.
     Peek {
+        #[command(flatten)]
+        device: DeviceArgs,
+
         /// Memory space to read.
         space: PeekSpace,
 
@@ -183,39 +168,95 @@ pub enum Command {
         len: Option<usize>,
     },
 
-    /// Offline firmware container analyzer (V1/V2/V3/V3b, checksums, dates, MSCF, EDID, z6 OSD).
+    /// Offline firmware container analyzer (V1/V2/V3/V3b, checksums, MSCF, EDID, OSD).
     Inspect {
         /// Path to firmware binary or raw SPI flash dump.
         file: PathBuf,
 
         /// Extract the first embedded EDID block to this file.
-        #[arg(long, value_name = "FILE")]
+        #[arg(short = 'o', long, value_name = "FILE")]
         extract_edid: Option<PathBuf>,
     },
 
-    /// Strictly offline open-firmware MSCF, header, EDID, and V3b OSD patcher (zero USB access).
-    PatchFw(Box<PatchFwArgs>),
+    /// Offline open-firmware MSCF, header, EDID, and V3b OSD splash patcher (zero USB access).
+    #[command(alias = "patch-fw")]
+    Patch(Box<PatchArgs>),
 
     /// Volatile RAM open-firmware configuration over HID opcode 0xA0 (reverts on replug).
     Config {
+        #[command(flatten)]
+        device: DeviceArgs,
+
         #[command(subcommand)]
         action: ConfigCommand,
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum EdidCommand {
+    /// Read live EDID from device RAM (default when no subcommand is given).
+    Read {
+        /// Write raw EDID binary to this file.
+        #[arg(short = 'o', long = "out", value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+
+    /// Upload a 128-byte or 256-byte EDID binary to volatile RAM and pulse HPD (open firmware only).
+    Write {
+        /// Path to 128-byte or 256-byte EDID binary.
+        file: PathBuf,
+
+        /// HPD low hold duration in milliseconds (100..=1000).
+        #[arg(
+            long,
+            value_name = "MS",
+            default_value_t = EDID_HPD_HOLD_DEFAULT_MS,
+            value_parser = parse_hold_ms_arg
+        )]
+        hold_ms: u16,
+    },
+
+    /// Restore compiled fallback / auto-DDC EDID and pulse HPD (open firmware only).
+    Restore {
+        /// HPD low hold duration in milliseconds (100..=1000).
+        #[arg(
+            long,
+            value_name = "MS",
+            default_value_t = EDID_HPD_HOLD_DEFAULT_MS,
+            value_parser = parse_hold_ms_arg
+        )]
+        hold_ms: u16,
+    },
+
+    /// Re-pulse HDMI RX HPD while keeping the active EDID (open firmware only).
+    Pulse {
+        /// HPD low hold duration in milliseconds (100..=1000).
+        #[arg(
+            long,
+            value_name = "MS",
+            default_value_t = EDID_HPD_HOLD_DEFAULT_MS,
+            value_parser = parse_hold_ms_arg
+        )]
+        hold_ms: u16,
+    },
+}
+
 #[derive(Debug, Args)]
 pub struct FlashArgs {
+    #[command(flatten)]
+    pub device: DeviceArgs,
+
     /// Firmware image (.bin) to flash (omit when using --dry-run).
     #[arg(value_name = "IMAGE")]
     pub image: Option<PathBuf>,
 
-    /// Enter HID-only mode, read flash, and verify SHA-256 without erasing or writing.
-    #[arg(long)]
+    /// Enter recovery, read flash, and verify SHA-256 without erasing or writing.
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
 
-    /// Backup file required before live erase (in --dry-run: expected backup / prefix to verify).
+    /// Backup file required before live erase (in --dry-run: expected backup to verify).
     #[arg(long, value_name = "FILE")]
-    pub verify_backup: Option<PathBuf>,
+    pub backup: Option<PathBuf>,
 
     /// In --dry-run: require live flash readback SHA-256 to match this 64-char hex digest.
     #[arg(long, value_name = "HEX")]
@@ -229,23 +270,19 @@ pub struct FlashArgs {
     #[arg(long, value_name = "BYTES", value_parser = parse_u32_auto)]
     pub read_len: Option<u32>,
 
-    /// Allow erasing without verifying live flash against --verify-backup (e.g. Mask ROM rescue).
+    /// Allow erasing without verifying live flash against --backup (e.g. Mask ROM rescue).
     #[arg(long)]
-    pub force_skip_backup_check: bool,
+    pub no_backup_check: bool,
 
     /// Override MSCF target_id mismatch (V2 vs V3 family mismatch remains unoverridable).
     #[arg(long)]
-    pub allow_target_mismatch: bool,
+    pub force_target: bool,
 
-    /// Skip sending 0xFC 0x01 when the device is already in HID-only/ROM mode.
+    /// Device is already in HID-only / Mask ROM recovery mode (skip sending 0xFC 0x01).
     #[arg(long)]
-    pub already_hid_only: bool,
+    pub in_recovery: bool,
 
-    /// Send 0xFC 0x00 + 0xB6 DD FF 5A to exit HID-only mode after verified completion.
-    #[arg(long)]
-    pub exit_hid_only: bool,
-
-    /// Send soft re-enumeration (0xFC 0x00 + 0xB6 DD FF 5A) after verified flash match.
+    /// Exit recovery mode and soft re-enumerate after verified completion.
     #[arg(long)]
     pub reboot: bool,
 
@@ -253,17 +290,17 @@ pub struct FlashArgs {
     #[arg(long, value_enum, default_value_t = WriteModeArg::Auto)]
     pub write_mode: WriteModeArg,
 
-    /// Seconds to wait for HID-only USB re-enumeration after 0xFC 0x01 (default: 10.0).
+    /// Seconds to wait for USB re-enumeration in recovery mode.
     #[arg(long, default_value_t = 10.0, value_name = "SECS")]
-    pub reenum_timeout: f64,
+    pub timeout: f64,
 
     /// Skip interactive confirmation prompt (required for live flashing in non-TTY mode).
-    #[arg(long)]
+    #[arg(short = 'y', long)]
     pub yes: bool,
 }
 
 #[derive(Debug, Args)]
-pub struct PatchFwArgs {
+pub struct PatchArgs {
     /// Input V2/V3/V3b 3C C3 firmware binary.
     pub input: PathBuf,
 
@@ -272,7 +309,7 @@ pub struct PatchFwArgs {
     pub out: PathBuf,
 
     /// Allow overwriting the input file in place when -o points to <INPUT>.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
 
     /// Load base overrides from a JSON or TOML profile (CLI flags override profile values).
@@ -282,6 +319,18 @@ pub struct PatchFwArgs {
     /// Replace embedded 256-byte fallback EDID from a validated EDID binary.
     #[arg(long, value_name = "EDID.BIN")]
     pub edid: Option<PathBuf>,
+
+    /// Override 3C C3 header USB vendor ID in hex (e.g. 345f or 0x345f).
+    #[arg(long, value_parser = parse_u16_hex)]
+    pub vid: Option<u16>,
+
+    /// Override 3C C3 header USB product ID in hex (e.g. 2133 or 0x2133).
+    #[arg(long, value_parser = parse_u16_hex)]
+    pub pid: Option<u16>,
+
+    /// Override USB serial string (8-digit ASCII or "auto").
+    #[arg(long)]
+    pub serial: Option<String>,
 
     /// Override 3C C3 header USB video interface name (1..15 ASCII, or "" to unset).
     #[arg(long, value_name = "STR")]
@@ -331,21 +380,21 @@ pub struct PatchFwArgs {
     #[arg(long, value_name = "MODE", value_parser = parse_deinterlace_arg)]
     pub deinterlace: Option<DeinterlaceMode>,
 
-    /// Replace V3b OSD slot 0 (0x1A000..0x1C71A) by encoding a PNG image to 260x77 4bpp.
-    #[arg(long, value_name = "PNG", conflicts_with = "osd_raw")]
-    pub osd_png: Option<PathBuf>,
+    /// Replace V3b OSD splash slot 0 (0x1A000..0x1C71A) from a PNG image (encoded to 260x77 4bpp).
+    #[arg(long, value_name = "PNG", conflicts_with = "splash_raw")]
+    pub splash: Option<PathBuf>,
 
-    /// Scaling mode for --osd-png when fitting into 260x77 (contain or stretch).
+    /// Scaling mode for --splash when fitting into 260x77 (contain or stretch).
     #[arg(long, value_enum, default_value_t = OsdFitArg::Contain)]
-    pub osd_fit: OsdFitArg,
+    pub splash_fit: OsdFitArg,
 
-    /// Apply Floyd-Steinberg dithering when quantizing --osd-png to 4bpp grayscale.
+    /// Apply Floyd-Steinberg dithering when quantizing --splash to 4bpp grayscale.
     #[arg(long)]
-    pub osd_dither: bool,
+    pub splash_dither: bool,
 
-    /// Replace V3b OSD slot 0 (0x1A000..0x1C71A) from a raw 10,010-byte 4bpp bitmap.
-    #[arg(long, value_name = "RAW", conflicts_with = "osd_png")]
-    pub osd_raw: Option<PathBuf>,
+    /// Replace V3b OSD splash slot 0 (0x1A000..0x1C71A) from a raw 10,010-byte 4bpp bitmap.
+    #[arg(long, value_name = "RAW", conflicts_with = "splash")]
+    pub splash_raw: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -611,101 +660,132 @@ impl From<std::io::Error> for CliError {
 }
 
 fn run(cli: Cli) -> Result<u8, CliError> {
-    let selector = cli.selector.to_selector();
     match cli.command {
-        Command::List => cmd::list::run(&selector, cli.json).map(|()| 0),
-        Command::Info => cmd::info::run(&selector, cli.json).map(|()| 0),
-        Command::Status { watch, full, force } => {
-            cmd::status::run(&selector, watch, full, force, cli.json).map(|()| 0)
+        Command::List { device } => cmd::list::run(&device.to_selector(), cli.json).map(|()| 0),
+        Command::Info { device } => cmd::info::run(&device.to_selector(), cli.json).map(|()| 0),
+        Command::Status {
+            device,
+            watch,
+            full,
+            force,
+        } => cmd::status::run(&device.to_selector(), watch, full, force, cli.json).map(|()| 0),
+        Command::Edid { device, action } => {
+            let args = match action {
+                None => cmd::edid::EdidCliArgs {
+                    raw_out: None,
+                    write_path: None,
+                    restore: false,
+                    hpd_pulse: false,
+                    hold_ms: EDID_HPD_HOLD_DEFAULT_MS,
+                },
+                Some(EdidCommand::Read { out }) => cmd::edid::EdidCliArgs {
+                    raw_out: out,
+                    write_path: None,
+                    restore: false,
+                    hpd_pulse: false,
+                    hold_ms: EDID_HPD_HOLD_DEFAULT_MS,
+                },
+                Some(EdidCommand::Write { file, hold_ms }) => cmd::edid::EdidCliArgs {
+                    raw_out: None,
+                    write_path: Some(file),
+                    restore: false,
+                    hpd_pulse: false,
+                    hold_ms,
+                },
+                Some(EdidCommand::Restore { hold_ms }) => cmd::edid::EdidCliArgs {
+                    raw_out: None,
+                    write_path: None,
+                    restore: true,
+                    hpd_pulse: false,
+                    hold_ms,
+                },
+                Some(EdidCommand::Pulse { hold_ms }) => cmd::edid::EdidCliArgs {
+                    raw_out: None,
+                    write_path: None,
+                    restore: false,
+                    hpd_pulse: true,
+                    hold_ms,
+                },
+            };
+            cmd::edid::run(&device.to_selector(), args, cli.json).map(|()| 0)
         }
-        Command::Edid {
-            raw,
-            write,
-            restore,
-            hpd_pulse,
-            hold_ms,
-        } => cmd::edid::run(
-            &selector,
-            cmd::edid::EdidCliArgs {
-                raw_out: raw,
-                write_path: write,
-                restore,
-                hpd_pulse,
-                hold_ms,
-            },
-            cli.json,
-        )
-        .map(|()| 0),
         Command::Dump {
+            device,
             out,
             offset,
             len,
             image_only,
-            enter_hid_only,
-            exit_hid_only,
-            reenum_timeout,
+            recovery,
+            stay_in_recovery,
+            timeout,
         } => cmd::dump::run(
-            &selector,
+            &device.to_selector(),
             &out,
             offset,
             len,
             image_only,
-            enter_hid_only,
-            exit_hid_only,
-            reenum_timeout,
+            recovery,
+            recovery && !stay_in_recovery,
+            timeout,
             cli.json,
         ),
         Command::Flash(args) => {
             let FlashArgs {
+                device,
                 image,
                 dry_run,
-                verify_backup,
+                backup,
                 expect_sha256,
                 save_dump,
                 read_len,
-                force_skip_backup_check,
-                allow_target_mismatch,
-                already_hid_only,
-                exit_hid_only,
+                no_backup_check,
+                force_target,
+                in_recovery,
                 reboot,
                 write_mode,
-                reenum_timeout,
+                timeout,
                 yes,
             } = *args;
             cmd::flash::run(
-                &selector,
+                &device.to_selector(),
                 cmd::flash::FlashCliArgs {
                     image,
                     dry_run,
-                    verify_backup,
+                    verify_backup: backup,
                     expect_sha256,
                     save_dump,
                     read_len,
-                    force_skip_backup_check,
-                    allow_target_mismatch,
-                    already_hid_only,
-                    exit_hid_only,
-                    reboot,
+                    force_skip_backup_check: no_backup_check,
+                    allow_target_mismatch: force_target,
+                    already_hid_only: in_recovery,
+                    exit_hid_only: dry_run && reboot,
+                    reboot: !dry_run && reboot,
                     write_mode: write_mode.into(),
-                    reenum_timeout,
+                    reenum_timeout: timeout,
                     yes,
                 },
                 cli.json,
             )
         }
-        Command::Peek { space, addr, len } => {
-            cmd::peek::run(&selector, space, addr, len, cli.json).map(|()| 0)
-        }
+        Command::Peek {
+            device,
+            space,
+            addr,
+            len,
+        } => cmd::peek::run(&device.to_selector(), space, addr, len, cli.json).map(|()| 0),
         Command::Inspect { file, extract_edid } => {
             cmd::inspect::run(&file, extract_edid.as_deref(), cli.json)
         }
-        Command::PatchFw(args) => {
-            let PatchFwArgs {
+        Command::Patch(args) => {
+            let PatchArgs {
                 input,
                 out,
                 force,
                 profile,
                 edid,
+                vid,
+                pid,
+                serial,
                 video,
                 audio,
                 nosig,
@@ -718,10 +798,10 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 pu_def,
                 aspect_mode,
                 deinterlace,
-                osd_png,
-                osd_fit,
-                osd_dither,
-                osd_raw,
+                splash,
+                splash_fit,
+                splash_dither,
+                splash_raw,
             } = *args;
             let opts = cmd::patch_fw::PatchFwOptions {
                 input,
@@ -729,11 +809,11 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 force,
                 profile,
                 edid,
-                vid: selector.vid,
-                pid: selector.pid,
+                vid,
+                pid,
                 video,
                 audio,
-                serial: selector.serial.clone(),
+                serial,
                 nosig,
                 raw_bypass,
                 sharpness,
@@ -744,14 +824,16 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 pu_def,
                 aspect_mode,
                 deinterlace,
-                osd_png,
-                osd_fit: osd_fit.into(),
-                osd_dither,
-                osd_raw,
+                osd_png: splash,
+                osd_fit: splash_fit.into(),
+                osd_dither: splash_dither,
+                osd_raw: splash_raw,
             };
-            cmd::patch_fw::run(&selector, opts, cli.json).map(|()| 0)
+            cmd::patch_fw::run(opts, cli.json).map(|()| 0)
         }
-        Command::Config { action } => cmd::config::run(&selector, action, cli.json).map(|()| 0),
+        Command::Config { device, action } => {
+            cmd::config::run(&device.to_selector(), action, cli.json).map(|()| 0)
+        }
     }
 }
 
@@ -779,10 +861,10 @@ mod tests {
     }
 
     #[test]
-    fn clap_parses_patch_fw_with_global_vid_pid_serial_and_policy_flags() {
+    fn clap_parses_patch_header_and_policy_flags_and_rejects_usb_selectors() {
         let cli = Cli::try_parse_from([
             "ms213x",
-            "patch-fw",
+            "patch",
             "in.bin",
             "-o",
             "out.bin",
@@ -823,11 +905,11 @@ mod tests {
         ])
         .unwrap();
 
-        assert_eq!(cli.selector.vid, Some(0x345F));
-        assert_eq!(cli.selector.pid, Some(0x2131));
-        assert_eq!(cli.selector.serial.as_deref(), Some("20260105"));
         match cli.command {
-            Command::PatchFw(args) => {
+            Command::Patch(args) => {
+                assert_eq!(args.vid, Some(0x345F));
+                assert_eq!(args.pid, Some(0x2131));
+                assert_eq!(args.serial.as_deref(), Some("20260105"));
                 assert_eq!(args.nosig, Some(NosigMode::HoldStream));
                 assert_eq!(args.raw_bypass, Some(3));
                 assert_eq!(args.sharpness, Some(false));
@@ -838,102 +920,114 @@ mod tests {
                 assert_eq!(args.pu_def, Some([45, 55, 50, 60]));
                 assert_eq!(args.aspect_mode, Some(AspectMode::Aspect));
                 assert_eq!(args.deinterlace, Some(DeinterlaceMode::Bypass));
-                assert_eq!(args.osd_png, None);
-                assert_eq!(args.osd_raw, None);
-                assert_eq!(args.osd_fit, OsdFitArg::Contain);
-                assert!(!args.osd_dither);
+                assert_eq!(args.splash, None);
+                assert_eq!(args.splash_raw, None);
+                assert_eq!(args.splash_fit, OsdFitArg::Contain);
+                assert!(!args.splash_dither);
             }
-            other => panic!("expected PatchFw, got {other:?}"),
+            other => panic!("expected Patch, got {other:?}"),
         }
+
+        // Offline commands reject USB device selectors at parse time.
+        assert!(
+            Cli::try_parse_from([
+                "ms213x", "patch", "--port", "1-2", "in.bin", "-o", "out.bin"
+            ])
+            .is_err()
+        );
+        assert!(Cli::try_parse_from(["ms213x", "inspect", "--port", "1-2", "in.bin"]).is_err());
+
+        // Compatibility alias `patch-fw` still parses cleanly.
+        assert!(Cli::try_parse_from(["ms213x", "patch-fw", "in.bin", "-o", "out.bin"]).is_ok());
     }
 
     #[test]
-    fn clap_parses_patch_fw_osd_flags_and_rejects_png_plus_raw_conflict() {
+    fn clap_parses_patch_splash_flags_and_rejects_png_plus_raw_conflict() {
         let cli_png = Cli::try_parse_from([
             "ms213x",
-            "patch-fw",
+            "patch",
             "in.bin",
             "-o",
             "out.bin",
-            "--osd-png",
+            "--splash",
             "logo.png",
-            "--osd-fit",
+            "--splash-fit",
             "stretch",
-            "--osd-dither",
+            "--splash-dither",
         ])
         .unwrap();
         match cli_png.command {
-            Command::PatchFw(args) => {
-                assert_eq!(args.osd_png, Some(PathBuf::from("logo.png")));
-                assert_eq!(args.osd_raw, None);
-                assert_eq!(args.osd_fit, OsdFitArg::Stretch);
-                assert!(args.osd_dither);
+            Command::Patch(args) => {
+                assert_eq!(args.splash, Some(PathBuf::from("logo.png")));
+                assert_eq!(args.splash_raw, None);
+                assert_eq!(args.splash_fit, OsdFitArg::Stretch);
+                assert!(args.splash_dither);
             }
-            other => panic!("expected PatchFw, got {other:?}"),
+            other => panic!("expected Patch, got {other:?}"),
         }
 
         let cli_raw = Cli::try_parse_from([
             "ms213x",
-            "patch-fw",
+            "patch",
             "in.bin",
             "-o",
             "out.bin",
-            "--osd-raw",
+            "--splash-raw",
             "logo.raw",
         ])
         .unwrap();
         match cli_raw.command {
-            Command::PatchFw(args) => {
-                assert_eq!(args.osd_png, None);
-                assert_eq!(args.osd_raw, Some(PathBuf::from("logo.raw")));
-                assert_eq!(args.osd_fit, OsdFitArg::Contain);
-                assert!(!args.osd_dither);
+            Command::Patch(args) => {
+                assert_eq!(args.splash, None);
+                assert_eq!(args.splash_raw, Some(PathBuf::from("logo.raw")));
+                assert_eq!(args.splash_fit, OsdFitArg::Contain);
+                assert!(!args.splash_dither);
             }
-            other => panic!("expected PatchFw, got {other:?}"),
+            other => panic!("expected Patch, got {other:?}"),
         }
 
         let conflict = Cli::try_parse_from([
             "ms213x",
-            "patch-fw",
+            "patch",
             "in.bin",
             "-o",
             "out.bin",
-            "--osd-png",
+            "--splash",
             "logo.png",
-            "--osd-raw",
+            "--splash-raw",
             "logo.raw",
         ]);
         assert!(conflict.is_err());
     }
 
     #[test]
-    fn clap_parses_flash_dump_hid_only_and_global_port_selector() {
+    fn clap_parses_flash_and_dump_flags() {
         let cli = Cli::try_parse_from([
             "ms213x",
+            "flash",
             "--port",
             "1-2.3",
-            "flash",
-            "--verify-backup",
+            "--backup",
             "backup.bin",
             "--write-mode",
             "4b",
-            "--reenum-timeout",
+            "--timeout",
             "12.5",
-            "--already-hid-only",
+            "--in-recovery",
             "--reboot",
-            "--yes",
+            "-y",
             "fw.bin",
         ])
         .unwrap();
-        assert_eq!(cli.selector.port.as_deref(), Some("1-2.3"));
         match cli.command {
             Command::Flash(args) => {
+                assert_eq!(args.device.port.as_deref(), Some("1-2.3"));
                 assert_eq!(args.image, Some(PathBuf::from("fw.bin")));
                 assert!(!args.dry_run);
-                assert_eq!(args.verify_backup, Some(PathBuf::from("backup.bin")));
+                assert_eq!(args.backup, Some(PathBuf::from("backup.bin")));
                 assert_eq!(args.write_mode, WriteModeArg::Write4b);
-                assert!((args.reenum_timeout - 12.5).abs() < 1e-6);
-                assert!(args.already_hid_only);
+                assert!((args.timeout - 12.5).abs() < 1e-6);
+                assert!(args.in_recovery);
                 assert!(args.reboot);
                 assert!(args.yes);
             }
@@ -945,105 +1039,89 @@ mod tests {
             "dump",
             "-o",
             "dump.bin",
-            "--enter-hid-only",
-            "--exit-hid-only",
-            "--reenum-timeout",
+            "--recovery",
+            "--stay-in-recovery",
+            "--timeout",
             "8",
         ])
         .unwrap();
         match dump_cli.command {
             Command::Dump {
-                enter_hid_only,
-                exit_hid_only,
-                reenum_timeout,
+                recovery,
+                stay_in_recovery,
+                timeout,
                 ..
             } => {
-                assert!(enter_hid_only);
-                assert!(exit_hid_only);
-                assert!((reenum_timeout - 8.0).abs() < 1e-6);
+                assert!(recovery);
+                assert!(stay_in_recovery);
+                assert!((timeout - 8.0).abs() < 1e-6);
             }
             other => panic!("expected Dump, got {other:?}"),
         }
+
+        assert!(
+            Cli::try_parse_from(["ms213x", "dump", "-o", "dump.bin", "--stay-in-recovery"])
+                .is_err()
+        );
     }
 
     #[test]
-    fn clap_parses_edid_runtime_flags_and_enforces_mutual_exclusion() {
+    fn clap_parses_edid_subcommands() {
         let def = Cli::try_parse_from(["ms213x", "edid"]).unwrap();
-        match def.command {
+        assert!(matches!(def.command, Command::Edid { action: None, .. }));
+
+        let rd = Cli::try_parse_from(["ms213x", "edid", "read", "-o", "edid.bin"]).unwrap();
+        assert!(matches!(
+            rd.command,
             Command::Edid {
-                raw,
-                write,
-                restore,
-                hpd_pulse,
-                hold_ms,
-            } => {
-                assert_eq!(raw, None);
-                assert_eq!(write, None);
-                assert!(!restore);
-                assert!(!hpd_pulse);
-                assert_eq!(hold_ms, 300);
+                action: Some(EdidCommand::Read { out: Some(_) }),
+                ..
             }
-            other => panic!("expected Edid, got {other:?}"),
-        }
+        ));
 
         let wr = Cli::try_parse_from([
             "ms213x",
             "edid",
-            "--write",
+            "--port",
+            "8-1.3",
+            "write",
             "custom.edid",
             "--hold-ms",
             "250",
         ])
         .unwrap();
         match wr.command {
-            Command::Edid { write, hold_ms, .. } => {
-                assert_eq!(write, Some(PathBuf::from("custom.edid")));
+            Command::Edid {
+                device,
+                action: Some(EdidCommand::Write { file, hold_ms }),
+            } => {
+                assert_eq!(device.port.as_deref(), Some("8-1.3"));
+                assert_eq!(file, PathBuf::from("custom.edid"));
                 assert_eq!(hold_ms, 250);
             }
-            other => panic!("expected Edid, got {other:?}"),
+            other => panic!("expected Edid write, got {other:?}"),
         }
 
-        let rst = Cli::try_parse_from(["ms213x", "edid", "--restore", "--hold-ms", "100"]).unwrap();
+        let rst = Cli::try_parse_from(["ms213x", "edid", "restore", "--hold-ms", "100"]).unwrap();
         assert!(matches!(
             rst.command,
             Command::Edid {
-                restore: true,
-                hold_ms: 100,
+                action: Some(EdidCommand::Restore { hold_ms: 100 }),
                 ..
             }
         ));
 
-        let pulse =
-            Cli::try_parse_from(["ms213x", "edid", "--hpd-pulse", "--hold-ms", "1000"]).unwrap();
+        let pulse = Cli::try_parse_from(["ms213x", "edid", "pulse", "--hold-ms", "1000"]).unwrap();
         assert!(matches!(
             pulse.command,
             Command::Edid {
-                hpd_pulse: true,
-                hold_ms: 1000,
+                action: Some(EdidCommand::Pulse { hold_ms: 1000 }),
                 ..
             }
         ));
 
-        // Out-of-range --hold-ms rejected.
-        assert!(Cli::try_parse_from(["ms213x", "edid", "--hpd-pulse", "--hold-ms", "99"]).is_err());
-        assert!(
-            Cli::try_parse_from(["ms213x", "edid", "--hpd-pulse", "--hold-ms", "1001"]).is_err()
-        );
-
-        // Mutually exclusive combinations rejected.
-        assert!(Cli::try_parse_from(["ms213x", "edid", "--write", "a.bin", "--restore"]).is_err());
-        assert!(
-            Cli::try_parse_from(["ms213x", "edid", "--write", "a.bin", "--hpd-pulse"]).is_err()
-        );
-        assert!(Cli::try_parse_from(["ms213x", "edid", "--restore", "--hpd-pulse"]).is_err());
-        assert!(
-            Cli::try_parse_from(["ms213x", "edid", "--raw", "out.bin", "--write", "a.bin"])
-                .is_err()
-        );
-        assert!(Cli::try_parse_from(["ms213x", "edid", "--raw", "out.bin", "--restore"]).is_err());
-        assert!(
-            Cli::try_parse_from(["ms213x", "edid", "--raw", "out.bin", "--hpd-pulse"]).is_err()
-        );
+        assert!(Cli::try_parse_from(["ms213x", "edid", "pulse", "--hold-ms", "99"]).is_err());
+        assert!(Cli::try_parse_from(["ms213x", "edid", "pulse", "--hold-ms", "1001"]).is_err());
     }
 
     #[test]
@@ -1056,6 +1134,7 @@ mod tests {
                 watch: None,
                 full: false,
                 force: false,
+                ..
             }
         ));
 
@@ -1066,13 +1145,13 @@ mod tests {
                 watch: None,
                 full: true,
                 force: false,
+                ..
             }
         ));
 
-        let full_force_watch = Cli::try_parse_from([
-            "ms213x", "--json", "status", "--full", "--force", "--watch", "200",
-        ])
-        .unwrap();
+        let full_force_watch =
+            Cli::try_parse_from(["ms213x", "--json", "status", "--full", "-f", "-w", "200"])
+                .unwrap();
         assert!(full_force_watch.json);
         assert!(matches!(
             full_force_watch.command,
@@ -1080,6 +1159,7 @@ mod tests {
                 watch: Some(200),
                 full: true,
                 force: true,
+                ..
             }
         ));
 
@@ -1092,6 +1172,7 @@ mod tests {
                 watch: Some(100),
                 full: false,
                 force: false,
+                ..
             }
         ));
 

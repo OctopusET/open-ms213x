@@ -60,11 +60,11 @@ pub fn run(
         ));
     }
     if exit_hid_only && !enter_hid_only {
-        return Err(CliError::usage("--exit-hid-only requires --enter-hid-only"));
+        return Err(CliError::usage("--stay-in-recovery requires --recovery"));
     }
     if !reenum_timeout.is_finite() || reenum_timeout <= 0.0 {
         return Err(CliError::usage(
-            "--reenum-timeout must be a positive finite number of seconds",
+            "--timeout must be a positive finite number of seconds",
         ));
     }
 

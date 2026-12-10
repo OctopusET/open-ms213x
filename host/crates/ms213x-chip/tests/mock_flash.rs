@@ -807,7 +807,7 @@ fn flash_bit_flip_readback_mismatch_stays_parked_in_hid_only() {
             assert_eq!(backup_hint.as_deref(), Some("stock_backup.bin"));
             let msg = err.to_string();
             assert!(msg.contains("NOT rebooted"));
-            assert!(msg.contains("--already-hid-only"));
+            assert!(msg.contains("--in-recovery"));
         }
         other => panic!("expected ReadbackMismatch, got {other:?}"),
     }

@@ -68,7 +68,7 @@ fn resolve_set_op(key: &str, value: &str) -> Result<ResolvedSetOp, CliError> {
         "serial" | "serial_override" | "serial-override"
     ) {
         return Err(CliError::usage(
-            "serial cannot be modified over volatile RAM 0xA0; patch it offline with `ms213x patch-fw --serial`",
+            "serial cannot be modified over volatile RAM 0xA0; patch it offline with `ms213x patch --serial`",
         ));
     }
     if matches!(lower.as_str(), "pu_def" | "pu-def") {
@@ -423,7 +423,7 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
             if !report.skipped_header_fields.is_empty() {
                 writeln!(
                     err,
-                    "warning: ignoring offline-only header/serial fields in volatile RAM import (use `ms213x patch-fw`): {}",
+                    "warning: ignoring offline-only header/serial fields in volatile RAM import (use `ms213x patch`): {}",
                     report.skipped_header_fields.join(", ")
                 )?;
             }

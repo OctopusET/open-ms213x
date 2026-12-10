@@ -3,7 +3,6 @@
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use ms213x_hid::DeviceSelector;
 use ms213x_proto::cfg::{
     AspectMode, DeinterlaceMode, EdidMode, MjpegQDefault, MjpegVehcMode, MscfProfile, NosigMode,
     PatchChange, PatchOutput, PatchRequest, patch_firmware_image,
@@ -172,7 +171,7 @@ fn load_osd_slot0(
 ) -> Result<Option<([u8; OSD_LOGO_RAW_LEN], String)>, CliError> {
     if opts.osd_png.is_some() && opts.osd_raw.is_some() {
         return Err(CliError::usage(
-            "--osd-png and --osd-raw cannot be used together",
+            "--splash and --splash-raw cannot be used together",
         ));
     }
     if let Some(ref png_path) = opts.osd_png {
@@ -244,13 +243,7 @@ fn apply_osd_slot0_and_record(
     })
 }
 
-pub fn run(selector: &DeviceSelector, opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
-    if selector.path.is_some() || selector.port.is_some() || selector.index.is_some() {
-        return Err(CliError::usage(
-            "patch-fw is strictly offline and does not accept --path, --port, or --index device selectors",
-        ));
-    }
-
+pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
     if !opts.force && is_same_file(&opts.input, &opts.out) {
         return Err(CliError::usage(format!(
             "refusing to overwrite input file {} in place (use a distinct -o path or pass --force)",
