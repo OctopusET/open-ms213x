@@ -1,33 +1,36 @@
 # open-ms213x
 
-Open-source firmware and USB flasher for MacroSilicon MS2130, MS2131, MS2130S, and MS2131S HDMI capture chips.
+Open-source firmware and USB flasher for MacroSilicon MS2130, MS2131, MS2130S,
+and MS2131S HDMI capture chips.
 
 Back up SPI flash before flashing.
 
 ## Status
 
 - [x] MS2130, MS2131, MS2130S, MS2131S USB 3.0/2.0 capture (up to 4K60 / 1440p144 / 1080p240)
-- [x] YUY2, MJPEG, S-series NV12/RGB24, V2 Full-RGB CSC, V2 hardware pillarbox/letterbox, deinterlace bypass, HDMI TX loop-out (`MS2131`, `MS2131S`)
-- [x] HDMI-to-UAC 48/96 kHz audio, SPDIF/I2S out, UVC XU, `hsdaoh-raw`, V3b OSD splash
-- [x] UVC PU controls (`brightness`, `contrast`, `saturation`, `hue`, `sharpness`)
-- [x] Live runtime EDID + HPD pulse, HDR10 DRM detection, XRAM telemetry/VSYNC (`ms213x status`, `edid`)
-- [x] USB flasher (safe `0xFE` erase), `345f:0001` recovery, volatile `0xA0` config, offline `patch` (`ms213x`, `--splash`)
+- [x] YUY2, MJPEG, S-series NV12/RGB24, V2 Full-RGB CSC, V2 hardware pillarbox/letterbox, deinterlace bypass, HDMI TX loop-out (MS2131, MS2131S)
+- [x] HDMI-to-UAC 48/96 kHz audio, UVC Extension Unit, `hsdaoh-raw`, V3b OSD splash
+- [x] UVC PU controls (brightness, contrast, saturation, hue, sharpness)
+- [x] Live runtime EDID + HPD pulse, HDR10 DRM detection, XRAM telemetry and VSYNC (`ms213x status`, `edid`)
+- [x] USB flasher (safe `0xFE` erase), 345f:0001 recovery, volatile `0xA0` config, offline `patch` (`--splash`)
+- [ ] SPDIF/I2S output pin verification on real hardware
 - [ ] 6-channel UAC audio (currently 2ch + master mute)
-- [ ] External `CJC8988` analog mic/line-out real-hardware verification
+- [ ] External CJC8988 analog mic/line-out real-hardware verification
 - [ ] HDMI CEC, IR, USB 3.0 LPM (HDCP not planned)
 
 ## Build
 
-Deps: `sdcc 4.6.0`, `meson >= 1.1`, `ninja`, `python3`, `cargo`, `edid-decode`, Linux `libudev-dev`.
-See [meson_options.txt](meson_options.txt) for firmware variants and options.
+Dependencies: SDCC 4.6.0, Meson >= 1.1, Ninja, Python 3, Cargo, `edid-decode`,
+and Linux `libudev-dev`. See [meson_options.txt](meson_options.txt) for all
+firmware variants and options.
 
 ```sh
 meson setup build && meson compile -C build && meson test -C build
 cargo install --path host/crates/ms213x
 ```
 
-Or compose a single firmware image with `-Dchip=ms2130|ms2131|ms2130s|ms2131s`
-plus `-Dxu`, `-Dosd` / `-Dsplash=<file>` (S-series only), `-Dspdif`,
+To build a single custom image, set `-Dchip=ms2130|ms2131|ms2130s|ms2131s`
+along with `-Dxu`, `-Dosd` / `-Dsplash=<file>` (S-series only), `-Dspdif`,
 `-Dnosig=colorbar|hold_stream`, `-Draw_bypass=0..3`, and `-Dname=<name>`:
 
 ```sh
@@ -37,14 +40,15 @@ meson compile -C build-custom && meson test -C build-custom
 
 ## Usage
 
-Install Linux udev rules for non-root `345f:0001` and Mask ROM access:
+Install the Linux udev rules for non-root access to 345f:0001 and Mask ROM
+devices:
 
 ```sh
 sudo install -Dm644 udev/71-macrosilicon-ms213x.rules /etc/udev/rules.d/71-macrosilicon-ms213x.rules
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-CLI (`ms213x <cmd> --help` for flags):
+Run `ms213x <cmd> --help` for full flag details:
 
 ```sh
 ms213x list && ms213x info
@@ -58,22 +62,24 @@ ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
 
 | File | Chip | Description |
 |---|---|---|
-| `ms2130.bin` | MS2130 | Base capture (`345f:2130`, flat V2) |
-| `ms2131.bin` | MS2131 | Base capture + HDMI TX loop-out (`345f:2131`, flat V2) |
-| `ms2130s.bin` | MS2130S | Base capture + NV12/RGB24 (`345f:2132`, V3a) |
-| `ms2131s.bin` | MS2131S | Base capture + HDMI TX + NV12/RGB24 + CJC8988 (`345f:2133`, V3a) |
+| `ms2130.bin` | MS2130 | Base capture (345f:2130, flat V2) |
+| `ms2131.bin` | MS2131 | Base capture + HDMI TX loop-out (345f:2131, flat V2) |
+| `ms2130s.bin` | MS2130S | Base capture + NV12/RGB24 (345f:2132, V3a) |
+| `ms2131s.bin` | MS2131S | Base capture + HDMI TX + NV12/RGB24 + CJC8988 (345f:2133, V3a) |
 | `ms2131s-osd.bin` | MS2131S | `ms2131s` + no-signal OSD splash (V3b, patchable via `--splash`) |
 | `ms2131-xu.bin` | MS2131 | `ms2131` + UVC Extension Unit (`0xA0` config over UVC XU) |
 | `ms2131s-xu.bin` | MS2131S | `ms2131s` + UVC Extension Unit (`0xA0` config over UVC XU) |
 | `fosdem-ms2130s.bin` | MS2130S | `ms2130s` with `nosig=hold_stream` |
 | `fosdem-ms2131s-spdif.bin` | MS2131S | `ms2131s` with `nosig=hold_stream` + SPDIF/I2S output |
-| `hsdaoh-raw.bin` | MS2131 | `ms2131` with `raw_bypass=3` (VEHC/1:1 + raw 4:2:2/RGB24) |
+| `hsdaoh-raw.bin` | MS2131 | `ms2131` with `raw_bypass=3` (VEHC 1:1 + raw 4:2:2/RGB24) |
 
 ### Recovery
 
-- **Parked `345f:0001` / Mask ROM**: `ms213x flash --in-recovery --no-backup-check --reboot backup.bin`
-- **Pin-2 `SO` rescue**: hold SPI NOR pin 2 (`SO`) to `GND` on plug-in -> `534d:2130`/`2131` (non-S) or `345f:0001` (S), release, then flash above.
-- **External 3.3V `flashrom`**: disconnect USB first:
+- **Parked 345f:0001 / Mask ROM**: `ms213x flash --in-recovery --no-backup-check --reboot backup.bin`
+- **Pin-2 SO rescue**: Hold SPI NOR pin 2 (SO) to GND while plugging in so the
+  chip enumerates as 534d:2130/2131 (non-S) or 345f:0001 (S), release pin 2,
+  then run the recovery flash command above.
+- **External 3.3V programmer**: Disconnect USB first, then flash with `flashrom`:
 
 ```sh
 flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
@@ -81,7 +87,8 @@ flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
 
 ## Hardware notes
 
-See [docs/hardware.md](docs/hardware.md) for chip matrix, USB/SPI hazards, 8051/SDCC limits, and silicon errata.
+See [docs/hardware.md](docs/hardware.md) for the chip matrix, USB/SPI hazards,
+8051/SDCC constraints, and silicon errata.
 
 ## License
 
