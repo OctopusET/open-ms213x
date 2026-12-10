@@ -703,9 +703,8 @@ impl Transport for MockTransport {
                     let is_unaligned_e = (0xE000..=0xEFFF).contains(&addr) && (addr & 3) != 0;
 
                     if is_v2_f8_lag {
-                        // Stock V2 vendor_cmd_exec() executes only one MOVX per 0xB5 in
-                        // 0xF800..=0xF83F, returning the previous 0xF8xx byte and latching
-                        // the requested address's byte for the next transfer.
+                        // Stock V2 executes only one MOVX per 0xB5 in 0xF800..=0xF83F,
+                        // returning the previous byte and latching the requested one.
                         let current = self.xdata[usize::from(addr)];
                         p[3] = self.last_f8_byte;
                         self.last_f8_byte = current;

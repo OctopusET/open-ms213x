@@ -818,8 +818,8 @@ void frame_rate_apply(void)
     }
     clk_10k = ((uint32_t)out_timing.htotal * (uint32_t)otg_vt * (uint32_t)pll_fps) / 10000UL;
 #if MS_ENABLE_OSD
-    /* Stock V3b OSD PIXCLK_CAP_200M: cap PATH_MODE=0x01 non-NV12 OSD
-     * PLL3 to 200 MHz so Stage-2 -> MJPEG stays centered and F008[2] stays 0. */
+    /* Cap PATH_MODE=0x01 non-NV12 OSD PLL3 to 200 MHz so Stage-2 -> MJPEG
+     * stays centered and REG_SYS_F008[2] stays clear. */
     if (osd_logo_active != 0U && cur_format != UVC_FMT_NV12
         && clk_10k > OSD_PIXCLK_CAP_10K)
         clk_10k = OSD_PIXCLK_CAP_10K;

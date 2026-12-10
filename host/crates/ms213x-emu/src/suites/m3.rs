@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Flat MS2130/MS2131 MJPEG, scaler, UAC/ACR/AUPLL, HDMI TX/DDC, and bring-up suite (`emu_m3.py`).
+//! Flat MS2130/MS2131 MJPEG, scaler, UAC/ACR/AUPLL, HDMI TX/DDC, and bring-up suite.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -95,9 +95,7 @@ fn uac_set_step(name: &str, cs: u8, entity: u8, payload: &[u8], iface: u8, ch: u
     HostStep::control_out(name, setup, data)
 }
 
-// ---------------------------------------------------------------------------
-// Checks 1 & 2: SS & HS Descriptor Audit + Dual-Target PID/Strings + M1/M2 Regression
-// ---------------------------------------------------------------------------
+// Checks 1 & 2: SS & HS descriptor audit and dual-target PID/strings.
 fn check1_2_descriptors_and_regression(
     code: &[u8],
     flash_bytes: &[u8],
@@ -323,9 +321,7 @@ fn check1_2_descriptors_and_regression(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Checks 3 & 4: MJPEG VS_PROBE/VS_COMMIT + Annex K Q-Tables + HS YUY2 vs MJPEG
-// ---------------------------------------------------------------------------
+// Checks 3 & 4: MJPEG VS_PROBE/VS_COMMIT, Annex K Q-tables, and HS YUY2 vs MJPEG.
 fn check3_4_mjpeg_and_hs_clamping(
     code: &[u8],
     flash_bytes: &[u8],
@@ -533,9 +529,7 @@ fn check3_4_mjpeg_and_hs_clamping(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 5: Full Scaler Matrix + ustreamer #282 + 2560x1440 + Even-Width
-// ---------------------------------------------------------------------------
+// Check 5: Full scaler matrix, 4K->720p crop fix (ustreamer #282), 2560x1440, and even-width.
 fn check5_scaler_matrix(
     code: &[u8],
     flash_bytes: &[u8],
@@ -806,9 +800,7 @@ fn check5_scaler_matrix(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Checks 6, 7 & 8: UAC EP 5 + BUS_EXPIRY + FU Mute + ACR/AUPLL + AFIFO + Watchdog + 8G Hysteresis
-// ---------------------------------------------------------------------------
+// Checks 6, 7 & 8: UAC EP 5, BUS_EXPIRY, FU mute, ACR/AUPLL, AFIFO, watchdog, and hysteresis.
 fn check6_7_8_uac_and_acr_aupll(
     code: &[u8],
     flash_bytes: &[u8],
@@ -1266,7 +1258,7 @@ fn check6_7_8_uac_and_acr_aupll(
         HostStep::hdmi_acr(0x80, 0x01, 297_000, 12288, N_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_nchg_same_rate"),
-        // Case 4: cts == 0 -> P4 fallback; cts == 1 clamp -> CTS-only recovery
+        // Case 4: cts == 0 -> stale-ACR fallback; cts == 1 clamp -> CTS-only recovery
         HostStep::hdmi_acr(0x80, 0x01, 0, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_cts_zero"),
@@ -1499,9 +1491,7 @@ fn check6_7_8_uac_and_acr_aupll(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Checks 9, 10, 11 & 12: HDMI TX 4-Band PLL/InfoFrames + Live DDC Hotplug + edid-decode
-// ---------------------------------------------------------------------------
+// Checks 9, 10, 11 & 12: HDMI TX 4-band PLL/InfoFrames, live DDC hotplug, and edid-decode.
 fn verify_fracpll_pulses(
     mod_ref: &ChipModel,
     ic_lo: u64,
@@ -1930,9 +1920,7 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 13: P2.1 == 0 Boots Normal; 0xFC 0x01 Full M3 Zero-Write Isolation
-// ---------------------------------------------------------------------------
+// Check 13: P2.1 == 0 boots normal; 0xFC 0x01 HID-only zero-write isolation.
 fn check13_recovery_isolation(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let script = vec![
         HostStep::control_in("dev_boot", gd(1, 0, 18, 0)),
@@ -2021,9 +2009,7 @@ fn check13_recovery_isolation(code: &[u8], flash_bytes: &[u8]) -> Result<(), Emu
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 14: Optional MS_ENABLE_SPDIF_I2S_OUT=1 Hook Audit
-// ---------------------------------------------------------------------------
+// Check 14: Optional MS_ENABLE_SPDIF_I2S_OUT=1 hook audit.
 fn check14_spdif_i2s_hook(
     flash_bytes: &[u8],
     spdif_raw: Option<&Path>,
@@ -2115,9 +2101,7 @@ fn check14_spdif_i2s_hook(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 15: Adversarial EDID Filter Fuzz Regressions (Defects 1, 3, 4)
-// ---------------------------------------------------------------------------
+// Check 15: Adversarial EDID filter fuzz regressions.
 fn parse_rst_labels(text: &str) -> BTreeMap<String, u32> {
     let mut syms = BTreeMap::new();
     for line in text.lines() {
@@ -2273,7 +2257,7 @@ fn check15_edid_filter_fuzz_regressions(
     pay_dirty_650.extend_from_slice(&b0_650);
     pay_dirty_650.extend_from_slice(&c_650);
 
-    // 8. Wave 3B: 3440x1440@60 (319.75 MHz <= 340 MHz) DTD preserved without halving
+    // 8. 3440x1440@60 (319.75 MHz <= 340 MHz) DTD preserved without halving
     let b0_uw = build_base_edid_block0(BaseEdidParams {
         ext_count: 1,
         dtd_clk_10khz: 31975,
@@ -2411,9 +2395,7 @@ fn check15_edid_filter_fuzz_regressions(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 16: Real-Silicon Bring-Up Regressions (C1/C2/C3/H1/H2/H3/H4/M1/M3)
-// ---------------------------------------------------------------------------
+// Check 16: Real-silicon bring-up regressions.
 fn check16_bringup_regressions(
     code: &[u8],
     flash_bytes: &[u8],
@@ -2451,7 +2433,7 @@ fn check16_bringup_regressions(
     let res = run_profile(code, flash_bytes, script_ss, opts)?;
     let m = &res.model;
 
-    // C1
+    // EP 0x83 SS Companion bMaxBurst == 0x0F
     let tlvs = parse_tlv(expect_data(&res, "cfg")?)?;
     let ep83_i = tlvs
         .iter()
@@ -2462,12 +2444,12 @@ fn check16_bringup_regressions(
         "C1 bMaxBurst mismatch"
     );
 
-    // M3
+    // VS_COMMIT GET_MIN/GET_MAX/GET_DEF return 26 bytes
     for k in ["vs_commit_min", "vs_commit_max", "vs_commit_def"] {
         ensure!(expect_data(&res, k)?.len() == 26, "{k} not 26 bytes");
     }
 
-    // H3, H4, M1
+    // Boot/idle audio gates, video mute, and no-signal VEHC bypass
     let xi = &res.snapshot("idle_pre_live")?.x[..];
     ensure!((xi[0xF050] & 0x01) == 0x00, "H4: 0xF050 held at boot/idle");
     ensure!(
@@ -2483,7 +2465,7 @@ fn check16_bringup_regressions(
         xi[0xF6BF]
     );
 
-    // H1 + Fix (a)
+    // EP7 zero-TRB0 STARTTRANSFER, SET_INTERFACE no-op, and CLEAR_FEATURE(HALT) teardown order
     let idle_cnt = res.snapshot("idle_pre_live")?.ep7_cmd_count;
     let post_pre_cnt = res.snapshot("post_pre_live_halt")?.ep7_cmd_count;
     let mjpg_live_cnt = res.snapshot("mjpg_live")?.ep7_cmd_count;
@@ -2553,7 +2535,7 @@ fn check16_bringup_regressions(
         "Fix (a): STARTTRANSFER missing LINK_TRB"
     );
 
-    // C2: streaming 0xF600 and 0xF620 strobes have clocks ON
+    // Streaming 0xF600 and 0xF620 strobes have clocks ON
     let live_ic_lo = res.snapshot("post_pre_live_halt")?.ic;
     let live_ic_hi = res.snapshot("mjpg_live")?.ic;
     let f600_live: Vec<_> = m
@@ -2584,7 +2566,7 @@ fn check16_bringup_regressions(
         );
     }
 
-    // C3
+    // MJPEG Q-table reloaded after encoder reset pulse
     let rst_ics: Vec<u64> = m
         .mjpeg_ctrl_writes
         .iter()
@@ -2599,7 +2581,7 @@ fn check16_bringup_regressions(
         "C3: Q-table not reloaded after reset pulse"
     );
 
-    // H2
+    // Stop preserves 0xF007 bit 4 and disables MJPEG/capture
     let xh2 = &res.snapshot("stopped_h2")?.x[..];
     ensure!(
         (xh2[0xF007] & 0x13) == 0x10,
@@ -2611,7 +2593,7 @@ fn check16_bringup_regressions(
         "V2 MJPG stop leak"
     );
 
-    // 16B: C2 housekeeping watchdog fires capture_restart() when 0xF620[0] stays latched & 0xF041 == 0
+    // 16B: Housekeeping watchdog fires capture_restart() when 0xF620[0] stays latched & 0xF041 == 0
     let mut opts_wd = ProfileOptions::v2(4);
     opts_wd.cfg.force_otg_stall = true;
     opts_wd.cfg.irq_stress_period = 2_000;
@@ -2640,7 +2622,7 @@ fn check16_bringup_regressions(
         res_wd.model.f620_writes.len()
     );
 
-    // 16C: H1 USB 2.0 HS UPDATETRANSFER inside XferInProgress must NOT write GUSB2PHYCFG0 (0xC200)
+    // 16C: USB 2.0 HS UPDATETRANSFER inside XferInProgress must NOT write GUSB2PHYCFG0 (0xC200)
     let mut opts_hs = ProfileOptions::v2(0);
     opts_hs.max_insns = Some(6_000_000);
     let res_hs = run_profile(

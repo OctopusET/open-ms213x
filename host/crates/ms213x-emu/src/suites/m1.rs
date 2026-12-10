@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Flat MS2131 boot, USB, HID, 5-mode golden parity, and `s51` CRT guard suite (`emu_m1.py`).
+//! Flat MS2131 boot, USB, HID, 5-mode golden parity, and `s51` CRT guard suite.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -205,9 +205,7 @@ fn check_mode_regs(snap: &Snapshot, exp: &ModeSpec) -> Result<(), EmuError> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 1: host1 19/19 parity (exact Model4 + host1_script)
-// ---------------------------------------------------------------------------
+// Suite 1: SuperSpeed enumeration and baseline DWC3 control transfers (19/19 checks).
 fn suite1_host1(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let opts = ProfileOptions {
         cfg: ChipModelConfig::host1(),
@@ -292,9 +290,7 @@ fn suite1_host1(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 2: Profile A (Normal SS, poisoned XRAM) - UVC, PU, Colorbar, HID, Safety
-// ---------------------------------------------------------------------------
+// Suite 2: Normal SuperSpeed with poisoned XRAM (UVC, PU, colorbar, HID, safety).
 fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult, EmuError> {
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -336,7 +332,7 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         HostStep::control_in("vs_probe_res_stall", uvc_get(0x84, 1, 0, 1, 26, 0)),
         HostStep::control_in("vs_err_after_res", uvc_get(0x81, 6, 0, 1, 1, 0)),
         HostStep::control_in("vs_err_cleared", uvc_get(0x81, 6, 0, 1, 1, 0)),
-        // Regression (M3): VS_COMMIT serves GET_MIN/GET_MAX/GET_DEF
+        // Regression: VS_COMMIT serves GET_MIN/GET_MAX/GET_DEF
         HostStep::control_in("vs_commit_len", uvc_get(0x85, 2, 0, 1, 2, 0)),
         HostStep::control_in("vs_commit_info", uvc_get(0x86, 2, 0, 1, 1, 0)),
         HostStep::control_in("vs_commit_min", uvc_get(0x82, 2, 0, 1, 26, 0)),
@@ -518,7 +514,7 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         HostStep::snapshot("after_pu_oor"),
         uvc_set_step("vc_err_set_stall", 0x02, 0, 0, &[0x00]),
         HostStep::control_in("vc_err_inv_req", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
-        // M0 read-only HID telemetry + negative SPI safety window
+        // Read-only HID telemetry + negative SPI safety window
         hid_set_step("s_b5_1fc0", 0x0300, 4, &[0xB5, 0x1F, 0xC0, 0, 0, 0, 0, 0]),
         HostStep::control_in("g_b5_1fc0", hid_get(0x0300, 4, 8)),
         hid_set_step("s_c5_p2", 0x0300, 4, &[0xC5, 0xA0, 0x00, 0, 0, 0, 0, 0]),
@@ -1007,9 +1003,7 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
     Ok(res)
 }
 
-// ---------------------------------------------------------------------------
-// Suite 3: Profile B (Normal HS, speed=0, poisoned XRAM)
-// ---------------------------------------------------------------------------
+// Suite 3: Normal High-Speed (speed=0) with poisoned XRAM.
 fn suite3_profile_b_hs(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -1108,9 +1102,7 @@ fn suite3_profile_b_hs(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> 
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 4: Profile C (P2.1 == 0 boots Normal; 0xFC 0x01 enters 345f:0001 HID-only)
-// ---------------------------------------------------------------------------
+// Suite 4: P2.1 == 0 boots normal; 0xFC 0x01 enters 345f:0001 HID-only mode.
 fn suite4_profile_c_recovery(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let mut rec_flash = flash_bytes.to_vec();
     rec_flash[0x04..0x08].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
@@ -1273,10 +1265,7 @@ fn suite4_profile_c_recovery(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuE
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 5: S-FMT-500 10x STREAMON/STREAMOFF + Mid-Stream USBRST + HOLD_STREAM
-//          + M0 DWC3 Edge Regressions
-// ---------------------------------------------------------------------------
+// Suite 5: 10x STREAMON/STREAMOFF, mid-stream USBRST, HOLD_STREAM, and DWC3 edge cases.
 fn suite5_stress_and_hold_stream(
     code: &[u8],
     flash_bytes: &[u8],
@@ -1617,7 +1606,7 @@ fn suite5_stress_and_hold_stream(
         "colorbar_resumed failed"
     );
 
-    // 5C: M0 DWC3 Edge Regressions (EP0 halt 0x00/0x80, U1/U2, EP9 DMA_HID_IN_BUF 0xEC00 zeroed)
+    // 5C: DWC3 edge cases (EP0 halt 0x00/0x80, U1/U2, EP9 DMA_HID_IN_BUF 0xEC00 zeroed)
     let script_5c = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -1733,9 +1722,7 @@ fn suite5_stress_and_hold_stream(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 6: Boot & 5-Mode MS2131 Hardware Register Parity (67 MMIO regs each)
-// ---------------------------------------------------------------------------
+// Suite 6: Boot and 5-mode MS2131 hardware register parity (67 MMIO regs each).
 const GOLDEN_MODE_REGS: [(&str, &[(usize, u8)]); 5] = [
     (
         "mode_1080p60",
@@ -2222,9 +2209,7 @@ fn suite6_parity(profile_a: &ProfileResult) -> Result<(), EmuError> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 7: s51 CRT Guard + 4-Vector IRQ Concurrency Stress
-// ---------------------------------------------------------------------------
+// Suite 7: s51 CRT guard and 4-vector IRQ concurrency stress.
 fn suite7_crt_and_irq_stress(
     code: &[u8],
     ihx_path: &std::path::Path,

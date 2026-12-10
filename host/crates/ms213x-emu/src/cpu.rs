@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::EmuError;
 
-/// Instruction cycle counts for opcodes `0x00..=0xFF` (matches `emu/c51emu.py`).
+/// Instruction cycle counts for 8051 opcodes `0x00..=0xFF`.
 const fn build_op_cycles() -> [u8; 256] {
     let mut c = [1u8; 256];
     let cyc2: &[u8] = &[
@@ -316,7 +316,7 @@ impl C51 {
             if a == 0xD0 {
                 self.parity();
             }
-            // Read the latch, not the peripheral hook (matches 8051 RMW & c51emu.py).
+            // Read the latch, not the peripheral hook (8051 RMW semantics).
             let o = self.sfr[usize::from(a)];
             self.wd(a, if v { o | m } else { o & !m }, bus);
         }

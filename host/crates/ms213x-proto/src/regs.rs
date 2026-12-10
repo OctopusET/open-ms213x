@@ -167,7 +167,7 @@ pub const REG_V3_MJPEG_BASE: u16 = 0xFE00;
 pub const V3_MJPEG_BLOCK_LEN: usize = 0x2B;
 pub const REG_V3_SDRAM_FILL_CTRL: u16 = 0xF120;
 
-// z6 OSD XDATA globals (valid ONLY when fwdate_mark == 0x0B)
+// Stock V3b OSD XDATA globals (valid only when fwdate_mark == 0x0B)
 pub const FWDATE_MARK_Z6: u8 = 0x0B;
 pub const REG_Z6_OSD_ROW_IDX: u16 = 0x28E1;
 pub const REG_Z6_OSD_DELAY: u16 = 0x28E3;

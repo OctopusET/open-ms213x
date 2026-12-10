@@ -579,7 +579,7 @@ void uvc_stream_stop_ep7(void) MS_NONBANKED
 }
 
 #if MS_IS_S_SERIES
-/* Non-banked S capture park for usb_isr CLEAR_FEATURE(HALT) (matches stock C:6A64). */
+/* Non-banked S-series capture park for usb_isr CLEAR_FEATURE(HALT). */
 static void uvc_s_video_park_isr(void) MS_NONBANKED
 {
     XBYTE[REG_VIDEO_MUTE]    |= 0x01U;

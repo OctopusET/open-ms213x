@@ -55,7 +55,7 @@ const __code uint8_t DEV_QUAL_DESC_REC[10] = {
 };
 
 #if MS_IS_S_SERIES
-/* Normal M5 SS configuration (1494 B = 0x05D6):
+/* S-series SS configuration (1494 B = 0x05D6):
  * UVC IF 0..1 (Fmt 1 YUY2 7f, Fmt 2 MJPEG 8f, Fmt 3 NV12 7f, Fmt 4 RGB24 5f; EP 0x83 Bulk IN) +
  * UAC 1.0 IF 2..3 (Async Iso IN EP 0x82: Alt 1 96k/24b/2ch 576B, Alt 2 48k/16b/2ch 192B,
  *   Alt 3 48k/16b/6ch 576B; 6ch IT + 14B FU Master Mute) +
@@ -305,7 +305,7 @@ const __code uint8_t CFG_DESC_M5_SS[CFG_DESC_M5_SS_LEN] = {
     0x06, 0x30, 0x00, 0x00, 0x40, 0x00
 };
 
-/* Normal M5 HS/FS configuration (1150 B = 0x047E, unified 54 B HID at HS and FS) */
+/* S-series HS/FS configuration (1150 B = 0x047E, unified 54 B HID at HS and FS) */
 const __code uint8_t CFG_DESC_M5_HS[CFG_DESC_M5_HS_LEN] = {
     /* [0..8] Configuration Descriptor (1150 B base / 1176 B with XU, 500 mA) */
     0x09, 0x02, (uint8_t)(CFG_DESC_M5_HS_LEN & 0xFFU), (uint8_t)(CFG_DESC_M5_HS_LEN >> 8),
@@ -466,7 +466,7 @@ const __code uint8_t CFG_DESC_M5_HS[CFG_DESC_M5_HS_LEN] = {
     0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x10
 };
 #else
-/* Normal M3 SS configuration (690 B = 0x02B2, fits 768 B DMA_EP0_IN_BUF):
+/* Non-S SS configuration (690 B = 0x02B2, fits 768 B DMA_EP0_IN_BUF):
  * UVC IF 0..1 (Fmt 1 YUY2 + Fmt 2 MJPEG, 5 frames, EP 0x83 Bulk IN) +
  * UAC 1.0 IF 2..3 (Async Iso IN EP 0x82, 48k/16b/2ch, 10B FU Master Mute) +
  * HID IF 4 (EP 0x84 Intr IN). */
@@ -658,7 +658,7 @@ const __code uint8_t CFG_DESC_M3_SS[CFG_DESC_M3_SS_LEN] = {
     0x06, 0x30, 0x00, 0x00, 0x40, 0x00
 };
 
-/* Normal M3 HS/FS configuration (652 B = 0x028C, fits 768 B DMA_EP0_IN_BUF) */
+/* Non-S HS/FS configuration (652 B = 0x028C, fits 768 B DMA_EP0_IN_BUF) */
 const __code uint8_t CFG_DESC_M3_HS[CFG_DESC_M3_HS_LEN] = {
     /* [0..8] Configuration Descriptor (652 B base / 678 B with XU, 500 mA) */
     0x09, 0x02, (uint8_t)(CFG_DESC_M3_HS_LEN & 0xFFU), (uint8_t)(CFG_DESC_M3_HS_LEN >> 8),

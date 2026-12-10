@@ -927,7 +927,7 @@ pub fn print_image_report(path: &str, r: &ImageReport) {
     print!("{}", format_image_report(path, r));
 }
 
-/// Summary metadata for a V3b OSD slot 0 replacement in `patch-fw`.
+/// Summary metadata for a V3b OSD slot 0 replacement in `ms213x patch`.
 #[derive(Debug, Clone)]
 pub struct OsdPatchInfo {
     pub file_offset: usize,

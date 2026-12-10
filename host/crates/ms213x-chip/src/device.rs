@@ -224,10 +224,9 @@ impl<T: Transport> Device<T> {
             }
 
             let chunk = if family == ChipFamily::V2 && (0xF800..=0xF83F).contains(&cur_u16) {
-                // Stock V2 firmware omitted `volatile` in vendor_cmd_exec(), so Keil C51 CSE'd
-                // away the second MOVX read; each 0xB5 request returns the previously latched
-                // 0xF8xx byte. Read twice per address (idempotent on fixed firmware) and keep
-                // byte 0 of the second reply.
+                // Stock V2 firmware executes only one MOVX per 0xB5 in 0xF800..=0xF83F,
+                // returning the previously latched byte. Read twice per address (idempotent
+                // on open firmware) and keep byte 0 of the second reply.
                 let _ = Self::read_data4_raw(&mut self.transport, framing, cur_u16)?;
                 Self::read_data4_raw(&mut self.transport, framing, cur_u16)?
             } else {

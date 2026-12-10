@@ -541,7 +541,7 @@ static uint8_t rx_eq_train(void)
 uint8_t source_scan(void)
 {
 #if MS_IS_S_SERIES
-    /* Stock S SDRAM/DDR PHY init runs inside source_scan() (hdmi_input_start + win_pll2_rearm). */
+    /* S-series SDRAM/DDR PHY init runs here on each source scan. */
     XBYTE[REG_UNIT_OFF]    &= (uint8_t)~0x01U;
     XBYTE[REG_PATH_STATE]   = 0x33U;
     XBYTE[REG_SYS_F003]    |= 0x40U;

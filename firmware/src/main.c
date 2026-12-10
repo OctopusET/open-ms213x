@@ -18,7 +18,7 @@
 
 #define REG_USB_REENUM_F21E     0xF21EU
 
-/* Embedded C51-style compile date string recognized by ms213x inspect. */
+/* Compile date string recognized by ms213x inspect. */
 const __code char fw_compile_date[] = __DATE__;
 
 static void usb_reenumerate(void) MS_NONBANKED

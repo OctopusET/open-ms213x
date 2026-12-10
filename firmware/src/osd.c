@@ -226,7 +226,7 @@ static void osd_probe_flash(void)
     osd_flash_state = OSD_FLASH_BLANK;
 }
 
-/* Explicit byte writes avoid Keil-vs-SDCC 32-bit endianness mismatch in SDRAM window. */
+/* Explicit byte writes keep 32-bit SDRAM window byte order compiler-independent. */
 static void osd_win_write_wb(uint32_t word_addr)
 {
     uint16_t page = (uint16_t)(word_addr >> 10);
@@ -703,7 +703,7 @@ static void osd_logo_draw_step(void)
             } else {
                 (void)osd_sdram_fill(0x000000UL, OSD_YUY2_FILL_WORDS, OSD_FILL_YUY2_BLACK);
             }
-            /* Match z6 SPI clock boost (div=2, mode=0) while keeping PIN_MUX[4]=1 and SPIM_CFG[7:4]=0xD0. */
+            /* Boost SPI clock (div=2, mode=0) while keeping PIN_MUX[4]=1 and SPIM_CFG[7:4]=0xD0. */
             osd_spi_ex0 = EX0 ? 1U : 0U;
             EX0 = 0;
             XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] | 0x10U) & (uint8_t)~0x80U;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Banked S-series MS2130S/MS2131S and V3b OSD verification suite (`emu_m5.py`).
+//! Banked S-series MS2130S/MS2131S and V3b OSD verification suite.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -109,9 +109,7 @@ fn is_unplugged_cond(sig_addr: usize, rx_st_addr: usize) -> WaitCond {
     WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0)
 }
 
-// ---------------------------------------------------------------------------
-// Check 1: host_s parity (17/17 PASS, unarmed=14, movx_ri=0, banks=[0,1])
-// ---------------------------------------------------------------------------
+// Check 1: S-series SuperSpeed baseline (17/17 checks, movx_ri=0, banks=[0,1]).
 fn check1_host_s_17_of_17(code: &[u8], flash_bytes: &[u8], target: &str) -> Result<(), EmuError> {
     let mut cpu = C51::new(code);
     let mut model = ChipModel::new(
@@ -197,9 +195,7 @@ fn check1_host_s_17_of_17(code: &[u8], flash_bytes: &[u8], target: &str) -> Resu
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 2: Boot Parity + Unified 54B HID (SS/HS/FS) + 1494B/1150B TLV + Serial
-// ---------------------------------------------------------------------------
+// Check 2: Boot parity, unified 54B HID (SS/HS/FS), 1494B/1150B TLV, and serial.
 fn check2_boot_descriptors_and_hid_speeds(
     code: &[u8],
     flash_bytes: &[u8],
@@ -301,7 +297,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         m_ss.edid_ram.as_slice() == edid_ref.as_slice(),
         "EDID RAM mismatch vs firmware/src/edid.c",
     )?;
-    // Fix #1: S-series SDRAM/DDR PHY init in source_scan()
+    // S-series SDRAM/DDR PHY init in source_scan()
     ensure(
         (xs[0xF510] & 0x08) == 0x08,
         format!("DDR PHY 0xF510=0x{:02X} (bit 3 not set)", xs[0xF510]),
@@ -318,7 +314,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         xs[0xF5E5] == 0x51,
         format!("DDR PHY 0xF5E5=0x{:02X} want 0x51", xs[0xF5E5]),
     )?;
-    // Fix #5: Active EDID XDATA shadow at 0x2000..0x20FF
+    // Active EDID XDATA shadow at 0x2000..0x20FF
     let edid_shadow = &xs[0x2000..0x2100];
     ensure(
         edid_shadow == edid_ref.as_slice(),
@@ -336,7 +332,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         .fold(0u8, |a, &b| a.wrapping_add(b));
     ensure(sum0 == 0 && sum1 == 0, "EDID shadow checksums non-zero")?;
 
-    // Defect #1 regression: DMA_EP0_IN_BUF at 0xF000 (<= 0xF800) with 0 clobber of DMA_VIDEO_A
+    // DMA_EP0_IN_BUF at 0xF000 (<= 0xF800) with zero clobber of DMA_VIDEO_A
     ensure(!m_ss.ep0_in_trbs.is_empty(), "no EP0 IN data TRBs observed")?;
     for &(bpl, sz) in &m_ss.ep0_in_trbs {
         ensure(
@@ -357,7 +353,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         "SS GET_DESCRIPTOR(CONFIG) clobbered DMA_VIDEO_A!",
     )?;
 
-    // Defect #6 regression: S-series GUSB3PIPECTL0 sets REQP1P2P3 only (bit 17 SUSPHY == 0)
+    // S-series GUSB3PIPECTL0 sets REQP1P2P3 only (bit 17 SUSPHY == 0)
     let pipe = m_ss.rega.get(&0xC2C0).copied().unwrap_or(0);
     ensure(
         (pipe & 0x0102_0000) == 0x0100_0000,
@@ -405,7 +401,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         ss_cfg.len() == 1494 && res_ss.first_bytes("hid_desc")? == &ss_cfg[1472..1481],
         "SS cfg len / hid_desc mismatch",
     )?;
-    // C1 regression: EP 0x83 SS Companion bMaxBurst == 0x0F
+    // EP 0x83 SS Companion bMaxBurst == 0x0F
     let ss_tlvs = parse_tlv(ss_cfg)?;
     let ep83_i = ss_tlvs
         .iter()
@@ -750,9 +746,7 @@ SS=1494B HS=1150B 4fmts(7/8/7/5) 3uac_alts HID=54B(SS/HS/FS) serial=OK",
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 3: MANDATORY Negative HID Safety + V3 0xF4 + 0xB5(0xFE00) + 27-SFR 0xC5
-// ---------------------------------------------------------------------------
+// Check 3: Negative HID safety, V3 0xF4, 0xB5(0xFE00), and 27-SFR 0xC5.
 fn check3_hid_safety_and_v3_commands(
     code: &[u8],
     flash_bytes: &[u8],
@@ -953,9 +947,7 @@ fn check3_hid_safety_and_v3_commands(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 4: xcheck-banked (c51emu vs ucsim_51 s51 -> 0 Diffs)
-// ---------------------------------------------------------------------------
+// Check 4: Banked CPU cross-check (internal 8051 core vs ucsim_51 s51 -> 0 diffs).
 fn check4_xcheck_banked(code_path: &Path, target: &str) -> Result<(), EmuError> {
     let parent = code_path.parent().unwrap_or_else(|| Path::new("."));
     let wd = parent.join(format!(".xcheck_m5_{}_{}", target, std::process::id()));
@@ -997,9 +989,7 @@ fn check4_xcheck_banked(code_path: &Path, target: &str) -> Result<(), EmuError> 
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 5: Trampoline IRQ Preemption Stress (Every-PC + 5-Seed Random)
-// ---------------------------------------------------------------------------
+// Check 5: Trampoline IRQ preemption stress (every-PC + 5-seed random).
 fn check5_trampoline_irq_stress(
     code: &[u8],
     flash_bytes: &[u8],
@@ -1236,9 +1226,7 @@ det={}pcsx4vecs win=(call:{call_win_hits},ret:{ret_win_hits}) \
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 6: S Video Pipeline (YUY2, 8-Slice MJPEG, NV12, RGB24, Bypass, 0xF131[5])
-// ---------------------------------------------------------------------------
+// Check 6: S-series video pipeline (YUY2, 8-slice MJPEG, NV12, RGB24, bypass, 0xF131[5]).
 fn check6_video_scaler_mjpeg_nv12_rgb24(
     code: &[u8],
     flash_bytes: &[u8],
@@ -1501,7 +1489,7 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
         )?;
     }
 
-    // C3: Q-table downloads
+    // MJPEG Q-table downloads
     ensure(
         m.s_mjpeg_qtabs.len() >= 5,
         format!(
@@ -1771,9 +1759,7 @@ VEHC(0xFC80), 0xF131[5]_fix=OK"
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 6B: High-Res / High-FPS Modes (1440p, 4K, DCI 4K, 120/144/240 fps, Tick)
-// ---------------------------------------------------------------------------
+// Check 6B: High-res / high-fps modes (1440p, 4K, DCI 4K, 120/144/240 fps, tick).
 fn decode_s_pll3_10k(x: &[u8]) -> i64 {
     let sel = x[0xD1C5] & 0x07;
     let frac_en = x[0xD1C7] & 0x01;
@@ -2326,9 +2312,7 @@ BGR3(4K->1080p)=OK"
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 7: 3-Alt UAC Audio + DMA Non-Collision + ms2131s TX/DDC vs ms2130s Isolation
-// ---------------------------------------------------------------------------
+// Check 7: 3-alt UAC audio, DMA non-collision, and MS2131S TX/DDC vs MS2130S isolation.
 fn check7_uac_3alts_and_tx_or_isolation(
     code: &[u8],
     flash_bytes: &[u8],
@@ -2640,9 +2624,7 @@ Alt1/2/3(576/192/576B, 6ch 0xD2A2/A4/A6=00), if_ac2=0xFF, BUS_EXPIRY=2, \
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 8: MS_NOSIG_HOLD_STREAM (Parked -> Live -> Parked, 0 Unbounded Waits)
-// ---------------------------------------------------------------------------
+// Check 8: MS_NOSIG_HOLD_STREAM (parked -> live -> parked, zero unbounded waits).
 fn check8_nosig_hold_stream(
     code: &[u8],
     flash_bytes: &[u8],
@@ -2737,9 +2719,7 @@ fn check8_nosig_hold_stream(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 9: P2.1 == 0 Boots Normal + 0xFC 0x01 HID-Only Mode (345f:0001) Isolation
-// ---------------------------------------------------------------------------
+// Check 9: P2.1 == 0 boots normal; 0xFC 0x01 HID-only mode (345f:0001) isolation.
 fn check9_recovery_isolation(
     code: &[u8],
     flash_bytes: &[u8],
@@ -2890,9 +2870,7 @@ fn check9_recovery_isolation(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 10: Stuck Frac PLL Lock (0x03 / 0x00) EA=0 Latency Bound (Defect #2)
-// ---------------------------------------------------------------------------
+// Check 10: Stuck fractional PLL lock (0x03 / 0x00) EA=0 latency bound.
 fn check10_stuck_pll_ea0_bound(
     code: &[u8],
     flash_bytes: &[u8],
@@ -2943,9 +2921,7 @@ stuck_0x03 max_EA0={ea0_03}, stuck_0x00 max_EA0={ea0_00} (<= 85,000)"
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 11: Optional V3b OSD No-Signal Splash (MS_CAP_OSD)
-// ---------------------------------------------------------------------------
+// Check 11: Optional V3b OSD no-signal splash (MS_CAP_OSD).
 fn osd_luma(n: u8) -> u8 {
     let u8v = ((n & 0x0F) << 4) | (n & 0x0F);
     ((u16::from(u8v) * 0xF3) / 0xFF) as u8
@@ -3856,9 +3832,7 @@ fillWait={fill_span}insns(3x_spin2), mid_HID_0xF5/F7=OK, UAC_mute_shadow=PRESERV
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Check 12: S-Series Real-Silicon Bring-Up Regressions (C1/C3/C5/C6/C7/C8/H1/H4/M1/M3/M4)
-// ---------------------------------------------------------------------------
+// Check 12: S-series real-silicon bring-up regressions.
 fn check12_s_bringup_regressions(
     code: &[u8],
     flash_bytes: &[u8],
@@ -4059,7 +4033,7 @@ fn check12_s_bringup_regressions(
         "noop_if1 stopped streamer",
     )?;
 
-    // C8: no-signal MJPEG
+    // No-signal MJPEG
     let xm = &res.snapshot("s_mjpg_nosig")?.x[..];
     ensure(
         xm[0x1F00] == 0x01 && (xm[0xF04C] & 0x07) == 0x03 && xm[0xF007] == 0x0B,
@@ -4103,7 +4077,7 @@ fn check12_s_bringup_regressions(
         ),
     )?;
 
-    // H1: CLEAR_FEATURE(HALT) while streaming
+    // CLEAR_FEATURE(HALT) while streaming
     let xh = &res.snapshot("s_post_live_halt")?.x[..];
     ensure(
         xh[vrun_addr] == 0
@@ -4185,7 +4159,7 @@ fn check12_s_bringup_regressions(
         "s_nv12_live_1080p regs",
     )?;
 
-    // C5 + C6: stop preserves 0xF007 bit 3 and leaves PLL2/3 enabled
+    // Stop preserves 0xF007 bit 3 and leaves PLL2/PLL3 enabled
     let xst = &res.snapshot("s_stopped")?.x[..];
     ensure(
         xst[0xF007] == 0x08,
@@ -4273,7 +4247,7 @@ fn check12_s_bringup_regressions(
         "yuy2_post_mj_on mismatch",
     )?;
 
-    // H1: USB 2.0 HS UPDATETRANSFER inside XferInProgress must NOT write GUSB2PHYCFG0 (0xC200)
+    // USB 2.0 HS UPDATETRANSFER inside XferInProgress must NOT write GUSB2PHYCFG0 (0xC200)
     let script_hs = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),

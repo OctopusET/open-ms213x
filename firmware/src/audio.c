@@ -249,7 +249,7 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     /* Keep S/PDIF ([4:1]) and I2S ([10:5]) enabled in DWC HDMI RX AUD_SAO_CTRL. */
     hdmi_rx_clear_bits32(REG_AUD_SAO_CTRL, 0x000007FEUL);
 
-    /* 0xD090..0xD0AC serial port bring-up matching stock 0x7863 / MS2131S sequence;
+    /* 0xD090..0xD0AC serial port bring-up;
      * leave 0xD097..0xD09A at silicon reset 10 32 54 76. */
     XBYTE[REG_ASP_D0AB]   = 0x03U;
     XBYTE[REG_ASP_D0AC]   = 0x00U;
@@ -721,7 +721,7 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
     uint8_t wide;
     uint8_t acr_valid;
 
-    /* P4 erratum gate: require live audio packet or FIFO status before trusting ACR. */
+    /* Require live audio packet or FIFO activity before trusting ACR (guards stale ACR). */
     acr_valid = ((hdmi_rx_read32(REG_PDEC_AUD_STS) & 0x80UL) != 0UL
                  || (hdmi_rx_read32(REG_AUD_FIFO_STS) & 0x1FUL) != 0UL) ? 1U : 0U;
     aud_acr_cts = hdmi_rx_read32(REG_PDEC_ACR_CTS) & 0x000FFFFFUL;

@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "config.h"
 
-/* Explicit fields avoid Keil-BE vs SDCC-LE union byte-order bugs. */
+/* Explicit byte fields keep wire endianness independent of compiler layout. */
 struct usb_setup_pkt {
     uint8_t  bmRequestType;
     uint8_t  bRequest;

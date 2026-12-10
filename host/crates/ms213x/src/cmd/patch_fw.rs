@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::output::OsdPatchInfo;
 use crate::{CliError, output};
 
-/// Arguments for strictly offline `ms213x patch-fw`.
+/// Arguments for strictly offline `ms213x patch`.
 #[derive(Debug, Clone)]
 pub struct PatchFwOptions {
     pub input: PathBuf,

@@ -1,16 +1,7 @@
 ; SPDX-License-Identifier: GPL-2.0-only
-;--------------------------------------------------------------------------
-;  crt_ms213xs.asm - DPTR-only XDATA startup + SFR 0xFF banking for
-;  MacroSilicon MS2130S / MS2131S (SDCC 4.6.0 -mmcs51 --model-huge).
-;
-;  Invariants:
-;    1. 0 MOVX @Ri, 0 __XPAGE, 0 writes to P2 (0xA0).
-;    2. __ms213xs_bank_init sits in GSINIT1 (after GSINIT0 SP init).
-;    3. Variant B shadow-first trampolines in HOME (< 0x8000):
-;         forward: write __bank_shadow BEFORE CODEBANK (SFR 0xFF)
-;         return:  pop __bank_shadow BEFORE restoring CODEBANK
-;    4. sdcc_atomic_maybe_rollback:: reti in HOME (< 0x8000).
-;--------------------------------------------------------------------------
+; DPTR-only XDATA startup and SFR 0xFF banking for MS2130S/MS2131S (--model-huge).
+; Zero MOVX @Ri / __XPAGE / P2 writes; shadow-first trampolines in HOME (< 0x8000)
+; update __bank_shadow before write-only CODEBANK (SFR 0xFF) so ISRs restore cleanly.
 
 	.module crt_ms213xs
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! MS2131S CJC8988 bit-banged I2C and `P0.6` mic-jack debounce suite (`emu_codec.py`).
+//! MS2131S CJC8988 bit-banged I2C and `P0.6` mic-jack debounce suite.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -464,7 +464,7 @@ fn test_recovery_isolation(
     flash_bytes: &[u8],
     map_path: &Path,
 ) -> Result<(), EmuError> {
-    // C4: P2.1 == 0 must boot normal (never recovery); HID-only (recovery_mode=1) skips audio_codec_poll.
+    // P2.1 == 0 must boot normal (never recovery); HID-only (recovery_mode=1) skips audio_codec_poll.
     let (mut cpu, mut model) = create_sim(code, flash_bytes, true, false, 0x8B, 0xFD);
     boot_to_main(&mut cpu, &mut model, 2_500_000)?;
     let wr_init = model.codec_slave.as_ref().map_or(0, |s| s.writes.len());

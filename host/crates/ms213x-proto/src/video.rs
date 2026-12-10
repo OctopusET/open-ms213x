@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 //! Family-divergent (V2 vs V3) video pipeline decoders: picture controls, scaler/OTG,
-//! MJPEG encoder, HDMI TX loop-out shell, and V3/z6 OSD state.
+//! MJPEG encoder, HDMI TX loop-out shell, and V3/V3b OSD state.
 
 use serde::{Deserialize, Serialize};
 
@@ -314,7 +314,7 @@ pub struct HdmiTxStatus {
     pub mode_reg: u8,
 }
 
-/// Firmware-fingerprint-gated (`fwdate_mark == 0x0B`) z6 OSD globals.
+/// Firmware-fingerprint-gated (`fwdate_mark == 0x0B`) stock V3b OSD globals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Z6OsdState {
     pub state: u8,
@@ -325,7 +325,7 @@ pub struct Z6OsdState {
     pub row_idx: u16,
 }
 
-/// V3 OSD hardware and optional z6 firmware state.
+/// V3 OSD hardware and optional stock V3b firmware state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OsdStatus {
     pub sdram_fill_ctrl: u8,
@@ -569,9 +569,7 @@ pub fn decode_hdmi_tx(base: u16, data: &[u8]) -> Option<HdmiTxStatus> {
     })
 }
 
-/// Decode z6 OSD XDATA globals (`0x28E1..0x28E8`).
-///
-/// Note: C51 stores 16-bit ints big-endian in XDATA (`osd_row_idx`, `osd_area`).
+/// Decode stock V3b OSD XDATA globals (`0x28E1..0x28E8`; 16-bit fields are big-endian).
 pub fn decode_z6_osd(base: u16, data: &[u8]) -> Option<Z6OsdState> {
     let row_hi = read_u8(base, data, REG_Z6_OSD_ROW_IDX)?;
     let row_lo = read_u8(base, data, REG_Z6_OSD_ROW_IDX + 1)?;
@@ -599,7 +597,7 @@ pub fn decode_z6_osd(base: u16, data: &[u8]) -> Option<Z6OsdState> {
     })
 }
 
-/// Decode V3 OSD hardware registers and optional z6 firmware globals.
+/// Decode V3 OSD hardware registers and optional stock V3b firmware globals.
 pub fn decode_osd(base: u16, data: &[u8], is_z6: bool) -> Option<OsdStatus> {
     let sdram_fill_ctrl = read_u8(base, data, REG_V3_SDRAM_FILL_CTRL)?;
     let video_muted = (read_u8(base, data, REG_V3_VIDEO_MUTE)? & 0x01) != 0;

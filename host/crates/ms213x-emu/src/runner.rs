@@ -20,7 +20,7 @@ use crate::periph::{
     ChipModel, ChipModelConfig, HostStep, ModelLevel, Snapshot, StepOutcome, StepResult,
 };
 
-/// Embedded `ucsim_51` CRT startup guard script (matches `firmware/tests/ucsim_guard.scr`).
+/// Embedded `ucsim_51` CRT startup guard script.
 pub const UCSIM_GUARD_SCR: &str = "\
 fill xram 0 0xffff 0xa5
 set mem xram 0x1fd0 0x3c 0xc3 0x10 0x11 0x12 0x13 0x14 0x15
@@ -1004,9 +1004,7 @@ fn parse_s51_dumps(text: &str) -> (BTreeMap<usize, u8>, BTreeMap<usize, u8>) {
     (iram, xram)
 }
 
-// ---------------------------------------------------------------------------
-// Standalone `ms213x-emu run` (exact parity port of `emu/run.py`)
-// ---------------------------------------------------------------------------
+// Standalone `ms213x-emu run` simulation driver.
 
 #[derive(Debug, Clone)]
 struct SymEntry {

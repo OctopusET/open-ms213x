@@ -844,7 +844,7 @@ impl ChipModelConfig {
         }
     }
 
-    /// Pure `model4.py` / `host1.py` parity configuration.
+    /// Default flat V2 SuperSpeed host configuration.
     pub fn host1() -> Self {
         Self {
             level: ModelLevel::Model4,
@@ -854,7 +854,7 @@ impl ChipModelConfig {
         }
     }
 
-    /// Pure `host_s.py` parity configuration.
+    /// Default banked S-series SuperSpeed host configuration.
     pub fn host_s() -> Self {
         Self {
             level: ModelLevel::Model4,
@@ -3385,7 +3385,7 @@ impl ChipModel {
         self.cur.is_some()
     }
 
-    /// Hook for `run` stuck-poll detector (`emu/run.py`).
+    /// Hook for the stuck-poll detector in `run`.
     pub fn allow_poll(&self, _pc: u16, _addr: u16) -> bool {
         false
     }

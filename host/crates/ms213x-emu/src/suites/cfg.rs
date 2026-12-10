@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! End-to-end MSCF offline patching, HID `0xA0`, RGB24 bypass, and UVC XU suite (`emu_cfg.py`).
+//! End-to-end MSCF offline patching, HID `0xA0`, RGB24 bypass, and UVC XU suite.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1368,7 +1368,7 @@ fn check_hid_0xa0_and_recovery(
     Ok(())
 }
 
-/// Regressions for M1 (auto RGB24 bypass VEHC), M2 (idle PLL3 / YCbCr restart), M3 (raw_bypass=2).
+/// Regressions for auto RGB24 bypass VEHC, idle PLL3 / YCbCr restart, and raw_bypass=2.
 fn check_s_rgb24_bypass_regressions(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -1421,7 +1421,7 @@ fn check_s_rgb24_bypass_regressions(
     script.push(HostStep::wait(60_000));
     script.push(HostStep::ep7_in(500_000));
 
-    // M1: Lock 1080p60_rgb, commit RGB24 1080p -> auto bypass PATH=0x20.
+    // Case 1: Lock 1080p60_rgb, commit RGB24 1080p -> auto bypass PATH=0x20.
     script.push(HostStep::hdmi_mode("1080p60_rgb", false));
     script.push(HostStep::hdmi_wait_cond(
         "lock_rgb",
@@ -1478,7 +1478,7 @@ fn check_s_rgb24_bypass_regressions(
     script.push(HostStep::wait(1_000_000));
     script.push(HostStep::snapshot("m1_pu_reenter"));
 
-    // M3: Scaled RGB24 720p (PATH=0x02) + raw_bypass_mode=2 + sharpness=1
+    // Case 2: Scaled RGB24 720p (PATH=0x02) + raw_bypass_mode=2 + sharpness=1
     script.push(uvc_set_step(
         "c_rgb_720",
         2,
@@ -1504,7 +1504,7 @@ fn check_s_rgb24_bypass_regressions(
     script.push(HostStep::wait(500_000));
     script.push(HostStep::snapshot("m3_raw0"));
 
-    // M2(b): Non-bypassable live RGB24 on 4k30_y444 (30->60Hz slow path 0x01)
+    // Case 3: Non-bypassable live RGB24 on 4k30_y444 (30->60Hz slow path 0x01)
     script.push(HostStep::hdmi_unplug());
     script.push(HostStep::hdmi_wait_cond("u_y444", is_unplugged, 1_500_000));
     script.push(uvc_set_step(
@@ -1556,7 +1556,7 @@ fn check_s_rgb24_bypass_regressions(
     ));
     script.push(HostStep::snapshot("m2b_after"));
 
-    // M2(a): Idle RGB24 (CLEAR_FEATURE(HALT, 0x83) -> video_running=0)
+    // Case 4: Idle RGB24 (CLEAR_FEATURE(HALT, 0x83) -> video_running=0)
     script.push(HostStep::control_in(
         "vs_stop",
         [0x02, 0x01, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00],
@@ -1603,7 +1603,7 @@ fn check_s_rgb24_bypass_regressions(
     let res = run_emu(code, &flash_bytes, script, true, 4, 0xFF, 36_000_000)?;
     let marks = f620_marks.lock().expect("lock");
 
-    // Verify M1
+    // Verify auto RGB24 bypass VEHC and PU neutrality edge.
     let xm1_pre = &res.snapshot("m1_before")?.x;
     let xm1_post = &res.snapshot("m1_after")?.x;
     if xm1_pre[0x1F00] != 0x20
@@ -1644,7 +1644,7 @@ fn check_s_rgb24_bypass_regressions(
         )));
     }
 
-    // Verify M3
+    // Verify scaled RGB24 raw_bypass_mode=2 toggle.
     let xm3 = &res.snapshot("m3_raw2")?.x;
     let xm3_off = &res.snapshot("m3_raw0")?.x;
     if xm3[0x1F00] != 0x02
@@ -1658,7 +1658,7 @@ fn check_s_rgb24_bypass_regressions(
         return Err(EmuError::Assertion(format!("{target} M3 regression")));
     }
 
-    // Verify M2(b)
+    // Verify non-bypassable YCbCr RGB24 does not spuriously restart.
     let xm2b = &res.snapshot("m2b_after")?.x;
     if xm2b[vrun_addr] != 1
         || xm2b[0x1F00] != 0x01
@@ -1669,7 +1669,7 @@ fn check_s_rgb24_bypass_regressions(
         )));
     }
 
-    // Verify M2(a) + C6
+    // Verify idle RGB24 keeps clocks/PLLs parked without spurious restart.
     let xm2a_pre = &res.snapshot("m2a_idle_before")?.x;
     let xm2a_post = &res.snapshot("m2a_idle_after")?.x;
     if xm2a_pre[vrun_addr] != 0
@@ -2614,7 +2614,7 @@ fn check_v2_aspect_ratio(
     Ok(())
 }
 
-/// Verify Wave 3A: live runtime EDID upload + HPD re-pulse (0xA0 0x05),
+/// Verify live runtime EDID upload + HPD re-pulse (0xA0 0x05),
 /// 32-byte XRAM telemetry mirror (0x1F20..0x1F3F) + INT1 VSYNC counter,
 /// and 1080i field-height scaler input height across V2 and V3 targets.
 fn check_wave3a_edid_telemetry_interlace(
@@ -3093,7 +3093,7 @@ fn make_custom_hdmi_mode(
         ))
 }
 
-/// Verify Wave 3B HDR DRM InfoFrame 0x87 RX + Telemetry Mirror and
+/// Verify HDR DRM InfoFrame 0x87 RX + telemetry mirror and
 /// hardware deinterlacer bypass (MSCF key 20) across both V2 and V3 targets.
 fn check_wave3b_hdr_and_deinterlace(
     code: &[u8],
@@ -3284,7 +3284,7 @@ fn check_wave3b_hdr_and_deinterlace(
     Ok(())
 }
 
-/// Verify V2 Wave 3B ultrawide post-Stage-A write-rate check (2560x1080@60, 3440x1440@50/60)
+/// Verify V2 ultrawide post-Stage-A write-rate check (2560x1080@60, 3440x1440@50/60)
 /// and Pixel-Repetition display aspect ratio correction (1440x240p & 1440x480i with PR=1).
 fn check_v2_wave3b_ultrawide_and_pr(
     code: &[u8],
@@ -3434,7 +3434,7 @@ fn patch_code_nosig_raw(
     Ok(patched)
 }
 
-/// Wave 4B FOSDEM / DWC3 EP7 protocol hardening regressions (`Emu-1`..`Emu-4`) across V2 and V3.
+/// DWC3 EP7 bulk-stream protocol hardening regressions across V2 and V3.
 fn check_wave4b_dwc3_ep7_hardening(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -3456,7 +3456,7 @@ fn check_wave4b_dwc3_ep7_hardening(
     let code_hold = patch_code_nosig_raw(code, v3, 1, 0)?;
     let code_cb = patch_code_nosig_raw(code, v3, 0, 0)?;
 
-    // Emu-1 (hold_stream Test E live resume):
+    // 1. hold_stream live resume:
     // nosig_mode=hold_stream (no HDMI) -> VS_COMMIT -> Ep7In (NRDY) -> switch nosig_mode=colorbar
     // -> assert ZERO CLEARSTALL on EP7 -> STARTTRANSFER emits ERDY -> Ep7In succeeds (stream_live=1, ISO_CTL=0x89).
     let mut script_e1 = vec![
@@ -3535,7 +3535,7 @@ fn check_wave4b_dwc3_ep7_hardening(
         )));
     }
 
-    // Emu-2 (Rapid open/close before XferInProgress):
+    // 2. Rapid open/close before XferInProgress:
     // SET_CONFIGURATION(1) -> CLEAR_FEATURE(HALT, 0x83) while stream_live==0 && ep7_xfer_active==true
     // -> assert ENDTRANSFER precedes CLEARSTALL -> STARTTRANSFER -> Ep7In succeeds.
     let script_e2 = vec![
@@ -3584,7 +3584,7 @@ fn check_wave4b_dwc3_ep7_hardening(
         )));
     }
 
-    // Emu-3 (Multi-cycle Stream #1 -> CLEAR_FEATURE(HALT) -> VS_COMMIT -> Stream #2 & #3 x3):
+    // 3. Multi-cycle Stream #1 -> CLEAR_FEATURE(HALT) -> VS_COMMIT -> Stream #2 & #3 (x3):
     // Assert ENDTRANSFER (ISO_CTL==0x89) -> ISO_PKT_SIZE16=0x80 -> ISO_CTL=0x80 -> CLEARSTALL -> STARTTRANSFER,
     // sblk_fifo_dirty cleared, NO 2nd CLEARSTALL on VS_COMMIT.
     let mut script_e3 = vec![
@@ -3696,7 +3696,7 @@ fn check_wave4b_dwc3_ep7_hardening(
         )));
     }
 
-    // Emu-4 (Mid-stream VS_COMMIT format switch without CLEAR_FEATURE(HALT)):
+    // 4. Mid-stream VS_COMMIT format switch without CLEAR_FEATURE(HALT):
     // Stream #1 1080p YUYV (video_running==1) -> VS_COMMIT 720p MJPEG -> main loop ticks
     // -> assert full restart (mjpeg_enabled == 1 + scaler updated to 1280x720, 0 DWC3 violations).
     let is_locked = WaitCond::new(move |c, _| {

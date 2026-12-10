@@ -386,8 +386,8 @@ impl<T: Transport> Device<T> {
             return Ok(());
         }
 
-        // Stock V3 firmware can spin in while(stream_live == 0) when vs_dirty && alt_video
-        // were set by a UVC probe without streaming, starving housekeeping_pass().
+        // Stock V3 firmware can spin waiting for stream_live != 0 when a UVC probe
+        // left streaming flags set without starting capture, starving the main loop.
         if let (Ok(idata_33), Ok(flag_3f02), Ok(stream_live)) = (
             self.read_idata(0x33, 4),
             self.read_xdata_u8(0x3F02),

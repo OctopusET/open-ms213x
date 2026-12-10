@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Cross-target offline stress suite (`emu_m4.py`: lock, format, zlen, hotplug, loop EDID, HID).
+//! Cross-target offline stress suite (lock, format, zlen, hotplug, loop EDID, HID).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -161,9 +161,7 @@ fn resolve_fw_dir_for_m4(fw_dir: Option<&Path>, code_path: &Path) -> Option<Path
     None
 }
 
-// ---------------------------------------------------------------------------
-// 1. S-LOCK: 20 cycles of HDMI signal loss -> no-signal -> warm restart re-lock
-// ---------------------------------------------------------------------------
+// 1. S-LOCK: 20 cycles of HDMI signal loss -> no-signal -> warm restart re-lock.
 fn stress_s_lock(
     code: &[u8],
     flash_bytes: &[u8],
@@ -268,9 +266,7 @@ fn stress_s_lock(
     Ok(format!("S-LOCK=20/20(maxSP=0x{:02X})", res.max_sp))
 }
 
-// ---------------------------------------------------------------------------
-// 2. S-FMT: 24 rapid format/resolution/stream restart cycles
-// ---------------------------------------------------------------------------
+// 2. S-FMT: 24 rapid format/resolution/stream restart cycles.
 fn stress_s_fmt(
     code: &[u8],
     flash_bytes: &[u8],
@@ -537,9 +533,7 @@ fn stress_s_fmt(
     ))
 }
 
-// ---------------------------------------------------------------------------
-// 3. S-ZLEN-BURST: 12 rapid live HDMI resolution switches during active UVC streaming
-// ---------------------------------------------------------------------------
+// 3. S-ZLEN-BURST: 12 rapid live HDMI resolution switches during active UVC streaming.
 fn stress_s_zlen_burst(
     code: &[u8],
     flash_bytes: &[u8],
@@ -734,9 +728,7 @@ fn stress_s_zlen_burst(
     ))
 }
 
-// ---------------------------------------------------------------------------
-// 4. S-USB-HOTPLUG: 10 cycles of SS <-> HS USBRST + full enum + stream start/stop
-// ---------------------------------------------------------------------------
+// 4. S-USB-HOTPLUG: 10 cycles of SS <-> HS USBRST + full enum + stream start/stop.
 fn stress_s_usb_hotplug(
     code: &[u8],
     flash_bytes: &[u8],
@@ -881,9 +873,7 @@ fn stress_s_usb_hotplug(
     ))
 }
 
-// ---------------------------------------------------------------------------
-// 5. S-LOOP-EDID: 8 cycles of live HDMI/DVI sink hotplugs while streaming video + UAC
-// ---------------------------------------------------------------------------
+// 5. S-LOOP-EDID: 8 cycles of live HDMI/DVI sink hotplugs while streaming video + UAC.
 fn stress_s_loop_edid(
     code: &[u8],
     flash_bytes: &[u8],
@@ -1093,9 +1083,7 @@ fn stress_s_loop_edid(
     ))
 }
 
-// ---------------------------------------------------------------------------
-// 6. S-HID-CONCURRENCY: Interleaved 0xB5/0xC5/0xA0 + UAC + 4-vector IRQ stress
-// ---------------------------------------------------------------------------
+// 6. S-HID-CONCURRENCY: Interleaved 0xB5/0xC5/0xA0 + UAC + 4-vector IRQ stress.
 fn verify_hdmi_quartets(
     hdmi_bus_log: &[(bool, BusOp, u16, u8)],
     target: &str,

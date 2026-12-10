@@ -1,16 +1,7 @@
 ; SPDX-License-Identifier: GPL-2.0-only
-;--------------------------------------------------------------------------
-;  crt_ms213x.asm - DPTR-only XDATA startup for MS213x (SDCC 4.6.0 mcs51)
-;
-;  Overrides stock crtxinit.asm (__mcs51_genXINIT) and crtxclear.asm
-;  (__mcs51_genXRAMCLEAR) from mcs51.lib:
-;    - Copies XINIT (CODE) -> XISEG (XDATA) using DPTR only (no MOVX @Ri).
-;    - Zeroes only linker-owned XSEG [s_XSEG, s_XSEG + l_XSEG) via DPTR.
-;    - Never references __XPAGE (so crtpagesfr.rel is never linked) and
-;      never touches P2 (0xA0, SPI CS# / mode strap).
-;    - Preserves X:0x1FD0..0x1FFF (boot header mirror) and X:0x7F02
-;      (REENUM_FLAG) when linked with --xram-loc 0x0000 --xram-size 0x1F00.
-;--------------------------------------------------------------------------
+; DPTR-only XDATA startup for flat MS2130/MS2131 (SDCC mcs51).
+; Overrides mcs51.lib XINIT/XRAMCLEAR to avoid MOVX @Ri, __XPAGE, and P2
+; (SPI CS# / mode strap) while preserving X:0x1FD0..0x1FFF and X:0x7F02.
 
 	.module crt_ms213x
 

@@ -1416,7 +1416,7 @@ static void capture_restart(void)
     XBYTE[REG_OTG_STROBE]    |= 0x01U;
 }
 
-/* Non-S OTG/capture stall watchdog (matches stock housekeeping_pass 0xA07B). */
+/* Non-S OTG/capture stall watchdog. */
 void video_housekeeping_poll(void)
 {
     uint16_t fc;

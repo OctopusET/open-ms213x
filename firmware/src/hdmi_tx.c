@@ -58,7 +58,7 @@ void serm_write16(uint8_t reg, uint16_t val)
     XBYTE[REG_SERIAL_STATUS_ACK] = SERM_ACK_MASK;
 }
 
-/* MS7210/MS2131 silicon one-hot rate code in 0xFB31[6:0] (44.1k/48k share 0x04). */
+/* One-hot audio rate code in 0xFB31[6:0] (44.1k/48k share 0x04). */
 void hdmi_tx_set_audio_rate(uint8_t iec_fs)
 {
     uint8_t sel;

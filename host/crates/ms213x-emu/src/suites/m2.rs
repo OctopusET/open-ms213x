@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Flat MS2131 HDMI RX, EDID, `ms213x-proto` decoder compat, and preemption suite (`emu_m2.py`).
+//! Flat MS2131 HDMI RX, EDID, `ms213x-proto` decoder compat, and preemption suite.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -59,9 +59,7 @@ fn uvc_set_step(name: &str, cs: u8, entity: u8, iface: u8, payload: &[u8]) -> Ho
     HostStep::control_out(name, setup, data)
 }
 
-// ---------------------------------------------------------------------------
-// Suite 1: Boot & 232 IREG Write Parity + EQ Sweep + EDID + Zero-HDCP
-// ---------------------------------------------------------------------------
+// Suite 1: Boot, 232-byte PHY IREG write parity, EQ sweep, EDID, and zero-HDCP check.
 fn suite1_boot_ireg_parity(
     code: &[u8],
     flash_bytes: &[u8],
@@ -206,9 +204,7 @@ fn suite1_boot_ireg_parity(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 2: Embedded EDID Extraction & edid-decode --check Gate
-// ---------------------------------------------------------------------------
+// Suite 2: Embedded EDID extraction and edid-decode --check gate.
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
@@ -314,9 +310,7 @@ fn suite2_edid_extract_and_decode(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 3: 4-Mode Matrix + DVI Fix + Color-Range + Raw/Bypass Mode
-// ---------------------------------------------------------------------------
+// Suite 3: 4-mode matrix, DVI fix, color-range, and raw/bypass mode.
 fn suite3_four_mode_matrix(
     code: &[u8],
     flash_bytes: &[u8],
@@ -555,9 +549,7 @@ fn suite3_four_mode_matrix(
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
-// Suite 4: 50x Unplug/Replug + tiliqua #180 Glitch + SCDC rx_phy_reinit Stress
-// ---------------------------------------------------------------------------
+// Suite 4: 50x unplug/replug, warm-boot glitch (tiliqua #180), and SCDC PHY reinit stress.
 fn suite4_50x_plug_glitch_stress(
     code: &[u8],
     flash_bytes: &[u8],
@@ -644,9 +636,7 @@ fn suite4_50x_plug_glitch_stress(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 5: MS_NOSIG_HOLD_STREAM Active-HDMI Transition
-// ---------------------------------------------------------------------------
+// Suite 5: MS_NOSIG_HOLD_STREAM active-HDMI transition.
 fn suite5_hold_stream_active_hdmi(
     code: &[u8],
     flash_bytes: &[u8],
@@ -755,9 +745,7 @@ fn suite5_hold_stream_active_hdmi(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 6: ms213x-proto Decoder Compatibility (direct SSOT crate reuse)
-// ---------------------------------------------------------------------------
+// Suite 6: ms213x-proto decoder compatibility.
 fn suite6_ms213x_decoder_compat(
     mode_snaps: &BTreeMap<String, Box<[u8; 65536]>>,
 ) -> Result<(), EmuError> {
@@ -918,9 +906,7 @@ fn suite6_ms213x_decoder_compat(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 7: P2.1 == 0 Boots Normal; 0xFC 0x01 HID-Only Zero HDMI RX/PHY/EDID
-// ---------------------------------------------------------------------------
+// Suite 7: P2.1 == 0 boots normal; 0xFC 0x01 HID-only performs zero HDMI RX/PHY/EDID writes.
 fn suite7_recovery_zero_hdmi(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let script = vec![
         HostStep::control_in("dev_boot", gd(1, 0, 18, 0)),
@@ -1006,10 +992,7 @@ fn suite7_recovery_zero_hdmi(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuE
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 8: Verifier Regressions (OSEG preemption, atomic 32-bit HDMI quartet,
-//          overflow timing bounds, and colorbar return teardown)
-// ---------------------------------------------------------------------------
+// Suite 8: Preemption, atomic 32-bit HDMI quartet, timing overflow bounds, and colorbar teardown.
 fn make_corrupt_mode(overrides: &[(u16, u32)]) -> Result<HdmiModeSpec, EmuError> {
     let mut spec = hdmi_mode("1080p60_rgb")
         .ok_or_else(|| EmuError::Assertion("missing 1080p60_rgb fixture".into()))?;
@@ -1312,10 +1295,7 @@ fn suite8_verifier_regressions(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Suite 9: V2 RGB Full/Limited CSC, Deep Color 10b/4K10b + Pure-GCP, and
-//          Debounced 0xE27C=0x1D Audio FIFO Wedge Recovery
-// ---------------------------------------------------------------------------
+// Suite 9: V2 RGB Full/Limited CSC, Deep Color 10b/4K10b + pure-GCP, and audio FIFO wedge recovery.
 fn suite9_rgb_csc_deep_color_and_afifo_wedge(
     code: &[u8],
     flash_bytes: &[u8],

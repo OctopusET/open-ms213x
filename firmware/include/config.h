@@ -2,7 +2,7 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-/* Compile-time target and feature switches (overridable via Makefile -D flags). */
+/* Compile-time target and feature switches (overridable via -D flags). */
 
 /* 1 = S-series banked V3 target (MS2130S / MS2131S), 0 = flat V2 (MS2130 / MS2131). */
 #ifndef MS_IS_S_SERIES

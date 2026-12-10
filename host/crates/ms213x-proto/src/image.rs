@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 //! V1/V2/V3/V3b firmware container parser, checksum verifier, build-stamp decoder,
-//! C51 `__DATE__` scanner, EDID scanner, per-unit flash serial extractor, and z6 OSD inspector.
+//! `__DATE__` scanner, EDID scanner, per-unit flash serial extractor, and V3b OSD inspector.
 //!
 //! Safety invariant: this module NEVER extracts, prints, or exports HDCP private keys.
 
@@ -453,7 +453,7 @@ fn resolve_code_len(
     })
 }
 
-/// Scan `code` for a NUL-terminated C51 `__DATE__` literal (`Mmm DD YYYY\0`).
+/// Scan `code` for a NUL-terminated C `__DATE__` literal (`Mmm DD YYYY\0`).
 pub fn scan_compile_date(code: &[u8]) -> Option<(usize, String)> {
     const MONTHS: &[&[u8; 3]] = &[
         b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov",
@@ -1848,7 +1848,7 @@ mod tests {
     fn encode_osd_4bpp_nibble_order_and_all_16_levels_match_firmware() {
         // 260x77 image where every pixel (x, y) encodes a known 4-bit nibble.
         // Verifies high nibble = even x, low nibble = odd x, row stride = 130 B,
-        // matching firmware/src/osd.c and ms213x-fwtool/src/osd.rs.
+        // matching firmware/src/osd.c.
         let mut rgba = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT * 4];
         let mut expected = [0u8; OSD_LOGO_RAW_LEN];
         let row_bytes = OSD_LOGO_WIDTH / 2;

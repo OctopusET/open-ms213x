@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! USB re-flashing, `0xFC` HID-only mode (`345f:0001`), and `P2.1` cold-boot suite (`emu_flash.py`).
+//! USB re-flashing, `0xFC` HID-only mode (`345f:0001`), and `P2.1` cold-boot suite.
 
 use std::fs;
 use std::path::PathBuf;
@@ -132,7 +132,7 @@ fn assert_stall(res: &ProfileResult, name: &str, ctx: &str) -> Result<(), EmuErr
     Ok(())
 }
 
-/// Minimal FIPS 180-4 SHA-256 hex digest (used for log parity with `emu_flash.py`).
+/// Minimal FIPS 180-4 SHA-256 hex digest.
 fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
