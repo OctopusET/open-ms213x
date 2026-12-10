@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! HDMI RX timing, clock, sync polarity, AVI/GCP/VSI InfoFrame, and HDCP decoders.
+//! HDMI RX timing, clock, sync polarity, AVI/GCP/VSI/DRM InfoFrame, and HDCP decoders.
+
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::regs::{
-    REG_HDCP_STS, REG_HDMI_CKM_RESULT, REG_HDMI_STS, REG_HDMI_VM_CFG_CH_0_1, REG_HDMI_VM_CFG_CH_2,
-    REG_MD_HT0, REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2,
-    REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL, REG_MD_VSC, REG_MD_VTC, REG_MD_VTIMING1,
-    REG_MD_VTIMING2, REG_MD_VTIMING3, REG_MD_VTL, REG_PDEC_AVI_HB, REG_PDEC_AVI_PB,
-    REG_PDEC_GCP_AVMUTE, REG_PDEC_STS, REG_PDEC_VSI_PAYLOAD0, SRC_DETECT_BIT,
+    PDEC_DRM_LEN, REG_HDCP_STS, REG_HDMI_CKM_RESULT, REG_HDMI_STS, REG_HDMI_VM_CFG_CH_0_1,
+    REG_HDMI_VM_CFG_CH_2, REG_MD_HT0, REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL,
+    REG_MD_HTIMING2, REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL, REG_MD_VSC, REG_MD_VTC,
+    REG_MD_VTIMING1, REG_MD_VTIMING2, REG_MD_VTIMING3, REG_MD_VTL, REG_PDEC_AVI_HB,
+    REG_PDEC_AVI_PB, REG_PDEC_GCP_AVMUTE, REG_PDEC_STS, REG_PDEC_VSI_PAYLOAD0, SRC_DETECT_BIT,
 };
+
+pub const DRM_INFOFRAME_TYPE: u8 = 0x87;
+pub const DRM_INFOFRAME_VER: u8 = 0x01;
+pub const DRM_INFOFRAME_LEN: u8 = 0x1A;
 
 pub const MD_STS_SYNC_VALID: u32 = 0x1107;
 pub const MD_STS_ILACE_BIT: u32 = 0x0008;
@@ -166,6 +172,125 @@ pub struct VsiInfo {
     pub video_format: VsiVideoFormat,
     pub hdmi_vic: Option<u8>,
     pub structure_3d: Option<u8>,
+}
+
+/// CTA-861-G Dynamic Range and Mastering (DRM) InfoFrame (`0x87`) EOTF (`PB1[2:0]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HdrEotf {
+    Sdr,
+    HdrGamma,
+    Pq,
+    Hlg,
+    Unknown(u8),
+}
+
+impl HdrEotf {
+    pub const fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::Sdr,
+            1 => Self::HdrGamma,
+            2 => Self::Pq,
+            3 => Self::Hlg,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Sdr => 0,
+            Self::HdrGamma => 1,
+            Self::Pq => 2,
+            Self::Hlg => 3,
+            Self::Unknown(raw) => raw,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sdr => "SDR",
+            Self::HdrGamma => "HDR Gamma",
+            Self::Pq => "PQ/HDR10",
+            Self::Hlg => "HLG",
+            Self::Unknown(_) => "Unknown",
+        }
+    }
+}
+
+impl fmt::Display for HdrEotf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Unknown(raw) => write!(f, "Unknown({raw})"),
+            known => f.write_str(known.as_str()),
+        }
+    }
+}
+
+/// Decoded CTA-861-G HDR Static Metadata (`DRM InfoFrame 0x87` from `0xE4C0..0xE4DF`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HdrStaticMetadata {
+    pub eotf: HdrEotf,
+    pub metadata_id: u8,
+    pub display_primaries: [(u16, u16); 3],
+    pub white_point: (u16, u16),
+    pub max_display_mastering_lum: u16,
+    pub min_display_mastering_lum: u16,
+    pub max_cll: u16,
+    pub max_fall: u16,
+}
+
+/// Decode a 32-byte `PDEC_DRM_HB` + `PDEC_DRM_PAYLOAD0..6` snapshot (`0xE4C0..0xE4DF`).
+///
+/// Verifies version `0x01` (`raw[0]`), length `0x1A` (`raw[1]`, 26 payload bytes), and the
+/// CTA-861 InfoFrame checksum `(0x87 + 0x01 + 0x1A + sum(raw[4..31])) & 0xFF == 0`.
+pub fn decode_drm_infoframe(raw: &[u8; PDEC_DRM_LEN]) -> Option<HdrStaticMetadata> {
+    if raw[0] != DRM_INFOFRAME_VER || raw[1] != DRM_INFOFRAME_LEN {
+        return None;
+    }
+
+    let mut sum = DRM_INFOFRAME_TYPE.wrapping_add(raw[0]).wrapping_add(raw[1]);
+    for &b in &raw[4..31] {
+        sum = sum.wrapping_add(b);
+    }
+    if sum != 0 {
+        return None;
+    }
+
+    let eotf = HdrEotf::from_raw(raw[5] & 0x07);
+    let metadata_id = raw[6] & 0x07;
+    let display_primaries = [
+        (
+            u16::from_le_bytes([raw[7], raw[8]]),
+            u16::from_le_bytes([raw[9], raw[10]]),
+        ),
+        (
+            u16::from_le_bytes([raw[11], raw[12]]),
+            u16::from_le_bytes([raw[13], raw[14]]),
+        ),
+        (
+            u16::from_le_bytes([raw[15], raw[16]]),
+            u16::from_le_bytes([raw[17], raw[18]]),
+        ),
+    ];
+    let white_point = (
+        u16::from_le_bytes([raw[19], raw[20]]),
+        u16::from_le_bytes([raw[21], raw[22]]),
+    );
+    let max_display_mastering_lum = u16::from_le_bytes([raw[23], raw[24]]);
+    let min_display_mastering_lum = u16::from_le_bytes([raw[25], raw[26]]);
+    let max_cll = u16::from_le_bytes([raw[27], raw[28]]);
+    let max_fall = u16::from_le_bytes([raw[29], raw[30]]);
+
+    Some(HdrStaticMetadata {
+        eotf,
+        metadata_id,
+        display_primaries,
+        white_point,
+        max_display_mastering_lum,
+        min_display_mastering_lum,
+        max_cll,
+        max_fall,
+    })
 }
 
 /// Decoded HDMI RX video timing.
@@ -597,5 +722,102 @@ mod tests {
         assert!(t_420_pr.yuv420_doubled);
         assert_eq!(t_420_pr.pixel_repetition, 1);
         assert_eq!(t_420_pr.h_active, 2880);
+    }
+
+    #[test]
+    fn decode_drm_infoframe_silicon_capture_and_full_hdr10_metadata() {
+        // Exact MS2130 silicon capture from 0xE4C0..0xE4DF during live HDR10 output:
+        // ver=0x01, len=0x1A, checksum=0x5C, eotf=0x02 (PQ/HDR10), metadata_id=0x00 (Type 1).
+        let mut raw = [0u8; PDEC_DRM_LEN];
+        raw[0..16].copy_from_slice(&[
+            0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+        ]);
+
+        let hdr = decode_drm_infoframe(&raw).expect("valid silicon HDR10 DRM InfoFrame");
+        assert_eq!(hdr.eotf, HdrEotf::Pq);
+        assert_eq!(hdr.eotf.to_raw(), 2);
+        assert_eq!(hdr.eotf.to_string(), "PQ/HDR10");
+        assert_eq!(hdr.metadata_id, 0);
+        assert_eq!(hdr.display_primaries, [(0, 0), (0, 0), (0, 0)]);
+        assert_eq!(hdr.white_point, (0, 0));
+        assert_eq!(hdr.max_display_mastering_lum, 0);
+        assert_eq!(hdr.min_display_mastering_lum, 0);
+        assert_eq!(hdr.max_cll, 0);
+        assert_eq!(hdr.max_fall, 0);
+
+        // Full CTA-861-G Static Metadata Type 1 with Display P3 / BT.2020 primaries + luminance.
+        let mut full = [0u8; PDEC_DRM_LEN];
+        full[0] = 0x01;
+        full[1] = 0x1A;
+        full[5] = 0x02; // PQ
+        full[6] = 0x00; // Type 1
+        full[7..9].copy_from_slice(&13250u16.to_le_bytes()); // G x
+        full[9..11].copy_from_slice(&34500u16.to_le_bytes()); // G y
+        full[11..13].copy_from_slice(&7500u16.to_le_bytes()); // B x
+        full[13..15].copy_from_slice(&3000u16.to_le_bytes()); // B y
+        full[15..17].copy_from_slice(&34000u16.to_le_bytes()); // R x
+        full[17..19].copy_from_slice(&16000u16.to_le_bytes()); // R y
+        full[19..21].copy_from_slice(&15635u16.to_le_bytes()); // WP x
+        full[21..23].copy_from_slice(&16450u16.to_le_bytes()); // WP y
+        full[23..25].copy_from_slice(&1000u16.to_le_bytes()); // max mastering = 1000 nits
+        full[25..27].copy_from_slice(&50u16.to_le_bytes()); // min mastering = 0.005 nits
+        full[27..29].copy_from_slice(&1000u16.to_le_bytes()); // MaxCLL = 1000 nits
+        full[29..31].copy_from_slice(&400u16.to_le_bytes()); // MaxFALL = 400 nits
+        let sum_no_cks = full[5..31].iter().fold(
+            DRM_INFOFRAME_TYPE
+                .wrapping_add(full[0])
+                .wrapping_add(full[1]),
+            |a, &b| a.wrapping_add(b),
+        );
+        full[4] = 0u8.wrapping_sub(sum_no_cks);
+
+        let dec_full = decode_drm_infoframe(&full).expect("valid full HDR10 metadata");
+        assert_eq!(dec_full.eotf, HdrEotf::Pq);
+        assert_eq!(dec_full.metadata_id, 0);
+        assert_eq!(
+            dec_full.display_primaries,
+            [(13250, 34500), (7500, 3000), (34000, 16000)]
+        );
+        assert_eq!(dec_full.white_point, (15635, 16450));
+        assert_eq!(dec_full.max_display_mastering_lum, 1000);
+        assert_eq!(dec_full.min_display_mastering_lum, 50);
+        assert_eq!(dec_full.max_cll, 1000);
+        assert_eq!(dec_full.max_fall, 400);
+
+        // HLG / SDR / HDR Gamma / Unknown EOTF variants decode cleanly.
+        for (code, expected) in [
+            (0u8, HdrEotf::Sdr),
+            (1, HdrEotf::HdrGamma),
+            (2, HdrEotf::Pq),
+            (3, HdrEotf::Hlg),
+            (5, HdrEotf::Unknown(5)),
+        ] {
+            let mut v = [0u8; PDEC_DRM_LEN];
+            v[0] = 0x01;
+            v[1] = 0x1A;
+            v[5] = code;
+            v[4] = 0u8.wrapping_sub(
+                DRM_INFOFRAME_TYPE
+                    .wrapping_add(v[0])
+                    .wrapping_add(v[1])
+                    .wrapping_add(v[5]),
+            );
+            let d = decode_drm_infoframe(&v).unwrap();
+            assert_eq!(d.eotf, expected);
+            assert_eq!(d.eotf.to_raw(), code);
+        }
+
+        // All-zero, wrong version, wrong length, and corrupted checksum return None.
+        assert_eq!(decode_drm_infoframe(&[0u8; PDEC_DRM_LEN]), None);
+        let mut bad_ver = raw;
+        bad_ver[0] = 0x02;
+        assert_eq!(decode_drm_infoframe(&bad_ver), None);
+        let mut bad_len = raw;
+        bad_len[1] = 0x19;
+        assert_eq!(decode_drm_infoframe(&bad_len), None);
+        let mut bad_cks = raw;
+        bad_cks[4] ^= 0x01;
+        assert_eq!(decode_drm_infoframe(&bad_cks), None);
     }
 }

@@ -126,7 +126,7 @@ void edid_apply_runtime_cmd(uint8_t action, uint8_t hold_ticks)
     uint8_t b;
 
     if (hold == 0U)
-        hold = 15U;
+        hold = 30U;
     else if (hold < 10U)
         hold = 10U;
     else if (hold > 100U)

@@ -105,10 +105,17 @@ __xdata uint8_t av_muted;
 __xdata uint8_t raw_bypass_mode;
 __xdata uint16_t locked_tmds;
 __xdata struct hdmi_info rx_info;
+__xdata uint8_t rx_hdr_valid;
+__xdata uint8_t rx_hdr_eotf;
+__xdata uint8_t rx_hdr_pkt[26];
 
 static __xdata struct video_timing meas_timing;
 static __xdata struct video_timing tmp_timing;
 static __xdata struct hdmi_info tmp_info;
+static __xdata uint8_t rx_hdr_tmp[26];
+static __xdata uint8_t rx_hdr_ticks;
+static __xdata uint8_t rx_hdr_pos;
+static __xdata uint16_t rx_hdr_reg;
 static __xdata uint16_t tmds_sample0;
 static __xdata uint8_t settle_ticks;
 static __xdata uint8_t mdt_clean_ticks;
@@ -451,6 +458,14 @@ void hdmirx_init(uint32_t clk_hz)
         XBYTE[XRAM_TELEMETRY_BASE + 0x18U] = 0xFFU;
         tm_seq = 0U;
     }
+    rx_hdr_valid = 0U;
+    rx_hdr_eotf = 0xFFU;
+    rx_hdr_ticks = 0U;
+    {
+        uint8_t i;
+        for (i = 0U; i < 26U; i++)
+            rx_hdr_pkt[i] = 0U;
+    }
 }
 
 static void rx_reset_pulse(void)
@@ -694,6 +709,57 @@ static void hdmi_rx_read_tmp_config(void)
     tmp_info.structure_3d = (vfmt == 2U) ? (uint8_t)((rx_scratch32 >> 20) & 0x0FUL) : 0U;
 }
 
+static void rx_hdr_clear(void)
+{
+    uint8_t i;
+
+    rx_hdr_valid = 0U;
+    rx_hdr_eotf = 0xFFU;
+    rx_hdr_ticks = 0U;
+    for (i = 0U; i < 26U; i++)
+        rx_hdr_pkt[i] = 0U;
+}
+
+static void rx_read_drm_infoframe(void)
+{
+    uint8_t sum;
+    uint8_t i;
+
+    rx_scratch32 = hdmi_rx_read32(REG_PDEC_DRM_HB);
+    if ((uint8_t)rx_scratch32 != 0x01U || (uint8_t)(rx_scratch32 >> 8) != 0x1AU)
+        return;
+
+    rx_scratch32 = hdmi_rx_read32(REG_PDEC_DRM_PAYLOAD0);
+    sum = (uint8_t)(0x87U + 0x01U + 0x1AU + (uint8_t)rx_scratch32);
+    rx_hdr_tmp[0] = (uint8_t)(rx_scratch32 >> 8);
+    rx_hdr_tmp[1] = (uint8_t)(rx_scratch32 >> 16);
+    rx_hdr_tmp[2] = (uint8_t)(rx_scratch32 >> 24);
+    rx_hdr_pos = 3U;
+    for (rx_hdr_reg = REG_PDEC_DRM_PAYLOAD1; rx_hdr_reg <= REG_PDEC_DRM_PAYLOAD5; rx_hdr_reg += 4U) {
+        rx_scratch32 = hdmi_rx_read32(rx_hdr_reg);
+        rx_hdr_tmp[rx_hdr_pos]      = (uint8_t)rx_scratch32;
+        rx_hdr_tmp[rx_hdr_pos + 1U] = (uint8_t)(rx_scratch32 >> 8);
+        rx_hdr_tmp[rx_hdr_pos + 2U] = (uint8_t)(rx_scratch32 >> 16);
+        rx_hdr_tmp[rx_hdr_pos + 3U] = (uint8_t)(rx_scratch32 >> 24);
+        rx_hdr_pos = (uint8_t)(rx_hdr_pos + 4U);
+    }
+    rx_scratch32 = hdmi_rx_read32(REG_PDEC_DRM_PAYLOAD6);
+    rx_hdr_tmp[23] = (uint8_t)rx_scratch32;
+    rx_hdr_tmp[24] = (uint8_t)(rx_scratch32 >> 8);
+    rx_hdr_tmp[25] = (uint8_t)(rx_scratch32 >> 16);
+
+    for (i = 0U; i < 26U; i++)
+        sum = (uint8_t)(sum + rx_hdr_tmp[i]);
+    if (sum != 0U)
+        return;
+
+    for (i = 0U; i < 26U; i++)
+        rx_hdr_pkt[i] = rx_hdr_tmp[i];
+    rx_hdr_eotf = rx_hdr_pkt[0];
+    rx_hdr_valid = 1U;
+    rx_hdr_ticks = 0U;
+}
+
 static void copy_tmp_to_rx_info(void)
 {
     rx_info.hdmi_flag      = tmp_info.hdmi_flag;
@@ -801,6 +867,7 @@ static void rx_drop_lock(void)
 {
     signal_present = 0U;
     av_muted = 1U;
+    rx_hdr_clear();
     video_mute_set(1U);
     audio_mute_update();
     audio_watchdog_reset();
@@ -821,6 +888,7 @@ static void rx_enter_nosig(void)
     signal_present = 0U;
     av_muted = 1U;
     in_predec_4k = 0U;
+    rx_hdr_clear();
     video_mute_set(1U);
     audio_mute_update();
     audio_watchdog_reset();
@@ -915,17 +983,22 @@ static void rx_apply_video_stage(void)
 static void rx_commit_lock(void)
 {
     uint8_t avi_rcv;
+    uint8_t drm_rcv;
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
     uint8_t was_osd = osd_logo_active;
 #endif
 
     rx_scratch32 = hdmi_rx_read32(REG_PDEC_ISTS);
     avi_rcv = ((rx_scratch32 & AVI_RCV_ISTS) != 0UL) ? 1U : 0U;
+    drm_rcv = ((rx_scratch32 & (PDEC_DRM_RCV_ISTS | PDEC_DRM_CKS_CHG_ISTS)) != 0UL) ? 1U : 0U;
     if (rx_scratch32 != 0UL)
         hdmi_rx_write32(REG_PDEC_ICLR, rx_scratch32);
 
     hdmi_rx_read_tmp_config();
     copy_tmp_to_rx_info();
+    rx_hdr_clear();
+    if (drm_rcv != 0U)
+        rx_read_drm_infoframe();
     if (avi_rcv == 0U) {
         rx_info.vic = 0U;
         rx_info.clk_rpt = 0U;
@@ -1043,6 +1116,7 @@ static void rx_afifo_wedge_poll(void)
 static void rx_step_locked(void)
 {
     uint8_t aud_reconf = 0U;
+    uint8_t drm_evt = 0U;
 
     if (phy_mode_step() != 0U && md_recheck_ticks == 0U)
         md_recheck_ticks = 1U;
@@ -1070,12 +1144,20 @@ static void rx_step_locked(void)
     }
 
     rx_scratch32 = hdmi_rx_read32(REG_PDEC_ISTS)
-                 & (AVI_CKS_CHG_ISTS | VSI_CKS_CHG_ISTS | ACR_CTS_CHG_ISTS | ACR_N_CHG_ISTS);
+                 & (AVI_CKS_CHG_ISTS | VSI_CKS_CHG_ISTS
+                    | ACR_CTS_CHG_ISTS | ACR_N_CHG_ISTS
+                    | PDEC_DRM_RCV_ISTS | PDEC_DRM_CKS_CHG_ISTS);
     if (rx_scratch32 != 0UL) {
         uint32_t pdec_evt = rx_scratch32;
 
         hdmi_rx_write32(REG_PDEC_ICLR, pdec_evt);
+        if ((pdec_evt & (PDEC_DRM_RCV_ISTS | PDEC_DRM_CKS_CHG_ISTS)) != 0UL) {
+            rx_read_drm_infoframe();
+            drm_evt = 1U;
+        }
         if ((pdec_evt & (AVI_CKS_CHG_ISTS | VSI_CKS_CHG_ISTS)) != 0UL) {
+            if (drm_evt == 0U && rx_hdr_valid != 0U && rx_hdr_ticks < 35U)
+                rx_hdr_ticks = 35U;
             hdmi_rx_read_tmp_config();
             if (tmp_info.hdmi_flag != rx_info.hdmi_flag
                 || tmp_info.color_space != rx_info.color_space
@@ -1098,6 +1180,11 @@ static void rx_step_locked(void)
             aud_reconf = hdmi_rx_audio_config(locked_tmds,
                                               ((pdec_evt & ACR_N_CHG_ISTS) != 0UL) ? 1U : 0U);
         }
+    }
+    if (drm_evt == 0U && rx_hdr_valid != 0U) {
+        rx_hdr_ticks++;
+        if (rx_hdr_ticks >= 50U)
+            rx_hdr_clear();
     }
     rx_dc_tmp = hdmi_rx_read_color_depth();
     if (rx_dc_tmp != rx_info.color_depth) {
@@ -1176,6 +1263,8 @@ static void telemetry_mirror_update(void)
         flags |= 0x01U;
         if (rx_info.hdmi_flag != 0U)
             flags |= 0x02U;
+        if (rx_hdr_valid != 0U)
+            flags |= 0x80U;
     }
     if (av_muted != 0U)
         flags |= 0x04U;
@@ -1215,7 +1304,7 @@ static void telemetry_mirror_update(void)
     put_le16_x(&tm[0x14U], out_timing.vactive);
     tm[0x16U] = stream_fps;
     tm[0x17U] = cur_format;
-    tm[0x18U] = 0xFFU;
+    tm[0x18U] = (sig != 0U && rx_hdr_valid != 0U) ? rx_hdr_eotf : 0xFFU;
 #if MS_HAS_HDMI_TX
     tm[0x19U] = (uint8_t)((edid_fsm_state & 0x7FU) | (edid_runtime_override ? 0x80U : 0U));
 #else

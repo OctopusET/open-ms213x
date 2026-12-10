@@ -168,6 +168,10 @@ pub enum HostAction {
         n_val: u32,
         trig_mask: u32,
     },
+    HdmiDrm {
+        raw: [u8; 32],
+        trig_mask: u32,
+    },
     HdmiAfifoErr(u32),
     AupllLock(u8),
     SinkHpd {
@@ -368,6 +372,13 @@ impl HostStep {
         Self {
             name: "__hdmi_afifo_err__".into(),
             action: HostAction::HdmiAfifoErr(mask),
+        }
+    }
+
+    pub fn hdmi_drm(raw: [u8; 32], trig_mask: u32) -> Self {
+        Self {
+            name: "__hdmi_drm__".into(),
+            action: HostAction::HdmiDrm { raw, trig_mask },
         }
     }
 
@@ -1440,6 +1451,9 @@ impl ChipModel {
         put_le32(&mut *cpu.x, 0xE09C, 0x0001_0000);
         put_le32(&mut *cpu.x, 0xE180, 0x0000_0000);
         put_le32(&mut *cpu.x, 0xE360, 0x1000_0001);
+        cpu.x[0xE4C0..0xE4E0].fill(0);
+        let pdec = get_le32(&*cpu.x, 0xEF80) & !(0xC000_0000u32);
+        put_le32(&mut *cpu.x, 0xEF80, pdec);
         let v = get_le32(&*cpu.x, 0xEFE0) | (1 << 6);
         put_le32(&mut *cpu.x, 0xEFE0, v);
     }
@@ -2393,6 +2407,19 @@ impl ChipModel {
                     put_le32(&mut *cpu.x, 0xEF80, v);
                 }
                 push_note(&mut self.results, cpu.icount, format!("ACR:{n_val}/{cts}"));
+                self.next_at = Some(cpu.icount + 1_000);
+            }
+            HostAction::HdmiDrm { raw, trig_mask } => {
+                cpu.x[0xE4C0..0xE4E0].copy_from_slice(&raw);
+                if trig_mask != 0 {
+                    let v = get_le32(&*cpu.x, 0xEF80) | trig_mask;
+                    put_le32(&mut *cpu.x, 0xEF80, v);
+                }
+                push_note(
+                    &mut self.results,
+                    cpu.icount,
+                    format!("DRM:0x{trig_mask:08X}"),
+                );
                 self.next_at = Some(cpu.icount + 1_000);
             }
             HostAction::HdmiAfifoErr(mask) => {

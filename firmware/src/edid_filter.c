@@ -269,8 +269,8 @@ static void ef_handle_vsdb(uint8_t p, uint8_t len)
         sink_caps.is_hdmi = 1U;
         ef_has_hdmi = 1U;
         ef_copy_raw_block(p, (uint8_t)(1U + len));
-        if (ef_out_pos > start && len >= 7U && edid_cta_tmp[start + 7U] > 0x3CU)
-            edid_cta_tmp[start + 7U] = 0x3CU;
+        if (ef_out_pos > start && len >= 7U && edid_cta_tmp[start + 7U] > 0x44U)
+            edid_cta_tmp[start + 7U] = 0x44U;
         return;
     }
     ef_copy_raw_block(p, (uint8_t)(1U + len));
@@ -305,15 +305,13 @@ static void ef_filter_block0(void)
 
     for (ofs = 54U; ofs <= 108U; ofs = (uint8_t)(ofs + 18U)) {
         clk = get_le16_x(&edid_blk0[ofs]);
-        if (clk > 30000U) {
+        if (clk > 34000U) {
             clk >>= 1;
-            if (clk > 30000U)
-                clk = 30000U;
             edid_blk0[ofs]      = (uint8_t)(clk & 0xFFU);
             edid_blk0[ofs + 1U] = (uint8_t)(clk >> 8);
         } else if (clk == 0U && edid_blk0[ofs + 3U] == 0xFDU) {
-            if (edid_blk0[ofs + 9U] > 0x1EU && edid_blk0[ofs + 9U] != 0xFFU)
-                edid_blk0[ofs + 9U] = 0x1EU;
+            if (edid_blk0[ofs + 9U] > 0x22U && edid_blk0[ofs + 9U] != 0xFFU)
+                edid_blk0[ofs + 9U] = 0x22U;
         }
     }
     edid_blk0[126] = 1U;
@@ -374,10 +372,8 @@ static void ef_copy_dtds_and_finish(void)
             break;
         for (i = 0U; i < 18U; i++)
             edid_cta_tmp[ef_out_pos + i] = edid_blk1[p + i];
-        if (clk > 30000U) {
+        if (clk > 34000U) {
             clk >>= 1;
-            if (clk > 30000U)
-                clk = 30000U;
             edid_cta_tmp[ef_out_pos]      = (uint8_t)(clk & 0xFFU);
             edid_cta_tmp[ef_out_pos + 1U] = (uint8_t)(clk >> 8);
         }

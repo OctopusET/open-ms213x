@@ -37,7 +37,8 @@
 #define UVC_XU_CS_SPDIF_OUT_MODE    5U
 #define UVC_XU_CS_EDID_MODE         6U
 #define UVC_XU_CS_ASPECT_MODE       7U
-#define UVC_XU_NUM_CONTROLS         7U
+#define UVC_XU_CS_DEINTERLACE       8U
+#define UVC_XU_NUM_CONTROLS         8U
 #else
 #define UVC_VC_ENTITY_MAX       UVC_VC_ENTITY_OT
 #endif

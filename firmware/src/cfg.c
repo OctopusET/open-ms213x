@@ -80,7 +80,10 @@ static void cfg_sanitize_live(void) MS_NONBANKED
     cfg_live.aspect_mode = 0U;
 #endif
 
-    for (i = 0U; i < 4U; i++)
+    if (cfg_live.deinterlace > 1U)
+        cfg_live.deinterlace = 0U;
+
+    for (i = 0U; i < 3U; i++)
         cfg_live.reserved[i] = 0U;
 }
 
@@ -191,7 +194,7 @@ uint8_t cfg_get_default_key(uint8_t key) MS_NONBANKED
         return (v <= 3U) ? v : 0U;
     if (key == CFG_KEY_MJPEG_Q)
         return (v <= 4U) ? v : 0U;
-    if (key <= CFG_KEY_EDID_MODE)
+    if (key <= CFG_KEY_EDID_MODE || key == CFG_KEY_DEINTERLACE)
         return (v <= 1U) ? v : 0U;
     return v;
 }
@@ -261,6 +264,9 @@ uint8_t cfg_set_key_val(uint8_t key, uint8_t val) MS_NONBANKED
 #endif
         }
         break;
+    case CFG_KEY_DEINTERLACE:
+        if (val > 1U) err = CFG_ERR_RANGE;
+        break;
     default:
         err = CFG_ERR_BAD_KEY;
         break;
@@ -281,6 +287,8 @@ uint8_t cfg_set_key_val(uint8_t key, uint8_t val) MS_NONBANKED
     cfg_source = MS_CFG_SRC_RAM_OVERRIDE;
     if (key == CFG_KEY_ASPECT_MODE)
         cfg_dirty2 |= CFG_DIRTY2_ASPECT;
+    else if (key == CFG_KEY_DEINTERLACE)
+        cfg_dirty2 |= CFG_DIRTY2_DEINT;
     else
         cfg_dirty |= dbit;
     return CFG_ERR_OK;
@@ -385,9 +393,9 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
             edid_runtime_override = 0U;
             edid_cmd_req = 0U;
             edid_cmd_hold = 0U;
-            cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_EDID_CMD;
+            cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_EDID_CMD;
         } else {
-            cfg_dirty2 = CFG_DIRTY2_ASPECT;
+            cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT;
         }
         buf[7] = CFG_ERR_OK;
         return;

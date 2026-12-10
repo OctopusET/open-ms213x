@@ -1591,7 +1591,14 @@ void cfg_apply_claimed(void)
         edid_apply_runtime_cmd(cfg_claim.edid_act, cfg_claim.edid_hold);
 
 #if MS_ASPECT_CAPABLE
-    if (dirty2 & CFG_DIRTY2_ASPECT)
+    if (dirty2 & CFG_DIRTY2_ASPECT) {
         video_aspect_reapply();
+    } else
 #endif
+    if (dirty2 & CFG_DIRTY2_DEINT) {
+        uint8_t cap_active = video_capture_pause();
+        scaler_window_apply();
+        if (cap_active != 0U)
+            video_capture_resume();
+    }
 }

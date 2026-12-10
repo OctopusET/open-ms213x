@@ -7,9 +7,9 @@ use std::process::Command;
 
 use ms213x_proto::cfg::{
     AspectMode, CAP_ASPECT_MODE, CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES, CAP_SPDIF_OUT, CAP_UVC_XU,
-    MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, MscfBlob, MscfBody,
-    MscfCaps, MscfTarget, TARGET_MS2131, TARGET_MS2131S, V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC,
-    V3_MIRROR_LEN,
+    DeinterlaceMode, MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, MscfBlob,
+    MscfBody, MscfCaps, MscfTarget, TARGET_MS2131, TARGET_MS2131S, V3_BANK0_MIRROR_DST,
+    V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN,
 };
 use ms213x_proto::edid::EDID_HEADER;
 use ms213x_proto::image::{
@@ -684,6 +684,56 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
         .output()
         .expect("run config set aspect_mode bogus");
     assert_eq!(bad_val.status.code(), Some(2));
+
+    // 5. `--deinterlace bypass` succeeds on BOTH V2 and V3, shows in inspect human & JSON,
+    //    and `config set deinterlace <invalid>` fails fast (exit code 2).
+    let v2_deint_out = dir.join("v2_deint_out.bin");
+    let v3_deint_out = dir.join("v3_deint_out.bin");
+    for (in_path, out_path) in [(&v2_in, &v2_deint_out), (&v3_in, &v3_deint_out)] {
+        let p = Command::new(bin_path())
+            .arg("--json")
+            .arg("patch-fw")
+            .arg(in_path)
+            .arg("-o")
+            .arg(out_path)
+            .args(["--deinterlace", "bypass"])
+            .output()
+            .expect("run ms213x patch-fw --deinterlace bypass");
+        assert!(
+            p.status.success(),
+            "patch-fw --deinterlace failed: stderr={}",
+            String::from_utf8_lossy(&p.stderr)
+        );
+        let val: serde_json::Value = serde_json::from_slice(&p.stdout).unwrap();
+        assert_eq!(val["mscf"]["body"]["deinterlace"], "bypass");
+        assert_eq!(val["changes"][0]["field"], "deinterlace");
+        assert_eq!(val["changes"][0]["before"], "auto");
+        assert_eq!(val["changes"][0]["after"], "bypass");
+
+        let parsed = parse_image(&std::fs::read(out_path).unwrap()).unwrap();
+        assert_eq!(
+            parsed.mscf.unwrap().body.deinterlace,
+            DeinterlaceMode::Bypass
+        );
+
+        let insp = Command::new(bin_path())
+            .arg("inspect")
+            .arg(out_path)
+            .output()
+            .expect("run ms213x inspect");
+        assert!(insp.status.success());
+        assert!(
+            String::from_utf8(insp.stdout)
+                .unwrap()
+                .contains("deinterlace=bypass")
+        );
+    }
+
+    let bad_deint = Command::new(bin_path())
+        .args(["config", "set", "deinterlace", "bogus"])
+        .output()
+        .expect("run config set deinterlace bogus");
+    assert_eq!(bad_deint.status.code(), Some(2));
 }
 
 #[test]

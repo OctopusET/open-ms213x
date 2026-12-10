@@ -54,6 +54,9 @@ extern __xdata uint8_t av_muted;
 extern __xdata uint8_t raw_bypass_mode;
 extern __xdata uint16_t locked_tmds;
 extern __xdata struct hdmi_info rx_info;
+extern __xdata uint8_t rx_hdr_valid;
+extern __xdata uint8_t rx_hdr_eotf;
+extern __xdata uint8_t rx_hdr_pkt[26];
 
 /* Explicit ascending byte-lane 32-bit LE DWC HDMI RX MMIO helpers */
 uint32_t hdmi_rx_read32(uint16_t addr);

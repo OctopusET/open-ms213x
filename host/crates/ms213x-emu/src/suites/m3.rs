@@ -1825,8 +1825,8 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
         "dirty_hdmi20 missing Y420VDB"
     );
     ensure!(
-        ed_hdmi20.contains("Maximum TMDS clock: 300 MHz"),
-        "dirty_hdmi20 max TMDS != 300 MHz"
+        ed_hdmi20.contains("Maximum TMDS clock: 340 MHz"),
+        "dirty_hdmi20 max TMDS != 340 MHz"
     );
     ensure!(
         !ed_hdmi20.contains("AC-3")
@@ -2276,12 +2276,41 @@ fn check15_edid_filter_fuzz_regressions(
     pay_dirty_650.extend_from_slice(&b0_650);
     pay_dirty_650.extend_from_slice(&c_650);
 
+    // 8. Wave 3B: 3440x1440@60 (319.75 MHz <= 340 MHz) DTD preserved without halving
+    let b0_uw = build_base_edid_block0(BaseEdidParams {
+        ext_count: 1,
+        dtd_clk_10khz: 31975,
+        h_act: 3440,
+        h_blk: 160,
+        v_act: 1440,
+        v_blk: 41,
+        h_fp: 48,
+        h_sync: 32,
+        v_fp: 3,
+        v_sync: 10,
+        max_pclk_10mhz: 34,
+    });
+    let mut c_uw = [0u8; 128];
+    c_uw[0..4].copy_from_slice(&[0x02, 0x03, 0x00, 0xF1]);
+    let body_uw: [u8; 18] = [
+        0x41, 16, 0x23, 0x09, 0x07, 0x07, 0x83, 0x01, 0x00, 0x00, 0x67, 0x03, 0x0C, 0x00, 0x10,
+        0x00, 0x00, 0x44,
+    ];
+    c_uw[4..4 + body_uw.len()].copy_from_slice(&body_uw);
+    c_uw[2] = (4 + body_uw.len()) as u8;
+    c_uw[4 + body_uw.len()..4 + body_uw.len() + 18].copy_from_slice(&b0_uw[54..72]);
+    let c_uw = edid_fix_checksum(c_uw);
+    let mut pay_uw_3440 = Vec::with_capacity(256);
+    pay_uw_3440.extend_from_slice(&b0_uw);
+    pay_uw_3440.extend_from_slice(&c_uw);
+
     for (label, payload) in [
         ("fuzz_exploit_oob", pay_exploit_oob),
         ("fuzz_dtd0_nz", pay_dtd0_nz),
         ("fuzz_zero_tags", pay_zero_tags),
         ("fuzz_multi_vdb", pay_multi_vdb),
         ("fuzz_dirty_650", pay_dirty_650),
+        ("fuzz_uw_3440", pay_uw_3440),
     ] {
         let script = vec![
             HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -2320,8 +2349,8 @@ fn check15_edid_filter_fuzz_regressions(
         let ed_out = run_edid_decode_check(out_edid, label, false)?;
         if label == "fuzz_dirty_650" {
             ensure!(
-                r16(out_edid, 54) == 30000,
-                "650 MHz DTD not clamped to 300.00 MHz: {}",
+                r16(out_edid, 54) == 32500,
+                "650 MHz DTD not halved to 325.00 MHz: {}",
                 r16(out_edid, 54)
             );
             ensure!(
@@ -2329,6 +2358,19 @@ fn check15_edid_filter_fuzz_regressions(
                     && !ed_out.contains("DTS")
                     && !ed_out.contains("HDMI Forum"),
                 "fuzz_dirty_650 failed to strip codecs/HF-VSDB"
+            );
+        }
+        if label == "fuzz_uw_3440" {
+            let cta_dtd_ofs = 128 + usize::from(out_edid[130]);
+            ensure!(
+                r16(out_edid, 54) == 31975 && r16(out_edid, cta_dtd_ofs) == 31975,
+                "3440x1440@60 (319.75 MHz) DTD unexpectedly modified: blk0={} cta={}",
+                r16(out_edid, 54),
+                r16(out_edid, cta_dtd_ofs)
+            );
+            ensure!(
+                ed_out.contains("Maximum TMDS clock: 340 MHz"),
+                "fuzz_uw_3440 max TMDS != 340 MHz"
             );
         }
         if label == "fuzz_multi_vdb" {

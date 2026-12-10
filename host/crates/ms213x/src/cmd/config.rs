@@ -56,7 +56,7 @@ fn resolve_get_key(name: &str) -> Result<ResolvedGetKey, CliError> {
         "pu_def" | "pu-def" => Ok(ResolvedGetKey::PuDef),
         "serial" | "serial_override" | "serial-override" => Ok(ResolvedGetKey::Serial),
         _ => Err(CliError::usage(format!(
-            "unknown config key '{name}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, pu_def, serial)"
+            "unknown config key '{name}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, deinterlace, pu_def, serial)"
         ))),
     }
 }
@@ -76,7 +76,7 @@ fn resolve_set_op(key: &str, value: &str) -> Result<ResolvedSetOp, CliError> {
     }
     let k = CfgKey::parse_name(&lower).ok_or_else(|| {
         CliError::usage(format!(
-            "unknown writable config key '{key}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, pu_def)"
+            "unknown writable config key '{key}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, deinterlace, pu_def)"
         ))
     })?;
     let raw = k
@@ -831,5 +831,70 @@ mod tests {
         .unwrap();
         let parsed = MscfProfile::from_toml_str(&String::from_utf8(out).unwrap()).unwrap();
         assert_eq!(parsed.aspect_mode, Some(AspectMode::Aspect));
+    }
+
+    #[test]
+    fn config_deinterlace_get_set_diff_export_works_on_v3_without_extra_caps() {
+        use ms213x_proto::cfg::DeinterlaceMode;
+
+        let mut dev = open_fw_device(CAP_HDMI_TX | CAP_S_SERIES, false);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Set {
+                key: "deinterlace".into(),
+                value: "bypass".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("Set deinterlace = bypass")
+        );
+
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Get {
+                key: Some("deinterlace".into()),
+            },
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let got: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(got["key"], "deinterlace");
+        assert_eq!(got["value"], "bypass");
+
+        out.clear();
+        run_with_device(&mut dev, ConfigCommand::Diff, false, &mut out, &mut err).unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("deinterlace: bypass (default auto)")
+        );
+
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Export {
+                out: None,
+                format: Some(ExportFormat::Toml),
+                all: false,
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let parsed = MscfProfile::from_toml_str(&String::from_utf8(out).unwrap()).unwrap();
+        assert_eq!(parsed.deinterlace, Some(DeinterlaceMode::Bypass));
     }
 }

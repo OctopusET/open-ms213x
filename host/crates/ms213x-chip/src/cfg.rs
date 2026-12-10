@@ -155,7 +155,7 @@ impl<T: Transport> Device<T> {
         Ok(decode_cfg_set_key(key_id, &payload)?)
     }
 
-    /// Set one volatile RAM policy key (`0..=10` or `19`) via `0xA0 0x03` (`SET_KEY`). Reverts on replug.
+    /// Set one volatile RAM policy key (`0..=10`, `19`, or `20`) via `0xA0 0x03` (`SET_KEY`). Reverts on replug.
     ///
     /// Mandatory pre-flight: validates `(key_id, val)` locally and runs `probe_open_cfg()` first,
     /// refusing stock firmware and recovery mode before ever transmitting `0xA0 0x03`.
@@ -193,7 +193,7 @@ impl<T: Transport> Device<T> {
     }
 
     /// Validate `profile` locally, run the mandatory open-firmware pre-flight check, and apply
-    /// all runtime policy keys (`0..=10`, `19`) to volatile RAM via `0xA0 0x03`.
+    /// all runtime policy keys (`0..=10`, `19`, `20`) to volatile RAM via `0xA0 0x03`.
     ///
     /// Header-only fields (`vid`, `pid`, `video_name`, `audio_name`, `serial`) are never sent
     /// over `0xA0` and are reported in `skipped_header_fields`.

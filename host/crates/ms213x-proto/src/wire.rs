@@ -1543,8 +1543,8 @@ mod tests {
         assert!(cfg_set_key_req(Framing::NumberedReport1, 11, 0).is_err());
         assert!(cfg_set_key_req(Framing::NumberedReport1, 1, 4).is_err());
 
-        // Non-contiguous key 19 (aspect_mode) is accepted for values 0..=1 and rejected for >= 2;
-        // serial_override offsets 11..=18 and keys >= 20 remain rejected in both encoder and validator.
+        // Non-contiguous keys 19 (aspect_mode) and 20 (deinterlace) are accepted for values 0..=1
+        // and rejected for >= 2; serial_override offsets 11..=18 and keys >= 21 remain rejected.
         for val in [0u8, 1] {
             let aspect_req = cfg_set_key_req(Framing::UnnumberedReport0, 19, val).unwrap();
             assert_eq!(
@@ -1553,6 +1553,14 @@ mod tests {
             );
             assert!(!is_strictly_readonly_report(&aspect_req));
             validate_xfer8_report(&aspect_req, 0x345F, 0x2131, Framing::UnnumberedReport0).unwrap();
+
+            let deint_req = cfg_set_key_req(Framing::NumberedReport1, 20, val).unwrap();
+            assert_eq!(
+                deint_req,
+                [0x01, OP_OPEN_CFG, OPEN_CFG_SUB_SET_KEY, 20, val, 0, 0, 0, 0]
+            );
+            assert!(!is_strictly_readonly_report(&deint_req));
+            validate_xfer8_report(&deint_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
         }
         assert_eq!(
             cfg_set_key_req(Framing::UnnumberedReport0, 19, 2),
@@ -1562,7 +1570,15 @@ mod tests {
                 expected: "0 (stretch) or 1 (aspect)",
             })
         );
-        for bad_key in (11u8..=18).chain([20u8, 21, 255]) {
+        assert_eq!(
+            cfg_set_key_req(Framing::NumberedReport1, 20, 2),
+            Err(ProtoError::InvalidOpenCfgValue {
+                key: "deinterlace",
+                value: 2,
+                expected: "0 (auto) or 1 (bypass)",
+            })
+        );
+        for bad_key in (11u8..=18).chain([21u8, 22, 255]) {
             assert_eq!(
                 cfg_set_key_req(Framing::NumberedReport1, bad_key, 0),
                 Err(ProtoError::InvalidOpenCfgKey(bad_key))

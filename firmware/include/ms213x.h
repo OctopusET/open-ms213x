@@ -532,12 +532,22 @@ SBIT(SPIM_DONE,  0xC8, 7);
 #define REG_PDEC_AVI_HB         0xE3A0U
 #define REG_PDEC_AVI_PB         0xE3A4U
 #define REG_CEAVID_CONFIG       0xE400U
+#define REG_PDEC_DRM_HB         0xE4C0U
+#define REG_PDEC_DRM_PAYLOAD0   0xE4C4U
+#define REG_PDEC_DRM_PAYLOAD1   0xE4C8U
+#define REG_PDEC_DRM_PAYLOAD2   0xE4CCU
+#define REG_PDEC_DRM_PAYLOAD3   0xE4D0U
+#define REG_PDEC_DRM_PAYLOAD4   0xE4D4U
+#define REG_PDEC_DRM_PAYLOAD5   0xE4D8U
+#define REG_PDEC_DRM_PAYLOAD6   0xE4DCU
 #define REG_HDMI20_CONTROL      0xE800U
 #define REG_SCDC_CONFIG         0xE808U
 #define REG_SCDC_REGS1          0xE824U
 #define REG_SCDC_REGS2          0xE828U
 #define REG_PDEC_ISTS           0xEF80U
 #define REG_PDEC_ICLR           0xEF88U
+#define PDEC_DRM_RCV_ISTS       (1UL << 30)
+#define PDEC_DRM_CKS_CHG_ISTS   (1UL << 31)
 #define REG_AFIFO_ISTS          0xEFB0U
 #define REG_AFIFO_ICLR          0xEFB8U
 #define REG_MD_ISTS             0xEFC8U

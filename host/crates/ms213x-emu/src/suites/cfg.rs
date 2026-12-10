@@ -42,7 +42,7 @@ pub struct CfgArgs {
 const PU_SELECTORS: [u8; 4] = [0x02, 0x03, 0x06, 0x07];
 const UVC_XU_GUID: &[u8; 16] = b"MS213XCFGXU00001";
 const UVC_XU_ENTITY: u8 = 4;
-const UVC_XU_KEY_OFS: [usize; 7] = [0, 1, 2, 3, 5, 6, 19];
+const UVC_XU_KEY_OFS: [usize; 8] = [0, 1, 2, 3, 5, 6, 19, 20];
 
 fn target_id(target: &str) -> Result<u8, EmuError> {
     match target {
@@ -426,6 +426,7 @@ fn check_offline_patch_and_fallback(
     new_body[7..11].copy_from_slice(&[60, 40, 55, 45]);
     new_body[11..19].copy_from_slice(b"20260105");
     new_body[19] = u8::from(!v3); // aspect_mode = 1 on V2, 0 on V3
+    new_body[20] = 1; // deinterlace = 1 (bypass)
 
     patched_bin[p_mscf + 22..p_mscf + 46].copy_from_slice(&new_body);
     let new_crc = crc16_ccitt_false(&patched_bin[p_mscf..p_mscf + 46]);
@@ -888,8 +889,8 @@ fn check_hid_0xa0_and_recovery(
         4,
     ));
     script.extend(hid_cfg_steps(
-        "key_20",
-        [0xA0, 0x03, 20, 0, 0, 0, 0, 0],
+        "key_21",
+        [0xA0, 0x03, 21, 0, 0, 0, 0, 0],
         numbered,
         4,
     ));
@@ -910,6 +911,7 @@ fn check_hid_0xa0_and_recovery(
         (7, 101),
         (10, 255),
         (19, 2),
+        (20, 2),
     ] {
         script.extend(hid_cfg_steps(
             &format!("oor_{k}"),
@@ -918,6 +920,18 @@ fn check_hid_0xa0_and_recovery(
             4,
         ));
     }
+    script.extend(hid_cfg_steps(
+        "deint_1",
+        [0xA0, 0x03, 20, 1, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "deint_0",
+        [0xA0, 0x03, 20, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
     script.extend(hid_cfg_steps(
         "aspect_1",
         [0xA0, 0x03, 19, 1, 0, 0, 0, 0],
@@ -1126,18 +1140,25 @@ fn check_hid_0xa0_and_recovery(
         || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_18", numbered)? != [0xA0, 0x83, 18, 0, 0, 0, 0, 1]
-        || hid_cfg_reply(&res, "key_20", numbered)? != [0xA0, 0x83, 20, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "key_21", numbered)? != [0xA0, 0x83, 21, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_ff", numbered)? != [0xA0, 0x83, 0xFF, 0, 0, 0, 0, 1]
     {
         return Err(EmuError::Assertion(
             "HID 0xA0 read/error reply mismatch".into(),
         ));
     }
-    for k in [0u8, 1, 2, 3, 4, 5, 6, 7, 10, 19] {
+    for k in [0u8, 1, 2, 3, 4, 5, 6, 7, 10, 19, 20] {
         let rep = hid_cfg_reply(&res, &format!("oor_{k}"), numbered)?;
         if rep != [0xA0, 0x83, k, 0, 0, 0, 0, 2] {
             return Err(EmuError::Assertion(format!("oor_{k}: {}", hex_str(rep))));
         }
+    }
+    if hid_cfg_reply(&res, "deint_1", numbered)? != [0xA0, 0x83, 20, 1, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "deint_0", numbered)? != [0xA0, 0x83, 20, 0, 0, 0, 0, 0]
+    {
+        return Err(EmuError::Assertion(
+            "deinterlace key 20 SET_KEY reply mismatch".into(),
+        ));
     }
     let rep_asp1 = hid_cfg_reply(&res, "aspect_1", numbered)?;
     let rep_asp0 = hid_cfg_reply(&res, "aspect_0", numbered)?;
@@ -1740,11 +1761,11 @@ fn audit_xu_cfg_descriptor(
         || xu[2] != 0x06
         || xu[3] != UVC_XU_ENTITY
         || &xu[4..20] != UVC_XU_GUID
-        || xu[20] != 7
+        || xu[20] != 8
         || xu[21] != 1
         || xu[22] != 2
         || xu[23] != 1
-        || xu[24] != 0x7F
+        || xu[24] != 0xFF
         || xu[25] != 0
     {
         return Err(EmuError::Assertion(format!(
@@ -1785,8 +1806,8 @@ fn check_uvc_xu(
 
     let mscf_off = find_mscf(code, v3)?;
     let compiled_body = &code[mscf_off + 22..mscf_off + 46];
-    let exp_max: [u8; 7] = [1, 3, 1, 4, u8::from(has_spdif), 1, u8::from(has_aspect)];
-    let mut exp_def = [0u8; 7];
+    let exp_max: [u8; 8] = [1, 3, 1, 4, u8::from(has_spdif), 1, u8::from(has_aspect), 1];
+    let mut exp_def = [0u8; 8];
     for (i, &k) in UVC_XU_KEY_OFS.iter().enumerate() {
         exp_def[i] = if (k == 5 && !has_spdif) || (k == 19 && !has_aspect) {
             0
@@ -1834,7 +1855,7 @@ fn check_uvc_xu(
         }
     }
 
-    // 2. SS descriptor + all 8 UVC requests across CS 1..7 + live HW effect + STALLs + 0 SPI writes
+    // 2. SS descriptor + all 8 UVC requests across CS 1..8 + live HW effect + STALLs + 0 SPI writes
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("cfg", gd(2, 0, buf_cap as u16, 0)),
@@ -1846,7 +1867,7 @@ fn check_uvc_xu(
         HostStep::control_in("cfg_live", gd(2, 0, buf_cap as u16, 0)),
         HostStep::snapshot("before_xu"),
     ];
-    for cs in 1..=7u8 {
+    for cs in 1..=8u8 {
         script.push(HostStep::control_in(
             format!("len_{cs}"),
             uvc_get(0x85, cs, UVC_XU_ENTITY, 0, 2, 0),
@@ -1884,10 +1905,11 @@ fn check_uvc_xu(
     script.push(uvc_set_step("set_cs5_0", 5, UVC_XU_ENTITY, 0, &[0]));
     script.push(uvc_set_step("set_cs6_1", 6, UVC_XU_ENTITY, 0, &[1]));
     script.push(uvc_set_step("set_cs7_0", 7, UVC_XU_ENTITY, 0, &[0]));
+    script.push(uvc_set_step("set_cs8_1", 8, UVC_XU_ENTITY, 0, &[1]));
     script.push(HostStep::wait(60_000));
     script.push(HostStep::snapshot("xu_hw_1"));
 
-    for cs in 1..=7u8 {
+    for cs in 1..=8u8 {
         script.push(HostStep::control_in(
             format!("cur1_{cs}"),
             uvc_get(0x81, cs, UVC_XU_ENTITY, 0, 1, 0),
@@ -1983,8 +2005,8 @@ fn check_uvc_xu(
         HostStep::control_in("err_unit5", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
         HostStep::control_in("bad_cs0", uvc_get(0x81, 0, UVC_XU_ENTITY, 0, 1, 0)),
         HostStep::control_in("err_cs0", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
-        HostStep::control_in("bad_cs8", uvc_get(0x81, 8, UVC_XU_ENTITY, 0, 1, 0)),
-        HostStep::control_in("err_cs8", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_in("bad_cs9", uvc_get(0x81, 9, UVC_XU_ENTITY, 0, 1, 0)),
+        HostStep::control_in("err_cs9", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
         HostStep::control_in("bad_wlo", uvc_get(0x81, 1, UVC_XU_ENTITY, 0, 1, 1)),
         HostStep::control_in("err_wlo", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
         HostStep::control_in("bad_len1", uvc_get(0x85, 1, UVC_XU_ENTITY, 0, 1, 0)),
@@ -1997,7 +2019,16 @@ fn check_uvc_xu(
         ),
         HostStep::control_in("err_set0", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
     ]);
-    for (cs, bad_v) in [(1u8, 2u8), (2, 4), (3, 2), (4, 5), (5, 2), (6, 2), (7, 2)] {
+    for (cs, bad_v) in [
+        (1u8, 2u8),
+        (2, 4),
+        (3, 2),
+        (4, 5),
+        (5, 2),
+        (6, 2),
+        (7, 2),
+        (8, 2),
+    ] {
         script.push(uvc_set_step(
             format!("oor_cs{cs}"),
             cs,
@@ -2019,7 +2050,7 @@ fn check_uvc_xu(
         4,
     ));
     script.push(HostStep::wait(50_000));
-    for cs in 1..=7u8 {
+    for cs in 1..=8u8 {
         script.push(HostStep::control_in(
             format!("cur_rst_{cs}"),
             uvc_get(0x81, cs, UVC_XU_ENTITY, 0, 1, 0),
@@ -2070,7 +2101,7 @@ fn check_uvc_xu(
         )));
     }
 
-    for (i, cs) in (1..=7u8).enumerate() {
+    for (i, cs) in (1..=8u8).enumerate() {
         if res.first_bytes(&format!("len_{cs}"))? != [0x01, 0x00]
             || res.first_bytes(&format!("info_{cs}"))? != [0x03]
             || res.first_bytes(&format!("min_{cs}"))? != [0x00]
@@ -2084,7 +2115,16 @@ fn check_uvc_xu(
             )));
         }
     }
-    for (cs, want_v) in [(1u8, 1u8), (2, 0), (3, 1), (4, 3), (5, 0), (6, 1), (7, 0)] {
+    for (cs, want_v) in [
+        (1u8, 1u8),
+        (2, 0),
+        (3, 1),
+        (4, 3),
+        (5, 0),
+        (6, 1),
+        (7, 0),
+        (8, 1),
+    ] {
         if res.first_bytes(&format!("cur1_{cs}"))? != [want_v]
             || res.first_bytes(&format!("def1_{cs}"))? != [exp_def[usize::from(cs - 1)]]
         {
@@ -2159,7 +2199,7 @@ fn check_uvc_xu(
     for (name, err_name, exp_err) in [
         ("bad_unit5", "err_unit5", 0x05u8),
         ("bad_cs0", "err_cs0", 0x06),
-        ("bad_cs8", "err_cs8", 0x06),
+        ("bad_cs9", "err_cs9", 0x06),
         ("bad_wlo", "err_wlo", 0x06),
         ("bad_len1", "err_len1", 0x07),
         ("bad_set2", "err_set2", 0x04),
@@ -2172,7 +2212,7 @@ fn check_uvc_xu(
             )));
         }
     }
-    for cs in 1..=7u8 {
+    for cs in 1..=8u8 {
         if res.first(&format!("oor_cs{cs}"))?.outcome != StepOutcome::Stall
             || res.first_bytes(&format!("err_oor_cs{cs}"))? != [0x04]
         {
@@ -2188,13 +2228,13 @@ fn check_uvc_xu(
     }
 
     // 3. Offline-patched GET_DEF verification + P2.1==0 recovery STALL check
-    let patched_def: [u8; 7] = [1, 3, 1, 2, u8::from(has_spdif), 1, u8::from(has_aspect)];
+    let patched_def: [u8; 8] = [1, 3, 1, 2, u8::from(has_spdif), 1, u8::from(has_aspect), 1];
     let mut script_pdef = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
     ];
-    for cs in 1..=7u8 {
+    for cs in 1..=8u8 {
         script_pdef.push(HostStep::control_in(
             format!("pdef_{cs}"),
             uvc_get(0x87, cs, UVC_XU_ENTITY, 0, 1, 0),
@@ -2209,7 +2249,7 @@ fn check_uvc_xu(
         0xFF,
         6_000_000,
     )?;
-    for (i, cs) in (1..=7u8).enumerate() {
+    for (i, cs) in (1..=8u8).enumerate() {
         if res_pdef.first_bytes(&format!("pdef_{cs}"))? != [patched_def[i]] {
             return Err(EmuError::Assertion(format!(
                 "patched GET_DEF CS {cs} mismatch"
@@ -2965,6 +3005,376 @@ fn check_wave3a_edid_telemetry_interlace(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn make_custom_hdmi_mode(
+    pclk_10k: u16,
+    hactive: u16,
+    hblank: u16,
+    hfp: u16,
+    hsync: u16,
+    vactive: u16,
+    vblank: u16,
+    vfp: u16,
+    vsync: u16,
+    interlaced: bool,
+    pr: u8,
+    vic: u8,
+) -> Result<HdmiModeSpec, EmuError> {
+    let htotal = hactive + hblank;
+    let vtotal = vactive + vblank;
+    let ckm_cnt = ((u64::from(pclk_10k) * 4095) / 2400) as u32;
+    let hfreq_hz = (u64::from(pclk_10k) * 10_000) / u64::from(htotal);
+    let md_ht0_n = (384_000_000u64 / hfreq_hz) as u32;
+    let ht1 = (u32::from(hblank) << 16) | u32::from(hactive);
+    let ht2 = (u32::from(hsync) << 16) | u32::from(hfp);
+    let vt1 = (u32::from(vblank) << 16) | u32::from(vactive);
+    let vt2 = (u32::from(vsync) << 16) | u32::from(vfp);
+    let vt3 = u32::from(vblank.saturating_sub(vfp + vsync));
+    let md_sts = if interlaced { 0x0000_110F } else { 0x0000_1107 };
+    let avi_hb = (u32::from(pr & 0x0F) << 24) | 0x0000_0D02;
+    let avi_pb = (u32::from(vic & 0x7F) << 24) | 0x0008_A800;
+
+    Ok(hdmi_mode("1080p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 1080p60_rgb fixture".into()))?
+        .with_overrides(
+            true,
+            &[
+                (0xE09C, 0x0002_0000 | (ckm_cnt & 0xFFFF)),
+                (0xE148, md_ht0_n << 16),
+                (0xE14C, u32::from(htotal) << 16),
+                (0xE168, u32::from(vactive)),
+                (0xE170, u32::from(vtotal)),
+                (0xE180, md_sts),
+                (0xE184, ht1),
+                (0xE188, ht2),
+                (0xE18C, vt1),
+                (0xE190, vt2),
+                (0xE194, vt3),
+                (0xE198, ht1),
+                (0xE19C, ht2),
+                (0xE3A0, avi_hb),
+                (0xE3A4, avi_pb),
+            ],
+        ))
+}
+
+/// Verify Wave 3B HDR DRM InfoFrame 0x87 RX + Telemetry Mirror and
+/// hardware deinterlacer bypass (MSCF key 20) across both V2 and V3 targets.
+fn check_wave3b_hdr_and_deinterlace(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+) -> Result<(), EmuError> {
+    let numbered = v3;
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let hdr_valid_addr = sym_u16(syms, "_rx_hdr_valid")?;
+    let mute_reg: usize = if v3 { 0xFCB9 } else { 0xF6E9 };
+    let flash_bytes = make_flash_with_serial(v3);
+
+    let is_locked = WaitCond::new(move |c, _m| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[mute_reg] & 1) == 0
+    });
+    let is_unplugged = WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+    let is_hdr_valid = WaitCond::new(move |c, _m| c.x[hdr_valid_addr] == 1);
+
+    // Exact #725 silicon capture vector: ver=0x01, len=0x1A, cks=0x5C, eotf=0x02 (PQ/HDR10)
+    let mut drm_pq = [0u8; 32];
+    drm_pq[0] = 0x01;
+    drm_pq[1] = 0x1A;
+    drm_pq[4] = 0x5C;
+    drm_pq[5] = 0x02;
+    let mut drm_bad = drm_pq;
+    drm_bad[4] ^= 0x01; // corrupt InfoFrame checksum
+
+    let m_1080i = make_1080i_mode()?;
+    let fmt_idx: u8 = if v3 { 3 } else { 1 }; // V3 NV12 (0x1F00==0x10 -> 0xF582 & 0xFE82), V2 YUY2
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ];
+    script.extend(hid_cfg_steps(
+        "w3b_nosig0",
+        [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "w3b_raw0",
+        [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.push(uvc_set_step(
+        "c_fmt",
+        2,
+        0,
+        1,
+        &make_vs_probe(fmt_idx, 1, 166_666, 0),
+    ));
+    script.push(HostStep::ep7_in(500_000));
+
+    // 1. HDR DRM InfoFrame 0x87 RX + Telemetry Mirror
+    script.push(HostStep::hdmi_mode("1080p60_rgb", false));
+    script.push(HostStep::hdmi_wait_cond(
+        "lock_sdr",
+        is_locked.clone(),
+        3_000_000,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("tm_sdr"));
+
+    script.push(HostStep::hdmi_drm(drm_bad, 1 << 30));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("tm_hdr_bad"));
+
+    script.push(HostStep::hdmi_drm(drm_pq, 1 << 30));
+    script.push(HostStep::hdmi_wait_cond(
+        "wait_hdr",
+        is_hdr_valid,
+        1_500_000,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("tm_hdr_pq"));
+
+    script.push(HostStep::hdmi_unplug());
+    script.push(HostStep::hdmi_wait_cond(
+        "unplug_hdr",
+        is_unplugged,
+        2_000_000,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("tm_hdr_unplug"));
+
+    // 2. Deinterlace bypass (key 20) on 1080i60: default auto -> bypass(1) -> auto(0) + range err(2)
+    script.push(HostStep::hdmi_raw_mode("1080i60", m_1080i));
+    script.push(HostStep::hdmi_wait_cond("lock_1080i", is_locked, 3_000_000));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("deint_auto0"));
+
+    script.extend(hid_cfg_steps(
+        "deint_set1",
+        [0xA0, 0x03, 20, 1, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.push(HostStep::wait(100_000));
+    script.push(HostStep::snapshot("deint_bypass"));
+
+    script.extend(hid_cfg_steps(
+        "deint_set0",
+        [0xA0, 0x03, 20, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.push(HostStep::wait(100_000));
+    script.push(HostStep::snapshot("deint_auto1"));
+
+    script.extend(hid_cfg_steps(
+        "deint_oor2",
+        [0xA0, 0x03, 20, 2, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+
+    let res = run_emu(code, &flash_bytes, script, v3, 4, 0xFF, 28_000_000)?;
+
+    // Verify HDR DRM RX & Telemetry Mirror
+    let tm_sdr = decode_tm_from_xram(&res.snapshot("tm_sdr")?.x[..], "tm_sdr")?;
+    let tm_bad = decode_tm_from_xram(&res.snapshot("tm_hdr_bad")?.x[..], "tm_hdr_bad")?;
+    let x_pq = &res.snapshot("tm_hdr_pq")?.x[..];
+    let tm_pq = decode_tm_from_xram(x_pq, "tm_hdr_pq")?;
+    let tm_unplug = decode_tm_from_xram(&res.snapshot("tm_hdr_unplug")?.x[..], "tm_hdr_unplug")?;
+    let pdec_ists_pq = u32::from_le_bytes([x_pq[0xEF80], x_pq[0xEF81], x_pq[0xEF82], x_pq[0xEF83]]);
+
+    if tm_sdr.hdr_valid || tm_sdr.hdr_eotf != 0xFF {
+        return Err(EmuError::Assertion(format!(
+            "{target}: SDR unexpectedly flagged HDR: {tm_sdr:?}"
+        )));
+    }
+    if tm_bad.hdr_valid || tm_bad.hdr_eotf != 0xFF {
+        return Err(EmuError::Assertion(format!(
+            "{target}: bad-checksum DRM was not rejected: {tm_bad:?}"
+        )));
+    }
+    if !tm_pq.hdr_valid || tm_pq.hdr_eotf != 2 || (pdec_ists_pq & (1 << 30)) != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{target}: valid PQ DRM telemetry mismatch: tm={tm_pq:?}, pdec_ists=0x{pdec_ists_pq:08X}"
+        )));
+    }
+    if tm_unplug.hdr_valid || tm_unplug.hdr_eotf != 0xFF {
+        return Err(EmuError::Assertion(format!(
+            "{target}: HDR telemetry did not clear on unplug: {tm_unplug:?}"
+        )));
+    }
+
+    // Verify deinterlace bypass replies & live HW register flips
+    if hid_cfg_reply(&res, "deint_set1", numbered)? != [0xA0, 0x83, 20, 1, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "deint_set0", numbered)? != [0xA0, 0x83, 20, 0, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "deint_oor2", numbered)? != [0xA0, 0x83, 20, 0, 0, 0, 0, 2]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: deinterlace 0xA0 reply mismatch"
+        )));
+    }
+    let check_deint_regs = |tag: &str, want_on: bool| -> Result<(), EmuError> {
+        let x = &res.snapshot(tag)?.x[..];
+        let b_f582 = (x[0xF582] & 0x40) != 0;
+        if v3 {
+            let pm = x[0x1F00];
+            let b_fe82 = (x[0xFE82] & 0x40) != 0;
+            if pm != 0x10 || b_f582 != want_on || b_fe82 != want_on {
+                return Err(EmuError::Assertion(format!(
+                    "{target}/{tag}: V3 deint regs mismatch (pm=0x{pm:02X}, F582=0x{:02X}, FE82=0x{:02X}, want_on={want_on})",
+                    x[0xF582], x[0xFE82]
+                )));
+            }
+        } else {
+            let b_f5a4 = (x[0xF5A4] & 0x04) != 0;
+            if b_f582 != want_on || b_f5a4 != want_on {
+                return Err(EmuError::Assertion(format!(
+                    "{target}/{tag}: V2 deint regs mismatch (F582=0x{:02X}, F5A4=0x{:02X}, want_on={want_on})",
+                    x[0xF582], x[0xF5A4]
+                )));
+            }
+        }
+        Ok(())
+    };
+    check_deint_regs("deint_auto0", true)?;
+    check_deint_regs("deint_bypass", false)?;
+    check_deint_regs("deint_auto1", true)?;
+    Ok(())
+}
+
+/// Verify V2 Wave 3B ultrawide post-Stage-A write-rate check (2560x1080@60, 3440x1440@50/60)
+/// and Pixel-Repetition display aspect ratio correction (1440x240p & 1440x480i with PR=1).
+fn check_v2_wave3b_ultrawide_and_pr(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let flash_bytes = make_flash_with_serial(false);
+
+    let is_locked = WaitCond::new(move |c, _m| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
+    });
+    let is_unplugged = WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+
+    let m_2560x1080_60 =
+        make_custom_hdmi_mode(18563, 2560, 240, 88, 44, 1080, 25, 4, 5, false, 0, 0)?;
+    let m_3440x1440_50 =
+        make_custom_hdmi_mode(26532, 3440, 160, 48, 32, 1440, 34, 3, 10, false, 0, 0)?;
+    let m_3440x1440_60 =
+        make_custom_hdmi_mode(31975, 3440, 160, 48, 32, 1440, 41, 3, 10, false, 0, 0)?;
+    let m_1440x240p_pr1 =
+        make_custom_hdmi_mode(2700, 1440, 276, 38, 124, 240, 22, 4, 3, false, 1, 8)?;
+    let m_1440x480i_pr1 =
+        make_custom_hdmi_mode(2700, 1440, 276, 38, 124, 240, 22, 4, 3, true, 1, 6)?;
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ];
+    script.extend(hid_cfg_steps(
+        "uw_nosig0",
+        [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "uw_raw0",
+        [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "uw_asp1",
+        [0xA0, 0x03, 19, 1, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(uvc_set_step(
+        "c_1080p60",
+        2,
+        0,
+        1,
+        &make_vs_probe(1, 1, 166_666, 0),
+    ));
+    script.push(HostStep::ep7_in(500_000));
+
+    let modes = [
+        ("uw_2560_60", m_2560x1080_60),
+        ("uw_3440_50", m_3440x1440_50),
+        ("uw_3440_60", m_3440x1440_60),
+        ("pr_240p", m_1440x240p_pr1),
+        ("pr_480i", m_1440x480i_pr1),
+    ];
+    for (i, (tag, spec)) in modes.into_iter().enumerate() {
+        if i > 0 {
+            script.push(HostStep::hdmi_unplug());
+            script.push(HostStep::hdmi_wait_cond(
+                format!("unplug_{tag}"),
+                is_unplugged.clone(),
+                2_000_000,
+            ));
+        }
+        script.push(HostStep::hdmi_raw_mode(tag, spec));
+        script.push(HostStep::hdmi_wait_cond(
+            format!("lock_{tag}"),
+            is_locked.clone(),
+            3_000_000,
+        ));
+        script.push(HostStep::wait(60_000));
+        script.push(HostStep::snapshot(tag));
+    }
+
+    let res = run_emu(code, &flash_bytes, script, false, 4, 0xFF, 38_000_000)?;
+
+    // Check ultrawide post-Stage-A write-rate window widths
+    for (tag, exp_in_w, exp_win_w, exp_win_h, exp_disp) in [
+        ("uw_2560_60", 2560u16, 1920u16, 810u16, (1920u16, 810u16)),
+        ("uw_3440_50", 3440, 1920, 804, (1920, 804)),
+        ("uw_3440_60", 3440, 1280, 804, (1920, 804)),
+    ] {
+        let x = &res.snapshot(tag)?.x[..];
+        let in_w = r16(x, 0xF604);
+        let win_w = r16(x, 0xF606);
+        let win_h = r16(x, 0xF60E);
+        let disp = (r16(x, 0xF660), r16(x, 0xF662));
+        if in_w != exp_in_w || win_w != exp_win_w || win_h != exp_win_h || disp != exp_disp {
+            return Err(EmuError::Assertion(format!(
+                "{target}/{tag}: scaler mismatch: in_w={in_w} (want {exp_in_w}), win={win_w}x{win_h} (want {exp_win_w}x{exp_win_h}), disp={disp:?} (want {exp_disp:?})"
+            )));
+        }
+    }
+
+    // Check Pixel-Repetition (PR=1): REG_SCALER_IN_W keeps full 1440 TMDS link width
+    // while scaler_compute_aspect divides ar_w by 2 to 720.
+    for (tag, exp_in_h, exp_disp) in [
+        ("pr_240p", 240u16, (1920u16, 640u16)),
+        ("pr_480i", 240, (1620, 1080)),
+    ] {
+        let x = &res.snapshot(tag)?.x[..];
+        let in_w = r16(x, 0xF604);
+        let in_h = r16(x, 0xF60C);
+        let disp = (r16(x, 0xF660), r16(x, 0xF662));
+        let tm = decode_tm_from_xram(x, tag)?;
+        if in_w != 1440 || in_h != exp_in_h || disp != exp_disp || tm.pixel_repetition != 1 {
+            return Err(EmuError::Assertion(format!(
+                "{target}/{tag}: PR=1 scaler mismatch: in={in_w}x{in_h} (want 1440x{exp_in_h}), disp={disp:?} (want {exp_disp:?}), pr={}",
+                tm.pixel_repetition
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Run the MSCF + HID `0xA0` + UVC XU end-to-end suite.
 pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     if crc16_ccitt_false(b"123456789") != 0x29B1 {
@@ -2997,10 +3407,12 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
         cap_flags,
     )?;
     check_wave3a_edid_telemetry_interlace(&code, &syms, &args.target, args.v3, cap_flags)?;
+    check_wave3b_hdr_and_deinterlace(&code, &syms, &args.target, args.v3)?;
     if args.v3 {
         check_s_rgb24_bypass_regressions(&code, &syms, &args.target)?;
     } else {
         check_v2_aspect_ratio(&code, &syms, &args.target)?;
+        check_v2_wave3b_ultrawide_and_pr(&code, &syms, &args.target)?;
     }
     let xu_ok = check_uvc_xu(
         &code,
@@ -3011,14 +3423,17 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
         cap_flags,
     )?;
 
-    let mut extra = String::from(", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK");
+    let mut extra = String::from(
+        ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK",
+    );
     if args.v3 {
         extra.push_str(", s_rgb24(M1/M2/M3)=OK");
     } else {
-        extra.push_str(", v2_aspect(pillar/letter/1080i/guards/toggle)=OK");
+        extra
+            .push_str(", v2_aspect(pillar/letter/1080i/guards/toggle)=OK, v2_w3b(uw_wr+pr1_ar)=OK");
     }
     if xu_ok {
-        extra.push_str(", uvc_xu(SS/HS+8reqs+7cs+HW+STALLs)=OK");
+        extra.push_str(", uvc_xu(SS/HS+8reqs+8cs+HW+STALLs)=OK");
     }
     println!(
         "PASS MSCF + HID 0xA0 E2E ({}, tgt=0x{:02X}, cap=0x{:02X}): offline_patch(10fields+EDID+serial)=OK, corrupt_crc_fallback=OK, 0xA0(INFO/LIVE/DEF/SET/RESET+errs+0_SPI_wr)=OK, recovery(src=3,err=4)=OK, cfg_apply_EA0={}<=48{}",

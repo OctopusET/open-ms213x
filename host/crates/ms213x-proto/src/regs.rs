@@ -106,6 +106,8 @@ pub const REG_PDEC_ACR_N: u16 = 0xE394;
 pub const REG_PDEC_AVI_HB: u16 = 0xE3A0;
 pub const REG_PDEC_AVI_PB: u16 = 0xE3A4;
 pub const REG_PDEC_AIF_PB0: u16 = 0xE3C8;
+pub const REG_PDEC_DRM_HB: u16 = 0xE4C0;
+pub const PDEC_DRM_LEN: usize = 32;
 
 // V2 scaler, OTG, picture controls, and MJPEG
 pub const REG_V2_SCALER_IN_W: u16 = 0xF604;

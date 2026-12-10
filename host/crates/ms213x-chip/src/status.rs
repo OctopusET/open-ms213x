@@ -8,20 +8,24 @@ use ms213x_hid::Transport;
 use ms213x_proto::audio::{AudioRegs, AudioStatus, decode_audio};
 use ms213x_proto::chip::{ChipFamily, ChipModel};
 use ms213x_proto::edid::{EdidSummary, scan_edids};
-use ms213x_proto::hdmi::{HdmiRxRegs, HdmiRxStatus, MD_STS_SYNC_VALID, decode_hdmi_rx};
+use ms213x_proto::hdmi::{
+    HdmiRxRegs, HdmiRxStatus, HdrStaticMetadata, MD_STS_SYNC_VALID, decode_drm_infoframe,
+    decode_hdmi_rx,
+};
 use ms213x_proto::regs::{
-    EDID_GATE_OPEN_BIT, EDID_XDATA_SCAN_END, EDID_XDATA_SCAN_START, FWDATE_MARK_Z6, REG_ASP_FORMAT,
-    REG_AUD_CTRL, REG_AUD_FIFO_STS, REG_AUD_RATE_HZ_V2, REG_AUD_RATE_STS_V2, REG_EDID_GATE,
-    REG_FRAME_BYTES_V2, REG_HD_TX_SHELL_STATUS, REG_HDCP_STS, REG_HDMI_CKM_RESULT, REG_HDMI_STS,
-    REG_HDMI_VM_CFG_CH_0_1, REG_HDMI_VM_CFG_CH_2, REG_MD_HT0, REG_MD_HT1, REG_MD_HTIMING1,
-    REG_MD_HTIMING1_LL, REG_MD_HTIMING2, REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL, REG_MD_VSC,
-    REG_MD_VTC, REG_MD_VTIMING1, REG_MD_VTIMING2, REG_MD_VTIMING3, REG_MD_VTL, REG_PDEC_ACR_CTS,
-    REG_PDEC_ACR_N, REG_PDEC_AIF_PB0, REG_PDEC_AUD_STS, REG_PDEC_AVI_HB, REG_PDEC_AVI_PB,
-    REG_PDEC_GCP_AVMUTE, REG_PDEC_STS, REG_PDEC_VSI_PAYLOAD0, REG_SRC_DETECT, REG_V2_MJPEG_BASE,
-    REG_V3_AUD_MIX_COEFF, REG_V3_CLK_EN_1, REG_V3_MJPEG_BASE, REG_V3_PATH_FLAGS,
-    REG_V3_SDRAM_FILL_CTRL, REG_V3_UAC_RATE_BASE, REG_V3_VIDEO_MUTE, REG_Z6_OSD_ROW_IDX,
-    TelemetryMirror, V2_MJPEG_BLOCK_LEN, V3_MJPEG_BLOCK_LEN, XRAM_TELEMETRY_BASE,
-    XRAM_TELEMETRY_LEN, decode_telemetry_mirror,
+    EDID_GATE_OPEN_BIT, EDID_XDATA_SCAN_END, EDID_XDATA_SCAN_START, FWDATE_MARK_Z6, PDEC_DRM_LEN,
+    REG_ASP_FORMAT, REG_AUD_CTRL, REG_AUD_FIFO_STS, REG_AUD_RATE_HZ_V2, REG_AUD_RATE_STS_V2,
+    REG_EDID_GATE, REG_FRAME_BYTES_V2, REG_HD_TX_SHELL_STATUS, REG_HDCP_STS, REG_HDMI_CKM_RESULT,
+    REG_HDMI_STS, REG_HDMI_VM_CFG_CH_0_1, REG_HDMI_VM_CFG_CH_2, REG_MD_HT0, REG_MD_HT1,
+    REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2, REG_MD_HTIMING2_LL, REG_MD_STS,
+    REG_MD_VAL, REG_MD_VSC, REG_MD_VTC, REG_MD_VTIMING1, REG_MD_VTIMING2, REG_MD_VTIMING3,
+    REG_MD_VTL, REG_PDEC_ACR_CTS, REG_PDEC_ACR_N, REG_PDEC_AIF_PB0, REG_PDEC_AUD_STS,
+    REG_PDEC_AVI_HB, REG_PDEC_AVI_PB, REG_PDEC_DRM_HB, REG_PDEC_GCP_AVMUTE, REG_PDEC_STS,
+    REG_PDEC_VSI_PAYLOAD0, REG_SRC_DETECT, REG_V2_MJPEG_BASE, REG_V3_AUD_MIX_COEFF,
+    REG_V3_CLK_EN_1, REG_V3_MJPEG_BASE, REG_V3_PATH_FLAGS, REG_V3_SDRAM_FILL_CTRL,
+    REG_V3_UAC_RATE_BASE, REG_V3_VIDEO_MUTE, REG_Z6_OSD_ROW_IDX, TelemetryMirror,
+    V2_MJPEG_BLOCK_LEN, V3_MJPEG_BLOCK_LEN, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN,
+    decode_telemetry_mirror,
 };
 use ms213x_proto::video::{
     HdmiTxStatus, MjpegStatus, OsdStatus, PictureControls, ScalerStatus, decode_hdmi_tx,
@@ -58,6 +62,8 @@ pub struct LiveStatus {
     pub family: ChipFamily,
     pub model: ChipModel,
     pub hdmi_rx: HdmiRxStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<HdrStaticMetadata>,
     pub audio: AudioStatus,
     pub picture: Option<PictureControls>,
     pub scaler: Option<ScalerStatus>,
@@ -267,6 +273,14 @@ impl<T: Transport> Device<T> {
         };
 
         let hdmi_rx = decode_hdmi_rx(&hdmi_regs);
+        let hdr = if hdmi_rx.timing_locked {
+            self.read_xdata(REG_PDEC_DRM_HB, PDEC_DRM_LEN)
+                .ok()
+                .and_then(|b| <[u8; PDEC_DRM_LEN]>::try_from(b).ok())
+                .and_then(|arr| decode_drm_infoframe(&arr))
+        } else {
+            None
+        };
         let audio = decode_audio(&audio_regs);
 
         let family = self.info.family;
@@ -356,6 +370,7 @@ impl<T: Transport> Device<T> {
             family,
             model: self.info.model,
             hdmi_rx,
+            hdr,
             audio,
             picture,
             scaler,

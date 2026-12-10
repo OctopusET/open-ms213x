@@ -20,7 +20,11 @@ pub mod regs;
 pub mod video;
 pub mod wire;
 
-pub use regs::{TelemetryMirror, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN, decode_telemetry_mirror};
+pub use hdmi::{HdrEotf, HdrStaticMetadata, decode_drm_infoframe};
+pub use regs::{
+    PDEC_DRM_LEN, REG_PDEC_DRM_HB, TelemetryMirror, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN,
+    decode_telemetry_mirror,
+};
 
 use thiserror::Error;
 
@@ -128,7 +132,9 @@ pub enum ProtoError {
     #[error("open-firmware config body offset {0} out of valid range 0..24")]
     InvalidOpenCfgOffset(u8),
 
-    #[error("open-firmware config key_id {0} is not a valid runtime key (expected 0..=10 or 19)")]
+    #[error(
+        "open-firmware config key_id {0} is not a valid runtime key (expected 0..=10, 19, or 20)"
+    )]
     InvalidOpenCfgKey(u8),
 
     #[error("invalid value {value} for {key} (expected {expected})")]

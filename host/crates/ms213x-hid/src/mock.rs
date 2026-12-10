@@ -1593,6 +1593,20 @@ mod tests {
         let mut mock_cap = MockTransport::for_model(ChipModel::Ms2130).with_open_cfg(cfg_cap);
         let rep_cap1 = reply_payload(&mock_cap.xfer8(&req_asp1).unwrap());
         assert_eq!(decode_cfg_set_key(19, &rep_cap1).unwrap(), 1);
+
+        // Key 20 (deinterlace) accepts 0 and 1 without any capability bit and rejects >= 2 with Range.
+        for val in [0u8, 1] {
+            let req_d = cfg_set_key_req(Framing::UnnumberedReport0, 20, val).unwrap();
+            let rep_d = reply_payload(&mock.xfer8(&req_d).unwrap());
+            assert_eq!(decode_cfg_set_key(20, &rep_d).unwrap(), val);
+            assert_eq!(mock.open_cfg().unwrap().live_body[20], val);
+        }
+        let raw_bad_deint = [0x00, OP_OPEN_CFG, OPEN_CFG_SUB_SET_KEY, 20, 2, 0, 0, 0, 0];
+        let rep_bad_deint = reply_payload(&mock.xfer8(&raw_bad_deint).unwrap());
+        assert_eq!(
+            decode_cfg_set_key(20, &rep_bad_deint),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Range))
+        );
     }
 
     #[test]

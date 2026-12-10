@@ -31,23 +31,23 @@ pub const MSCF_META_RESERVED_LEN: usize = 6;
 /// Fixed length of `serial_override` inside `struct ms_cfg_body`.
 pub const MSCF_SERIAL_LEN: usize = 8;
 /// Fixed length of `reserved` inside `struct ms_cfg_body`.
-pub const MSCF_BODY_RESERVED_LEN: usize = 4;
+pub const MSCF_BODY_RESERVED_LEN: usize = 3;
 /// Expected embedded EDID slot length in bytes.
 pub const MSCF_EDID_LEN: u16 = 256;
 /// Default HPD low hold duration in milliseconds for runtime EDID commands (`0xA0 0x05`).
-pub const EDID_HPD_HOLD_DEFAULT_MS: u16 = 150;
+pub const EDID_HPD_HOLD_DEFAULT_MS: u16 = 300;
 /// Minimum allowed HPD low hold duration in milliseconds.
 pub const EDID_HPD_HOLD_MIN_MS: u16 = 100;
 /// Maximum allowed HPD low hold duration in milliseconds.
 pub const EDID_HPD_HOLD_MAX_MS: u16 = 1000;
-/// Default HPD low hold duration in 10 ms firmware ticks (`15` = 150 ms).
-pub const EDID_HPD_HOLD_DEFAULT_TICKS: u8 = 15;
+/// Default HPD low hold duration in 10 ms firmware ticks (`30` = 300 ms).
+pub const EDID_HPD_HOLD_DEFAULT_TICKS: u8 = 30;
 /// Minimum allowed HPD low hold duration in 10 ms firmware ticks (`10` = 100 ms).
 pub const EDID_HPD_HOLD_MIN_TICKS: u8 = 10;
 /// Maximum allowed HPD low hold duration in 10 ms firmware ticks (`100` = 1000 ms).
 pub const EDID_HPD_HOLD_MAX_TICKS: u8 = 100;
-/// Highest runtime-writable `SET_KEY` ID (non-contiguous: `0..=10` and `19`; validate with `CfgKey::from_id`).
-pub const MSCF_MAX_SET_KEY: u8 = 19;
+/// Highest runtime-writable `SET_KEY` ID (non-contiguous: `0..=10`, `19`, and `20`; validate with `CfgKey::from_id`).
+pub const MSCF_MAX_SET_KEY: u8 = 20;
 
 // V3 banked container HOME boundary and mirror region (C:7FD0..7FFF -> B0:FFD0..FFFF).
 pub const V3_HOME_END: usize = 0x8000;
@@ -604,7 +604,60 @@ impl fmt::Display for AspectMode {
     }
 }
 
-/// Runtime-mutable policy key (`key_id` `0..=10` or `19`, matching `body` byte offsets).
+/// Hardware deinterlacer mode (`body[20]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeinterlaceMode {
+    #[default]
+    Auto = 0,
+    Bypass = 1,
+}
+
+impl DeinterlaceMode {
+    pub const fn from_raw(raw: u8) -> Result<Self, ProtoError> {
+        match raw {
+            0 => Ok(Self::Auto),
+            1 => Ok(Self::Bypass),
+            value => Err(ProtoError::InvalidOpenCfgValue {
+                key: "deinterlace",
+                value,
+                expected: "0 (auto) or 1 (bypass)",
+            }),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Bypass => 1,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Bypass => "bypass",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, ProtoError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "auto" => Ok(Self::Auto),
+            "1" | "bypass" => Ok(Self::Bypass),
+            _ => Err(ProtoError::InvalidMscf(format!(
+                "invalid deinterlace '{s}' (expected auto or bypass)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for DeinterlaceMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Runtime-mutable policy key (`key_id` `0..=10`, `19`, or `20`, matching `body` byte offsets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CfgKey {
@@ -620,10 +673,11 @@ pub enum CfgKey {
     PuHue = 9,
     PuSaturation = 10,
     AspectMode = 19,
+    Deinterlace = 20,
 }
 
 impl CfgKey {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::NosigMode,
         Self::RawBypassMode,
         Self::Sharpness,
@@ -636,6 +690,7 @@ impl CfgKey {
         Self::PuHue,
         Self::PuSaturation,
         Self::AspectMode,
+        Self::Deinterlace,
     ];
 
     pub const fn id(self) -> u8 {
@@ -656,6 +711,7 @@ impl CfgKey {
             9 => Some(Self::PuHue),
             10 => Some(Self::PuSaturation),
             19 => Some(Self::AspectMode),
+            20 => Some(Self::Deinterlace),
             _ => None,
         }
     }
@@ -674,6 +730,7 @@ impl CfgKey {
             Self::PuHue => "pu_hue",
             Self::PuSaturation => "pu_saturation",
             Self::AspectMode => "aspect_mode",
+            Self::Deinterlace => "deinterlace",
         }
     }
 
@@ -699,6 +756,9 @@ impl CfgKey {
             "pu_hue" | "pu-hue" | "hue" => Some(Self::PuHue),
             "pu_saturation" | "pu-saturation" | "saturation" => Some(Self::PuSaturation),
             "aspect_mode" | "aspect-mode" | "aspect" => Some(Self::AspectMode),
+            "deinterlace" | "deinterlace_mode" | "deinterlace-mode" | "deint" => {
+                Some(Self::Deinterlace)
+            }
             _ => None,
         }
     }
@@ -769,6 +829,10 @@ impl CfgKey {
                 let _ = AspectMode::from_raw(value)?;
                 Ok(())
             }
+            Self::Deinterlace => {
+                let _ = DeinterlaceMode::from_raw(value)?;
+                Ok(())
+            }
         }
     }
 
@@ -800,6 +864,7 @@ impl CfgKey {
                 Ok(v)
             }
             Self::AspectMode => Ok(AspectMode::parse_str(s)?.to_raw()),
+            Self::Deinterlace => Ok(DeinterlaceMode::parse_str(s)?.to_raw()),
         }
     }
 
@@ -829,6 +894,9 @@ impl CfgKey {
             Self::AspectMode => AspectMode::from_raw(raw)
                 .map(|v| v.as_str().to_string())
                 .unwrap_or_else(|_| format!("invalid({raw})")),
+            Self::Deinterlace => DeinterlaceMode::from_raw(raw)
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| format!("invalid({raw})")),
         }
     }
 
@@ -846,6 +914,7 @@ impl CfgKey {
             Self::PuHue => body.pu_def[2],
             Self::PuSaturation => body.pu_def[3],
             Self::AspectMode => body.aspect_mode.to_raw(),
+            Self::Deinterlace => body.deinterlace.to_raw(),
         }
     }
 
@@ -864,6 +933,7 @@ impl CfgKey {
             Self::PuHue => body.pu_def[2] = raw,
             Self::PuSaturation => body.pu_def[3] = raw,
             Self::AspectMode => body.aspect_mode = AspectMode::from_raw(raw)?,
+            Self::Deinterlace => body.deinterlace = DeinterlaceMode::from_raw(raw)?,
         }
         Ok(())
     }
@@ -885,7 +955,7 @@ pub fn parse_bool_str(key: &'static str, s: &str) -> Result<bool, ProtoError> {
     }
 }
 
-/// Validate a raw `key_id` (`0..=10` or `19`) and value byte before transmitting `0xA0 0x03`.
+/// Validate a raw `key_id` (`0..=10`, `19`, or `20`) and value byte before transmitting `0xA0 0x03`.
 pub fn validate_cfg_key_value(key_id: u8, val: u8) -> Result<CfgKey, ProtoError> {
     let key = CfgKey::from_id(key_id).ok_or(ProtoError::InvalidOpenCfgKey(key_id))?;
     key.validate_raw_value(val)?;
@@ -906,6 +976,8 @@ pub struct MscfBody {
     pub serial_override: Option<String>,
     #[serde(default)]
     pub aspect_mode: AspectMode,
+    #[serde(default)]
+    pub deinterlace: DeinterlaceMode,
     pub reserved: [u8; MSCF_BODY_RESERVED_LEN],
 }
 
@@ -922,6 +994,7 @@ impl Default for MscfBody {
             pu_def: [50, 50, 50, 50],
             serial_override: None,
             aspect_mode: AspectMode::Stretch,
+            deinterlace: DeinterlaceMode::Auto,
             reserved: [0u8; MSCF_BODY_RESERVED_LEN],
         }
     }
@@ -971,9 +1044,10 @@ impl MscfBody {
         };
 
         let aspect_mode = AspectMode::from_raw(raw[19])?;
+        let deinterlace = DeinterlaceMode::from_raw(raw[20])?;
 
         let mut reserved = [0u8; MSCF_BODY_RESERVED_LEN];
-        reserved.copy_from_slice(&raw[20..24]);
+        reserved.copy_from_slice(&raw[21..24]);
 
         Ok(Self {
             nosig_mode,
@@ -986,6 +1060,7 @@ impl MscfBody {
             pu_def,
             serial_override,
             aspect_mode,
+            deinterlace,
             reserved,
         })
     }
@@ -1021,7 +1096,8 @@ impl MscfBody {
             out[11..19].fill(0xFF);
         }
         out[19] = self.aspect_mode.to_raw();
-        out[20..24].copy_from_slice(&self.reserved);
+        out[20] = self.deinterlace.to_raw();
+        out[21..24].copy_from_slice(&self.reserved);
         Ok(out)
     }
 
@@ -1046,6 +1122,7 @@ impl MscfBody {
             edid_mode: Some(self.edid_mode),
             pu_def: Some(self.pu_def),
             aspect_mode: Some(self.aspect_mode),
+            deinterlace: Some(self.deinterlace),
         }
     }
 
@@ -1078,6 +1155,7 @@ impl MscfBody {
             edid_mode: (self.edid_mode != default.edid_mode).then_some(self.edid_mode),
             pu_def: (self.pu_def != default.pu_def).then_some(self.pu_def),
             aspect_mode: (self.aspect_mode != default.aspect_mode).then_some(self.aspect_mode),
+            deinterlace: (self.deinterlace != default.deinterlace).then_some(self.deinterlace),
         }
     }
 
@@ -1531,6 +1609,8 @@ pub struct MscfProfile {
     pub pu_def: Option<[u8; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aspect_mode: Option<AspectMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deinterlace: Option<DeinterlaceMode>,
 }
 
 /// Supported profile text serialization formats.
@@ -1707,6 +1787,9 @@ impl MscfProfile {
         if overrides.aspect_mode.is_some() {
             self.aspect_mode = overrides.aspect_mode;
         }
+        if overrides.deinterlace.is_some() {
+            self.deinterlace = overrides.deinterlace;
+        }
     }
 
     /// Return the names of present fields that only take effect via offline `patch-fw`
@@ -1731,7 +1814,7 @@ impl MscfProfile {
         out
     }
 
-    /// Expand all present runtime-writable policy fields (`0..=10`, `19`) into `(CfgKey, raw_u8)` pairs.
+    /// Expand all present runtime-writable policy fields (`0..=10`, `19`, `20`) into `(CfgKey, raw_u8)` pairs.
     pub fn policy_key_values(&self) -> Result<Vec<(CfgKey, u8)>, ProtoError> {
         self.validate()?;
         let mut pairs = Vec::new();
@@ -1765,6 +1848,9 @@ impl MscfProfile {
         if let Some(v) = self.aspect_mode {
             pairs.push((CfgKey::AspectMode, v.to_raw()));
         }
+        if let Some(v) = self.deinterlace {
+            pairs.push((CfgKey::Deinterlace, v.to_raw()));
+        }
         Ok(pairs)
     }
 
@@ -1783,6 +1869,7 @@ impl MscfProfile {
             && self.edid_mode.is_none()
             && self.pu_def.is_none()
             && self.aspect_mode.is_none()
+            && self.deinterlace.is_none()
     }
 }
 
@@ -2145,6 +2232,16 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
         }
         mscf.body.aspect_mode = v;
     }
+    if let Some(v) = req.profile.deinterlace {
+        if before_body.deinterlace != v {
+            changes.push(PatchChange {
+                field: "deinterlace".into(),
+                before: before_body.deinterlace.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.deinterlace = v;
+    }
 
     let mscf_bytes = mscf.to_bytes()?;
     let mscf_crc16 = u16::from_le_bytes([mscf_bytes[46], mscf_bytes[47]]);
@@ -2375,7 +2472,8 @@ mod tests {
         blob.body.pu_def = [40, 55, 50, 60];
         blob.body.serial_override = Some("20260105".into());
         blob.body.aspect_mode = AspectMode::Aspect;
-        blob.body.reserved = [2, 3, 4, 5];
+        blob.body.deinterlace = DeinterlaceMode::Bypass;
+        blob.body.reserved = [3, 4, 5];
 
         let raw = blob.to_bytes().unwrap();
         assert_eq!(&raw[0..4], b"MSCF");
@@ -2397,7 +2495,8 @@ mod tests {
         assert_eq!(&raw[29..33], &[40, 55, 50, 60]);
         assert_eq!(&raw[33..41], b"20260105");
         assert_eq!(raw[41], 1);
-        assert_eq!(&raw[42..46], &[2, 3, 4, 5]);
+        assert_eq!(raw[42], 1);
+        assert_eq!(&raw[43..46], &[3, 4, 5]);
 
         let parsed = MscfBlob::from_bytes(&raw).unwrap();
         assert!(parsed.crc_ok);
@@ -2443,6 +2542,7 @@ mod tests {
             edid_mode: Some(EdidMode::Fallback),
             pu_def: Some([48, 52, 50, 55]),
             aspect_mode: Some(AspectMode::Aspect),
+            deinterlace: Some(DeinterlaceMode::Bypass),
         };
 
         let json = profile.to_json_pretty().unwrap();
@@ -2462,6 +2562,7 @@ mod tests {
         assert_eq!(p_int.serial.as_deref(), Some("auto"));
         assert_eq!(p_int.mjpeg_q_default, Some(MjpegQDefault::Q25));
         assert_eq!(p_int.aspect_mode, None);
+        assert_eq!(p_int.deinterlace, None);
 
         let toml_hex_int = "vid = 0x345f\npid = 0x2130\nnosig_mode = \"colorbar\"\n";
         let p_toml = MscfProfile::from_toml_str(toml_hex_int).unwrap();
@@ -2469,6 +2570,7 @@ mod tests {
         assert_eq!(p_toml.pid, Some(0x2130));
         assert_eq!(p_toml.nosig_mode, Some(NosigMode::Colorbar));
         assert_eq!(p_toml.aspect_mode, None);
+        assert_eq!(p_toml.deinterlace, None);
     }
 
     #[test]
@@ -2498,6 +2600,7 @@ mod tests {
                 edid_mode: Some(EdidMode::Fallback),
                 pu_def: Some([45, 55, 50, 60]),
                 aspect_mode: Some(AspectMode::Aspect),
+                deinterlace: Some(DeinterlaceMode::Bypass),
             },
             edid: Some(new_edid.clone()),
         };
@@ -2532,6 +2635,7 @@ mod tests {
         assert_eq!(m.body.pu_def, [45, 55, 50, 60]);
         assert_eq!(m.body.serial_override.as_deref(), Some("20261125"));
         assert_eq!(m.body.aspect_mode, AspectMode::Aspect);
+        assert_eq!(m.body.deinterlace, DeinterlaceMode::Bypass);
     }
 
     #[test]
@@ -2952,6 +3056,7 @@ mod tests {
                 edid_mode: Some(EdidMode::Fallback),
                 pu_def: Some([48, 52, 50, 56]),
                 aspect_mode: None,
+                deinterlace: Some(DeinterlaceMode::Bypass),
             },
             edid: Some(new_edid.clone()),
         };
@@ -3005,6 +3110,7 @@ mod tests {
         assert_eq!(mscf_after.body.edid_mode, EdidMode::Fallback);
         assert_eq!(mscf_after.body.pu_def, [48, 52, 50, 56]);
         assert_eq!(mscf_after.body.serial_override.as_deref(), Some("20260521"));
+        assert_eq!(mscf_after.body.deinterlace, DeinterlaceMode::Bypass);
     }
 
     #[test]
@@ -3062,7 +3168,9 @@ mod tests {
 
         assert_eq!(CfgKey::AspectMode.id(), 19);
         assert_eq!(CfgKey::from_id(19), Some(CfgKey::AspectMode));
-        for bad_id in (11u8..=18).chain([20u8, 24, 255]) {
+        assert_eq!(CfgKey::Deinterlace.id(), 20);
+        assert_eq!(CfgKey::from_id(20), Some(CfgKey::Deinterlace));
+        for bad_id in (11u8..=18).chain([21u8, 24, 255]) {
             assert_eq!(CfgKey::from_id(bad_id), None);
         }
         assert_eq!(CfgKey::parse_name("aspect_mode"), Some(CfgKey::AspectMode));
@@ -3080,7 +3188,8 @@ mod tests {
 
         let raw = live.to_bytes().unwrap();
         assert_eq!(raw[19], 1);
-        assert_eq!(&raw[20..24], &[0, 0, 0, 0]);
+        assert_eq!(raw[20], 0);
+        assert_eq!(&raw[21..24], &[0, 0, 0]);
         assert_eq!(MscfBody::from_bytes(&raw).unwrap(), live);
 
         let mut bad_raw = raw;
@@ -3098,6 +3207,103 @@ mod tests {
         assert_eq!(
             diff_prof.policy_key_values().unwrap(),
             vec![(CfgKey::AspectMode, 1)]
+        );
+    }
+
+    #[test]
+    fn deinterlace_mode_codec_key_20_body_diff_and_v2_v3_patch() {
+        assert_eq!(DeinterlaceMode::default(), DeinterlaceMode::Auto);
+        assert_eq!(DeinterlaceMode::Auto.to_raw(), 0);
+        assert_eq!(DeinterlaceMode::Bypass.to_raw(), 1);
+        assert_eq!(DeinterlaceMode::from_raw(0).unwrap(), DeinterlaceMode::Auto);
+        assert_eq!(
+            DeinterlaceMode::from_raw(1).unwrap(),
+            DeinterlaceMode::Bypass
+        );
+        assert!(DeinterlaceMode::from_raw(2).is_err());
+        assert_eq!(
+            DeinterlaceMode::parse_str("auto").unwrap(),
+            DeinterlaceMode::Auto
+        );
+        assert_eq!(
+            DeinterlaceMode::parse_str("0").unwrap(),
+            DeinterlaceMode::Auto
+        );
+        assert_eq!(
+            DeinterlaceMode::parse_str("bypass").unwrap(),
+            DeinterlaceMode::Bypass
+        );
+        assert_eq!(
+            DeinterlaceMode::parse_str("1").unwrap(),
+            DeinterlaceMode::Bypass
+        );
+        assert!(DeinterlaceMode::parse_str("bob").is_err());
+
+        assert_eq!(CfgKey::parse_name("deinterlace"), Some(CfgKey::Deinterlace));
+        assert_eq!(
+            CfgKey::parse_name("deinterlace_mode"),
+            Some(CfgKey::Deinterlace)
+        );
+        assert_eq!(
+            CfgKey::parse_name("deinterlace-mode"),
+            Some(CfgKey::Deinterlace)
+        );
+        assert_eq!(CfgKey::parse_name("deint"), Some(CfgKey::Deinterlace));
+        assert_eq!(CfgKey::Deinterlace.parse_value("bypass").unwrap(), 1);
+        assert_eq!(CfgKey::Deinterlace.format_raw_value(0), "auto");
+        assert_eq!(CfgKey::Deinterlace.format_raw_value(1), "bypass");
+
+        let def = MscfBody::default();
+        let mut live = def.clone();
+        CfgKey::Deinterlace.set_raw(&mut live, 1).unwrap();
+        assert_eq!(live.deinterlace, DeinterlaceMode::Bypass);
+        assert_eq!(CfgKey::Deinterlace.get_raw(&live), 1);
+
+        let raw = live.to_bytes().unwrap();
+        assert_eq!(raw[19], 0);
+        assert_eq!(raw[20], 1);
+        assert_eq!(&raw[21..24], &[0, 0, 0]);
+        assert_eq!(MscfBody::from_bytes(&raw).unwrap(), live);
+
+        let mut bad_raw = raw;
+        bad_raw[20] = 2;
+        assert!(MscfBody::from_bytes(&bad_raw).is_err());
+
+        let diff_entries = live.diff_entries(&def);
+        assert_eq!(diff_entries.len(), 1);
+        assert_eq!(diff_entries[0].key, "deinterlace");
+        assert_eq!(diff_entries[0].live, "bypass");
+        assert_eq!(diff_entries[0].default, "auto");
+
+        let diff_prof = live.diff_profile(&def);
+        assert_eq!(diff_prof.deinterlace, Some(DeinterlaceMode::Bypass));
+        assert_eq!(
+            diff_prof.policy_key_values().unwrap(),
+            vec![(CfgKey::Deinterlace, 1)]
+        );
+
+        // Supported on BOTH V2 and V3 without requiring any capability flag.
+        let edid = make_valid_edid_256(0x21, 0x57, 0x6001);
+        let v2_blob = make_sample_blob(TARGET_MS2130, 0x00, 0x0400);
+        let v2_img = pack_synthetic_v2(0x1000, 0x0200, 0x0400, &v2_blob, &edid);
+        let v3_blob = make_sample_blob(TARGET_MS2130S, CAP_S_SERIES, 0x0400);
+        let v3_img = pack_synthetic_v3(0x0200, 0x0400, &v3_blob, &edid, false);
+        let req = PatchRequest {
+            profile: MscfProfile {
+                deinterlace: Some(DeinterlaceMode::Bypass),
+                ..Default::default()
+            },
+            edid: None,
+        };
+        let patched_v2 = patch_firmware_image(&v2_img, &req).unwrap();
+        assert_eq!(
+            patched_v2.report.mscf.unwrap().body.deinterlace,
+            DeinterlaceMode::Bypass
+        );
+        let patched_v3 = patch_firmware_image(&v3_img, &req).unwrap();
+        assert_eq!(
+            patched_v3.report.mscf.unwrap().body.deinterlace,
+            DeinterlaceMode::Bypass
         );
     }
 
@@ -3120,8 +3326,11 @@ mod tests {
         assert_eq!(EdidRuntimeAction::Commit.to_raw(), 1);
         assert_eq!(EdidRuntimeAction::HpdPulse.to_raw(), 2);
 
+        assert_eq!(EDID_HPD_HOLD_DEFAULT_MS, 300);
+        assert_eq!(EDID_HPD_HOLD_DEFAULT_TICKS, 30);
         assert_eq!(edid_hold_ms_to_ticks(100), Ok(10));
         assert_eq!(edid_hold_ms_to_ticks(150), Ok(15));
+        assert_eq!(edid_hold_ms_to_ticks(300), Ok(30));
         assert_eq!(edid_hold_ms_to_ticks(1000), Ok(100));
         assert_eq!(
             edid_hold_ms_to_ticks(99),

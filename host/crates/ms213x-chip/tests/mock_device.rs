@@ -1182,6 +1182,32 @@ fn open_cfg_refuses_stock_echo_stock_stall_and_recovery_before_mutating() {
         v2_dev.read_live_cfg().unwrap().aspect_mode,
         AspectMode::Stretch
     );
+
+    // Key 20 (deinterlace) works on BOTH V2 and V3 without any capability flag.
+    use ms213x_proto::cfg::DeinterlaceMode;
+    assert_eq!(v3_dev.set_cfg_field(CfgKey::Deinterlace, 1).unwrap(), 1);
+    assert_eq!(
+        v3_dev.read_live_cfg().unwrap().deinterlace,
+        DeinterlaceMode::Bypass
+    );
+    v3_dev.reset_ram_cfg().unwrap();
+    assert_eq!(
+        v3_dev.read_live_cfg().unwrap().deinterlace,
+        DeinterlaceMode::Auto
+    );
+    let prof_rep = v2_dev
+        .apply_cfg_profile(&MscfProfile {
+            deinterlace: Some(DeinterlaceMode::Bypass),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(prof_rep.applied.len(), 1);
+    assert_eq!(prof_rep.applied[0].key, "deinterlace");
+    assert_eq!(prof_rep.applied[0].value, "bypass");
+    assert_eq!(
+        v2_dev.read_live_cfg().unwrap().deinterlace,
+        DeinterlaceMode::Bypass
+    );
 }
 
 #[test]
@@ -1596,4 +1622,52 @@ fn read_status_decodes_telemetry_mirror_and_stays_readonly_on_stock_and_open() {
     assert_eq!(tm.vsync_fps_last, 59);
     assert_eq!(tm.vsync_cnt, 987_654);
     assert_all_logged_opcodes_readonly(open_dev.transport());
+}
+
+#[test]
+fn read_status_decodes_hdr_drm_infoframe_when_locked_only() {
+    use ms213x_proto::hdmi::{HdrEotf, MD_STS_SYNC_VALID};
+    use ms213x_proto::regs::{
+        REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2, REG_MD_HTIMING2_LL,
+        REG_MD_STS, REG_MD_VAL, REG_MD_VTIMING1, REG_MD_VTL, REG_PDEC_DRM_HB,
+    };
+
+    let put_u32 = |x: &mut [u8], addr: u16, val: u32| {
+        let off = usize::from(addr);
+        x[off..off + 4].copy_from_slice(&val.to_le_bytes());
+    };
+
+    // 1. Unlocked device does not decode HDR even if stale DRM bytes exist in 0xE4C0..0xE4DF.
+    let mut unlocked = MockTransport::for_model(ChipModel::Ms2130);
+    unlocked.xdata_mut()[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + 6]
+        .copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
+    let mut unlocked_dev = Device::probe(unlocked).unwrap();
+    let unlocked_st = unlocked_dev.read_status().unwrap();
+    assert!(!unlocked_st.hdmi_rx.timing_locked);
+    assert_eq!(unlocked_st.hdr, None);
+    assert_all_logged_opcodes_readonly(unlocked_dev.transport());
+
+    // 2. Locked device reads 0xE4C0..0xE4DF (8 x 4 B) and decodes exact silicon HDR10 capture.
+    let mut locked = MockTransport::for_model(ChipModel::Ms2130);
+    {
+        let x = locked.xdata_mut();
+        put_u32(x, REG_MD_STS, MD_STS_SYNC_VALID);
+        put_u32(x, REG_MD_HT1, 2200u32 << 16);
+        put_u32(x, REG_MD_HTIMING1, (280u32 << 16) | 1920);
+        put_u32(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
+        put_u32(x, REG_MD_HTIMING2, (44u32 << 16) | 88);
+        put_u32(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
+        put_u32(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
+        put_u32(x, REG_MD_VAL, 1080);
+        put_u32(x, REG_MD_VTL, 1125);
+        x[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + 6]
+            .copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
+    }
+    let mut locked_dev = Device::probe(locked).unwrap();
+    let locked_st = locked_dev.read_status().unwrap();
+    assert!(locked_st.hdmi_rx.timing_locked);
+    let hdr = locked_st.hdr.expect("decoded HDR DRM InfoFrame");
+    assert_eq!(hdr.eotf, HdrEotf::Pq);
+    assert_eq!(hdr.metadata_id, 0);
+    assert_all_logged_opcodes_readonly(locked_dev.transport());
 }

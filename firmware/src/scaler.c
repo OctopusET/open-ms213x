@@ -571,6 +571,7 @@ static uint16_t sc_aspect_scale(uint16_t a, uint16_t b, uint16_t d)
 static void scaler_compute_aspect(void)
 {
     uint16_t tmp;
+    uint16_t ar_w;
 
     if (sc_src_w < 2U) sc_src_w = 640U;
     if (sc_src_h < 2U) sc_src_h = 480U;
@@ -585,8 +586,15 @@ static void scaler_compute_aspect(void)
     if (cfg_live.aspect_mode == 0U || signal_present == 0U || raw_bypass_mode != 0U)
         return;
 
-    /* Integer aspect scaling (in_timing.vactive is already frame height on 1080i). */
-    tmp = sc_aspect_scale(sc_src_w, sc_dst_h, sc_src_h);
+    /* Logical display width divides TMDS link width by (PR+1); REG_SCALER_IN_W keeps sc_src_w. */
+    ar_w = (rx_info.clk_rpt != 0U)
+         ? (uint16_t)(sc_src_w / (uint16_t)(rx_info.clk_rpt + 1U))
+         : sc_src_w;
+    if (ar_w < 2U)
+        ar_w = 2U;
+
+    /* Integer aspect scaling (in_timing.vactive is already frame height on 1080i/480i). */
+    tmp = sc_aspect_scale(ar_w, sc_dst_h, sc_src_h);
     if (tmp < sc_dst_w) {
         tmp &= (uint16_t)~1U;
         if (tmp < 64U)
@@ -596,7 +604,7 @@ static void scaler_compute_aspect(void)
         sc_disp_w = tmp;
         sc_pad_x = (uint16_t)(((sc_dst_w - tmp) >> 1) & (uint16_t)~1U);
     } else if (tmp > sc_dst_w) {
-        tmp = sc_aspect_scale(sc_dst_w, sc_src_h, sc_src_w) & (uint16_t)~1U;
+        tmp = sc_aspect_scale(sc_dst_w, sc_src_h, ar_w) & (uint16_t)~1U;
         if (tmp < 64U)
             tmp = 64U;
         if (tmp > sc_dst_h || (uint16_t)(sc_dst_h - tmp) <= 4U)
@@ -629,10 +637,24 @@ static void scaler_compute_win(void)
             && sc_in_vf >= 4900U && sc_fps > 50U) {
             sc_win_w = 1280U;
         } else {
+            uint8_t wr_over = 0U;
+
+            if (sc_predec == 0U && sc_src_w != 0U) {
+                sc_num32 = (uint32_t)sc_in_pclk * (uint32_t)sc_win_w;
+                sc_num32 /= (uint32_t)sc_src_w;
+                if (sc_num32 > 17000UL)
+                    wr_over = 1U;
+            }
             sc_num32 = PIXEL_BUDGET / (uint32_t)sc_win_h;
             sc_den32 = sc_num32 / (uint32_t)tot_fps;
-            if (sc_den32 < (uint32_t)sc_win_w || (sc_in_pclk > 17000U && sc_predec == 0U))
+            if (sc_den32 < (uint32_t)sc_win_w) {
                 sc_win_w >>= 1;
+            } else if (wr_over != 0U) {
+                if (sc_src_w >= 2560U && sc_disp_w == 1920U && sc_win_w > 1280U)
+                    sc_win_w = 1280U;
+                else
+                    sc_win_w >>= 1;
+            }
         }
     }
 
@@ -709,7 +731,7 @@ void scaler_window_apply(void)
     sc_dst_h   = out_timing.vactive;
     sc_fps     = stream_fps;
     scaler_apply_state();
-    rx_interlace_set((in_timing.polarity & 1U) ? 0U : 1U);
+    rx_interlace_set(((in_timing.polarity & 1U) == 0U && cfg_live.deinterlace == 0U) ? 1U : 0U);
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 }
 

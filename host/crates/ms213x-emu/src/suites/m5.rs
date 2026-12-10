@@ -2611,7 +2611,7 @@ if_ac2=0xFF, BUS_EXPIRY=2, AUD_DMA=0xE800/EC00, 0 TX/ASP/SAO writes"
         "XRAM_EDID_SHADOW missed DVI sink EDID",
     )?;
     ensure(
-        !ed_dirty.contains("HDMI Forum") && ed_dirty.contains("Maximum TMDS clock: 300 MHz"),
+        !ed_dirty.contains("HDMI Forum") && ed_dirty.contains("Maximum TMDS clock: 340 MHz"),
         "dirty sink EDID filter mismatch",
     )?;
     ensure(

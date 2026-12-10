@@ -292,6 +292,21 @@ pub fn format_edid_runtime_report(rep: &EdidRuntimeReport) -> String {
     out
 }
 
+fn format_min_mastering_nits(raw: u16) -> String {
+    if raw == 0 {
+        return "0".to_string();
+    }
+    let whole = raw / 10_000;
+    let frac = raw % 10_000;
+    if frac == 0 {
+        whole.to_string()
+    } else {
+        let frac_str = format!("{frac:04}");
+        let trimmed = frac_str.trim_end_matches('0');
+        format!("{whole}.{trimmed}")
+    }
+}
+
 fn format_live_status(st: &LiveStatus) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Device:       {} (family {})", st.model, st.family);
@@ -344,6 +359,29 @@ fn format_live_status(st: &LiveStatus) -> String {
             if rx.hsync_positive { "+H" } else { "-H" },
             if rx.vsync_positive { "+V" } else { "-V" }
         );
+    }
+
+    if let Some(hdr) = st.hdr {
+        let meta = if hdr.metadata_id == 0 {
+            "Type1".to_string()
+        } else {
+            hdr.metadata_id.to_string()
+        };
+        let mut parts = vec![format!("metadata={meta}")];
+        if hdr.max_cll > 0 {
+            parts.push(format!("MaxCLL={} nits", hdr.max_cll));
+        }
+        if hdr.max_fall > 0 {
+            parts.push(format!("MaxFALL={} nits", hdr.max_fall));
+        }
+        if hdr.max_display_mastering_lum > 0 || hdr.min_display_mastering_lum > 0 {
+            parts.push(format!(
+                "Mastering={}/{} nits",
+                hdr.max_display_mastering_lum,
+                format_min_mastering_nits(hdr.min_display_mastering_lum)
+            ));
+        }
+        let _ = writeln!(out, "HDR:          {} ({})", hdr.eotf, parts.join(", "));
     }
 
     let aud = &st.audio;
@@ -675,7 +713,7 @@ fn format_image_report(path: &str, r: &ImageReport) -> String {
         let b = &mscf.body;
         let _ = writeln!(
             out,
-            "  Policy:     nosig={} raw_bypass={} sharpness={} mjpeg_q={} mjpeg_vehc={} spdif_out={} edid_mode={} aspect_mode={}",
+            "  Policy:     nosig={} raw_bypass={} sharpness={} mjpeg_q={} mjpeg_vehc={} spdif_out={} edid_mode={} aspect_mode={} deinterlace={}",
             b.nosig_mode,
             b.raw_bypass_mode,
             b.sharpness,
@@ -683,7 +721,8 @@ fn format_image_report(path: &str, r: &ImageReport) -> String {
             b.mjpeg_vehc_mode,
             b.spdif_out_mode,
             b.edid_mode,
-            b.aspect_mode
+            b.aspect_mode,
+            b.deinterlace
         );
         let _ = writeln!(
             out,
@@ -1233,7 +1272,7 @@ mod tests {
         let img_txt = format_image_report("open.bin", &rep);
         assert!(img_txt.contains("MSCF Config:  schema=v1 len=48 target=ms2131s (0x33) fw=1.2.3"));
         assert!(img_txt.contains("EDID Slot:  code=0x0200 (file 0x0230), 256 B"));
-        assert!(img_txt.contains("aspect_mode=stretch"));
+        assert!(img_txt.contains("aspect_mode=stretch deinterlace=auto"));
         assert!(img_txt.contains("PU Default: brightness=50 contrast=50 hue=50 saturation=50"));
     }
 
@@ -1488,5 +1527,84 @@ mod tests {
         assert_eq!(open_json["telemetry"]["vsync_fps_last"], 60);
         assert_eq!(open_json["telemetry"]["edid_override"], true);
         assert_eq!(open_json["telemetry"]["hdr_eotf"], 2);
+    }
+
+    #[test]
+    fn format_live_status_displays_hdr_line_concise_and_with_luminance_and_json() {
+        use ms213x_proto::hdmi::{DRM_INFOFRAME_TYPE, HdrEotf, MD_STS_SYNC_VALID};
+        use ms213x_proto::regs::{
+            PDEC_DRM_LEN, REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2,
+            REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL, REG_MD_VTIMING1, REG_MD_VTL,
+            REG_PDEC_DRM_HB,
+        };
+
+        let make_locked = |drm: &[u8; PDEC_DRM_LEN]| -> LiveStatus {
+            let mut mock = MockTransport::for_model(ChipModel::Ms2130);
+            let put_u32 = |x: &mut [u8], addr: u16, val: u32| {
+                let off = usize::from(addr);
+                x[off..off + 4].copy_from_slice(&val.to_le_bytes());
+            };
+            {
+                let x = mock.xdata_mut();
+                put_u32(x, REG_MD_STS, MD_STS_SYNC_VALID);
+                put_u32(x, REG_MD_HT1, 2200u32 << 16);
+                put_u32(x, REG_MD_HTIMING1, (280u32 << 16) | 1920);
+                put_u32(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
+                put_u32(x, REG_MD_HTIMING2, (44u32 << 16) | 88);
+                put_u32(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
+                put_u32(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
+                put_u32(x, REG_MD_VAL, 1080);
+                put_u32(x, REG_MD_VTL, 1125);
+                x[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + PDEC_DRM_LEN]
+                    .copy_from_slice(drm);
+            }
+            let mut dev = Device::probe(mock).unwrap();
+            dev.read_status().unwrap()
+        };
+
+        // 1. No DRM InfoFrame -> no HDR line and omitted from JSON.
+        let sdr_st = make_locked(&[0u8; PDEC_DRM_LEN]);
+        assert_eq!(sdr_st.hdr, None);
+        assert!(!format_live_status(&sdr_st).contains("HDR:"));
+        let sdr_json = serde_json::to_value(&sdr_st).unwrap();
+        assert!(sdr_json.get("hdr").is_none());
+
+        // 2. Concise silicon HDR10 capture (luminance fields = 0).
+        let mut concise = [0u8; PDEC_DRM_LEN];
+        concise[0..6].copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
+        let concise_st = make_locked(&concise);
+        assert_eq!(concise_st.hdr.unwrap().eotf, HdrEotf::Pq);
+        let concise_txt = format_live_status(&concise_st);
+        assert!(concise_txt.contains("HDR:          PQ/HDR10 (metadata=Type1)\n"));
+
+        // 3. Full HDR10 metadata with MaxCLL, MaxFALL, and Mastering luminance.
+        let mut full = [0u8; PDEC_DRM_LEN];
+        full[0] = 0x01;
+        full[1] = 0x1A;
+        full[5] = 0x02;
+        full[6] = 0x00;
+        full[23..25].copy_from_slice(&1000u16.to_le_bytes());
+        full[25..27].copy_from_slice(&50u16.to_le_bytes());
+        full[27..29].copy_from_slice(&1000u16.to_le_bytes());
+        full[29..31].copy_from_slice(&400u16.to_le_bytes());
+        let sum = full[5..31].iter().fold(
+            DRM_INFOFRAME_TYPE
+                .wrapping_add(full[0])
+                .wrapping_add(full[1]),
+            |a, &b| a.wrapping_add(b),
+        );
+        full[4] = 0u8.wrapping_sub(sum);
+        let full_st = make_locked(&full);
+        let full_txt = format_live_status(&full_st);
+        assert!(full_txt.contains(
+            "HDR:          PQ/HDR10 (metadata=Type1, MaxCLL=1000 nits, MaxFALL=400 nits, Mastering=1000/0.005 nits)\n"
+        ));
+        let full_json = serde_json::to_value(&full_st).unwrap();
+        assert_eq!(full_json["hdr"]["eotf"], "pq");
+        assert_eq!(full_json["hdr"]["metadata_id"], 0);
+        assert_eq!(full_json["hdr"]["max_cll"], 1000);
+        assert_eq!(full_json["hdr"]["max_fall"], 400);
+        assert_eq!(full_json["hdr"]["max_display_mastering_lum"], 1000);
+        assert_eq!(full_json["hdr"]["min_display_mastering_lum"], 50);
     }
 }

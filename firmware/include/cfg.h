@@ -81,7 +81,7 @@
 #define CFG_ERR_UNSUPPORTED         3U
 #define CFG_ERR_RECOVERY            4U
 
-/* Policy key IDs (matching byte offsets 0..10 and 19 in struct ms_cfg_body). */
+/* Policy key IDs (matching byte offsets 0..10 and 19..20 in struct ms_cfg_body). */
 #define CFG_KEY_NOSIG_MODE          0U
 #define CFG_KEY_RAW_BYPASS          1U
 #define CFG_KEY_SHARPNESS           2U
@@ -94,6 +94,7 @@
 #define CFG_KEY_PU_HUE              9U
 #define CFG_KEY_PU_SATURATION       10U
 #define CFG_KEY_ASPECT_MODE         19U
+#define CFG_KEY_DEINTERLACE         20U
 
 /* Dirty handoff bits (set in usb_isr, consumed in main loop). */
 #define CFG_DIRTY_NOSIG             0x01U
@@ -105,6 +106,7 @@
 #define CFG_DIRTY_EDID              0x40U
 #define CFG_DIRTY_PU                0x80U
 #define CFG_DIRTY2_ASPECT           0x01U
+#define CFG_DIRTY2_DEINT            0x02U
 #define CFG_DIRTY2_EDID_CMD         0x04U
 
 /* Mutable 24-byte policy body (mirrored in __xdata cfg_live). */
@@ -119,7 +121,8 @@ struct ms_cfg_body {
     uint8_t pu_def[4];           /* 0..100 Brightness/Contrast/Hue/Saturation defaults */
     uint8_t serial_override[8];  /* 8 ASCII digits '0'..'9', or 0xFF x 8 = flash/fallback */
     uint8_t aspect_mode;         /* 0=stretch, 1=aspect (pillarbox/letterbox if supported) */
-    uint8_t reserved[4];         /* 0x00 */
+    uint8_t deinterlace;         /* 0=auto hw deinterlacer, 1=bypass */
+    uint8_t reserved[3];         /* 0x00 */
 };
 
 /* Discoverable 48-byte __code default block (defined in dedicated src/cfg_blob.c). */
