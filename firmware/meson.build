@@ -688,7 +688,7 @@ for name, src in sorted(wanted.items()):
     tmp = dst_dir / f".{name}.tmp.{os.getpid()}"
     shutil.copy2(src, tmp)
     os.replace(tmp, dst)
-stamp.write_text("".join(n + "\n" for n in sorted(wanted)), encoding="utf-8")
+stamp.write_text(chr(10).join(sorted(wanted)) + chr(10), encoding="utf-8")
 '''
   stage_cmd = [py3, '-c', stage_py, '@OUTPUT@', fw_artifacts_dir]
   if fw_bin_targets.length() > 0
