@@ -17,9 +17,9 @@ void board_init_gpio_strap(void) MS_NONBANKED;
 void board_init_usb_pll(void) MS_NONBANKED;
 
 #if MS_IS_S_SERIES
-void pll_s_enable(uint8_t inst, uint8_t on) MS_NONBANKED;
-void pll_s_program(uint8_t inst, uint16_t clk_10k) MS_NONBANKED;
-void pll_s_fixed_5(void) MS_NONBANKED;
+void pll_s_enable(uint8_t inst, uint8_t on);
+void pll_s_program(uint8_t inst, uint16_t clk_10k);
+void pll_s_fixed_5(void);
 #endif
 
 #endif /* BOARD_H */

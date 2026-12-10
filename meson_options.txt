@@ -36,7 +36,51 @@ option('firmware_variants',
     'ms2131-xu',
     'ms2131s-xu',
   ],
-  description: 'Firmware targets and presets to build')
+  description: 'Firmware targets and presets to build when -Dchip=none')
+
+option('chip',
+  type: 'combo',
+  choices: ['none', 'ms2130', 'ms2131', 'ms2130s', 'ms2131s'],
+  value: 'none',
+  description: 'Compose a single firmware image for this chip from the feature options below')
+
+option('xu',
+  type: 'boolean',
+  value: false,
+  description: 'Enable UVC Extension Unit (with -Dchip)')
+
+option('osd',
+  type: 'boolean',
+  value: false,
+  description: 'Enable V3b flash OSD splash (S-series only, with -Dchip)')
+
+option('osd_png',
+  type: 'string',
+  value: '',
+  description: 'Splash image path patched into V3b OSD slot (requires -Dosd=true)')
+
+option('spdif',
+  type: 'boolean',
+  value: false,
+  description: 'Enable SPDIF/I2S digital audio output by default (with -Dchip)')
+
+option('nosig',
+  type: 'combo',
+  choices: ['colorbar', 'hold_stream'],
+  value: 'colorbar',
+  description: 'No-signal video policy (with -Dchip)')
+
+option('raw_bypass',
+  type: 'integer',
+  min: 0,
+  max: 3,
+  value: 0,
+  description: 'Raw bypass mode 0..3 (with -Dchip)')
+
+option('output_name',
+  type: 'string',
+  value: '',
+  description: 'Override composed firmware artifact basename without .bin (with -Dchip)')
 
 option('sdcc_lib_huge',
   type: 'string',

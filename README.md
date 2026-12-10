@@ -26,6 +26,13 @@ meson setup build && meson compile -C build && meson test -C build
 cargo install --path host/crates/ms213x
 ```
 
+Or compose a single custom firmware image directly with Meson options:
+
+```sh
+meson setup build-custom -Dchip=ms2131s -Dxu=true -Dosd=true -Dspdif=true -Dosd_png=splash.png
+meson compile -C build-custom && meson test -C build-custom
+```
+
 ## Usage
 
 Install Linux udev rules for non-root `345f:0001` and Mask ROM access:

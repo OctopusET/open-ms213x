@@ -227,7 +227,106 @@ if build_firmware
     },
   }
 
-  selected_variants = get_option('firmware_variants')
+  chip_bases = {
+    'ms2130': {
+      'target': 'ms2130', 'banked': 0, 's_series': 0, 'hdmi_tx': 0, 'ext_codec': 0,
+      'pid': '0x2130U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
+    },
+    'ms2131': {
+      'target': 'ms2131', 'banked': 0, 's_series': 0, 'hdmi_tx': 1, 'ext_codec': 0,
+      'pid': '0x2131U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
+    },
+    'ms2130s': {
+      'target': 'ms2130s', 'banked': 1, 's_series': 1, 'hdmi_tx': 0, 'ext_codec': 0,
+      'pid': '0x2132U', 'cpu_mhz': '24U', 'qtab_zigzag': 0,
+    },
+    'ms2131s': {
+      'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
+      'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
+    },
+  }
+
+  composed_chip = get_option('chip')
+  composed_osd_png = get_option('osd_png')
+  if composed_chip != 'none'
+    base = chip_bases[composed_chip]
+    opt_xu = get_option('xu')
+    opt_osd = get_option('osd')
+    opt_spdif = get_option('spdif')
+    opt_nosig = get_option('nosig')
+    opt_raw = get_option('raw_bypass')
+    opt_out = get_option('output_name').strip()
+
+    if opt_osd and base['s_series'] == 0
+      error('-Dosd=true (V3b flash OSD splash) is only supported on S-series chips (ms2130s, ms2131s)')
+    endif
+    if composed_osd_png != ''
+      if not opt_osd
+        error('-Dosd_png requires -Dosd=true')
+      endif
+      if not fs.is_file(composed_osd_png)
+        error('-Dosd_png file not found: ' + composed_osd_png)
+      endif
+      if not build_host and not sys_ms213x.found()
+        error('-Dosd_png requires the ms213x host tool (-Dhost=enabled or ms213x in PATH)')
+      endif
+    endif
+
+    if opt_out != ''
+      if opt_out.contains('/') or opt_out.contains('\\') or opt_out.contains('..')
+        error('-Doutput_name must be a plain basename without path separators')
+      endif
+      if opt_out.endswith('.bin')
+        opt_out = opt_out.substring(0, -4)
+      endif
+      composed_name = opt_out
+    else
+      composed_name = composed_chip
+      if opt_xu
+        composed_name += '-xu'
+      endif
+      if opt_osd
+        composed_name += '-osd'
+      endif
+      if opt_spdif
+        composed_name += '-spdif'
+      endif
+      if opt_nosig == 'hold_stream'
+        composed_name += '-hold'
+      endif
+      if opt_raw > 0
+        composed_name += '-raw' + opt_raw.to_string()
+      endif
+    endif
+
+    variant_specs += {
+      composed_name: {
+        'target': base['target'],
+        'banked': base['banked'],
+        's_series': base['s_series'],
+        'hdmi_tx': base['hdmi_tx'],
+        'ext_codec': base['ext_codec'],
+        'pid': base['pid'],
+        'cpu_mhz': base['cpu_mhz'],
+        'qtab_zigzag': base['qtab_zigzag'],
+        'nosig': opt_nosig == 'hold_stream' ? 1 : 0,
+        'raw_bypass': opt_raw,
+        'spdif': opt_spdif ? 1 : 0,
+        'xu': opt_xu ? 1 : 0,
+        'osd': opt_osd ? 1 : 0,
+        'default_policy': opt_nosig == 'colorbar' and opt_raw == 0 and not opt_spdif,
+        'base_desc': not opt_xu,
+        'osd_png': composed_osd_png,
+      },
+    }
+    selected_variants = [composed_name]
+  else
+    if get_option('xu') or get_option('osd') or get_option('spdif') or composed_osd_png != '' or get_option('nosig') != 'colorbar' or get_option('raw_bypass') != 0 or get_option('output_name') != ''
+      error('Feature options (-Dxu, -Dosd, -Dosd_png, -Dspdif, -Dnosig, -Draw_bypass, -Doutput_name) require -Dchip=<ms2130|ms2131|ms2130s|ms2131s>')
+    endif
+    selected_variants = get_option('firmware_variants')
+  endif
+
   fw_install_dir = get_option('datadir') / 'open-ms213x' / 'firmware'
   fw_src_dir = meson.current_source_dir()
   fw_exec_py = ['-c', 'import subprocess, sys; raise SystemExit(subprocess.call(sys.argv[1:]))']
@@ -238,9 +337,12 @@ if build_firmware
     v_banked = spec['banked'] == 1
     v_target = spec['target']
 
+    v_osd_png = spec.get('osd_png', '')
+    fw_base_output = v_osd_png != '' ? (vname + '.base.bin') : (vname + '.bin')
+
     fw_target = custom_target(
       'fw-' + vname,
-      output: vname + '.bin',
+      output: fw_base_output,
       depend_files: fw_deps,
       command: [
         fwtool_bin,
@@ -269,15 +371,39 @@ if build_firmware
         '--osd', spec['osd'].to_string(),
       ],
       build_by_default: true,
-      install: get_option('install_firmware'),
+      install: v_osd_png == '' and get_option('install_firmware'),
       install_dir: fw_install_dir,
     )
-    fw_bin_targets += [fw_target]
+
+    if v_osd_png != ''
+      ms213x_patch_cmd = build_host ? [ms213x_bin] : [sys_ms213x]
+      fw_final_target = custom_target(
+        'fw-' + vname + '-osd-patch',
+        input: [fw_target],
+        output: vname + '.bin',
+        depend_files: [v_osd_png],
+        command: ms213x_patch_cmd + [
+          'patch-fw',
+          '@INPUT@',
+          '-o', '@OUTPUT@',
+          '--osd-png', v_osd_png,
+          '--force',
+        ],
+        build_by_default: true,
+        install: get_option('install_firmware'),
+        install_dir: fw_install_dir,
+      )
+      fw_bin_targets += [fw_final_target]
+      v_bin_dep = fw_final_target
+    else
+      fw_bin_targets += [fw_target]
+      v_bin_dep = fw_target
+    endif
 
     v_ihx = v_work_dir / (vname + '.ihx')
     v_map = v_work_dir / (vname + '.map')
     v_mem = v_work_dir / (vname + '.mem')
-    v_bin = v_work_dir / (vname + '.bin')
+    v_bin = v_osd_png != '' ? (meson.current_build_dir() / (vname + '.bin')) : (v_work_dir / (vname + '.bin'))
 
     if not v_banked
       v_raw = v_work_dir / (vname + '.raw')
@@ -369,7 +495,7 @@ if build_firmware
         py3,
         args: fw_exec_py + [fwtool_bin, 'check-static', '--v3'] + ms213x_test_flags + [v_code, v_map, v_bin],
         env: ms213x_test_env,
-        depends: [fw_target, fwtool_bin] + ms213x_test_deps,
+        depends: [fw_target, v_bin_dep, fwtool_bin] + ms213x_test_deps,
         suite: 'firmware',
         timeout: 60,
       )
@@ -401,7 +527,7 @@ if build_firmware
         'fw-cfg-' + vname,
         py3,
         args: fw_exec_py + [emu_bin, 'cfg', '--v3', '--target', v_target, v_code, v_map, v_bin],
-        depends: [fw_target, emu_bin],
+        depends: [fw_target, v_bin_dep, emu_bin],
         suite: 'firmware',
         timeout: 300,
       )

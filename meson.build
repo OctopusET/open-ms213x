@@ -69,6 +69,7 @@ ms213x_bin = disabler()
 ms213x_bin_path = ''
 
 build_firmware = false
+selected_variants = []
 fw_artifacts_dir = ''
 fw_bin_targets = []
 fw_stage_target = disabler()
@@ -84,6 +85,6 @@ subdir('udev')
 summary({
   'host': build_host,
   'firmware': build_firmware,
-  'firmware_variants': build_firmware ? get_option('firmware_variants') : [],
+  'firmware_variants': build_firmware ? selected_variants : [],
   'udev': install_udev,
 }, section: 'open-ms213x', bool_yn: true)
