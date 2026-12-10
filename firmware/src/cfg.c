@@ -3,22 +3,18 @@
 #include "board.h"
 #include "cfg.h"
 #include "uvc.h"
-#include "video.h"
-#include "scaler.h"
-#include "mjpeg.h"
 #include "hdmi_rx.h"
-#include "audio.h"
-#if MS_HAS_HDMI_TX
-#include "edid_filter.h"
-#endif
 
 __xdata struct ms_cfg_body cfg_live;
+__xdata struct ms_cfg_claim cfg_claim;
 __xdata uint8_t cfg_source;
 volatile __xdata uint8_t cfg_dirty;
 volatile __xdata uint8_t cfg_dirty2;
 
 static __xdata uint8_t cfg_boot_valid;
 static volatile __xdata uint8_t cfg_pu_dirty;
+static volatile __xdata uint8_t edid_cmd_req;
+static volatile __xdata uint8_t edid_cmd_hold;
 
 /* Volatile __code read guarantees MOVC and blocks constant-folding of offline patches. */
 static uint8_t cfg_read_blob_byte(uint8_t idx) MS_NONBANKED
@@ -134,6 +130,8 @@ void cfg_init(void) MS_NONBANKED
     cfg_dirty = 0U;
     cfg_dirty2 = 0U;
     cfg_pu_dirty = 0U;
+    edid_cmd_req = 0U;
+    edid_cmd_hold = 0U;
     cfg_boot_valid = 0U;
 
     if (recovery_mode) {
@@ -383,7 +381,39 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
         }
         cfg_pu_dirty = 0x0FU;
         cfg_dirty = 0xFFU;
-        cfg_dirty2 = CFG_DIRTY2_ASPECT;
+        if (edid_runtime_override != 0U) {
+            edid_runtime_override = 0U;
+            edid_cmd_req = 0U;
+            edid_cmd_hold = 0U;
+            cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_EDID_CMD;
+        } else {
+            cfg_dirty2 = CFG_DIRTY2_ASPECT;
+        }
+        buf[7] = CFG_ERR_OK;
+        return;
+    }
+
+    if (sub == CFG_SUB_EDID_CMD) {
+        key = buf[2];
+        val = buf[3];
+        buf[0] = 0xA0U;
+        buf[1] = 0x85U;
+        buf[2] = key;
+        buf[3] = val;
+        buf[4] = 0U;
+        buf[5] = 0U;
+        buf[6] = 0U;
+        if (recovery_mode) {
+            buf[7] = CFG_ERR_RECOVERY;
+            return;
+        }
+        if (key > 2U) {
+            buf[7] = CFG_ERR_RANGE;
+            return;
+        }
+        edid_cmd_req = key;
+        edid_cmd_hold = val;
+        cfg_dirty2 |= CFG_DIRTY2_EDID_CMD;
         buf[7] = CFG_ERR_OK;
         return;
     }
@@ -398,120 +428,20 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
     buf[7] = CFG_ERR_BAD_KEY;
 }
 
-/* Main-loop consumer: atomic EA=0 claim (<= 24 insns), then banked MMIO updates with EA=1. */
+/* Main-loop consumer: atomic EA=0 claim (<= 30 insns) in HOME, then BANK0 MMIO updates. */
 void cfg_apply_pending(void) MS_NONBANKED
 {
-    uint8_t dirty;
-#if MS_ASPECT_CAPABLE
-    uint8_t dirty2;
-#endif
-    uint8_t pu_mask;
-    uint8_t b, c, h, s;
-    uint8_t q_def;
-    uint8_t row;
-
     EA = 0;
-    dirty = cfg_dirty;
+    cfg_claim.dirty = cfg_dirty;
     cfg_dirty = 0U;
-#if MS_ASPECT_CAPABLE
-    dirty2 = cfg_dirty2;
-#endif
+    cfg_claim.dirty2 = cfg_dirty2;
     cfg_dirty2 = 0U;
-    pu_mask = cfg_pu_dirty;
+    cfg_claim.pu_mask = cfg_pu_dirty;
     cfg_pu_dirty = 0U;
+    cfg_claim.edid_act = edid_cmd_req;
+    cfg_claim.edid_hold = edid_cmd_hold;
     EA = 1;
 
-#if MS_ASPECT_CAPABLE
-    if (dirty == 0U && dirty2 == 0U)
-        return;
-#else
-    if (dirty == 0U)
-        return;
-#endif
-
-    if (dirty & CFG_DIRTY_NOSIG)
-        nosig_mode = cfg_live.nosig_mode;
-
-    if (dirty & CFG_DIRTY_PU) {
-        b = cfg_live.pu_def[0];
-        c = cfg_live.pu_def[1];
-        h = cfg_live.pu_def[2];
-        s = cfg_live.pu_def[3];
-        EA = 0;
-        if (pu_mask & 0x01U) pu_val[0] = b;
-        if (pu_mask & 0x02U) pu_val[1] = c;
-        if (pu_mask & 0x04U) pu_val[2] = h;
-        if (pu_mask & 0x08U) pu_val[3] = s;
-        EA = 1;
-    }
-
-    if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC | CFG_DIRTY_SHARPNESS)) {
-        EA = 0;
-        b = pu_val[0];
-        c = pu_val[1];
-        h = pu_val[2];
-        s = pu_val[3];
-        EA = 1;
-    } else {
-        b = 50U;
-        c = 50U;
-        h = 50U;
-        s = 50U;
-    }
-
-    if (dirty & CFG_DIRTY_RAW_BYPASS) {
-        raw_bypass_mode = cfg_live.raw_bypass_mode;
-        hdmi_rx_reapply_raw_bypass();
-    }
-
-    if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
-        uint8_t apply_mask = (dirty & CFG_DIRTY_MJPEG_VEHC) ? 0x0FU : pu_mask;
-        if (apply_mask != 0U)
-            vehc_apply_pu(apply_mask, b, c, h, s);
-    }
-
-    if (dirty & (CFG_DIRTY_SHARPNESS | CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
-        vehc_range_apply();
-#if MS_IS_S_SERIES
-        if ((dirty & CFG_DIRTY_PU) != 0U
-            && video_running != 0U
-            && cur_format == UVC_FMT_RGB24
-            && raw_bypass_mode == 0U) {
-            uint8_t eligible = (signal_present != 0U
-                                && rx_info.color_space == HDMI_RGB
-                                && (in_timing.polarity & 1U) != 0U
-                                && in_timing.hactive == out_timing.hactive
-                                && in_timing.vactive == out_timing.vactive) ? 1U : 0U;
-            uint8_t want_bp = (eligible != 0U
-                               && b == 50U && c == 50U && h == 50U && s == 50U) ? 1U : 0U;
-            uint8_t in_bp = (XBYTE[XRAM_PATH_MODE] == 0x20U) ? 1U : 0U;
-            if (want_bp != in_bp)
-                uvc_mark_vs_dirty();
-        }
-#endif
-    }
-
-    if (dirty & CFG_DIRTY_MJPEG_Q) {
-        q_def = cfg_live.mjpeg_q_default;
-        row = (q_def >= 1U && q_def <= MJPEG_QTAB_ROWS)
-            ? (uint8_t)(q_def - 1U)
-            : uvc_qtab_req;
-        if (row != mjpeg_qtab_row)
-            mjpeg_qtab_load(row);
-    }
-
-#if MS_SPDIF_CAPABLE
-    if (dirty & CFG_DIRTY_SPDIF)
-        audio_spdif_i2s_sync();
-#endif
-
-#if MS_HAS_HDMI_TX
-    if (dirty & CFG_DIRTY_EDID)
-        edid_filter_on_mode_change();
-#endif
-
-#if MS_ASPECT_CAPABLE
-    if (dirty2 & CFG_DIRTY2_ASPECT)
-        video_aspect_reapply();
-#endif
+    if (cfg_claim.dirty != 0U || cfg_claim.dirty2 != 0U)
+        cfg_apply_claimed();
 }

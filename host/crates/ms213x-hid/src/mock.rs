@@ -26,17 +26,20 @@ use ms213x_proto::cfg::{
 use ms213x_proto::chip::{
     ChipFamily, ChipModel, is_hid_only_pid, is_s_series_pid, lookup_known_device,
 };
+use ms213x_proto::edid::{EDID_HEADER, block_checksum_valid};
 use ms213x_proto::regs::{
-    PIN_MUX_SPI_BIT, REG_PIN_MUX, SFR_P3, SFR_SPIM_CFG, SPIM_CFG_ENABLE_MASK,
+    PIN_MUX_SPI_BIT, REG_EDID_RAM, REG_PIN_MUX, SFR_P3, SFR_SPIM_CFG, SPIM_CFG_ENABLE_MASK,
+    TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_EDID_SHADOW, XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN,
+    XRAM_TELEMETRY_BASE,
 };
 use ms213x_proto::wire::{
-    BULK_REPORT_ID, BULK_REPORT_LEN, FEATURE_REPORT_LEN, FLASH_BURST_MAX, Framing,
-    OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR, OP_FLASH_SIZE, OP_HID_ONLY_SET,
-    OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA,
-    OP_WRITE_FLASH_1, OP_WRITE_FLASH_4, OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT,
-    OPEN_CFG_SUB_GET_INFO, OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY,
-    PAYLOAD_LEN, SECTOR_SIZE, classify_report_descriptor, is_sfr_readable, is_sfr_writable,
-    validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
+    BULK_REPORT_ID, BULK_REPORT_LEN, CFG_SUB_EDID_CMD, FEATURE_REPORT_LEN, FLASH_BURST_MAX,
+    Framing, OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR, OP_FLASH_SIZE,
+    OP_HID_ONLY_SET, OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_READ_SFR,
+    OP_WRITE_DATA, OP_WRITE_FLASH_1, OP_WRITE_FLASH_4, OP_WRITE_SFR, OPEN_CFG_ACK_MASK,
+    OPEN_CFG_SUB_GET_DEFAULT, OPEN_CFG_SUB_GET_INFO, OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM,
+    OPEN_CFG_SUB_SET_KEY, PAYLOAD_LEN, SECTOR_SIZE, classify_report_descriptor, is_sfr_readable,
+    is_sfr_writable, validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
 };
 
 use crate::hid::{filter_candidates, select_single_device};
@@ -61,6 +64,10 @@ pub struct MockOpenCfg {
     pub hard_fallback: bool,
     pub default_body: [u8; MSCF_BODY_LEN],
     pub live_body: [u8; MSCF_BODY_LEN],
+    pub edid_runtime_override: bool,
+    pub last_edid_action: Option<(u8, u8)>,
+    pub hpd_pulse_count: usize,
+    pub fallback_edid: Option<[u8; XRAM_EDID_STAGE_LEN]>,
 }
 
 impl MockOpenCfg {
@@ -85,7 +92,16 @@ impl MockOpenCfg {
             hard_fallback: false,
             default_body: raw,
             live_body: raw,
+            edid_runtime_override: false,
+            last_edid_action: None,
+            hpd_pulse_count: 0,
+            fallback_edid: None,
         }
+    }
+
+    pub fn with_fallback_edid(mut self, edid: [u8; XRAM_EDID_STAGE_LEN]) -> Self {
+        self.fallback_edid = Some(edid);
+        self
     }
 
     pub fn with_recovery(mut self, recovery: bool) -> Self {
@@ -875,6 +891,93 @@ impl Transport for MockTransport {
                             p[7] = 4; // recovery
                         } else {
                             cfg.live_body = cfg.default_body;
+                            cfg.edid_runtime_override = false;
+                            let tm_base = usize::from(XRAM_TELEMETRY_BASE);
+                            if self.xdata[tm_base..tm_base + 2] == TELEMETRY_MAGIC
+                                && self.xdata[tm_base + 2] == TELEMETRY_VER
+                            {
+                                self.xdata[tm_base + 0x19] &= 0x7F;
+                            }
+                        }
+                    }
+                    CFG_SUB_EDID_CMD => {
+                        let action = p[2];
+                        let hold_ticks = p[3];
+                        p = [
+                            OP_OPEN_CFG,
+                            CFG_SUB_EDID_CMD | OPEN_CFG_ACK_MASK,
+                            action,
+                            hold_ticks,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ];
+                        if cfg.recovery {
+                            p[7] = 4; // recovery
+                        } else if action > 2 {
+                            p[7] = 2; // range
+                        } else {
+                            let eff_hold = if hold_ticks == 0 {
+                                15
+                            } else {
+                                hold_ticks.clamp(10, 100)
+                            };
+                            let stage_base = usize::from(XRAM_EDID_STAGE);
+                            let shadow_base = usize::from(XRAM_EDID_SHADOW);
+                            let hw_base = usize::from(REG_EDID_RAM);
+                            let tm_base = usize::from(XRAM_TELEMETRY_BASE);
+                            let tm_valid = self.xdata[tm_base..tm_base + 2] == TELEMETRY_MAGIC
+                                && self.xdata[tm_base + 2] == TELEMETRY_VER;
+
+                            match action {
+                                0 => {
+                                    cfg.edid_runtime_override = false;
+                                    if let Some(fb) = cfg.fallback_edid {
+                                        self.xdata[shadow_base..shadow_base + XRAM_EDID_STAGE_LEN]
+                                            .copy_from_slice(&fb);
+                                        self.xdata[hw_base..hw_base + XRAM_EDID_STAGE_LEN]
+                                            .copy_from_slice(&fb);
+                                    }
+                                    if tm_valid {
+                                        self.xdata[tm_base + 0x19] &= 0x7F;
+                                    }
+                                    cfg.last_edid_action = Some((action, eff_hold));
+                                    cfg.hpd_pulse_count += 1;
+                                }
+                                1 => {
+                                    let mut staged = [0u8; XRAM_EDID_STAGE_LEN];
+                                    staged.copy_from_slice(
+                                        &self.xdata[stage_base..stage_base + XRAM_EDID_STAGE_LEN],
+                                    );
+                                    let blk0_ok = staged[0..8] == EDID_HEADER
+                                        && block_checksum_valid(&staged[0..128]);
+                                    let blk1_ok = if staged[126] >= 1 {
+                                        block_checksum_valid(&staged[128..256])
+                                    } else {
+                                        staged[128..256].fill(0);
+                                        self.xdata[stage_base + 128..stage_base + 256].fill(0);
+                                        true
+                                    };
+                                    if blk0_ok && blk1_ok {
+                                        self.xdata[shadow_base..shadow_base + XRAM_EDID_STAGE_LEN]
+                                            .copy_from_slice(&staged);
+                                        self.xdata[hw_base..hw_base + XRAM_EDID_STAGE_LEN]
+                                            .copy_from_slice(&staged);
+                                        cfg.edid_runtime_override = true;
+                                        if tm_valid {
+                                            self.xdata[tm_base + 0x19] |= 0x80;
+                                        }
+                                        cfg.last_edid_action = Some((action, eff_hold));
+                                        cfg.hpd_pulse_count += 1;
+                                    }
+                                }
+                                2 => {
+                                    cfg.last_edid_action = Some((action, eff_hold));
+                                    cfg.hpd_pulse_count += 1;
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     other => {
@@ -1490,6 +1593,97 @@ mod tests {
         let mut mock_cap = MockTransport::for_model(ChipModel::Ms2130).with_open_cfg(cfg_cap);
         let rep_cap1 = reply_payload(&mock_cap.xfer8(&req_asp1).unwrap());
         assert_eq!(decode_cfg_set_key(19, &rep_cap1).unwrap(), 1);
+    }
+
+    #[test]
+    fn mock_open_cfg_handles_runtime_edid_stage_commit_restore_and_hpd_pulse() {
+        use ms213x_proto::cfg::{EdidRuntimeAction, TARGET_MS2131S};
+        use ms213x_proto::wire::{
+            OpenCfgErr, cfg_edid_cmd_req, decode_cfg_edid_cmd, encode_edid_stage_write_report,
+        };
+
+        let mut edid = [0u8; 256];
+        edid[0..8].copy_from_slice(&EDID_HEADER);
+        edid[8] = 0x3D;
+        edid[9] = 0xB3;
+        edid[126] = 0;
+        let sum0 = edid[0..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        edid[127] = 0u8.wrapping_sub(sum0);
+
+        let mut fb_edid = edid;
+        fb_edid[10] = 0x99;
+        let fb_sum = fb_edid[0..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        fb_edid[127] = 0u8.wrapping_sub(fb_sum);
+
+        let cfg = MockOpenCfg::new(TARGET_MS2131S, 0x23, 0, 5, &MscfBody::default())
+            .with_fallback_edid(fb_edid);
+        let mut mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg);
+
+        // Stage 256 bytes to 0x2100..=0x21FF via 0xB6.
+        for (ofs, &b) in edid.iter().enumerate() {
+            let rep = encode_edid_stage_write_report(Framing::NumberedReport1, ofs as u8, b);
+            mock.send_flash_cmd(&rep).unwrap();
+        }
+        assert_eq!(
+            &mock.xdata()[usize::from(XRAM_EDID_STAGE)..usize::from(XRAM_EDID_STAGE) + 256],
+            &edid
+        );
+
+        // Commit via 0xA0 0x05 action=1, hold_ticks=20 (200 ms).
+        let commit_req = cfg_edid_cmd_req(Framing::NumberedReport1, EdidRuntimeAction::Commit, 20);
+        let commit_rep = reply_payload(&mock.xfer8(&commit_req).unwrap());
+        assert_eq!(
+            decode_cfg_edid_cmd(EdidRuntimeAction::Commit, &commit_rep).unwrap(),
+            20
+        );
+        assert!(mock.open_cfg().unwrap().edid_runtime_override);
+        assert_eq!(mock.open_cfg().unwrap().last_edid_action, Some((1, 20)));
+        assert_eq!(mock.open_cfg().unwrap().hpd_pulse_count, 1);
+        assert_eq!(
+            &mock.xdata()[usize::from(XRAM_EDID_SHADOW)..usize::from(XRAM_EDID_SHADOW) + 256],
+            &edid
+        );
+        assert_eq!(
+            &mock.xdata()[usize::from(REG_EDID_RAM)..usize::from(REG_EDID_RAM) + 256],
+            &edid
+        );
+
+        // HPD pulse via 0xA0 0x05 action=2, hold_ticks=0 -> effective default 15 ticks.
+        let pulse_req = cfg_edid_cmd_req(Framing::NumberedReport1, EdidRuntimeAction::HpdPulse, 0);
+        let pulse_rep = reply_payload(&mock.xfer8(&pulse_req).unwrap());
+        assert_eq!(
+            decode_cfg_edid_cmd(EdidRuntimeAction::HpdPulse, &pulse_rep).unwrap(),
+            0
+        );
+        assert!(mock.open_cfg().unwrap().edid_runtime_override);
+        assert_eq!(mock.open_cfg().unwrap().last_edid_action, Some((2, 15)));
+        assert_eq!(mock.open_cfg().unwrap().hpd_pulse_count, 2);
+
+        // Restore via 0xA0 0x05 action=0, hold_ticks=15.
+        let restore_req =
+            cfg_edid_cmd_req(Framing::NumberedReport1, EdidRuntimeAction::Restore, 15);
+        let restore_rep = reply_payload(&mock.xfer8(&restore_req).unwrap());
+        assert_eq!(
+            decode_cfg_edid_cmd(EdidRuntimeAction::Restore, &restore_rep).unwrap(),
+            15
+        );
+        assert!(!mock.open_cfg().unwrap().edid_runtime_override);
+        assert_eq!(mock.open_cfg().unwrap().last_edid_action, Some((0, 15)));
+        assert_eq!(mock.open_cfg().unwrap().hpd_pulse_count, 3);
+        assert_eq!(
+            &mock.xdata()[usize::from(XRAM_EDID_SHADOW)..usize::from(XRAM_EDID_SHADOW) + 256],
+            &fb_edid
+        );
+
+        // Recovery mode rejects 0xA0 0x05 with CFG_ERR_RECOVERY (4).
+        let rec_cfg =
+            MockOpenCfg::new(TARGET_MS2131S, 0x23, 0, 5, &MscfBody::default()).with_recovery(true);
+        let mut rec_mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(rec_cfg);
+        let rec_rep = reply_payload(&rec_mock.xfer8(&pulse_req).unwrap());
+        assert_eq!(
+            decode_cfg_edid_cmd(EdidRuntimeAction::HpdPulse, &rec_rep),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Recovery))
+        );
     }
 
     #[test]

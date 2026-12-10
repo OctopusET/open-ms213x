@@ -13,6 +13,8 @@ use crate::image::{
     ContainerKind, HEADER_LEN, ImageReport, MagicClass, V3_BANKED_CODE_LEN, compute_header_sum,
     parse_image, sum16,
 };
+pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
+pub use crate::wire::CFG_SUB_EDID_CMD;
 
 /// 4-byte ASCII magic identifying the in-`CODE` open-firmware config struct.
 pub const MSCF_MAGIC: [u8; 4] = *b"MSCF";
@@ -32,6 +34,18 @@ pub const MSCF_SERIAL_LEN: usize = 8;
 pub const MSCF_BODY_RESERVED_LEN: usize = 4;
 /// Expected embedded EDID slot length in bytes.
 pub const MSCF_EDID_LEN: u16 = 256;
+/// Default HPD low hold duration in milliseconds for runtime EDID commands (`0xA0 0x05`).
+pub const EDID_HPD_HOLD_DEFAULT_MS: u16 = 150;
+/// Minimum allowed HPD low hold duration in milliseconds.
+pub const EDID_HPD_HOLD_MIN_MS: u16 = 100;
+/// Maximum allowed HPD low hold duration in milliseconds.
+pub const EDID_HPD_HOLD_MAX_MS: u16 = 1000;
+/// Default HPD low hold duration in 10 ms firmware ticks (`15` = 150 ms).
+pub const EDID_HPD_HOLD_DEFAULT_TICKS: u8 = 15;
+/// Minimum allowed HPD low hold duration in 10 ms firmware ticks (`10` = 100 ms).
+pub const EDID_HPD_HOLD_MIN_TICKS: u8 = 10;
+/// Maximum allowed HPD low hold duration in 10 ms firmware ticks (`100` = 1000 ms).
+pub const EDID_HPD_HOLD_MAX_TICKS: u8 = 100;
 /// Highest runtime-writable `SET_KEY` ID (non-contiguous: `0..=10` and `19`; validate with `CfgKey::from_id`).
 pub const MSCF_MAX_SET_KEY: u8 = 19;
 
@@ -477,6 +491,64 @@ impl fmt::Display for EdidMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// Runtime EDID / HPD action for HID `0xA0 0x05` (`CFG_SUB_EDID_CMD`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum EdidRuntimeAction {
+    /// Restore compiled fallback EDID and re-enable TX auto-DDC (`edid_runtime_override = 0`).
+    Restore = 0,
+    /// Validate `XRAM_EDID_STAGE` (`0x2100..=0x21FF`), commit to EDID RAM, and pulse HPD.
+    Commit = 1,
+    /// Re-pulse HDMI RX HPD while keeping the currently active EDID.
+    HpdPulse = 2,
+}
+
+impl EdidRuntimeAction {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Restore),
+            1 => Some(Self::Commit),
+            2 => Some(Self::HpdPulse),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Restore => "restore",
+            Self::Commit => "commit",
+            Self::HpdPulse => "hpd_pulse",
+        }
+    }
+}
+
+impl fmt::Display for EdidRuntimeAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Convert a runtime EDID HPD hold duration in milliseconds (`100..=1000`) to 10 ms firmware ticks.
+pub const fn edid_hold_ms_to_ticks(hold_ms: u16) -> Result<u8, ProtoError> {
+    if hold_ms < EDID_HPD_HOLD_MIN_MS || hold_ms > EDID_HPD_HOLD_MAX_MS {
+        return Err(ProtoError::InvalidEdidHoldMs(hold_ms));
+    }
+    let rounded = (hold_ms + 5) / 10;
+    let ticks = if rounded < EDID_HPD_HOLD_MIN_TICKS as u16 {
+        EDID_HPD_HOLD_MIN_TICKS
+    } else if rounded > EDID_HPD_HOLD_MAX_TICKS as u16 {
+        EDID_HPD_HOLD_MAX_TICKS
+    } else {
+        rounded as u8
+    };
+    Ok(ticks)
 }
 
 /// Hardware aspect-ratio scaling mode (`body[19]`).
@@ -1739,6 +1811,56 @@ pub fn validate_replacement_edid(edid: &[u8]) -> Result<EdidSummary, ProtoError>
     parse_edid(edid)
 }
 
+/// Validate a 128-byte or 256-byte EDID for live runtime upload (`0x2100..=0x21FF` + `0xA0 0x05`).
+///
+/// Validates Block 0 header (`00 FF FF FF FF FF FF 00`) and mod-256 checksum, plus Block 1 checksum
+/// when `blk0[126] >= 1`. Pads 128-byte base-only EDIDs to 256 bytes with a zeroed Block 1.
+pub fn prepare_runtime_edid(
+    edid: &[u8],
+) -> Result<([u8; XRAM_EDID_STAGE_LEN], EdidSummary), ProtoError> {
+    if edid.len() != 128 && edid.len() != XRAM_EDID_STAGE_LEN {
+        return Err(ProtoError::InvalidEdid(
+            "runtime EDID must be exactly 128 or 256 bytes",
+        ));
+    }
+    if edid[0..8] != EDID_HEADER {
+        return Err(ProtoError::InvalidEdid(
+            "missing 8-byte EDID header (00 FF FF FF FF FF FF 00)",
+        ));
+    }
+    if !block_checksum_valid(&edid[0..128]) {
+        return Err(ProtoError::InvalidEdid(
+            "EDID base block (bytes 0..128) checksum invalid",
+        ));
+    }
+    let ext_count = edid[126];
+    if ext_count > 1 {
+        return Err(ProtoError::InvalidEdid(
+            "runtime EDID supports at most 1 extension block (256 bytes max)",
+        ));
+    }
+
+    let mut staged = [0u8; XRAM_EDID_STAGE_LEN];
+    staged[0..128].copy_from_slice(&edid[0..128]);
+    if edid.len() == 128 {
+        if ext_count != 0 {
+            return Err(ProtoError::InvalidEdid(
+                "128-byte EDID declares an extension block; provide a full 256-byte EDID",
+            ));
+        }
+    } else if ext_count >= 1 {
+        if !block_checksum_valid(&edid[128..256]) {
+            return Err(ProtoError::InvalidEdid(
+                "EDID extension block (bytes 128..256) checksum invalid",
+            ));
+        }
+        staged[128..256].copy_from_slice(&edid[128..256]);
+    }
+
+    let summary = parse_edid(&staged)?;
+    Ok((staged, summary))
+}
+
 /// Offline firmware patch specification for `patch_firmware_image`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PatchRequest {
@@ -2977,5 +3099,70 @@ mod tests {
             diff_prof.policy_key_values().unwrap(),
             vec![(CfgKey::AspectMode, 1)]
         );
+    }
+
+    #[test]
+    fn runtime_edid_action_hold_ticks_and_prepare_128_or_256() {
+        assert_eq!(
+            EdidRuntimeAction::from_raw(0),
+            Some(EdidRuntimeAction::Restore)
+        );
+        assert_eq!(
+            EdidRuntimeAction::from_raw(1),
+            Some(EdidRuntimeAction::Commit)
+        );
+        assert_eq!(
+            EdidRuntimeAction::from_raw(2),
+            Some(EdidRuntimeAction::HpdPulse)
+        );
+        assert_eq!(EdidRuntimeAction::from_raw(3), None);
+        assert_eq!(EdidRuntimeAction::Restore.to_raw(), 0);
+        assert_eq!(EdidRuntimeAction::Commit.to_raw(), 1);
+        assert_eq!(EdidRuntimeAction::HpdPulse.to_raw(), 2);
+
+        assert_eq!(edid_hold_ms_to_ticks(100), Ok(10));
+        assert_eq!(edid_hold_ms_to_ticks(150), Ok(15));
+        assert_eq!(edid_hold_ms_to_ticks(1000), Ok(100));
+        assert_eq!(
+            edid_hold_ms_to_ticks(99),
+            Err(ProtoError::InvalidEdidHoldMs(99))
+        );
+        assert_eq!(
+            edid_hold_ms_to_ticks(1001),
+            Err(ProtoError::InvalidEdidHoldMs(1001))
+        );
+
+        // 256-byte EDID with CTA extension passes intact.
+        let (staged256, sum256) = prepare_runtime_edid(&crate::edid::OPEN_OMS_EDID).unwrap();
+        assert_eq!(staged256, crate::edid::OPEN_OMS_EDID);
+        assert_eq!(sum256.size_bytes, 256);
+        assert!(sum256.checksums_valid);
+
+        // 128-byte base-only EDID (ext_count=0) pads Block 1 with zeros.
+        let mut blk0 = [0u8; 128];
+        blk0.copy_from_slice(&crate::edid::OPEN_OMS_EDID[0..128]);
+        blk0[126] = 0;
+        let sum0: u8 = blk0[0..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        blk0[127] = 0u8.wrapping_sub(sum0);
+        let (staged128, sum128) = prepare_runtime_edid(&blk0).unwrap();
+        assert_eq!(&staged128[0..128], &blk0);
+        assert_eq!(&staged128[128..256], &[0u8; 128]);
+        assert_eq!(sum128.size_bytes, 128);
+        assert!(sum128.checksums_valid);
+
+        // 128-byte EDID declaring ext_count=1 is rejected.
+        assert!(prepare_runtime_edid(&crate::edid::OPEN_OMS_EDID[0..128]).is_err());
+
+        // Bad length, bad header, and bad Block 0/1 checksums are rejected.
+        assert!(prepare_runtime_edid(&[0u8; 64]).is_err());
+        let mut bad_hdr = blk0;
+        bad_hdr[0] = 0xFF;
+        assert!(prepare_runtime_edid(&bad_hdr).is_err());
+        let mut bad_blk0 = blk0;
+        bad_blk0[127] ^= 0x01;
+        assert!(prepare_runtime_edid(&bad_blk0).is_err());
+        let mut bad_blk1 = crate::edid::OPEN_OMS_EDID;
+        bad_blk1[255] ^= 0x01;
+        assert!(prepare_runtime_edid(&bad_blk1).is_err());
     }
 }

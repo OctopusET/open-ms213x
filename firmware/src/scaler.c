@@ -168,6 +168,10 @@ static void scaler_apply_state(void)
     if (sc_dst_h < 2U) sc_dst_h = 480U;
     if (sc_fps == 0U)  sc_fps = 30U;
 
+    /* Interlaced inputs deliver field height to Stage-1 scaler (matching stock). */
+    if ((in_timing.polarity & 1U) == 0U && sc_src_h >= 4U)
+        sc_src_h >>= 1;
+
     sc_out_vf = (uint16_t)sc_fps * 100U;
     pu_neutral = (pu_val[0] == 50U && pu_val[1] == 50U
                && pu_val[2] == 50U && pu_val[3] == 50U) ? 1U : 0U;
@@ -647,6 +651,9 @@ static void scaler_apply_state(void)
         XBYTE[REG_IN_WIN_CTRL] &= (uint8_t)~IN_WIN_CUSTOM;
 
     scaler_compute_aspect();
+    /* Keep frame height for aspect calculation, then pass field height to Stage-A scaler. */
+    if ((in_timing.polarity & 1U) == 0U && sc_src_h >= 4U)
+        sc_src_h >>= 1;
     scaler_compute_win();
 
     /* Stage A: Pre-SDRAM downscaler / decimator (0xF601..0xF60F). */
@@ -691,6 +698,8 @@ static void scaler_apply_state(void)
 void scaler_window_apply(void)
 {
     in_vfreq_x100 = in_timing.vfreq;
+    if ((in_timing.polarity & 1U) == 0U)
+        in_vfreq_x100 >>= 1;
     sc_src_w   = in_timing.hactive;
     sc_src_h   = in_timing.vactive;
     sc_in_vf   = in_vfreq_x100;

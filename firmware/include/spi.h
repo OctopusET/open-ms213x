@@ -14,7 +14,7 @@ void spi_read(uint32_t addr, uint16_t len, __xdata uint8_t *dst) MS_NONBANKED;
 void spi_read_to_dma(uint16_t len, uint8_t report_id) MS_NONBANKED;
 void spi_write_cur(uint16_t len, const __xdata uint8_t *src) MS_NONBANKED;
 uint8_t spi_erase_sector_cur(void) MS_NONBANKED;
-uint8_t spi_erase_chip(void) MS_NONBANKED;
+uint8_t spi_erase_fw_region(void) MS_NONBANKED;
 uint32_t spi_flash_size_bytes(void) MS_NONBANKED;
 
 #endif /* SPI_H */

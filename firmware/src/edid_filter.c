@@ -620,6 +620,25 @@ void edid_filter_on_mode_change(void)
     }
 }
 
+void edid_filter_on_runtime_cmd(uint8_t action, uint8_t hold_ticks)
+{
+    hpd_deb_cnt = 0U;
+    if (action == 0U) {
+        sink_caps.is_hdmi = 1U;
+        sink_caps.ycc = 0x30U;
+        ddc_cooldown = 0U;
+        edid_next_state = EDID_ST_FALLBACK;
+    } else if (action == 1U) {
+        edid_next_state = EDID_ST_FALLBACK;
+    } else if (edid_fsm_state != EDID_ST_HPD_HOLD) {
+        edid_next_state = (edid_fsm_state == EDID_ST_SINK_ACTIVE)
+                        ? EDID_ST_SINK_ACTIVE
+                        : EDID_ST_FALLBACK;
+    }
+    hpd_hold_cnt = hold_ticks;
+    edid_fsm_state = EDID_ST_HPD_HOLD;
+}
+
 /* Non-blocking 10 ms live DDC hotplug FSM (fixes tiliqua #180 cold-only EDID read). */
 void edid_task(void)
 {
@@ -630,7 +649,7 @@ void edid_task(void)
     switch (edid_fsm_state) {
     case EDID_ST_FALLBACK:
         edid_poll_hpd();
-        if (cfg_live.edid_mode != 0U) {
+        if (cfg_live.edid_mode != 0U || edid_runtime_override != 0U) {
             hpd_deb_cnt = 0U;
             if (sink_hpd != 0U) {
                 if (rx_state == RX_ST_LOCKED && tx_active == 0U)

@@ -422,7 +422,7 @@ static void vendor_cmd_exec(void) MS_NONBANKED
         if (erase_pending)
             return;
         spi_ensure_ready();
-        (void)spi_erase_chip();
+        (void)spi_erase_fw_region();
         return;
     default:
 #if MS_IS_S_SERIES

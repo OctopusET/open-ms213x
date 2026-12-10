@@ -12,8 +12,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ProtoError;
-use crate::cfg::{CfgKey, MSCF_BODY_LEN, MscfCaps, MscfSource, MscfTarget, validate_cfg_key_value};
+use crate::cfg::{
+    CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MscfCaps, MscfSource, MscfTarget,
+    validate_cfg_key_value,
+};
 use crate::chip::{ChipFamily, is_s_series_pid};
+pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
 
 /// hidapi feature report buffer length for 8-byte vendor commands: `[report_id, payload[0..8]]`.
 pub const FEATURE_REPORT_LEN: usize = 9;
@@ -35,7 +39,7 @@ pub const HID_REPORT_DESC_ALT_LEN: usize = 23;
 pub const HID_REPORT_DESC_VS_LEN: usize = 54;
 
 // Allowed read-only HID opcodes (+ open-firmware volatile RAM config opcode 0xA0,
-// subcommands 0x00..=0x04 only).
+// subcommands 0x00..=0x05 only).
 pub const OP_OPEN_CFG: u8 = 0xA0;
 pub const OP_READ_DATA: u8 = 0xB5;
 pub const OP_READ_SFR: u8 = 0xC5;
@@ -57,12 +61,14 @@ pub const OP_HID_ONLY_SET: u8 = 0xFC;
 pub const OP_ERASE_CHIP: u8 = 0xFE;
 pub const OP_ERASE_DEFER: u8 = 0xFF;
 
-// Open-firmware 0xA0 subcommands (volatile RAM only; flash-write subcommands >= 0x05 forbidden).
+// Open-firmware 0xA0 subcommands (volatile RAM only; flash-write subcommands >= 0x06 forbidden).
 pub const OPEN_CFG_SUB_GET_INFO: u8 = 0x00;
 pub const OPEN_CFG_SUB_GET_LIVE: u8 = 0x01;
 pub const OPEN_CFG_SUB_GET_DEFAULT: u8 = 0x02;
 pub const OPEN_CFG_SUB_SET_KEY: u8 = 0x03;
 pub const OPEN_CFG_SUB_RESET_RAM: u8 = 0x04;
+pub const OPEN_CFG_SUB_EDID_CMD: u8 = 0x05;
+pub const CFG_SUB_EDID_CMD: u8 = OPEN_CFG_SUB_EDID_CMD;
 pub const OPEN_CFG_ACK_MASK: u8 = 0x80;
 
 /// Typed enumeration of permitted HID vendor opcodes.
@@ -411,6 +417,11 @@ pub fn validate_readonly_report(
             OPEN_CFG_SUB_SET_KEY => {
                 if CfgKey::from_id(report[3]).is_none() {
                     return Err(ProtoError::InvalidOpenCfgKey(report[3]));
+                }
+            }
+            OPEN_CFG_SUB_EDID_CMD => {
+                if EdidRuntimeAction::from_raw(report[3]).is_none() {
+                    return Err(ProtoError::InvalidEdidAction(report[3]));
                 }
             }
             other => return Err(ProtoError::ForbiddenOpenCfgSub(other)),
@@ -938,6 +949,49 @@ pub const fn cfg_reset_ram_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
     ]
 }
 
+/// Build `0xA0 0x05` (`EDID_CMD`) 9-byte HID feature report:
+/// `[report_id, 0xA0, 0x05, action, hold_ticks, 0, 0, 0, 0]`.
+pub const fn cfg_edid_cmd_req(
+    framing: Framing,
+    action: EdidRuntimeAction,
+    hold_ticks: u8,
+) -> [u8; FEATURE_REPORT_LEN] {
+    [
+        framing.report_id(),
+        OP_OPEN_CFG,
+        CFG_SUB_EDID_CMD,
+        action.to_raw(),
+        hold_ticks,
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
+/// Guarded encoder for a single `0xB6` write strictly within `XRAM_EDID_STAGE` (`0x2100..=0x21FF`).
+///
+/// Never accepted by `validate_readonly_report` / `xfer8`; callers must transmit via
+/// `Transport::send_flash_cmd` only after verifying open firmware via `probe_open_cfg()`.
+pub const fn encode_edid_stage_write_report(
+    framing: Framing,
+    offset: u8,
+    value: u8,
+) -> [u8; FEATURE_REPORT_LEN] {
+    let addr = XRAM_EDID_STAGE + offset as u16;
+    [
+        framing.report_id(),
+        OP_WRITE_DATA,
+        (addr >> 8) as u8,
+        addr as u8,
+        value,
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
 /// Decode `0xA0 0x00` (`GET_INFO`) reply `[0xA0, 0x80, schema_ver, target_id, cap_flags, cfg_source, fw_maj, fw_min]`.
 ///
 /// Strictly checks `payload[0] == 0xA0 && payload[1] == 0x80` (and `schema_ver != 0`) so stock
@@ -1020,6 +1074,25 @@ pub fn decode_cfg_reset_ram(payload: &[u8; PAYLOAD_LEN]) -> Result<(), ProtoErro
     }
     OpenCfgErr::from_code(payload[7])?;
     Ok(())
+}
+
+/// Decode `0xA0 0x05` (`EDID_CMD`) reply `[0xA0, 0x85, action, hold_ticks, 0, 0, 0, err]`.
+///
+/// Returns the echoed `hold_ticks` on success.
+pub fn decode_cfg_edid_cmd(
+    expected_action: EdidRuntimeAction,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<u8, ProtoError> {
+    let ack = CFG_SUB_EDID_CMD | OPEN_CFG_ACK_MASK;
+    let exp_act = expected_action.to_raw();
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack || payload[2] != exp_act {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X} {:02X}", OP_OPEN_CFG, ack, exp_act),
+            actual: format!("{:02X} {:02X} {:02X}", payload[0], payload[1], payload[2]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    Ok(payload[3])
 }
 
 /// Number of valid data bytes returned by `0xB5` (`READ_DATA`) at XDATA `addr`.
@@ -1517,7 +1590,69 @@ mod tests {
             vec!["hdmi_tx", "spdif_out", "aspect_mode"]
         );
 
-        for forbidden_sub in [0x05u8, 0x06, 0xFF] {
+        for action in [
+            EdidRuntimeAction::Restore,
+            EdidRuntimeAction::Commit,
+            EdidRuntimeAction::HpdPulse,
+        ] {
+            let edid_req = cfg_edid_cmd_req(Framing::NumberedReport1, action, 15);
+            assert_eq!(
+                edid_req,
+                [
+                    0x01,
+                    OP_OPEN_CFG,
+                    CFG_SUB_EDID_CMD,
+                    action.to_raw(),
+                    15,
+                    0,
+                    0,
+                    0,
+                    0
+                ]
+            );
+            assert!(!is_strictly_readonly_report(&edid_req));
+            validate_xfer8_report(&edid_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+            assert_eq!(
+                decode_cfg_edid_cmd(action, &[0xA0, 0x85, action.to_raw(), 15, 0, 0, 0, 0])
+                    .unwrap(),
+                15
+            );
+        }
+        assert!(
+            decode_cfg_edid_cmd(EdidRuntimeAction::Commit, &[0xA0, 0x05, 1, 15, 0, 0, 0, 0])
+                .is_err()
+        );
+        assert_eq!(
+            decode_cfg_edid_cmd(EdidRuntimeAction::Commit, &[0xA0, 0x85, 1, 15, 0, 0, 0, 4]),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Recovery))
+        );
+        let bad_action = [0x01, OP_OPEN_CFG, CFG_SUB_EDID_CMD, 3, 15, 0, 0, 0, 0];
+        assert_eq!(
+            validate_xfer8_report(&bad_action, 0x345F, 0x2133, Framing::NumberedReport1),
+            Err(ProtoError::InvalidEdidAction(3))
+        );
+
+        // Guarded XRAM_EDID_STAGE 0xB6 write stays rejected by validate_readonly_report,
+        // and accepted by validate_flash_report.
+        let stage_rep = encode_edid_stage_write_report(Framing::NumberedReport1, 0xFF, 0x44);
+        assert_eq!(
+            stage_rep,
+            [0x01, OP_WRITE_DATA, 0x21, 0xFF, 0x44, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            validate_readonly_report(&stage_rep, 0x345F, 0x2133, Framing::NumberedReport1),
+            Err(ProtoError::ForbiddenOpcode(OP_WRITE_DATA))
+        );
+        validate_flash_report(
+            &stage_rep,
+            0x345F,
+            0x2133,
+            Framing::NumberedReport1,
+            Some(ChipFamily::V3),
+        )
+        .unwrap();
+
+        for forbidden_sub in [0x06u8, 0x07, 0xFF] {
             let bad = [0x01, OP_OPEN_CFG, forbidden_sub, 0, 0, 0, 0, 0, 0];
             assert_eq!(
                 validate_xfer8_report(&bad, 0x345F, 0x2133, Framing::NumberedReport1),

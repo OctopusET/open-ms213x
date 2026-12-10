@@ -2,6 +2,9 @@
 #include "ms213x.h"
 #include "board.h"
 #include "hdmi_rx.h"
+#if MS_HAS_HDMI_TX
+#include "edid_filter.h"
+#endif
 
 #define EDID_SIZE               256U
 #define EDID_GATE_OPEN          0x80U
@@ -33,6 +36,7 @@ const __code uint8_t fallback_edid[EDID_SIZE] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x44
 };
 
+__xdata uint8_t edid_runtime_override;
 static __xdata uint8_t hpd_hold_ticks;
 static __xdata uint8_t src_det_last;
 
@@ -79,8 +83,82 @@ void edid_init(void)
     edid_load_fallback_ram();
 
     /* Non-blocking 100 ms boot HPD hold avoids stalling USB enumeration. */
+    edid_runtime_override = 0U;
     hpd_hold_ticks = HPD_HOLD_TICKS_BOOT;
     src_det_last = 0U;
+}
+
+static uint8_t edid_stage_valid(void)
+{
+    uint8_t i;
+    uint8_t sum;
+
+    if (XBYTE[XRAM_EDID_STAGE] != 0x00U || XBYTE[XRAM_EDID_STAGE + 7U] != 0x00U)
+        return 0U;
+    for (i = 1U; i < 7U; i++) {
+        if (XBYTE[XRAM_EDID_STAGE + i] != 0xFFU)
+            return 0U;
+    }
+
+    sum = 0U;
+    for (i = 0U; i < 128U; i++)
+        sum = (uint8_t)(sum + XBYTE[XRAM_EDID_STAGE + i]);
+    if (sum != 0U)
+        return 0U;
+
+    if (XBYTE[XRAM_EDID_STAGE + 126U] >= 1U) {
+        sum = 0U;
+        for (i = 0U; i < 128U; i++)
+            sum = (uint8_t)(sum + XBYTE[XRAM_EDID_STAGE + 128U + i]);
+        if (sum != 0U)
+            return 0U;
+    } else {
+        for (i = 0U; i < 128U; i++)
+            XBYTE[XRAM_EDID_STAGE + 128U + i] = 0x00U;
+    }
+    return 1U;
+}
+
+void edid_apply_runtime_cmd(uint8_t action, uint8_t hold_ticks)
+{
+    uint8_t hold = hold_ticks;
+    uint16_t i;
+    uint8_t b;
+
+    if (hold == 0U)
+        hold = 15U;
+    else if (hold < 10U)
+        hold = 10U;
+    else if (hold > 100U)
+        hold = 100U;
+
+    if (action == 1U) {
+        if (edid_stage_valid() == 0U)
+            return;
+        hdmi_rx_hpd_set(0U);
+        XBYTE[REG_EDID_GATE] |= EDID_GATE_OPEN;
+        for (i = 0U; i < EDID_SIZE; i++) {
+            b = XBYTE[XRAM_EDID_STAGE + i];
+            XBYTE[REG_EDID_RAM + i] = b;
+            XBYTE[XRAM_EDID_SHADOW + i] = b;
+        }
+        XBYTE[REG_EDID_GATE] &= (uint8_t)~EDID_GATE_OPEN;
+        edid_runtime_override = 1U;
+    } else if (action == 0U) {
+        edid_runtime_override = 0U;
+        hdmi_rx_hpd_set(0U);
+        edid_load_fallback_ram();
+    } else if (action == 2U) {
+        hdmi_rx_hpd_set(0U);
+    } else {
+        return;
+    }
+
+#if MS_HAS_HDMI_TX
+    edid_filter_on_runtime_cmd(action, hold);
+#else
+    hpd_hold_ticks = hold;
+#endif
 }
 
 void edid_poll_hpd(void)

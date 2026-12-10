@@ -5,7 +5,7 @@
 //! Pure protocol, container parser, MSCF config codec, and register decoders for MacroSilicon MS213x devices.
 //!
 //! Default diagnostic paths (`wire::ReadOnlyCmd` / `validate_xfer8_report`) are strictly
-//! read-only plus volatile open-firmware RAM config (`0xA0` subcommands `0x00..=0x04`).
+//! read-only plus volatile open-firmware RAM config (`0xA0` subcommands `0x00..=0x05`).
 //! Flash and setup opcodes are type-isolated under `wire::FlashCmd` / `validate_flash_report`,
 //! which permanently bans chip-erase opcodes (`0xFE`, `0xFF`), Report ID 0 on S-series /
 //! `345f:0001`, IDATA writes (`addr < 0x0100`), non-whitelisted SFR writes, and SDRAM bulk ops.
@@ -19,6 +19,8 @@ pub mod image;
 pub mod regs;
 pub mod video;
 pub mod wire;
+
+pub use regs::{TelemetryMirror, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN, decode_telemetry_mirror};
 
 use thiserror::Error;
 
@@ -113,9 +115,15 @@ pub enum ProtoError {
     InvalidEdid(&'static str),
 
     #[error(
-        "open-firmware config subcommand 0x{0:02x} is forbidden (only 0x00..=0x04 volatile RAM subcommands are permitted)"
+        "open-firmware config subcommand 0x{0:02x} is forbidden (only 0x00..=0x05 volatile RAM subcommands are permitted)"
     )]
     ForbiddenOpenCfgSub(u8),
+
+    #[error("invalid runtime EDID action 0x{0:02x} (expected 0=restore, 1=commit, 2=hpd_pulse)")]
+    InvalidEdidAction(u8),
+
+    #[error("invalid EDID HPD hold duration {0} ms (expected 100..=1000 ms)")]
+    InvalidEdidHoldMs(u16),
 
     #[error("open-firmware config body offset {0} out of valid range 0..24")]
     InvalidOpenCfgOffset(u8),

@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Open-firmware volatile RAM configuration over HID opcode `0xA0` (subcommands `0x00..=0x04`).
+//! Open-firmware volatile RAM configuration over HID opcode `0xA0` (subcommands `0x00..=0x05`).
 //!
-//! Safety invariant: EVERY mutating call (`set_cfg_key`, `reset_ram_cfg`, `apply_cfg_profile`)
-//! performs a mandatory read-only `probe_open_cfg()` (`0xA0 0x00`) pre-flight check and refuses
-//! with `ChipError::StockFirmwareConfigRefused` on stock firmware or `ChipError::OpenCfgRecoveryMode`
-//! in recovery mode BEFORE ever transmitting `0xA0 0x03` or `0xA0 0x04`.
+//! Safety invariant: EVERY mutating call (`set_cfg_key`, `reset_ram_cfg`, `apply_cfg_profile`,
+//! `upload_runtime_edid`, `restore_runtime_edid`, `pulse_hpd`) performs a mandatory read-only
+//! `probe_open_cfg()` (`0xA0 0x00`) pre-flight check and refuses with
+//! `ChipError::StockFirmwareConfigRefused` on stock firmware or `ChipError::OpenCfgRecoveryMode`
+//! in recovery mode BEFORE ever transmitting any mutating command.
 
 use serde::{Deserialize, Serialize};
 
 use ms213x_hid::{Transport, TransportError};
 use ms213x_proto::cfg::{
-    AspectMode, CfgKey, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile, MscfSource,
+    AspectMode, CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile,
+    MscfSource, XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks, prepare_runtime_edid,
     validate_cfg_key_value,
 };
 use ms213x_proto::chip::ChipFamily;
+use ms213x_proto::edid::EdidSummary;
 use ms213x_proto::wire::{
-    OpenCfgInfo, cfg_get_default_req, cfg_get_info_req, cfg_get_live_req, cfg_reset_ram_req,
-    cfg_set_key_req, decode_cfg_get_default, decode_cfg_get_info, decode_cfg_get_live,
-    decode_cfg_reset_ram, decode_cfg_set_key, reply_payload,
+    OpenCfgInfo, cfg_edid_cmd_req, cfg_get_default_req, cfg_get_info_req, cfg_get_live_req,
+    cfg_reset_ram_req, cfg_set_key_req, decode_cfg_edid_cmd, decode_cfg_get_default,
+    decode_cfg_get_info, decode_cfg_get_live, decode_cfg_reset_ram, decode_cfg_set_key,
+    encode_edid_stage_write_report, reply_payload,
 };
 
 use crate::device::Device;
@@ -39,6 +43,18 @@ pub struct ApplyProfileReport {
     pub applied: Vec<AppliedCfgKey>,
     pub skipped_header_fields: Vec<String>,
     pub volatile: bool,
+}
+
+/// Summary returned by `upload_runtime_edid`, `restore_runtime_edid`, and `pulse_hpd`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EdidRuntimeReport {
+    pub action: EdidRuntimeAction,
+    pub hold_ms: u16,
+    pub hold_ticks: u8,
+    pub bytes_staged: usize,
+    pub volatile: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<EdidSummary>,
 }
 
 impl<T: Transport> Device<T> {
@@ -220,6 +236,92 @@ impl<T: Transport> Device<T> {
             applied,
             skipped_header_fields,
             volatile: true,
+        })
+    }
+
+    /// Guarded helper that stages 256 EDID bytes strictly into `XRAM_EDID_STAGE` (`0x2100..=0x21FF`)
+    /// using `0xB6` via `Transport::send_flash_cmd`. Caller must have already passed
+    /// `require_open_cfg_writable()`.
+    fn write_edid_stage_bytes(
+        &mut self,
+        staged: &[u8; XRAM_EDID_STAGE_LEN],
+    ) -> Result<(), ChipError> {
+        let framing = self.info.framing;
+        for (ofs, &byte) in staged.iter().enumerate() {
+            let rep = encode_edid_stage_write_report(framing, ofs as u8, byte);
+            self.transport.send_flash_cmd(&rep)?;
+        }
+        Ok(())
+    }
+
+    fn send_edid_cmd_unchecked(
+        &mut self,
+        action: EdidRuntimeAction,
+        hold_ticks: u8,
+    ) -> Result<u8, ChipError> {
+        let req = cfg_edid_cmd_req(self.info.framing, action, hold_ticks);
+        let rep = self.transport.xfer8(&req)?;
+        let payload = reply_payload(&rep);
+        Ok(decode_cfg_edid_cmd(action, &payload)?)
+    }
+
+    /// Validate a 128-byte or 256-byte EDID, stage 256 bytes into `XRAM_EDID_STAGE`
+    /// (`0x2100..=0x21FF`), commit to EDID RAM, and pulse HPD via `0xA0 0x05` (`action=1`).
+    ///
+    /// Mandatory pre-flight: validates EDID and `hold_ms` locally and runs `probe_open_cfg()`,
+    /// refusing stock firmware and recovery mode before transmitting any `0xB6` or `0xA0 0x05`.
+    pub fn upload_runtime_edid(
+        &mut self,
+        edid: &[u8],
+        hold_ms: u16,
+    ) -> Result<EdidRuntimeReport, ChipError> {
+        let hold_ticks = edid_hold_ms_to_ticks(hold_ms)?;
+        let (staged, summary) = prepare_runtime_edid(edid)?;
+        let _ = self.require_open_cfg_writable()?;
+
+        self.write_edid_stage_bytes(&staged)?;
+        let ack_ticks = self.send_edid_cmd_unchecked(EdidRuntimeAction::Commit, hold_ticks)?;
+        Ok(EdidRuntimeReport {
+            action: EdidRuntimeAction::Commit,
+            hold_ms,
+            hold_ticks: ack_ticks,
+            bytes_staged: staged.len(),
+            volatile: true,
+            summary: Some(summary),
+        })
+    }
+
+    /// Restore the compiled fallback / auto-DDC EDID and pulse HPD via `0xA0 0x05` (`action=0`).
+    ///
+    /// Mandatory pre-flight: validates `hold_ms` locally and runs `probe_open_cfg()`.
+    pub fn restore_runtime_edid(&mut self, hold_ms: u16) -> Result<EdidRuntimeReport, ChipError> {
+        let hold_ticks = edid_hold_ms_to_ticks(hold_ms)?;
+        let _ = self.require_open_cfg_writable()?;
+        let ack_ticks = self.send_edid_cmd_unchecked(EdidRuntimeAction::Restore, hold_ticks)?;
+        Ok(EdidRuntimeReport {
+            action: EdidRuntimeAction::Restore,
+            hold_ms,
+            hold_ticks: ack_ticks,
+            bytes_staged: 0,
+            volatile: true,
+            summary: None,
+        })
+    }
+
+    /// Re-pulse HDMI RX HPD while preserving the active EDID via `0xA0 0x05` (`action=2`).
+    ///
+    /// Mandatory pre-flight: validates `hold_ms` locally and runs `probe_open_cfg()`.
+    pub fn pulse_hpd(&mut self, hold_ms: u16) -> Result<EdidRuntimeReport, ChipError> {
+        let hold_ticks = edid_hold_ms_to_ticks(hold_ms)?;
+        let _ = self.require_open_cfg_writable()?;
+        let ack_ticks = self.send_edid_cmd_unchecked(EdidRuntimeAction::HpdPulse, hold_ticks)?;
+        Ok(EdidRuntimeReport {
+            action: EdidRuntimeAction::HpdPulse,
+            hold_ms,
+            hold_ticks: ack_ticks,
+            bytes_staged: 0,
+            volatile: true,
+            summary: None,
         })
     }
 }

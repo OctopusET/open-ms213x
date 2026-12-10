@@ -1355,3 +1355,245 @@ fn read_edid_reads_open_fw_xdata_shadow_on_ms2130_and_ms2130s_only() {
         assert_all_logged_opcodes_readonly(stock_dev.transport());
     }
 }
+
+#[test]
+fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
+    use ms213x_proto::cfg::EdidRuntimeAction;
+    use ms213x_proto::regs::{
+        REG_EDID_RAM, TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_EDID_SHADOW, XRAM_EDID_STAGE,
+        XRAM_TELEMETRY_BASE,
+    };
+    use ms213x_proto::wire::{CFG_SUB_EDID_CMD, OP_OPEN_CFG, OP_WRITE_DATA};
+
+    // 1. Stock firmware MUST refuse upload/restore/hpd_pulse before sending any 0xB6 or 0xA0 0x05.
+    let mut stock_dev = Device::probe(MockTransport::for_model(ChipModel::Ms2131s)).unwrap();
+    assert!(matches!(
+        stock_dev.upload_runtime_edid(&OPEN_OMS_EDID, 150),
+        Err(ChipError::StockFirmwareConfigRefused)
+    ));
+    assert!(matches!(
+        stock_dev.restore_runtime_edid(150),
+        Err(ChipError::StockFirmwareConfigRefused)
+    ));
+    assert!(matches!(
+        stock_dev.pulse_hpd(150),
+        Err(ChipError::StockFirmwareConfigRefused)
+    ));
+    assert_all_logged_opcodes_readonly(stock_dev.transport());
+
+    // 2. Recovery mode MUST refuse upload/restore/hpd_pulse before sending any 0xB6 or 0xA0 0x05.
+    let rec_cfg = MockOpenCfg::new(TARGET_MS2131S, CAP_S_SERIES, 0, 5, &MscfBody::default())
+        .with_recovery(true);
+    let mut rec_dev =
+        Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(rec_cfg)).unwrap();
+    assert!(matches!(
+        rec_dev.upload_runtime_edid(&OPEN_OMS_EDID, 150),
+        Err(ChipError::OpenCfgRecoveryMode)
+    ));
+    assert!(matches!(
+        rec_dev.restore_runtime_edid(150),
+        Err(ChipError::OpenCfgRecoveryMode)
+    ));
+    assert!(matches!(
+        rec_dev.pulse_hpd(150),
+        Err(ChipError::OpenCfgRecoveryMode)
+    ));
+    assert_all_logged_opcodes_readonly(rec_dev.transport());
+
+    // 3. Open firmware: upload 256 B EDID, HPD pulse, upload 128 B base-only EDID (zero-padded
+    //    Block 1), then restore fallback, verifying XRAM stage/shadow/HW RAM and telemetry mirror.
+    let mut fallback = OPEN_OMS_EDID;
+    fallback[10] = 0x99;
+    let fb_sum = fallback[0..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    fallback[127] = 0u8.wrapping_sub(fb_sum);
+
+    let open_cfg = MockOpenCfg::new(
+        TARGET_MS2131S,
+        CAP_HDMI_TX | CAP_S_SERIES,
+        0,
+        5,
+        &MscfBody::default(),
+    )
+    .with_fallback_edid(fallback);
+    let mut mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(open_cfg);
+    {
+        let x = mock.xdata_mut();
+        let tm = usize::from(XRAM_TELEMETRY_BASE);
+        x[tm..tm + 2].copy_from_slice(&TELEMETRY_MAGIC);
+        x[tm + 2] = TELEMETRY_VER;
+        x[tm + 3] = 11;
+        x[tm + 4] = 0x0B; // signal_present | hdmi_flag | video_running
+        x[tm + 5] = 4;
+        x[tm + 0x18] = 0xFF; // no HDR
+        x[tm + 0x19] = 0x02; // edid_fsm=2, edid_override=false
+        x[tm + 0x1B] = 60;
+        x[tm + 0x1C..tm + 0x20].copy_from_slice(&4200u32.to_le_bytes());
+    }
+    let mut dev = Device::probe(mock).unwrap();
+
+    // Invalid EDID & invalid hold_ms rejected locally before sending any mutating command.
+    assert!(matches!(
+        dev.upload_runtime_edid(&[0u8; 64], 150),
+        Err(ChipError::Proto(ProtoError::InvalidEdid(_)))
+    ));
+    assert!(matches!(
+        dev.upload_runtime_edid(&OPEN_OMS_EDID, 50),
+        Err(ChipError::Proto(ProtoError::InvalidEdidHoldMs(50)))
+    ));
+    assert!(matches!(
+        dev.pulse_hpd(1500),
+        Err(ChipError::Proto(ProtoError::InvalidEdidHoldMs(1500)))
+    ));
+    assert_all_logged_opcodes_readonly(dev.transport());
+
+    // Upload 256-byte EDID with 250 ms hold.
+    let rep256 = dev.upload_runtime_edid(&OPEN_OMS_EDID, 250).unwrap();
+    assert_eq!(rep256.action, EdidRuntimeAction::Commit);
+    assert_eq!(rep256.hold_ms, 250);
+    assert_eq!(rep256.hold_ticks, 25);
+    assert_eq!(rep256.bytes_staged, 256);
+    assert!(rep256.volatile);
+    assert_eq!(rep256.summary.as_ref().unwrap().manufacturer, "OMS");
+    assert_eq!(
+        &dev.transport().xdata()[usize::from(XRAM_EDID_STAGE)..usize::from(XRAM_EDID_STAGE) + 256],
+        &OPEN_OMS_EDID
+    );
+    assert_eq!(
+        &dev.transport().xdata()
+            [usize::from(XRAM_EDID_SHADOW)..usize::from(XRAM_EDID_SHADOW) + 256],
+        &OPEN_OMS_EDID
+    );
+    assert_eq!(
+        &dev.transport().xdata()[usize::from(REG_EDID_RAM)..usize::from(REG_EDID_RAM) + 256],
+        &OPEN_OMS_EDID
+    );
+    assert!(dev.transport().open_cfg().unwrap().edid_runtime_override);
+    assert_eq!(
+        dev.transport().open_cfg().unwrap().last_edid_action,
+        Some((1, 25))
+    );
+
+    // Confirm telemetry mirror reflects edid_override=true and VSYNC fields.
+    let st_after_upload = dev.read_status().unwrap();
+    let tm = st_after_upload
+        .telemetry
+        .expect("telemetry mirror decoded on open FW");
+    assert_eq!(tm.vsync_cnt, 4200);
+    assert_eq!(tm.vsync_fps_last, 60);
+    assert!(tm.edid_override);
+    assert_eq!(tm.edid_fsm, 2);
+    assert_eq!(tm.hdr_eotf_name(), "none");
+
+    // Verify only XRAM_EDID_STAGE addresses were written by 0xB6.
+    let stage_writes: Vec<u16> = dev
+        .transport()
+        .tx_log()
+        .iter()
+        .filter(|r| r[1] == OP_WRITE_DATA)
+        .map(|r| u16::from_be_bytes([r[2], r[3]]))
+        .collect();
+    assert_eq!(stage_writes.len(), 256);
+    assert!(stage_writes.iter().all(|&a| (0x2100..=0x21FF).contains(&a)));
+
+    // Upload 128-byte base-only EDID -> pads Block 1 with zeros.
+    let mut base128 = [0u8; 128];
+    base128.copy_from_slice(&OPEN_OMS_EDID[0..128]);
+    base128[126] = 0;
+    let sum0 = base128[0..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    base128[127] = 0u8.wrapping_sub(sum0);
+    let rep128 = dev.upload_runtime_edid(&base128, 150).unwrap();
+    assert_eq!(rep128.bytes_staged, 256);
+    assert_eq!(rep128.hold_ticks, 15);
+    assert_eq!(
+        &dev.transport().xdata()
+            [usize::from(XRAM_EDID_SHADOW)..usize::from(XRAM_EDID_SHADOW) + 128],
+        &base128
+    );
+    assert_eq!(
+        &dev.transport().xdata()
+            [usize::from(XRAM_EDID_SHADOW) + 128..usize::from(XRAM_EDID_SHADOW) + 256],
+        &[0u8; 128]
+    );
+
+    // HPD re-pulse keeps runtime override active.
+    let rep_pulse = dev.pulse_hpd(300).unwrap();
+    assert_eq!(rep_pulse.action, EdidRuntimeAction::HpdPulse);
+    assert_eq!(rep_pulse.hold_ticks, 30);
+    assert_eq!(rep_pulse.bytes_staged, 0);
+    assert!(dev.transport().open_cfg().unwrap().edid_runtime_override);
+
+    // Restore fallback clears runtime override and restores fallback EDID.
+    let rep_rst = dev.restore_runtime_edid(100).unwrap();
+    assert_eq!(rep_rst.action, EdidRuntimeAction::Restore);
+    assert_eq!(rep_rst.hold_ticks, 10);
+    assert!(!dev.transport().open_cfg().unwrap().edid_runtime_override);
+    assert_eq!(
+        &dev.transport().xdata()
+            [usize::from(XRAM_EDID_SHADOW)..usize::from(XRAM_EDID_SHADOW) + 256],
+        &fallback
+    );
+    let st_after_restore = dev.read_status().unwrap();
+    assert!(!st_after_restore.telemetry.unwrap().edid_override);
+
+    // Confirm 0xA0 0x05 packets were transmitted 4 times (commit256, commit128, pulse, restore).
+    let edid_cmds: Vec<(u8, u8)> = dev
+        .transport()
+        .tx_log()
+        .iter()
+        .filter(|r| r[1] == OP_OPEN_CFG && r[2] == CFG_SUB_EDID_CMD)
+        .map(|r| (r[3], r[4]))
+        .collect();
+    assert_eq!(edid_cmds, vec![(1, 25), (1, 15), (2, 30), (0, 10)]);
+}
+
+#[test]
+fn read_status_decodes_telemetry_mirror_and_stays_readonly_on_stock_and_open() {
+    use ms213x_proto::regs::{TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_BASE};
+
+    // Stock FW: telemetry is None and all opcodes are strictly read-only.
+    let mut stock_dev = Device::probe(MockTransport::for_model(ChipModel::Ms2130)).unwrap();
+    let stock_st = stock_dev.read_status().unwrap();
+    assert_eq!(stock_st.telemetry, None);
+    assert_all_logged_opcodes_readonly(stock_dev.transport());
+
+    // Open FW with populated 32-byte telemetry mirror at 0x1F20..0x1F3F.
+    let mut mock = MockTransport::for_model(ChipModel::Ms2131);
+    {
+        let x = mock.xdata_mut();
+        let tm = usize::from(XRAM_TELEMETRY_BASE);
+        x[tm..tm + 2].copy_from_slice(&TELEMETRY_MAGIC);
+        x[tm + 2] = TELEMETRY_VER;
+        x[tm + 3] = 99;
+        x[tm + 4] = 0x9B; // signal_present | hdmi_flag | video_running | interlaced | hdr_valid
+        x[tm + 5] = 4;
+        x[tm + 6..tm + 8].copy_from_slice(&720u16.to_le_bytes());
+        x[tm + 8..tm + 10].copy_from_slice(&480u16.to_le_bytes());
+        x[tm + 10..tm + 12].copy_from_slice(&5994u16.to_le_bytes());
+        x[tm + 12..tm + 14].copy_from_slice(&2700u16.to_le_bytes());
+        x[tm + 0x0E] = 0x10; // cs=0 (RGB), cd=0 (8-bit), pr=1
+        x[tm + 0x10] = 6; // VIC 6
+        x[tm + 0x12..tm + 0x14].copy_from_slice(&1920u16.to_le_bytes());
+        x[tm + 0x14..tm + 0x16].copy_from_slice(&1080u16.to_le_bytes());
+        x[tm + 0x16] = 60;
+        x[tm + 0x17] = 1;
+        x[tm + 0x18] = 3; // HLG
+        x[tm + 0x19] = 0x01; // edid_fsm=1, override=false
+        x[tm + 0x1A] = 0x02;
+        x[tm + 0x1B] = 59;
+        x[tm + 0x1C..tm + 0x20].copy_from_slice(&987_654u32.to_le_bytes());
+    }
+    let mut open_dev = Device::probe(mock).unwrap();
+    let open_st = open_dev.read_status().unwrap();
+    let tm = open_st.telemetry.expect("telemetry mirror decoded");
+    assert_eq!(tm.seq, 99);
+    assert!(tm.signal_present && tm.hdmi_flag && tm.video_running && tm.interlaced && tm.hdr_valid);
+    assert_eq!((tm.in_hactive, tm.in_vactive), (720, 480));
+    assert_eq!(tm.pixel_repetition, 1);
+    assert_eq!(tm.vic, 6);
+    assert_eq!((tm.out_hactive, tm.out_vactive), (1920, 1080));
+    assert_eq!(tm.hdr_eotf_name(), "hlg");
+    assert!(!tm.edid_override);
+    assert_eq!(tm.vsync_fps_last, 59);
+    assert_eq!(tm.vsync_cnt, 987_654);
+    assert_all_logged_opcodes_readonly(open_dev.transport());
+}

@@ -13,7 +13,7 @@ pub mod flash;
 pub mod flash_ops;
 pub mod status;
 
-pub use cfg::{AppliedCfgKey, ApplyProfileReport};
+pub use cfg::{AppliedCfgKey, ApplyProfileReport, EdidRuntimeReport};
 pub use device::{ChipInfo, Device};
 pub use error::ChipError;
 pub use flash::{DumpScope, FirmwareDump, FlashReadMethod};

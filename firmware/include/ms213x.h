@@ -97,6 +97,10 @@ SBIT(SPIM_DONE,  0xC8, 7);
 /* Fixed XDATA addresses outside linker --xram-size 0x1F00 */
 #define XRAM_PATH_MODE          0x1F00U
 
+/* Compact 32-byte LE live telemetry mirror (0x1F20..0x1F3F, 0 B XSEG) */
+#define XRAM_TELEMETRY_BASE     0x1F20U
+#define XRAM_TELEMETRY_LEN      32U
+
 #define XRAM_FW_DATE_MARK       0x1FC0U
 #define XRAM_FW_DATE_YY         0x1FC1U
 #define XRAM_FW_DATE_MM         0x1FC2U
@@ -110,6 +114,8 @@ SBIT(SPIM_DONE,  0xC8, 7);
 
 /* Active 256-byte EDID mirror inside host scan window 0x2000..0x2900 (0 B XSEG) */
 #define XRAM_EDID_SHADOW        0x2000U
+/* 256-byte host staging buffer for live runtime EDID upload (0x2100..0x21FF, 0 B XSEG) */
+#define XRAM_EDID_STAGE         0x2100U
 
 #if MS_IS_S_SERIES
 #define XRAM_REENUM_FLAG        0x3F02U

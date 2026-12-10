@@ -121,6 +121,7 @@ static __xdata uint8_t rx_phy_cd;
 static __xdata uint8_t rx_dc_tmp;
 static __xdata uint8_t afifo_wedge_ticks;
 static __xdata uint8_t afifo_recov_cd;
+static __xdata uint8_t tm_seq;
 static __xdata uint32_t rx_scratch32;
 
 /* Ascending +0..+3 byte-lane accessors: DWC HDMI RX commits side-effects on +3.
@@ -439,6 +440,17 @@ void hdmirx_init(uint32_t clk_hz)
     phy_eq_default();
     hdmi_rx_write32(REG_PHY_MODE, 0UL);
     hdmi_rx_sync_data_enable(0U);
+
+    {
+        uint8_t i;
+        for (i = 0U; i < XRAM_TELEMETRY_LEN; i++)
+            XBYTE[XRAM_TELEMETRY_BASE + i] = 0U;
+        XBYTE[XRAM_TELEMETRY_BASE + 0x00U] = (uint8_t)'T';
+        XBYTE[XRAM_TELEMETRY_BASE + 0x01U] = (uint8_t)'M';
+        XBYTE[XRAM_TELEMETRY_BASE + 0x02U] = 1U;
+        XBYTE[XRAM_TELEMETRY_BASE + 0x18U] = 0xFFU;
+        tm_seq = 0U;
+    }
 }
 
 static void rx_reset_pulse(void)
@@ -1153,6 +1165,65 @@ void hdmi_rx_reapply_raw_bypass(void)
 #endif
 }
 
+/* Compact 32-byte LE telemetry mirror (0x1F20..0x1F3A; +0x1B..0x1F owned by ISRs). */
+static void telemetry_mirror_update(void)
+{
+    volatile __xdata uint8_t *tm = &XBYTE[XRAM_TELEMETRY_BASE];
+    uint8_t flags = 0U;
+    uint8_t sig = signal_present;
+
+    if (sig != 0U) {
+        flags |= 0x01U;
+        if (rx_info.hdmi_flag != 0U)
+            flags |= 0x02U;
+    }
+    if (av_muted != 0U)
+        flags |= 0x04U;
+    if (video_running != 0U)
+        flags |= 0x08U;
+    if ((in_timing.polarity & 0x01U) == 0U)
+        flags |= 0x10U;
+    if ((in_timing.polarity & 0x02U) != 0U)
+        flags |= 0x20U;
+    if ((in_timing.polarity & 0x04U) != 0U)
+        flags |= 0x40U;
+
+    tm[0x00U] = (uint8_t)'T';
+    tm[0x01U] = (uint8_t)'M';
+    tm[0x02U] = 1U;
+    tm[0x03U] = ++tm_seq;
+    tm[0x04U] = flags;
+    tm[0x05U] = rx_state;
+    put_le16_x(&tm[0x06U], in_timing.hactive);
+    put_le16_x(&tm[0x08U], in_timing.vactive);
+    put_le16_x(&tm[0x0AU], in_timing.vfreq);
+    put_le16_x(&tm[0x0CU], in_timing.pixclk);
+    if (sig != 0U) {
+        tm[0x0EU] = (uint8_t)((rx_info.color_space & 0x03U)
+                              | ((rx_info.color_depth & 0x03U) << 2)
+                              | ((rx_info.clk_rpt & 0x0FU) << 4));
+        tm[0x0FU] = rx_info.colorimetry;
+        tm[0x10U] = rx_info.vic;
+        tm[0x11U] = rx_info.avi_q_yq;
+    } else {
+        tm[0x0EU] = 0U;
+        tm[0x0FU] = 0U;
+        tm[0x10U] = 0U;
+        tm[0x11U] = 0U;
+    }
+    put_le16_x(&tm[0x12U], out_timing.hactive);
+    put_le16_x(&tm[0x14U], out_timing.vactive);
+    tm[0x16U] = stream_fps;
+    tm[0x17U] = cur_format;
+    tm[0x18U] = 0xFFU;
+#if MS_HAS_HDMI_TX
+    tm[0x19U] = (uint8_t)((edid_fsm_state & 0x7FU) | (edid_runtime_override ? 0x80U : 0U));
+#else
+    tm[0x19U] = edid_runtime_override ? 0x80U : 0U;
+#endif
+    tm[0x1AU] = iec958_fs_code;
+}
+
 /* Non-blocking 10 ms tick HDMI RX lock FSM (fixes vendor tiliqua #180 warm-boot wedge). */
 void hdmi_rx_poll(void)
 {
@@ -1168,8 +1239,10 @@ void hdmi_rx_poll(void)
 #endif
 
     src_det = (XBYTE[REG_SRC_DETECT] & 0x01U) ? 1U : 0U;
-    if (rx_state == RX_ST_NO_SIGNAL && src_det == 0U)
+    if (rx_state == RX_ST_NO_SIGNAL && src_det == 0U) {
+        telemetry_mirror_update();
         return;
+    }
 
     live_tmds = hdmi_rx_get_tmds_clk();
     clk_chg = ((hdmi_rx_read32(REG_HDMI_ISTS) & CLK_CHANGE_ISTS) != 0UL) ? 1U : 0U;
@@ -1302,4 +1375,5 @@ void hdmi_rx_poll(void)
         rx_enter_nosig();
         break;
     }
+    telemetry_mirror_update();
 }

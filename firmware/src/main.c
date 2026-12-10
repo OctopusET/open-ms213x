@@ -102,7 +102,7 @@ void main(void)
         }
         if (erase_pending) {
             spi_ensure_ready();
-            (void)spi_erase_chip();
+            (void)spi_erase_fw_region();
             erase_pending = 0;
         }
         if (!recovery_mode) {

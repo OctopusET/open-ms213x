@@ -6,7 +6,10 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use ms213x_chip::{ChipInfo, DryRunReport, EdidReadResult, FirmwareDump, FlashReport, LiveStatus};
+use ms213x_chip::{
+    ChipInfo, DryRunReport, EdidReadResult, EdidRuntimeReport, FirmwareDump, FlashReport,
+    LiveStatus,
+};
 use ms213x_hid::DeviceInfo;
 use ms213x_proto::cfg::PatchOutput;
 use ms213x_proto::edid::EdidSummary;
@@ -266,6 +269,29 @@ pub fn print_edid_read_result(res: &EdidReadResult) {
     }
 }
 
+pub fn format_edid_runtime_report(rep: &EdidRuntimeReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "Action:       {}", rep.action);
+    let _ = writeln!(
+        out,
+        "HPD Hold:     {} ms ({} ticks)",
+        rep.hold_ms, rep.hold_ticks
+    );
+    if rep.bytes_staged > 0 {
+        let _ = writeln!(
+            out,
+            "Staged:       {} B (volatile; reverts on power cycle)",
+            rep.bytes_staged
+        );
+    } else {
+        let _ = writeln!(out, "Persistence:  volatile (reverts on power cycle)");
+    }
+    if let Some(ref summary) = rep.summary {
+        format_edid_summary(&mut out, "  ", summary);
+    }
+    out
+}
+
 fn format_live_status(st: &LiveStatus) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Device:       {} (family {})", st.model, st.family);
@@ -498,6 +524,19 @@ fn format_live_status(st: &LiveStatus) -> String {
             );
         }
         let _ = writeln!(out);
+    }
+
+    if let Some(tm) = st.telemetry {
+        let hdr_str = if !tm.hdr_valid || tm.hdr_eotf == 0xFF {
+            "none".to_string()
+        } else {
+            format!("{}({})", tm.hdr_eotf_name(), tm.hdr_eotf)
+        };
+        let _ = writeln!(
+            out,
+            "Telemetry:    VSYNC: {} ({} fps), edid_override={}, hdr_eotf={}, rx_state={}, seq={}",
+            tm.vsync_cnt, tm.vsync_fps_last, tm.edid_override, hdr_str, tm.rx_state, tm.seq
+        );
     }
 
     for note in &st.notes {
@@ -1409,5 +1448,45 @@ mod tests {
         assert!(txt.contains("transport=usbfs"));
         assert!(txt.contains("mode=hid-only"));
         assert!(txt.contains("path=/dev/bus/usb/001/009"));
+    }
+
+    #[test]
+    fn format_live_status_displays_telemetry_mirror_when_present_and_omits_on_stock() {
+        use ms213x_proto::regs::{TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_BASE};
+
+        let mut stock_mock = MockTransport::for_model(ChipModel::Ms2131s);
+        let mut stock_dev = Device::probe(stock_mock).unwrap();
+        let stock_st = stock_dev.read_status().unwrap();
+        assert_eq!(stock_st.telemetry, None);
+        let stock_txt = format_live_status(&stock_st);
+        assert!(!stock_txt.contains("Telemetry:"));
+        let stock_json = serde_json::to_value(&stock_st).unwrap();
+        assert!(stock_json["telemetry"].is_null());
+
+        stock_mock = MockTransport::for_model(ChipModel::Ms2131s);
+        {
+            let x = stock_mock.xdata_mut();
+            let base = usize::from(XRAM_TELEMETRY_BASE);
+            x[base..base + 2].copy_from_slice(&TELEMETRY_MAGIC);
+            x[base + 2] = TELEMETRY_VER;
+            x[base + 3] = 7;
+            x[base + 4] = 0x81; // signal_present | hdr_valid
+            x[base + 5] = 4; // rx_state
+            x[base + 0x18] = 2; // PQ / HDR10
+            x[base + 0x19] = 0x82; // edid_override=true, edid_fsm=2
+            x[base + 0x1B] = 60; // vsync_fps_last
+            x[base + 0x1C..base + 0x20].copy_from_slice(&123_456u32.to_le_bytes());
+        }
+        let mut open_dev = Device::probe(stock_mock).unwrap();
+        let open_st = open_dev.read_status().unwrap();
+        let open_txt = format_live_status(&open_st);
+        assert!(open_txt.contains(
+            "Telemetry:    VSYNC: 123456 (60 fps), edid_override=true, hdr_eotf=pq_hdr10(2), rx_state=4, seq=7\n"
+        ));
+        let open_json = serde_json::to_value(&open_st).unwrap();
+        assert_eq!(open_json["telemetry"]["vsync_cnt"], 123_456);
+        assert_eq!(open_json["telemetry"]["vsync_fps_last"], 60);
+        assert_eq!(open_json["telemetry"]["edid_override"], true);
+        assert_eq!(open_json["telemetry"]["hdr_eotf"], 2);
     }
 }

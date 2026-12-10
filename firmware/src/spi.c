@@ -9,10 +9,20 @@
 #define SPI_CMD_WREN            0x06U
 #define SPI_CMD_SE_4K           0x20U
 #define SPI_CMD_BE_32K          0x52U
-#define SPI_CMD_CE_60           0x60U
 #define SPI_CMD_RDID            0x9FU
-#define SPI_CMD_CE_C7           0xC7U
 #define SPI_CMD_BE_64K          0xD8U
+
+#if MS_IS_S_SERIES
+#define SPI_FW_SECTORS          25U
+#define SPI_SERIAL_ADDR_HI      0x01U
+#define SPI_SERIAL_ADDR_LO      0x8040U
+#define SPI_SERIAL_SAVE_LEN     16U
+#else
+#define SPI_FW_SECTORS          16U
+#define SPI_SERIAL_ADDR_HI      0x00U
+#define SPI_SERIAL_ADDR_LO      0xFC40U
+#define SPI_SERIAL_SAVE_LEN     8U
+#endif
 
 #define SPI_SR_WIP              0x01U
 #define SPIM_CFG_ON             0xD0U
@@ -23,6 +33,7 @@
 static __xdata uint8_t  spi_ahi;
 static __xdata uint16_t spi_alo;
 static __xdata uint8_t  spi_probe;
+static __xdata uint8_t  spi_serial_save[SPI_SERIAL_SAVE_LEN];
 
 /* Bounded poll prevents hanging the 8051 if SPI clock/hardware is wedged. */
 static uint8_t spi_wait_done(void) MS_NONBANKED
@@ -197,12 +208,7 @@ static uint8_t spi_erase_try(uint8_t op, uint8_t mark) MS_NONBANKED
         spi_wait_wip();
     }
     spi_wren();
-    if (op != SPI_CMD_CE_C7 && op != SPI_CMD_CE_60) {
-        spi_cmd_addr(op);
-    } else {
-        P2_2 = 0;
-        (void)spi_xfer_byte(op);
-    }
+    spi_cmd_addr(op);
     P2_2 = 1;
     spi_wait_wip();
     spi_read_cur(1U, &spi_probe);
@@ -220,13 +226,35 @@ uint8_t spi_erase_sector_cur(void) MS_NONBANKED
     return spi_erase_try(SPI_CMD_BE_32K, 0xAAU);
 }
 
-uint8_t spi_erase_chip(void) MS_NONBANKED
+/* Non-destructive FW-region erase: preserves per-unit serial and V3b OSD / log sectors. */
+uint8_t spi_erase_fw_region(void) MS_NONBANKED
 {
+    uint8_t i;
+    uint8_t has_serial = 0U;
+    uint8_t err = 0U;
+
+    spi_set_addr24(SPI_SERIAL_ADDR_HI, SPI_SERIAL_ADDR_LO);
+    spi_read_cur(SPI_SERIAL_SAVE_LEN, spi_serial_save);
+    for (i = 0U; i < SPI_SERIAL_SAVE_LEN; i++) {
+        if (spi_serial_save[i] != 0xFFU) {
+            has_serial = 1U;
+            break;
+        }
+    }
+
     spi_ahi = 0U;
     spi_alo = 0U;
-    if (spi_erase_try(SPI_CMD_CE_C7, 0x5AU) == 0U)
-        return 0U;
-    return spi_erase_try(SPI_CMD_CE_60, 0x5AU);
+    for (i = 0U; i < SPI_FW_SECTORS; i++) {
+        if (spi_erase_sector_cur() != 0U)
+            err = 1U;
+        spi_addr_add(0x1000U);
+    }
+
+    if (has_serial != 0U) {
+        spi_set_addr24(SPI_SERIAL_ADDR_HI, SPI_SERIAL_ADDR_LO);
+        spi_write_cur(SPI_SERIAL_SAVE_LEN, spi_serial_save);
+    }
+    return err;
 }
 
 uint32_t spi_flash_size_bytes(void) MS_NONBANKED

@@ -1495,3 +1495,103 @@ void stream_state_sync(void)
 #endif
         frame_rate_apply();
 }
+
+/* Main-loop config consumer body (BANK0): applies snapshot claimed under EA=0 in cfg.c. */
+void cfg_apply_claimed(void)
+{
+    uint8_t dirty = cfg_claim.dirty;
+    uint8_t dirty2 = cfg_claim.dirty2;
+    uint8_t pu_mask = cfg_claim.pu_mask;
+    uint8_t b, c, h, s;
+    uint8_t q_def;
+    uint8_t row;
+
+    if (dirty & CFG_DIRTY_NOSIG)
+        nosig_mode = cfg_live.nosig_mode;
+
+    if (dirty & CFG_DIRTY_PU) {
+        b = cfg_live.pu_def[0];
+        c = cfg_live.pu_def[1];
+        h = cfg_live.pu_def[2];
+        s = cfg_live.pu_def[3];
+        EA = 0;
+        if (pu_mask & 0x01U) pu_val[0] = b;
+        if (pu_mask & 0x02U) pu_val[1] = c;
+        if (pu_mask & 0x04U) pu_val[2] = h;
+        if (pu_mask & 0x08U) pu_val[3] = s;
+        EA = 1;
+    }
+
+    if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC | CFG_DIRTY_SHARPNESS)) {
+        EA = 0;
+        b = pu_val[0];
+        c = pu_val[1];
+        h = pu_val[2];
+        s = pu_val[3];
+        EA = 1;
+    } else {
+        b = 50U;
+        c = 50U;
+        h = 50U;
+        s = 50U;
+    }
+
+    if (dirty & CFG_DIRTY_RAW_BYPASS) {
+        raw_bypass_mode = cfg_live.raw_bypass_mode;
+        hdmi_rx_reapply_raw_bypass();
+    }
+
+    if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
+        uint8_t apply_mask = (dirty & CFG_DIRTY_MJPEG_VEHC) ? 0x0FU : pu_mask;
+        if (apply_mask != 0U)
+            vehc_apply_pu(apply_mask, b, c, h, s);
+    }
+
+    if (dirty & (CFG_DIRTY_SHARPNESS | CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
+        vehc_range_apply();
+#if MS_IS_S_SERIES
+        if ((dirty & CFG_DIRTY_PU) != 0U
+            && video_running != 0U
+            && cur_format == UVC_FMT_RGB24
+            && raw_bypass_mode == 0U) {
+            uint8_t eligible = (signal_present != 0U
+                                && rx_info.color_space == HDMI_RGB
+                                && (in_timing.polarity & 1U) != 0U
+                                && in_timing.hactive == out_timing.hactive
+                                && in_timing.vactive == out_timing.vactive) ? 1U : 0U;
+            uint8_t want_bp = (eligible != 0U
+                               && b == 50U && c == 50U && h == 50U && s == 50U) ? 1U : 0U;
+            uint8_t in_bp = (XBYTE[XRAM_PATH_MODE] == 0x20U) ? 1U : 0U;
+            if (want_bp != in_bp)
+                uvc_mark_vs_dirty();
+        }
+#endif
+    }
+
+    if (dirty & CFG_DIRTY_MJPEG_Q) {
+        q_def = cfg_live.mjpeg_q_default;
+        row = (q_def >= 1U && q_def <= MJPEG_QTAB_ROWS)
+            ? (uint8_t)(q_def - 1U)
+            : uvc_qtab_req;
+        if (row != mjpeg_qtab_row)
+            mjpeg_qtab_load(row);
+    }
+
+#if MS_SPDIF_CAPABLE
+    if (dirty & CFG_DIRTY_SPDIF)
+        audio_spdif_i2s_sync();
+#endif
+
+#if MS_HAS_HDMI_TX
+    if (dirty & CFG_DIRTY_EDID)
+        edid_filter_on_mode_change();
+#endif
+
+    if (dirty2 & CFG_DIRTY2_EDID_CMD)
+        edid_apply_runtime_cmd(cfg_claim.edid_act, cfg_claim.edid_hold);
+
+#if MS_ASPECT_CAPABLE
+    if (dirty2 & CFG_DIRTY2_ASPECT)
+        video_aspect_reapply();
+#endif
+}

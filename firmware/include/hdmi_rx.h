@@ -71,10 +71,12 @@ void hdmi_rx_reapply_raw_bypass(void);
 
 /* Fallback EDID RAM load and non-blocking HPD/SCDC control */
 extern const __code uint8_t fallback_edid[256];
+extern __xdata uint8_t edid_runtime_override;
 void edid_load_fallback_ram(void);
 void edid_init(void);
 void edid_poll_hpd(void);
 void edid_sync_src_det(uint8_t src_det);
 void hdmi_rx_hpd_set(uint8_t ready);
+void edid_apply_runtime_cmd(uint8_t action, uint8_t hold_ticks);
 
 #endif /* HDMI_RX_H */

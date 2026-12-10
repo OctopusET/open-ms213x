@@ -75,10 +75,28 @@ fn cmd_pkt(v3_or_rec: bool, payload8: [u8; 8]) -> Vec<u8> {
     }
 }
 
-fn make_seed_flash(bin_bytes: &[u8]) -> Vec<u8> {
+const V2_SERIAL_OFFSET: usize = 0x00_FC40;
+const V2_SERIAL_BYTES: [u8; 8] = *b"20260401";
+const V3_SERIAL_OFFSET: usize = 0x01_8040;
+const V3_SERIAL_BYTES: [u8; 16] = *b"2026040199887766";
+const V3_OSD_SENTINEL_OFFSET: usize = 0x01_A000;
+
+fn make_seed_flash(bin_bytes: &[u8], v3: bool) -> Vec<u8> {
     let mut buf = vec![0xFFu8; 0x10_0000];
     let n = bin_bytes.len().min(buf.len());
     buf[..n].copy_from_slice(&bin_bytes[..n]);
+    if v3 {
+        buf[V3_SERIAL_OFFSET..V3_SERIAL_OFFSET + V3_SERIAL_BYTES.len()]
+            .copy_from_slice(&V3_SERIAL_BYTES);
+        if n <= V3_OSD_SENTINEL_OFFSET {
+            for i in 0..0x1000usize {
+                buf[V3_OSD_SENTINEL_OFFSET + i] = (((i * 41) ^ 0x6D) & 0xFF) as u8;
+            }
+        }
+    } else {
+        buf[V2_SERIAL_OFFSET..V2_SERIAL_OFFSET + V2_SERIAL_BYTES.len()]
+            .copy_from_slice(&V2_SERIAL_BYTES);
+    }
     for i in 0..0x1000usize {
         buf[0x02_0000 + i] = (((i * 73) ^ (i >> 4) ^ 0x5A) & 0xFF) as u8;
         buf[0x03_0000 + i] = (((i * 37) ^ 0xA5) & 0xFF) as u8;
@@ -364,13 +382,13 @@ fn test2_ms213x_flash_normal(
         mxf_get("g_f7_r0".into()),
         mxf_set("s_f7_r1".into(), [0xF7, 0x00, 0, 0, 0, 0x00, 0x08, 0]),
         mxf_get("g_f7_r1".into()),
-        // 0xFE chip erase
+        // 0xFE non-destructive FW-region erase (preserves serial & >=0x019000 / 0x020000)
         mxf_set("s_fe".into(), [0xFE, 0, 0, 0, 0, 0, 0, 0]),
     ];
 
-    // 0xF8 write 2 pages (512 B) at 0x020000 in exact 6-byte chunks
+    // 0xF8 write 2 pages (512 B) at 0x001000 (inside erased FW region) in exact 6-byte chunks
     for pg in 0..2usize {
-        let addr = 0x02_0000usize + pg * 256;
+        let addr = 0x00_1000usize + pg * 256;
         script.push(mxf_set(
             format!("f8_open_{pg}"),
             [
@@ -396,10 +414,10 @@ fn test2_ms213x_flash_normal(
         }
     }
 
-    // Verify full 512 B via 0xF7 burst read
+    // Verify full 512 B via 0xF7 burst read at 0x001000
     script.push(mxf_set(
         "s_f7_arm_v".into(),
-        [0xF7, 0x01, 0x02, 0x00, 0x00, 0x02, 0x00, 0],
+        [0xF7, 0x01, 0x00, 0x10, 0x00, 0x02, 0x00, 0],
     ));
     for off in (0..512usize).step_by(8) {
         script.push(mxf_set(
@@ -455,15 +473,73 @@ fn test2_ms213x_flash_normal(
     if unwrap_reply(res.first_bytes("g_f7_r1")?, v3)? != &flash_bytes[0x02_0008..0x02_0010] {
         return Err(EmuError::Assertion("g_f7_r1 mismatch".into()));
     }
-    if res.model.ce_count != 1 {
+    if res.model.ce_count != 0 {
         return Err(EmuError::Assertion(format!(
-            "expected 1 chip erase, got {}",
+            "0xFE must not execute full-chip erase (ce_count={}, want 0)",
             res.model.ce_count
+        )));
+    }
+    let exp_se = if v3 { 25 } else { 16 };
+    if res.model.se_count != exp_se {
+        return Err(EmuError::Assertion(format!(
+            "0xFE expected {exp_se} sector erases, got {}",
+            res.model.se_count
         )));
     }
     if !res.model.flash[0..0x1000].iter().all(|&b| b == 0xFF) {
         return Err(EmuError::Assertion(
-            "chip erase did not clear sector 0".into(),
+            "0xFE erase did not clear sector 0".into(),
+        ));
+    }
+    if v3 {
+        if !res.model.flash[0x00_1200..V3_SERIAL_OFFSET]
+            .iter()
+            .all(|&b| b == 0xFF)
+            || !res.model.flash[V3_SERIAL_OFFSET + V3_SERIAL_BYTES.len()..0x01_9000]
+                .iter()
+                .all(|&b| b == 0xFF)
+        {
+            return Err(EmuError::Assertion(
+                "V3 0xFE did not erase 0x001200..0x01803F / 0x018050..0x018FFF to 0xFF".into(),
+            ));
+        }
+        if res.model.flash[V3_SERIAL_OFFSET..V3_SERIAL_OFFSET + V3_SERIAL_BYTES.len()]
+            != V3_SERIAL_BYTES
+        {
+            return Err(EmuError::Assertion(
+                "V3 0xFE corrupted factory serial at 0x018040".into(),
+            ));
+        }
+        if res.model.flash[V3_OSD_SENTINEL_OFFSET..V3_OSD_SENTINEL_OFFSET + 0x1000]
+            != flash_bytes[V3_OSD_SENTINEL_OFFSET..V3_OSD_SENTINEL_OFFSET + 0x1000]
+        {
+            return Err(EmuError::Assertion(
+                "V3 0xFE corrupted V3b OSD region at 0x01A000".into(),
+            ));
+        }
+    } else {
+        if !res.model.flash[0x00_1200..V2_SERIAL_OFFSET]
+            .iter()
+            .all(|&b| b == 0xFF)
+            || !res.model.flash[V2_SERIAL_OFFSET + V2_SERIAL_BYTES.len()..0x01_0000]
+                .iter()
+                .all(|&b| b == 0xFF)
+        {
+            return Err(EmuError::Assertion(
+                "V2 0xFE did not erase 0x001200..0x00FC3F / 0x00FC48..0x00FFFF to 0xFF".into(),
+            ));
+        }
+        if res.model.flash[V2_SERIAL_OFFSET..V2_SERIAL_OFFSET + V2_SERIAL_BYTES.len()]
+            != V2_SERIAL_BYTES
+        {
+            return Err(EmuError::Assertion(
+                "V2 0xFE corrupted factory serial at 0x00FC40".into(),
+            ));
+        }
+    }
+    if res.model.flash[0x02_0000..0x02_1000] != flash_bytes[0x02_0000..0x02_1000] {
+        return Err(EmuError::Assertion(
+            "0xFE corrupted upper flash sentinel at 0x020000".into(),
         ));
     }
 
@@ -474,7 +550,7 @@ fn test2_ms213x_flash_normal(
     if readback != page_data {
         return Err(EmuError::Assertion("0xF8->0xF7 readback mismatch!".into()));
     }
-    if &res.model.flash[0x02_0000..0x02_0200] != page_data.as_slice() {
+    if &res.model.flash[0x00_1000..0x00_1200] != page_data.as_slice() {
         return Err(EmuError::Assertion("virtual SPI flash mismatch!".into()));
     }
     let sha = sha256_hex(&page_data);
@@ -482,7 +558,7 @@ fn test2_ms213x_flash_normal(
         return Err(EmuError::Assertion("SHA-256 mismatch".into()));
     }
     println!(
-        "PASS Flash Test 2 ({target} ms213x_flash normal mode): setup_spi+0xFE+0xF8(512B)+0xF7 SHA-256={} OK",
+        "PASS Flash Test 2 ({target} ms213x_flash normal mode): setup_spi+0xFE(se={exp_se},ce=0,serial+0x20000_preserved)+0xF8(512B@0x1000)+0xF7 SHA-256={} OK",
         &sha[..12]
     );
     Ok(())
@@ -605,9 +681,9 @@ fn test3_fc_hid_only_bulk_and_exit(
             &[1, 0xFB, 0x03, 0x10, 0x00, 0, 0, 0, 0],
         ),
         HostStep::disable_erase(Vec::new()),
-        // Test 0xFF deferred chip erase + 0xFD poll -> wait -> 0xFD == 0
+        // Test 0xFF deferred non-destructive FW-region erase + 0xFD poll -> wait -> 0xFD == 0
         hid_set_step("ff_defer", 0x0301, 0, &[1, 0xFF, 0, 0, 0, 0, 0, 0, 0]),
-        HostStep::wait(200_000),
+        HostStep::wait(1_200_000),
         hid_set_step("fd_s", 0x0301, 0, &[1, 0xFD, 0, 0, 0, 0, 0, 0, 0]),
         HostStep::control_in("fd_g", hid_get(0x0301, 0, 9)),
         // Phase 3: Exit HID-only via 0xB6 DD FF 5A -> normal VID:PID
@@ -761,7 +837,7 @@ fn test3_fc_hid_only_bulk_and_exit(
         ));
     }
 
-    // Verify 0xFF deferred chip erase completed cleanly
+    // Verify 0xFF deferred non-destructive FW-region erase completed cleanly
     let fd_g = res.first_bytes("fd_g")?;
     if fd_g.len() < 4 || fd_g[..4] != [0x01, 0xFD, 0xFD, 0x00] {
         return Err(EmuError::Assertion(format!(
@@ -769,11 +845,46 @@ fn test3_fc_hid_only_bulk_and_exit(
             hex_str(fd_g)
         )));
     }
-    if res.model.ce_count != 1 || !res.model.flash[..0x4_0000].iter().all(|&b| b == 0xFF) {
+    let exp_t3_se = 3 + if v3 { 25 } else { 16 };
+    if res.model.ce_count != 0 || res.model.se_count != exp_t3_se {
         return Err(EmuError::Assertion(format!(
-            "0xFF chip erase incomplete: ce_count={}",
-            res.model.ce_count
+            "0xFF FW-region erase counts mismatch: ce_count={} (want 0), se_count={} (want {exp_t3_se})",
+            res.model.ce_count, res.model.se_count
         )));
+    }
+    if v3 {
+        if !res.model.flash[..V3_SERIAL_OFFSET]
+            .iter()
+            .all(|&b| b == 0xFF)
+            || !res.model.flash[V3_SERIAL_OFFSET + V3_SERIAL_BYTES.len()..0x01_9000]
+                .iter()
+                .all(|&b| b == 0xFF)
+            || res.model.flash[V3_SERIAL_OFFSET..V3_SERIAL_OFFSET + V3_SERIAL_BYTES.len()]
+                != V3_SERIAL_BYTES
+            || res.model.flash[V3_OSD_SENTINEL_OFFSET..V3_OSD_SENTINEL_OFFSET + 0x1000]
+                != flash_bytes[V3_OSD_SENTINEL_OFFSET..V3_OSD_SENTINEL_OFFSET + 0x1000]
+        {
+            return Err(EmuError::Assertion(
+                "V3 0xFF FW-region erase or serial/OSD preservation failed".into(),
+            ));
+        }
+    } else if !res.model.flash[..V2_SERIAL_OFFSET]
+        .iter()
+        .all(|&b| b == 0xFF)
+        || !res.model.flash[V2_SERIAL_OFFSET + V2_SERIAL_BYTES.len()..0x01_0000]
+            .iter()
+            .all(|&b| b == 0xFF)
+        || res.model.flash[V2_SERIAL_OFFSET..V2_SERIAL_OFFSET + V2_SERIAL_BYTES.len()]
+            != V2_SERIAL_BYTES
+    {
+        return Err(EmuError::Assertion(
+            "V2 0xFF FW-region erase or serial preservation failed".into(),
+        ));
+    }
+    if res.model.flash[0x02_0000..0x02_1000] != flash_bytes[0x02_0000..0x02_1000] {
+        return Err(EmuError::Assertion(
+            "0xFF corrupted upper flash sentinel at 0x020000".into(),
+        ));
     }
 
     // Verify clean soft disconnect/re-enumeration cycles (0xFC 1, 0xB6 DD FF 5A, 0xFC 1, 0xFC 0)
@@ -826,7 +937,7 @@ pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
         path: args.bin.clone(),
         source,
     })?;
-    let flash_bytes = make_seed_flash(&bin_bytes);
+    let flash_bytes = make_seed_flash(&bin_bytes, spec.v3);
 
     test1_p21_boot_normal(&code, &flash_bytes, &args.target, spec)?;
     test2_ms213x_flash_normal(&code, &flash_bytes, &args.target, spec)?;

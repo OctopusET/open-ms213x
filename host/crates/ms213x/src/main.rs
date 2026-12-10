@@ -16,7 +16,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use ms213x_chip::{ChipError, WriteMode};
 use ms213x_hid::{DeviceSelector, TransportError};
 use ms213x_proto::cfg::{
-    AspectMode, CfgKey, EdidMode, MjpegQDefault, MjpegVehcMode, NosigMode, parse_bool_str,
+    AspectMode, CfgKey, EDID_HPD_HOLD_DEFAULT_MS, EDID_HPD_HOLD_MAX_MS, EDID_HPD_HOLD_MIN_MS,
+    EdidMode, MjpegQDefault, MjpegVehcMode, NosigMode, parse_bool_str,
 };
 use ms213x_proto::image::OsdFit;
 
@@ -90,11 +91,40 @@ pub enum Command {
         watch: Option<u64>,
     },
 
-    /// Read live EDID from device RAM (strictly zero-write).
+    /// Read live EDID from device RAM, or upload/restore runtime EDID and pulse HPD on open firmware.
     Edid {
-        /// Write raw EDID binary to this file when available.
-        #[arg(long, value_name = "FILE")]
+        /// Write raw EDID binary to this file when reading live EDID.
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with_all = ["write", "restore", "hpd_pulse"]
+        )]
         raw: Option<PathBuf>,
+
+        /// Upload a 128-byte or 256-byte EDID binary to volatile RAM and pulse HPD (open firmware only).
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with_all = ["raw", "restore", "hpd_pulse"]
+        )]
+        write: Option<PathBuf>,
+
+        /// Restore compiled fallback / auto-DDC EDID and pulse HPD (open firmware only).
+        #[arg(long, conflicts_with_all = ["raw", "write", "hpd_pulse"])]
+        restore: bool,
+
+        /// Re-pulse HDMI RX HPD while keeping the active EDID (open firmware only).
+        #[arg(long, conflicts_with_all = ["raw", "write", "restore"])]
+        hpd_pulse: bool,
+
+        /// HPD low hold duration in milliseconds for --write/--restore/--hpd-pulse (100..=1000, default 150).
+        #[arg(
+            long,
+            value_name = "MS",
+            default_value_t = EDID_HPD_HOLD_DEFAULT_MS,
+            value_parser = parse_hold_ms_arg
+        )]
+        hold_ms: u16,
     },
 
     /// Dump SPI flash contents to a file (strictly zero-write by default).
@@ -435,6 +465,20 @@ fn parse_aspect_mode_arg(s: &str) -> Result<AspectMode, String> {
     AspectMode::parse_str(s).map_err(|e| e.to_string())
 }
 
+fn parse_hold_ms_arg(s: &str) -> Result<u16, String> {
+    let ms = s.trim().parse::<u16>().map_err(|_| {
+        format!(
+            "invalid --hold-ms '{s}' (expected {EDID_HPD_HOLD_MIN_MS}..={EDID_HPD_HOLD_MAX_MS})"
+        )
+    })?;
+    if !(EDID_HPD_HOLD_MIN_MS..=EDID_HPD_HOLD_MAX_MS).contains(&ms) {
+        return Err(format!(
+            "--hold-ms {ms} out of range (expected {EDID_HPD_HOLD_MIN_MS}..={EDID_HPD_HOLD_MAX_MS})"
+        ));
+    }
+    Ok(ms)
+}
+
 fn parse_pu_def_arg(s: &str) -> Result<[u8; 4], String> {
     let parts: Vec<&str> = s.split(',').map(str::trim).collect();
     if parts.len() != 4 {
@@ -556,7 +600,24 @@ fn run(cli: Cli) -> Result<u8, CliError> {
         Command::List => cmd::list::run(&selector, cli.json).map(|()| 0),
         Command::Info => cmd::info::run(&selector, cli.json).map(|()| 0),
         Command::Status { watch } => cmd::status::run(&selector, watch, cli.json).map(|()| 0),
-        Command::Edid { raw } => cmd::edid::run(&selector, raw.as_deref(), cli.json).map(|()| 0),
+        Command::Edid {
+            raw,
+            write,
+            restore,
+            hpd_pulse,
+            hold_ms,
+        } => cmd::edid::run(
+            &selector,
+            cmd::edid::EdidCliArgs {
+                raw_out: raw,
+                write_path: write,
+                restore,
+                hpd_pulse,
+                hold_ms,
+            },
+            cli.json,
+        )
+        .map(|()| 0),
         Command::Dump {
             out,
             offset,
@@ -880,5 +941,85 @@ mod tests {
             }
             other => panic!("expected Dump, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn clap_parses_edid_runtime_flags_and_enforces_mutual_exclusion() {
+        let def = Cli::try_parse_from(["ms213x", "edid"]).unwrap();
+        match def.command {
+            Command::Edid {
+                raw,
+                write,
+                restore,
+                hpd_pulse,
+                hold_ms,
+            } => {
+                assert_eq!(raw, None);
+                assert_eq!(write, None);
+                assert!(!restore);
+                assert!(!hpd_pulse);
+                assert_eq!(hold_ms, 150);
+            }
+            other => panic!("expected Edid, got {other:?}"),
+        }
+
+        let wr = Cli::try_parse_from([
+            "ms213x",
+            "edid",
+            "--write",
+            "custom.edid",
+            "--hold-ms",
+            "250",
+        ])
+        .unwrap();
+        match wr.command {
+            Command::Edid { write, hold_ms, .. } => {
+                assert_eq!(write, Some(PathBuf::from("custom.edid")));
+                assert_eq!(hold_ms, 250);
+            }
+            other => panic!("expected Edid, got {other:?}"),
+        }
+
+        let rst = Cli::try_parse_from(["ms213x", "edid", "--restore", "--hold-ms", "100"]).unwrap();
+        assert!(matches!(
+            rst.command,
+            Command::Edid {
+                restore: true,
+                hold_ms: 100,
+                ..
+            }
+        ));
+
+        let pulse =
+            Cli::try_parse_from(["ms213x", "edid", "--hpd-pulse", "--hold-ms", "1000"]).unwrap();
+        assert!(matches!(
+            pulse.command,
+            Command::Edid {
+                hpd_pulse: true,
+                hold_ms: 1000,
+                ..
+            }
+        ));
+
+        // Out-of-range --hold-ms rejected.
+        assert!(Cli::try_parse_from(["ms213x", "edid", "--hpd-pulse", "--hold-ms", "99"]).is_err());
+        assert!(
+            Cli::try_parse_from(["ms213x", "edid", "--hpd-pulse", "--hold-ms", "1001"]).is_err()
+        );
+
+        // Mutually exclusive combinations rejected.
+        assert!(Cli::try_parse_from(["ms213x", "edid", "--write", "a.bin", "--restore"]).is_err());
+        assert!(
+            Cli::try_parse_from(["ms213x", "edid", "--write", "a.bin", "--hpd-pulse"]).is_err()
+        );
+        assert!(Cli::try_parse_from(["ms213x", "edid", "--restore", "--hpd-pulse"]).is_err());
+        assert!(
+            Cli::try_parse_from(["ms213x", "edid", "--raw", "out.bin", "--write", "a.bin"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["ms213x", "edid", "--raw", "out.bin", "--restore"]).is_err());
+        assert!(
+            Cli::try_parse_from(["ms213x", "edid", "--raw", "out.bin", "--hpd-pulse"]).is_err()
+        );
     }
 }

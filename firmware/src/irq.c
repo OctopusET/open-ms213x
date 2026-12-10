@@ -29,10 +29,17 @@ INTERRUPT(int1_isr, 2)
 {
     XBYTE[REG_INT1_PEND_CLR] = 0U;
     int1_tick_count++;
+    if (++XBYTE[XRAM_TELEMETRY_BASE + 0x1CU] == 0U) {
+        if (++XBYTE[XRAM_TELEMETRY_BASE + 0x1DU] == 0U) {
+            if (++XBYTE[XRAM_TELEMETRY_BASE + 0x1EU] == 0U)
+                XBYTE[XRAM_TELEMETRY_BASE + 0x1FU]++;
+        }
+    }
 }
 
 INTERRUPT(fps_lock_irq, 3)
 {
     TF1 = 0;
+    XBYTE[XRAM_TELEMETRY_BASE + 0x1BU] = int1_tick_count;
     int1_tick_count = 0U;
 }

@@ -18,6 +18,7 @@ extern __xdata uint8_t edid_fsm_state;
 void edid_filter_init(void);
 void edid_task(void);
 void edid_filter_on_mode_change(void);
+void edid_filter_on_runtime_cmd(uint8_t action, uint8_t hold_ticks);
 
 #endif /* MS_HAS_HDMI_TX */
 

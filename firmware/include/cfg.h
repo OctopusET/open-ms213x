@@ -73,6 +73,7 @@
 #define CFG_SUB_GET_DEFAULT         0x02U
 #define CFG_SUB_SET_KEY             0x03U
 #define CFG_SUB_RESET_RAM           0x04U
+#define CFG_SUB_EDID_CMD            0x05U
 
 #define CFG_ERR_OK                  0U
 #define CFG_ERR_BAD_KEY             1U
@@ -104,6 +105,7 @@
 #define CFG_DIRTY_EDID              0x40U
 #define CFG_DIRTY_PU                0x80U
 #define CFG_DIRTY2_ASPECT           0x01U
+#define CFG_DIRTY2_EDID_CMD         0x04U
 
 /* Mutable 24-byte policy body (mirrored in __xdata cfg_live). */
 struct ms_cfg_body {
@@ -139,7 +141,17 @@ struct ms_cfg_blob {
 /* Defined in isolated TU src/cfg_blob.c; read ONLY via volatile __code pointer in cfg.c. */
 extern const __code struct ms_cfg_blob ms_cfg_default;
 
+/* Atomic main-loop claim snapshot handed from cfg.c (HOME) to video.c (BANK0). */
+struct ms_cfg_claim {
+    uint8_t dirty;
+    uint8_t dirty2;
+    uint8_t pu_mask;
+    uint8_t edid_act;
+    uint8_t edid_hold;
+};
+
 extern __xdata struct ms_cfg_body cfg_live;
+extern __xdata struct ms_cfg_claim cfg_claim;
 extern __xdata uint8_t cfg_source;
 extern volatile __xdata uint8_t cfg_dirty;
 extern volatile __xdata uint8_t cfg_dirty2;
@@ -147,6 +159,7 @@ extern volatile __xdata uint8_t cfg_dirty2;
 void cfg_init(void) MS_NONBANKED;
 void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED;
 void cfg_apply_pending(void) MS_NONBANKED;
+void cfg_apply_claimed(void);
 #if MS_ENABLE_UVC_XU
 uint8_t cfg_get_default_key(uint8_t key) MS_NONBANKED;
 uint8_t cfg_set_key_val(uint8_t key, uint8_t val) MS_NONBANKED;

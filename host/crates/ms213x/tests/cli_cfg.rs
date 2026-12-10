@@ -685,3 +685,32 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
         .expect("run config set aspect_mode bogus");
     assert_eq!(bad_val.status.code(), Some(2));
 }
+
+#[test]
+fn cli_edid_write_validates_file_and_flags_before_usb() {
+    let dir = tmp_dir("edid_write_validation");
+    let bad_edid_path = dir.join("bad_edid.bin");
+    std::fs::write(&bad_edid_path, [0xAAu8; 128]).unwrap();
+
+    // Corrupt EDID file must fail locally with exit code 1 before touching USB.
+    let bad_edid = Command::new(bin_path())
+        .args(["edid", "--write"])
+        .arg(&bad_edid_path)
+        .output()
+        .expect("run ms213x edid --write bad_edid.bin");
+    assert_eq!(bad_edid.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad_edid.stderr).contains("EDID"));
+
+    // Out-of-range --hold-ms and conflicting flags must fail with clap exit code 2.
+    let bad_hold = Command::new(bin_path())
+        .args(["edid", "--hpd-pulse", "--hold-ms", "50"])
+        .output()
+        .expect("run ms213x edid --hpd-pulse --hold-ms 50");
+    assert_eq!(bad_hold.status.code(), Some(2));
+
+    let conflict = Command::new(bin_path())
+        .args(["edid", "--restore", "--hpd-pulse"])
+        .output()
+        .expect("run ms213x edid --restore --hpd-pulse");
+    assert_eq!(conflict.status.code(), Some(2));
+}

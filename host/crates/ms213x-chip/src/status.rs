@@ -20,7 +20,8 @@ use ms213x_proto::regs::{
     REG_PDEC_GCP_AVMUTE, REG_PDEC_STS, REG_PDEC_VSI_PAYLOAD0, REG_SRC_DETECT, REG_V2_MJPEG_BASE,
     REG_V3_AUD_MIX_COEFF, REG_V3_CLK_EN_1, REG_V3_MJPEG_BASE, REG_V3_PATH_FLAGS,
     REG_V3_SDRAM_FILL_CTRL, REG_V3_UAC_RATE_BASE, REG_V3_VIDEO_MUTE, REG_Z6_OSD_ROW_IDX,
-    V2_MJPEG_BLOCK_LEN, V3_MJPEG_BLOCK_LEN,
+    TelemetryMirror, V2_MJPEG_BLOCK_LEN, V3_MJPEG_BLOCK_LEN, XRAM_TELEMETRY_BASE,
+    XRAM_TELEMETRY_LEN, decode_telemetry_mirror,
 };
 use ms213x_proto::video::{
     HdmiTxStatus, MjpegStatus, OsdStatus, PictureControls, ScalerStatus, decode_hdmi_tx,
@@ -63,6 +64,7 @@ pub struct LiveStatus {
     pub mjpeg: Option<MjpegStatus>,
     pub hdmi_tx: Option<HdmiTxStatus>,
     pub osd: Option<OsdStatus>,
+    pub telemetry: Option<TelemetryMirror>,
     pub torn_read_retries: u8,
     pub notes: Vec<String>,
 }
@@ -342,6 +344,12 @@ impl<T: Transport> Device<T> {
             None
         };
 
+        let telemetry = self
+            .read_xdata(XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN)
+            .ok()
+            .and_then(|b| <[u8; XRAM_TELEMETRY_LEN]>::try_from(b).ok())
+            .and_then(|arr| decode_telemetry_mirror(&arr));
+
         let notes = Vec::new();
 
         Ok(LiveStatus {
@@ -354,6 +362,7 @@ impl<T: Transport> Device<T> {
             mjpeg,
             hdmi_tx,
             osd,
+            telemetry,
             torn_read_retries: retries,
             notes,
         })

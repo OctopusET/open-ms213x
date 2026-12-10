@@ -14,6 +14,18 @@ pub const REG_CHIP_ID_2109: u16 = 0xF800;
 pub const INFO_BLOCK_ADDR: u16 = 0x1FC0;
 pub const INFO_BLOCK_LEN: usize = 64;
 
+// Open-firmware compact XRAM telemetry mirror (32 bytes, 0x1F20..0x1F3F)
+pub const XRAM_TELEMETRY_BASE: u16 = 0x1F20;
+pub const XRAM_TELEMETRY_LEN: usize = 32;
+pub const TELEMETRY_MAGIC: [u8; 2] = *b"TM";
+pub const TELEMETRY_VER: u8 = 1;
+
+// Open-firmware EDID shadow (0x2000..0x20FF) and runtime staging buffer (0x2100..0x21FF)
+pub const XRAM_EDID_SHADOW: u16 = 0x2000;
+pub const XRAM_EDID_STAGE: u16 = 0x2100;
+pub const XRAM_EDID_STAGE_LEN: usize = 256;
+pub const REG_EDID_RAM: u16 = 0xF900;
+
 // Loop-out firmware EDID RAM scan window (XDATA)
 pub const EDID_XDATA_SCAN_START: u16 = 0x2000;
 pub const EDID_XDATA_SCAN_END: u16 = 0x2900;
@@ -210,6 +222,107 @@ impl InfoBlock {
     }
 }
 
+/// Decoded 32-byte open-firmware XRAM telemetry mirror (`0x1F20..0x1F3F`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryMirror {
+    pub ver: u8,
+    pub seq: u8,
+    pub flags_raw: u8,
+    pub signal_present: bool,
+    pub hdmi_flag: bool,
+    pub av_muted: bool,
+    pub video_running: bool,
+    pub interlaced: bool,
+    pub hsync_pos: bool,
+    pub vsync_pos: bool,
+    pub hdr_valid: bool,
+    pub rx_state: u8,
+    pub in_hactive: u16,
+    pub in_vactive: u16,
+    pub in_vfreq_x100: u16,
+    pub in_pixclk_10k: u16,
+    pub color_space: u8,
+    pub color_depth_code: u8,
+    pub pixel_repetition: u8,
+    pub colorimetry: u8,
+    pub vic: u8,
+    pub avi_q_yq: u8,
+    pub out_hactive: u16,
+    pub out_vactive: u16,
+    pub stream_fps: u8,
+    pub cur_format: u8,
+    pub hdr_eotf: u8,
+    pub edid_fsm: u8,
+    pub edid_override: bool,
+    pub iec958_fs_code: u8,
+    pub vsync_fps_last: u8,
+    pub vsync_cnt: u32,
+}
+
+impl TelemetryMirror {
+    /// Human-readable label for `hdr_eotf` (or `"none"` when `!hdr_valid` or `0xFF`).
+    pub const fn hdr_eotf_name(&self) -> &'static str {
+        if !self.hdr_valid || self.hdr_eotf == 0xFF {
+            return "none";
+        }
+        match self.hdr_eotf {
+            0 => "sdr",
+            1 => "hdr_gamma",
+            2 => "pq_hdr10",
+            3 => "hlg",
+            _ => "unknown",
+        }
+    }
+}
+
+/// Decode the 32-byte open-firmware XRAM telemetry mirror read from `0x1F20..0x1F3F`.
+///
+/// Returns `None` if magic (`"TM"`) or version (`1`) does not match (e.g. stock firmware).
+pub const fn decode_telemetry_mirror(buf: &[u8; XRAM_TELEMETRY_LEN]) -> Option<TelemetryMirror> {
+    if buf[0] != TELEMETRY_MAGIC[0] || buf[1] != TELEMETRY_MAGIC[1] || buf[2] != TELEMETRY_VER {
+        return None;
+    }
+
+    let flags_raw = buf[0x04];
+    let cs_cd = buf[0x0E];
+    let edid_state = buf[0x19];
+
+    Some(TelemetryMirror {
+        ver: buf[0x02],
+        seq: buf[0x03],
+        flags_raw,
+        signal_present: (flags_raw & 0x01) != 0,
+        hdmi_flag: (flags_raw & 0x02) != 0,
+        av_muted: (flags_raw & 0x04) != 0,
+        video_running: (flags_raw & 0x08) != 0,
+        interlaced: (flags_raw & 0x10) != 0,
+        hsync_pos: (flags_raw & 0x20) != 0,
+        vsync_pos: (flags_raw & 0x40) != 0,
+        hdr_valid: (flags_raw & 0x80) != 0,
+        rx_state: buf[0x05],
+        in_hactive: u16::from_le_bytes([buf[0x06], buf[0x07]]),
+        in_vactive: u16::from_le_bytes([buf[0x08], buf[0x09]]),
+        in_vfreq_x100: u16::from_le_bytes([buf[0x0A], buf[0x0B]]),
+        in_pixclk_10k: u16::from_le_bytes([buf[0x0C], buf[0x0D]]),
+        color_space: cs_cd & 0x03,
+        color_depth_code: (cs_cd >> 2) & 0x03,
+        pixel_repetition: (cs_cd >> 4) & 0x0F,
+        colorimetry: buf[0x0F],
+        vic: buf[0x10],
+        avi_q_yq: buf[0x11],
+        out_hactive: u16::from_le_bytes([buf[0x12], buf[0x13]]),
+        out_vactive: u16::from_le_bytes([buf[0x14], buf[0x15]]),
+        stream_fps: buf[0x16],
+        cur_format: buf[0x17],
+        hdr_eotf: buf[0x18],
+        edid_fsm: edid_state & 0x7F,
+        edid_override: (edid_state & 0x80) != 0,
+        iec958_fs_code: buf[0x1A],
+        vsync_fps_last: buf[0x1B],
+        vsync_cnt: u32::from_le_bytes([buf[0x1C], buf[0x1D], buf[0x1E], buf[0x1F]]),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +342,92 @@ mod tests {
         let hdr = info.mirrored_header.expect("mirrored header");
         assert_eq!(hdr.code_len_field, 0x8000);
         assert_eq!(hdr.build_stamp.to_string(), "2025-08-26");
+    }
+
+    #[test]
+    fn telemetry_mirror_decodes_exact_le_layout_and_rejects_stock() {
+        assert_eq!(decode_telemetry_mirror(&[0u8; XRAM_TELEMETRY_LEN]), None);
+
+        let mut bad_ver = [0u8; XRAM_TELEMETRY_LEN];
+        bad_ver[0..2].copy_from_slice(&TELEMETRY_MAGIC);
+        bad_ver[2] = 2;
+        assert_eq!(decode_telemetry_mirror(&bad_ver), None);
+
+        let mut buf = [0u8; XRAM_TELEMETRY_LEN];
+        buf[0x00..0x02].copy_from_slice(&TELEMETRY_MAGIC);
+        buf[0x02] = TELEMETRY_VER;
+        buf[0x03] = 42;
+        // signal_present | hdmi_flag | video_running | hsync_pos | vsync_pos | hdr_valid
+        buf[0x04] = 0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80;
+        buf[0x05] = 4;
+        buf[0x06..0x08].copy_from_slice(&1920u16.to_le_bytes());
+        buf[0x08..0x0A].copy_from_slice(&1080u16.to_le_bytes());
+        buf[0x0A..0x0C].copy_from_slice(&5994u16.to_le_bytes());
+        buf[0x0C..0x0E].copy_from_slice(&14850u16.to_le_bytes());
+        // cs=2 (YCbCr444), cd=1 (10-bit), clk_rpt=1
+        buf[0x0E] = 2 | (1 << 2) | (1 << 4);
+        buf[0x0F] = 6;
+        buf[0x10] = 16;
+        buf[0x11] = 0x24;
+        buf[0x12..0x14].copy_from_slice(&1280u16.to_le_bytes());
+        buf[0x14..0x16].copy_from_slice(&720u16.to_le_bytes());
+        buf[0x16] = 60;
+        buf[0x17] = 1;
+        buf[0x18] = 2; // PQ / HDR10
+        buf[0x19] = 0x80 | 3; // edid_override=true, edid_fsm=3
+        buf[0x1A] = 0x02;
+        buf[0x1B] = 60;
+        buf[0x1C..0x20].copy_from_slice(&0x0102_0304u32.to_le_bytes());
+
+        let tm = decode_telemetry_mirror(&buf).expect("valid telemetry mirror");
+        assert_eq!(tm.ver, 1);
+        assert_eq!(tm.seq, 42);
+        assert!(tm.signal_present);
+        assert!(tm.hdmi_flag);
+        assert!(!tm.av_muted);
+        assert!(tm.video_running);
+        assert!(!tm.interlaced);
+        assert!(tm.hsync_pos);
+        assert!(tm.vsync_pos);
+        assert!(tm.hdr_valid);
+        assert_eq!(tm.rx_state, 4);
+        assert_eq!(tm.in_hactive, 1920);
+        assert_eq!(tm.in_vactive, 1080);
+        assert_eq!(tm.in_vfreq_x100, 5994);
+        assert_eq!(tm.in_pixclk_10k, 14850);
+        assert_eq!(tm.color_space, 2);
+        assert_eq!(tm.color_depth_code, 1);
+        assert_eq!(tm.pixel_repetition, 1);
+        assert_eq!(tm.colorimetry, 6);
+        assert_eq!(tm.vic, 16);
+        assert_eq!(tm.avi_q_yq, 0x24);
+        assert_eq!(tm.out_hactive, 1280);
+        assert_eq!(tm.out_vactive, 720);
+        assert_eq!(tm.stream_fps, 60);
+        assert_eq!(tm.cur_format, 1);
+        assert_eq!(tm.hdr_eotf, 2);
+        assert_eq!(tm.hdr_eotf_name(), "pq_hdr10");
+        assert_eq!(tm.edid_fsm, 3);
+        assert!(tm.edid_override);
+        assert_eq!(tm.iec958_fs_code, 0x02);
+        assert_eq!(tm.vsync_fps_last, 60);
+        assert_eq!(tm.vsync_cnt, 0x0102_0304);
+
+        // When hdr_eotf == 0xFF or hdr_valid == false, hdr_eotf_name is "none".
+        buf[0x18] = 0xFF;
+        assert_eq!(
+            decode_telemetry_mirror(&buf).unwrap().hdr_eotf_name(),
+            "none"
+        );
+        buf[0x18] = 3;
+        assert_eq!(
+            decode_telemetry_mirror(&buf).unwrap().hdr_eotf_name(),
+            "hlg"
+        );
+        buf[0x04] &= !0x80;
+        assert_eq!(
+            decode_telemetry_mirror(&buf).unwrap().hdr_eotf_name(),
+            "none"
+        );
     }
 }

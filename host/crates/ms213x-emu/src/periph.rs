@@ -125,6 +125,10 @@ pub enum HostAction {
         addr: u16,
         val: u8,
     },
+    PokeXramSlice {
+        addr: u16,
+        data: Vec<u8>,
+    },
     HdmiMode {
         mode: String,
         sticky_scdc_err: bool,
@@ -239,6 +243,13 @@ impl HostStep {
         Self {
             name: "__poke_xram__".into(),
             action: HostAction::PokeXram { addr, val },
+        }
+    }
+
+    pub fn poke_xram_slice(addr: u16, data: Vec<u8>) -> Self {
+        Self {
+            name: "__poke_xram_slice__".into(),
+            action: HostAction::PokeXramSlice { addr, data },
         }
     }
 
@@ -2270,6 +2281,17 @@ impl ChipModel {
                     format!("POKE:0x{addr:04X}=0x{val:02X}"),
                 );
                 self.next_at = Some(cpu.icount + 150_000);
+            }
+            HostAction::PokeXramSlice { addr, data } => {
+                let start = usize::from(addr);
+                let end = start + data.len();
+                cpu.x[start..end].copy_from_slice(&data);
+                push_note(
+                    &mut self.results,
+                    cpu.icount,
+                    format!("POKE_SLICE:0x{addr:04X}+{}", data.len()),
+                );
+                self.next_at = Some(cpu.icount + 2_000);
             }
             HostAction::HdmiMode {
                 mode,

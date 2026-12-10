@@ -14,12 +14,15 @@ use ms213x_proto::cfg::{
     find_mscf_magic_positions,
 };
 use ms213x_proto::image::{HEADER_LEN, MagicClass, V3_BANKED_CODE_LEN, compute_header_sum, sum16};
+use ms213x_proto::{
+    TelemetryMirror, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN, decode_telemetry_mirror,
+};
 
 use crate::EmuError;
 use crate::fixtures::{
-    CFG_DESC_RECOVERY, build_dirty_hdmi20_edid_256, expected_qtab_raster_row, expected_qtab_row,
-    gd, hdmi_mode, hid_get, hid_set, make_flash_with_serial, make_vs_probe, make_vs_probe_q,
-    parse_tlv, r16, r16_be, utf16_desc, uvc_get, uvc_set,
+    CFG_DESC_RECOVERY, HdmiModeSpec, build_dirty_hdmi20_edid_256, expected_qtab_raster_row,
+    expected_qtab_row, gd, hdmi_mode, hid_get, hid_set, make_flash_with_serial, make_vs_probe,
+    make_vs_probe_q, parse_tlv, r16, r16_be, utf16_desc, uvc_get, uvc_set,
 };
 use crate::periph::{ChipModelConfig, HostStep, StepOutcome, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
@@ -856,7 +859,13 @@ fn check_hid_0xa0_and_recovery(
     // 2. Invalid subcommands, bad keys, out-of-range values, unsupported SPDIF
     script.extend(hid_cfg_steps(
         "sub_bad",
-        [0xA0, 0x05, 0, 0, 0, 0, 0, 0],
+        [0xA0, 0x06, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "edid_bad_act",
+        [0xA0, 0x05, 3, 15, 0, 0, 0, 0],
         numbered,
         4,
     ));
@@ -1112,7 +1121,8 @@ fn check_hid_0xa0_and_recovery(
             ]
         || hid_cfg_reply(&res, "live_oob", numbered)? != [0xA0, 0x81, 24, 0, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "def_oob", numbered)? != [0xA0, 0x82, 24, 0, 0, 0, 0, 2]
-        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x85, 0, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x86, 0, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "edid_bad_act", numbered)? != [0xA0, 0x85, 3, 15, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_18", numbered)? != [0xA0, 0x83, 18, 0, 0, 0, 0, 1]
@@ -1276,6 +1286,12 @@ fn check_hid_0xa0_and_recovery(
         true,
         0,
     ));
+    script_rec.extend(hid_cfg_steps(
+        "edid_rec",
+        [0xA0, 0x05, 1, 15, 0, 0, 0, 0],
+        true,
+        0,
+    ));
     script_rec.push(HostStep::snapshot("rec_a0_end"));
 
     let res_rec = run_flash_profile(
@@ -1305,6 +1321,7 @@ fn check_hid_0xa0_and_recovery(
         || hid_cfg_reply(&res_rec, "live0", true)? != [0xA0, 0x81, 0, 0, 0, 0, 0, 0]
         || hid_cfg_reply(&res_rec, "set0", true)? != [0xA0, 0x83, 0, 0, 0, 0, 0, 4]
         || hid_cfg_reply(&res_rec, "rst", true)? != [0xA0, 0x84, 0, 0, 0, 0, 0, 4]
+        || hid_cfg_reply(&res_rec, "edid_rec", true)? != [0xA0, 0x85, 1, 15, 0, 0, 0, 4]
     {
         return Err(EmuError::Assertion(
             "HID-only 0xA0 recovery reply mismatch".into(),
@@ -2245,24 +2262,8 @@ fn check_uvc_xu(
     Ok(true)
 }
 
-/// Verify V2 hardware aspect-ratio pillarbox, letterbox, 1080i, guards, and live 0xA0 toggle.
-fn check_v2_aspect_ratio(
-    code: &[u8],
-    syms: &BTreeMap<String, u32>,
-    target: &str,
-) -> Result<(), EmuError> {
-    let sig_addr = sym_u16(syms, "_signal_present")?;
-    let rx_st_addr = sym_u16(syms, "_rx_state")?;
-    let flash_bytes = make_flash_with_serial(false);
-
-    let is_locked = WaitCond::new(move |c, _m| {
-        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
-    });
-    let is_unplugged = WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
-
-    let m_480p = hdmi_mode("480p60_rgb")
-        .ok_or_else(|| EmuError::Assertion("missing 480p60_rgb fixture".into()))?;
-    let m_1080i = hdmi_mode("1080p60_rgb")
+fn make_1080i_mode() -> Result<HdmiModeSpec, EmuError> {
+    Ok(hdmi_mode("1080p60_rgb")
         .ok_or_else(|| EmuError::Assertion("missing 1080p60_rgb fixture".into()))?
         .with_overrides(
             true,
@@ -2283,7 +2284,63 @@ fn check_v2_aspect_ratio(
                 (0xE19C, 0x002C_0058),
                 (0xE3A4, 0x0508_A800),
             ],
-        );
+        ))
+}
+
+fn hid_b6_step(name: &str, addr: u16, val: u8, numbered: bool, iface: u8) -> HostStep {
+    let payload8 = [
+        0xB6,
+        (addr >> 8) as u8,
+        (addr & 0xFF) as u8,
+        val,
+        0,
+        0,
+        0,
+        0,
+    ];
+    if numbered {
+        let mut pkt = [0u8; 9];
+        pkt[0] = 0x01;
+        pkt[1..9].copy_from_slice(&payload8);
+        let (setup, data) = hid_set(0x0301, iface, &pkt);
+        HostStep::control_out(name, setup, data)
+    } else {
+        let (setup, data) = hid_set(0x0300, iface, &payload8);
+        HostStep::control_out(name, setup, data)
+    }
+}
+
+fn decode_tm_from_xram(x: &[u8], tag: &str) -> Result<TelemetryMirror, EmuError> {
+    let base = usize::from(XRAM_TELEMETRY_BASE);
+    let raw: [u8; XRAM_TELEMETRY_LEN] = x[base..base + XRAM_TELEMETRY_LEN]
+        .try_into()
+        .expect("32-byte telemetry mirror");
+    decode_telemetry_mirror(&raw).ok_or_else(|| {
+        EmuError::Assertion(format!(
+            "{tag}: invalid telemetry mirror at 0x{XRAM_TELEMETRY_BASE:04X}: {}",
+            hex_str(&raw)
+        ))
+    })
+}
+
+/// Verify V2 hardware aspect-ratio pillarbox, letterbox, 1080i, guards, and live 0xA0 toggle.
+fn check_v2_aspect_ratio(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let flash_bytes = make_flash_with_serial(false);
+
+    let is_locked = WaitCond::new(move |c, _m| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
+    });
+    let is_unplugged = WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+
+    let m_480p = hdmi_mode("480p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 480p60_rgb fixture".into()))?;
+    let m_1080i = make_1080i_mode()?;
 
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -2468,6 +2525,443 @@ fn check_v2_aspect_ratio(
     assert_otg("letterbox_1080_1600", full_1600, letter_1600, (1600, 900))?;
     assert_otg("ilace_1080i_1080p", full_1080, full_1080, (1920, 1080))?;
     assert_otg("ilace_1080i_1600", full_1600, letter_1600, (1600, 900))?;
+
+    // Verify interlaced field-height fix: REG_SCALER_IN_H (0xF60C) is 540 for 1080i
+    // while frame height (1080) was preserved for scaler_compute_aspect() above.
+    let sc_in_h_prog = r16(&res.snapshot("letterbox_1080_1600")?.x[..], 0xF60C);
+    let sc_in_h_i1080 = r16(&res.snapshot("ilace_1080i_1080p")?.x[..], 0xF60C);
+    let sc_in_h_i1600 = r16(&res.snapshot("ilace_1080i_1600")?.x[..], 0xF60C);
+    if sc_in_h_prog != 1080 || sc_in_h_i1080 != 540 || sc_in_h_i1600 != 540 {
+        return Err(EmuError::Assertion(format!(
+            "{target}: REG_SCALER_IN_H mismatch: 1080p={sc_in_h_prog} (want 1080), 1080i->1080p={sc_in_h_i1080} (want 540), 1080i->1600={sc_in_h_i1600} (want 540)"
+        )));
+    }
+    Ok(())
+}
+
+/// Verify Wave 3A: live runtime EDID upload + HPD re-pulse (0xA0 0x05),
+/// 32-byte XRAM telemetry mirror (0x1F20..0x1F3F) + INT1 VSYNC counter,
+/// and 1080i field-height scaler input height across V2 and V3 targets.
+fn check_wave3a_edid_telemetry_interlace(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+    cap_flags: u8,
+) -> Result<(), EmuError> {
+    let has_tx = (cap_flags & 0x01) != 0;
+    let numbered = v3;
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let ovr_addr = sym_u16(syms, "_edid_runtime_override")?;
+    let fsm_addr = if has_tx {
+        Some(sym_u16(syms, "_edid_fsm_state")?)
+    } else {
+        None
+    };
+    let fb_addr = sym_u16(syms, "_fallback_edid")?;
+    let fb_ref = &code[fb_addr..fb_addr + 256];
+
+    let mut custom_edid = fb_ref.to_vec();
+    if custom_edid[102] != b'O' {
+        return Err(EmuError::Assertion(format!(
+            "{target}: unexpected fallback_edid[102] = 0x{:02X}",
+            custom_edid[102]
+        )));
+    }
+    custom_edid[102] = b'R';
+    let s0: u8 = custom_edid[..127]
+        .iter()
+        .fold(0u8, |acc, &b| acc.wrapping_add(b));
+    custom_edid[127] = 0u8.wrapping_sub(s0);
+
+    let mut bad_edid = custom_edid.clone();
+    bad_edid[127] ^= 0x01;
+
+    let m_1080i = make_1080i_mode()?;
+    let flash_bytes = make_flash_with_serial(v3);
+
+    let mute_reg: usize = if v3 { 0xFCB9 } else { 0xF6E9 };
+    let is_locked = WaitCond::new(move |c, _m| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[mute_reg] & 1) == 0
+    });
+    let is_unplugged = WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+    let is_hpd_high = WaitCond::new(|c, _m| (c.x[0xF063] & 0x08) != 0 && (c.x[0xE000] & 0x01) != 0);
+    let is_hpd_low = WaitCond::new(|c, _m| (c.x[0xF063] & 0x08) == 0 && (c.x[0xE000] & 0x01) == 0);
+
+    let edid_snaps: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let hpd_counts: Arc<Mutex<BTreeMap<String, usize>>> = Arc::new(Mutex::new(BTreeMap::new()));
+
+    let mark_state = |tag: &'static str| {
+        let es = Arc::clone(&edid_snaps);
+        let hc = Arc::clone(&hpd_counts);
+        WaitCond::new(move |_c, m| {
+            es.lock()
+                .expect("lock")
+                .insert(tag.into(), m.edid_ram.to_vec());
+            hc.lock()
+                .expect("lock")
+                .insert(tag.into(), m.hpd_scdc_resets);
+            true
+        })
+    };
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(120_000),
+        HostStep::snapshot("before_w3a"),
+        HostStep::snapshot("tm_nosig0"),
+        HostStep::wait(160_000),
+        HostStep::snapshot("tm_nosig1"),
+    ];
+
+    // Lock 1080p60_rgb and wait until HPD is asserted high.
+    script.push(HostStep::hdmi_mode("1080p60_rgb", false));
+    script.push(HostStep::hdmi_wait_cond(
+        "lock_1080p",
+        is_locked.clone(),
+        3_000_000,
+    ));
+    script.push(HostStep::hdmi_wait_cond(
+        "hpd_hi_init",
+        is_hpd_high.clone(),
+        1_500_000,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "mark_pre_bad",
+        mark_state("pre_bad"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("tm_1080p"));
+
+    // 1. Invalid EDID staged at 0x2100 (bad checksum) + 0xA0 0x05 1 15 -> rejected cleanly.
+    script.push(HostStep::poke_xram_slice(0x2100, bad_edid));
+    script.extend(hid_cfg_steps(
+        "edid_bad",
+        [0xA0, 0x05, 1, 15, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "mark_after_bad",
+        mark_state("after_bad"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("after_bad_edid"));
+
+    // 2. Valid custom 256 B EDID staged at 0x2100 (verifying real 0xB6 writes on key bytes)
+    //    + 0xA0 0x05 1 15 -> committed to 0xF900 & 0x2000, override=1, HPD dropped then re-asserted.
+    script.push(HostStep::poke_xram_slice(0x2100, custom_edid.clone()));
+    for (idx, tag) in [
+        (0usize, "b6_hdr0"),
+        (102, "b6_name"),
+        (127, "b6_sum0"),
+        (255, "b6_sum1"),
+    ] {
+        script.push(hid_b6_step(
+            tag,
+            0x2100 + idx as u16,
+            custom_edid[idx],
+            numbered,
+            4,
+        ));
+    }
+    script.extend(hid_cfg_steps(
+        "edid_commit",
+        [0xA0, 0x05, 1, 15, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    {
+        let es = Arc::clone(&edid_snaps);
+        let hc = Arc::clone(&hpd_counts);
+        script.push(HostStep::hdmi_wait_cond(
+            "commit_hold",
+            WaitCond::new(move |c, m| {
+                if c.x[ovr_addr] == 1 && (c.x[0xF063] & 0x08) == 0 && (c.x[0xE000] & 0x01) == 0 {
+                    es.lock()
+                        .expect("lock")
+                        .insert("commit_hold".into(), m.edid_ram.to_vec());
+                    hc.lock()
+                        .expect("lock")
+                        .insert("commit_hold".into(), m.hpd_scdc_resets);
+                    true
+                } else {
+                    false
+                }
+            }),
+            1_000_000,
+        ));
+    }
+    script.push(HostStep::snapshot("edid_commit_hold"));
+    script.push(HostStep::hdmi_wait_cond(
+        "commit_reassert",
+        WaitCond::new(move |c, _m| {
+            (c.x[0xF063] & 0x08) != 0
+                && (c.x[0xE000] & 0x01) != 0
+                && fsm_addr.is_none_or(|a| c.x[a] == 0)
+        }),
+        3_000_000,
+    ));
+    script.push(HostStep::wait(100_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "mark_commit_done",
+        mark_state("commit_done"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("edid_commit_done"));
+
+    // 3. action=2 (HPD-only pulse) drops & re-asserts HPD while keeping custom EDID and override=1.
+    script.extend(hid_cfg_steps(
+        "edid_pulse",
+        [0xA0, 0x05, 2, 12, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    {
+        let hc = Arc::clone(&hpd_counts);
+        let is_low = is_hpd_low.clone();
+        script.push(HostStep::hdmi_wait_cond(
+            "pulse_hold",
+            WaitCond::new(move |c, m| {
+                if (is_low.0)(c, m) {
+                    hc.lock()
+                        .expect("lock")
+                        .insert("pulse_hold".into(), m.hpd_scdc_resets);
+                    true
+                } else {
+                    false
+                }
+            }),
+            1_000_000,
+        ));
+    }
+    script.push(HostStep::hdmi_wait_cond(
+        "pulse_reassert",
+        is_hpd_high.clone(),
+        3_000_000,
+    ));
+    script.push(HostStep::wait(100_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "mark_pulse_done",
+        mark_state("pulse_done"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("edid_pulse_done"));
+
+    // 4. action=0 (restore) clears edid_runtime_override and restores fallback_edid.
+    script.extend(hid_cfg_steps(
+        "edid_restore",
+        [0xA0, 0x05, 0, 12, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    {
+        let hc = Arc::clone(&hpd_counts);
+        script.push(HostStep::hdmi_wait_cond(
+            "restore_hold",
+            WaitCond::new(move |c, m| {
+                if c.x[ovr_addr] == 0 && (c.x[0xF063] & 0x08) == 0 && (c.x[0xE000] & 0x01) == 0 {
+                    hc.lock()
+                        .expect("lock")
+                        .insert("restore_hold".into(), m.hpd_scdc_resets);
+                    true
+                } else {
+                    false
+                }
+            }),
+            1_000_000,
+        ));
+    }
+    script.push(HostStep::hdmi_wait_cond(
+        "restore_reassert",
+        is_hpd_high,
+        3_000_000,
+    ));
+    script.push(HostStep::wait(100_000));
+    script.push(HostStep::hdmi_wait_cond(
+        "mark_restore_done",
+        mark_state("restore_done"),
+        50_000,
+    ));
+    script.push(HostStep::snapshot("edid_restore_done"));
+
+    // 5. 1080i60 interlaced input: verify telemetry frame height (1080) & scaler field height (540).
+    script.push(HostStep::hdmi_unplug());
+    script.push(HostStep::hdmi_wait_cond(
+        "unplug_1080p",
+        is_unplugged,
+        1_500_000,
+    ));
+    script.push(HostStep::hdmi_raw_mode("1080i60", m_1080i));
+    script.push(HostStep::hdmi_wait_cond("lock_1080i", is_locked, 3_000_000));
+    script.push(HostStep::wait(100_000));
+    script.push(HostStep::snapshot("tm_1080i"));
+
+    let mut cfg = if v3 {
+        ChipModelConfig::v3(4)
+    } else {
+        ChipModelConfig::v2(4)
+    };
+    cfg.p2_pin_mask = 0xFF;
+    cfg.track_sfr_writes = true;
+    cfg.irq_stress_period = 20_000;
+    let opts = ProfileOptions {
+        cfg,
+        max_insns: Some(26_000_000),
+        x3f02_canary: v3,
+        ..ProfileOptions::default()
+    };
+    let res = run_profile(code, &flash_bytes, script, opts)?;
+
+    // Zero SPI writes during runtime EDID & telemetry operations.
+    let ic0 = res.snapshot("before_w3a")?.ic;
+    let spi_wr: Vec<_> = res
+        .model
+        .sfr_writes
+        .iter()
+        .filter(|&&(ic, s, _)| ic >= ic0 && (s == 0xC8 || s == 0xC9))
+        .collect();
+    if !spi_wr.is_empty() {
+        return Err(EmuError::Assertion(format!(
+            "{target}: Wave 3A triggered SPI writes: {:?}",
+            &spi_wr[..spi_wr.len().min(8)]
+        )));
+    }
+
+    // Verify telemetry mirror on no-signal + seq & INT1 vsync_cnt progression.
+    let tm_ns0 = decode_tm_from_xram(&res.snapshot("tm_nosig0")?.x[..], "tm_nosig0")?;
+    let tm_ns1 = decode_tm_from_xram(&res.snapshot("tm_nosig1")?.x[..], "tm_nosig1")?;
+    if tm_ns0.ver != 1
+        || tm_ns0.rx_state != 0
+        || tm_ns0.signal_present
+        || tm_ns0.edid_override
+        || tm_ns1.seq == tm_ns0.seq
+        || tm_ns1.vsync_cnt <= tm_ns0.vsync_cnt
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: no-signal telemetry mismatch: ns0={tm_ns0:?} ns1={tm_ns1:?}"
+        )));
+    }
+
+    // Verify telemetry mirror on locked 1080p60_rgb.
+    let tm_1080p = decode_tm_from_xram(&res.snapshot("tm_1080p")?.x[..], "tm_1080p")?;
+    if tm_1080p.rx_state != 4
+        || !tm_1080p.signal_present
+        || tm_1080p.in_hactive != 1920
+        || tm_1080p.in_vactive != 1080
+        || tm_1080p.interlaced
+        || tm_1080p.edid_override
+        || tm_1080p.vsync_cnt <= tm_ns1.vsync_cnt
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: 1080p telemetry mismatch: {tm_1080p:?}"
+        )));
+    }
+
+    // Verify HID 0xA0 0x05 replies.
+    if hid_cfg_reply(&res, "edid_bad", numbered)? != [0xA0, 0x85, 1, 15, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "edid_commit", numbered)? != [0xA0, 0x85, 1, 15, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "edid_pulse", numbered)? != [0xA0, 0x85, 2, 12, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "edid_restore", numbered)? != [0xA0, 0x85, 0, 12, 0, 0, 0, 0]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: 0xA0 0x05 reply mismatch"
+        )));
+    }
+
+    let es = edid_snaps.lock().expect("lock");
+    let hc = hpd_counts.lock().expect("lock");
+    let hpd_pre_bad = *hc.get("pre_bad").expect("pre_bad");
+    let hpd_after_bad = *hc.get("after_bad").expect("after_bad");
+    let hpd_commit = *hc.get("commit_hold").expect("commit_hold");
+    let hpd_pulse = *hc.get("pulse_hold").expect("pulse_hold");
+    let hpd_restore = *hc.get("restore_hold").expect("restore_hold");
+
+    // 1. Bad EDID rejected cleanly without dropping HPD or corrupting 0xF900 / 0x2000.
+    let x_bad = &res.snapshot("after_bad_edid")?.x[..];
+    if hpd_after_bad != hpd_pre_bad
+        || (x_bad[0xF063] & 0x08) == 0
+        || (x_bad[0xE000] & 0x01) == 0
+        || x_bad[ovr_addr] != 0
+        || es.get("after_bad").map(Vec::as_slice) != Some(fb_ref)
+        || &x_bad[0x2000..0x2100] != fb_ref
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: bad EDID was not rejected cleanly (hpd {hpd_pre_bad}->{hpd_after_bad}, ovr={})",
+            x_bad[ovr_addr]
+        )));
+    }
+
+    // 2. Valid custom EDID committed to 0xF900 & 0x2000, override=1, HPD dropped & re-asserted.
+    let x_chold = &res.snapshot("edid_commit_hold")?.x[..];
+    let x_cdone = &res.snapshot("edid_commit_done")?.x[..];
+    let tm_cdone = decode_tm_from_xram(x_cdone, "edid_commit_done")?;
+    if hpd_commit != hpd_after_bad + 1
+        || es.get("commit_hold").map(Vec::as_slice) != Some(custom_edid.as_slice())
+        || &x_chold[0x2000..0x2100] != custom_edid.as_slice()
+        || es.get("commit_done").map(Vec::as_slice) != Some(custom_edid.as_slice())
+        || &x_cdone[0x2000..0x2100] != custom_edid.as_slice()
+        || x_cdone[ovr_addr] != 1
+        || !tm_cdone.edid_override
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: valid EDID commit failed (hpd {hpd_after_bad}->{hpd_commit}, ovr={}, tm_ovr={})",
+            x_cdone[ovr_addr], tm_cdone.edid_override
+        )));
+    }
+
+    // 3. action=2 HPD-only pulse dropped & re-asserted HPD while keeping custom EDID.
+    let x_pdone = &res.snapshot("edid_pulse_done")?.x[..];
+    if hpd_pulse != hpd_commit + 1
+        || x_pdone[ovr_addr] != 1
+        || es.get("pulse_done").map(Vec::as_slice) != Some(custom_edid.as_slice())
+        || &x_pdone[0x2000..0x2100] != custom_edid.as_slice()
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: action=2 HPD-only pulse failed (hpd {hpd_commit}->{hpd_pulse}, ovr={})",
+            x_pdone[ovr_addr]
+        )));
+    }
+
+    // 4. action=0 restore cleared edid_runtime_override and restored fallback_edid.
+    let x_rdone = &res.snapshot("edid_restore_done")?.x[..];
+    let tm_rdone = decode_tm_from_xram(x_rdone, "edid_restore_done")?;
+    if hpd_restore != hpd_pulse + 1
+        || x_rdone[ovr_addr] != 0
+        || es.get("restore_done").map(Vec::as_slice) != Some(fb_ref)
+        || &x_rdone[0x2000..0x2100] != fb_ref
+        || tm_rdone.edid_override
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: action=0 restore failed (hpd {hpd_pulse}->{hpd_restore}, ovr={}, tm_ovr={})",
+            x_rdone[ovr_addr], tm_rdone.edid_override
+        )));
+    }
+
+    // 5. 1080i60 telemetry & interlaced field-height scaler input check (V2 & V3).
+    let x_i = &res.snapshot("tm_1080i")?.x[..];
+    let tm_i = decode_tm_from_xram(x_i, "tm_1080i")?;
+    let sc_in_h_reg: usize = if v3 { 0xF612 } else { 0xF60C };
+    let sc_in_h = r16(x_i, sc_in_h_reg);
+    if tm_i.rx_state != 4
+        || !tm_i.signal_present
+        || !tm_i.interlaced
+        || tm_i.in_hactive != 1920
+        || tm_i.in_vactive != 1080
+        || tm_i.vsync_cnt <= tm_rdone.vsync_cnt
+        || res.model.irq_injected[1] == 0
+        || sc_in_h != 540
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: 1080i telemetry/field-height mismatch: sc_in_h@0x{sc_in_h_reg:04X}={sc_in_h} (want 540), tm={tm_i:?}, int1_inj={}",
+            res.model.irq_injected[1]
+        )));
+    }
     Ok(())
 }
 
@@ -2502,6 +2996,7 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
         exp_tid,
         cap_flags,
     )?;
+    check_wave3a_edid_telemetry_interlace(&code, &syms, &args.target, args.v3, cap_flags)?;
     if args.v3 {
         check_s_rgb24_bypass_regressions(&code, &syms, &args.target)?;
     } else {
@@ -2516,7 +3011,7 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
         cap_flags,
     )?;
 
-    let mut extra = String::new();
+    let mut extra = String::from(", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK");
     if args.v3 {
         extra.push_str(", s_rgb24(M1/M2/M3)=OK");
     } else {

@@ -30,7 +30,7 @@ Full register and wire definitions: [ms213x.h](../firmware/include/ms213x.h), [d
 - **`345f:0001` has `bNumEndpoints = 0`**: Linux `usbhid` creates no `hidraw` node, so `ms213x` uses raw USB EP0 (`nusb`). Always read exact `wDescriptorLength` from the config descriptor before `GET_DESCRIPTOR(HID_REPORT)` (stock non-S leaks DMA data otherwise).
 - **Stock V2 unshifted Report 1**: stock non-S `345f:0001` overwrites byte 0 with `0x01` without shifting; avoid `0xF5`/`0xF7` and read via `0xE7` + Report 1 (8 B) or Report 3 bulk.
 - **Stock `MS2130S` SPI hang**: boots with `PIN_MUX=0x00`, `SPIM_CFG=0x10`, `P3.2=1`, causing any SPI opcode (`0xF4`, etc.) to hang until replug. Run `ensure_spi_ready()` first.
-- **Never chip-erase (`0xFE`/`0xFF`)**: erase only `ceil(len / 4096)` 4 KiB sectors via `0xFB` to preserve the V2 per-unit serial at `0x00FC40` (sector `0xF000`) and stock S log at `0x019000`.
+- **Never chip-erase stock FW (`0xFE`/`0xFF`)**: erase only `ceil(len / 4096)` 4 KiB sectors via `0xFB` to preserve the V2 per-unit serial at `0x00FC40` (sector `0xF000`) and stock S log at `0x019000`. Open firmware guards `0xFE`/`0xFF` via `spi_erase_fw_region()` (4 KiB sector erases over `0x0000..0xFFFF` on V2 or `0x00000..0x18FFF` on V3, saving and restoring the factory serial at `0x00FC40` / `0x018040..0x01804F` while leaving `>= 0x019000` / V3b OSD slots untouched).
 - **S serial and V3b OSD**: open S reads a 16-digit ASCII serial at `0x018040..0x01804F` (fallback `"20210623"`). V3b OSD slot 0 (`260x77` 4bpp) lives at `0x01A000..0x01C719`.
 
 ## 8051 and SDCC Limits
@@ -38,7 +38,7 @@ Full register and wire definitions: [ms213x.h](../firmware/include/ms213x.h), [d
 - **Code banking (V3)**: `HOME <= 0x8000`, `BANK0 <= 0x0FFD0`, `BANK1 <= 0x20000`. `B0:FFD0..FFFF` must mirror `C:7FD0..7FFF` (boot header).
 - **`SFR 0xFF` (`BANK`) is write-only**: never touch it from C; `crt_ms213xs.asm` updates `__bank_shadow` first. Banked TUs use `--constseg CONST`.
 - **`MOVX @Ri` is forbidden (`l_PSEG == 0`)**: `P2` drives SPI `CS#` (`P2.2`) and codec I2C (`P2.3`/`P2.4`).
-- **Reserved XDATA**: `0x1FD0..0x1FFF` boot mirror (never clear), `0x2000..0x20FF` `XRAM_EDID_SHADOW` (`EDID_RAM` is unreadable when `EDID_GATE[7]=0`), `0x7F02` (V2) / `0x3F02` (V3) `XRAM_REENUM_FLAG`.
+- **Reserved XDATA**: `0x1F20..0x1F3F` `XRAM_TELEMETRY_BASE` (32 B LE live telemetry mirror; `+0x00..0x1A` refreshed every 10 ms by `hdmi_rx_poll`, `+0x1B` VSYNC fps latched by `fps_lock_irq`, `+0x1C..0x1F` LE32 VSYNC counter incremented by `int1_isr`), `0x1FD0..0x1FFF` boot mirror (never clear), `0x2000..0x20FF` `XRAM_EDID_SHADOW` (`EDID_RAM` is unreadable when `EDID_GATE[7]=0`), `0x2100..0x21FF` `XRAM_EDID_STAGE` (256 B host staging buffer for `0xA0 0x05` live EDID upload), `0x7F02` (V2) / `0x3F02` (V3) `XRAM_REENUM_FLAG`.
 - **`HOME`-only ISRs**: all 4 vectors live in `HOME` (`--nooverlay`, 0 `OSEG`, 0 banked calls, `free_stack >= 48 B`).
 - **DWC3 SFR bridges (`EA=0`)**: Window A (`SFR 0xD1..D6`) accesses DWC3 registers; Window B (`SFR 0xD9..DE`) accesses 64 KiB DMA RAM.
 

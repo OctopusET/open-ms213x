@@ -185,6 +185,7 @@ pub struct HdmiTiming {
     pub v_back_porch: u16,
     pub interlaced: bool,
     pub yuv420_doubled: bool,
+    pub pixel_repetition: u8,
     pub h_freq_hz: u32,
     pub v_freq_mhz: u32,
     pub coherent: bool,
@@ -256,6 +257,11 @@ pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
     let vm_420 = ((regs.vm_cfg_ch_0_1 & 0x8000) != 0) && ((regs.vm_cfg_ch_2 & 0x8000) == 0);
     let yuv420_doubled = avi.color_space == HdmiColorSpace::YCbCr420 || vm_420;
     let h_mul: u16 = if yuv420_doubled { 2 } else { 1 };
+    let pr_div: u16 = if !yuv420_doubled && avi.pixel_repetition > 0 {
+        u16::from(avi.pixel_repetition) + 1
+    } else {
+        1
+    };
 
     let timing = if timing_locked {
         let raw_h_active = (regs.md_htiming1 & 0xFFFF) as u16;
@@ -309,15 +315,16 @@ pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
             0
         };
 
+        let raw_h_total = raw_h_active.saturating_add(raw_h_blank);
+        let scale_h = |v: u16| -> u16 { v.saturating_mul(h_mul) / pr_div };
+
         Some(HdmiTiming {
-            h_active: raw_h_active.saturating_mul(h_mul),
-            h_blank: raw_h_blank.saturating_mul(h_mul),
-            h_total: raw_h_active
-                .saturating_add(raw_h_blank)
-                .saturating_mul(h_mul),
-            h_front_porch: raw_h_fp.saturating_mul(h_mul),
-            h_sync: raw_h_sync.saturating_mul(h_mul),
-            h_back_porch: raw_h_bp.saturating_mul(h_mul),
+            h_active: scale_h(raw_h_active),
+            h_blank: scale_h(raw_h_blank),
+            h_total: scale_h(raw_h_total),
+            h_front_porch: scale_h(raw_h_fp),
+            h_sync: scale_h(raw_h_sync),
+            h_back_porch: scale_h(raw_h_bp),
             v_active,
             v_blank: raw_v_blank,
             v_total,
@@ -326,6 +333,7 @@ pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
             v_back_porch: v_bp,
             interlaced,
             yuv420_doubled,
+            pixel_repetition: avi.pixel_repetition,
             h_freq_hz,
             v_freq_mhz,
             coherent: regs.timing_is_coherent(),
@@ -510,5 +518,84 @@ mod tests {
         assert_eq!(t.v_total, 1125);
         assert!((59_900..=60_100).contains(&t.v_freq_mhz));
         assert!(t.coherent);
+    }
+
+    #[test]
+    fn decode_pixel_repetition_480i_and_240p() {
+        // CEA-861 VIC 6: 720(1440)x480i @ 60 Hz with PR=1 (2x pixel repetition).
+        let regs_480i = HdmiRxRegs {
+            src_detect: Some(0x01),
+            ckm_result: 0x0002_1200, // ~27 MHz TMDS stable
+            vm_cfg_ch_0_1: 0,
+            vm_cfg_ch_2: 0,
+            hdmi_sts: 0x0000_4000,
+            hdcp_sts: 0,
+            md_ht0: 24_400u32 << 16,
+            md_ht1: 1716u32 << 16,
+            md_vsc: 0,
+            md_vtc: 400_400,
+            md_val: 240,
+            md_vtl: 263,
+            md_sts: MD_STS_SYNC_VALID | MD_STS_ILACE_BIT,
+            md_htiming1: (276u32 << 16) | 1440,
+            md_htiming2: (124u32 << 16) | 38,
+            md_vtiming1: (23u32 << 16) | 240,
+            md_vtiming2: (3u32 << 16) | 4,
+            md_vtiming3: 15,
+            md_htiming1_ll: (276u32 << 16) | 1440,
+            md_htiming2_ll: (124u32 << 16) | 38,
+            pdec_sts: 0,
+            pdec_vsi_payload0: 0,
+            pdec_gcp_avmute: 0,
+            pdec_avi_hb: 1u32 << 24, // PR = 1
+            pdec_avi_pb: 6u32 << 24, // VIC = 6, RGB
+        };
+
+        let st_480i = decode_hdmi_rx(&regs_480i);
+        assert_eq!(st_480i.avi.pixel_repetition, 1);
+        let t_480i = st_480i.timing.expect("locked 480i timing");
+        assert!(t_480i.interlaced);
+        assert!(!t_480i.yuv420_doubled);
+        assert_eq!(t_480i.pixel_repetition, 1);
+        assert_eq!(t_480i.h_active, 720);
+        assert_eq!(t_480i.h_blank, 138);
+        assert_eq!(t_480i.h_total, 858);
+        assert_eq!(t_480i.h_front_porch, 19);
+        assert_eq!(t_480i.h_sync, 62);
+        assert_eq!(t_480i.h_back_porch, 57);
+        assert_eq!(t_480i.v_active, 480);
+        assert_eq!(t_480i.v_total, 525);
+        assert!(t_480i.coherent);
+
+        // CEA-861 VIC 8: 720(1440)x240p @ 60 Hz with PR=1 (progressive).
+        let mut regs_240p = regs_480i;
+        regs_240p.md_sts = MD_STS_SYNC_VALID;
+        regs_240p.md_vtl = 262;
+        regs_240p.md_vtiming1 = (22u32 << 16) | 240;
+        regs_240p.pdec_avi_pb = 8u32 << 24; // VIC = 8, RGB
+
+        let st_240p = decode_hdmi_rx(&regs_240p);
+        assert_eq!(st_240p.avi.pixel_repetition, 1);
+        let t_240p = st_240p.timing.expect("locked 240p timing");
+        assert!(!t_240p.interlaced);
+        assert!(!t_240p.yuv420_doubled);
+        assert_eq!(t_240p.pixel_repetition, 1);
+        assert_eq!(t_240p.h_active, 720);
+        assert_eq!(t_240p.h_blank, 138);
+        assert_eq!(t_240p.h_total, 858);
+        assert_eq!(t_240p.h_front_porch, 19);
+        assert_eq!(t_240p.h_sync, 62);
+        assert_eq!(t_240p.h_back_porch, 57);
+        assert_eq!(t_240p.v_active, 240);
+        assert_eq!(t_240p.v_total, 262);
+        assert!(t_240p.coherent);
+
+        // YCbCr 4:2:0 doubling takes precedence over pixel_repetition.
+        let mut regs_420_pr = regs_240p;
+        regs_420_pr.pdec_avi_pb = (3u32 << 5) | (97u32 << 24);
+        let t_420_pr = decode_hdmi_rx(&regs_420_pr).timing.unwrap();
+        assert!(t_420_pr.yuv420_doubled);
+        assert_eq!(t_420_pr.pixel_repetition, 1);
+        assert_eq!(t_420_pr.h_active, 2880);
     }
 }
