@@ -169,7 +169,7 @@ fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
     // 1. Patch with TOML profile + CLI override (--serial + --edid) + --json output.
     let patch_out = Command::new(bin_path())
         .arg("--json")
-        .arg("patch-fw")
+        .arg("patch")
         .arg(&in_path)
         .arg("-o")
         .arg(&out_path)
@@ -214,7 +214,7 @@ fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
     )
     .unwrap();
     let patch2 = Command::new(bin_path())
-        .args(["patch-fw"])
+        .args(["patch"])
         .arg(&out_path)
         .args(["-o"])
         .arg(&out2_path)
@@ -258,7 +258,7 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
 
     // 1. Rejects overwriting <IN> without --force (exit code 2).
     let no_force = Command::new(bin_path())
-        .arg("patch-fw")
+        .arg("patch")
         .arg(&in_path)
         .arg("-o")
         .arg(&in_path)
@@ -271,7 +271,7 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
     // 2. Rejects bad EDID without creating output file (exit code 1).
     let _ = std::fs::remove_file(&bad_out);
     let bad_edid_res = Command::new(bin_path())
-        .arg("patch-fw")
+        .arg("patch")
         .arg(&in_path)
         .arg("-o")
         .arg(&bad_out)
@@ -284,7 +284,7 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
 
     // 3. Rejects device selector --path on strictly offline patch-fw (exit code 2).
     let offline_guard = Command::new(bin_path())
-        .args(["--path", "/dev/hidraw0", "patch-fw"])
+        .args(["--path", "/dev/hidraw0", "patch"])
         .arg(&in_path)
         .arg("-o")
         .arg(&out_path)
@@ -294,7 +294,7 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
 
     // 4. Valid V3b patch syncs B0:FFD0..FFFF mirror and preserves OSD tail.
     let ok = Command::new(bin_path())
-        .arg("patch-fw")
+        .arg("patch")
         .arg(&in_path)
         .arg("-o")
         .arg(&out_path)
@@ -319,7 +319,7 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
 
     // 5. In-place overwrite succeeds when --force is explicitly supplied.
     let forced = Command::new(bin_path())
-        .arg("patch-fw")
+        .arg("patch")
         .arg(&out_path)
         .arg("-o")
         .arg(&out_path)
@@ -485,7 +485,7 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
     // 3. Patch header + MSCF + EDID via CLI (--json) and verify byte-exact OSD tail preservation.
     let patch_json_out = Command::new(bin_path())
         .arg("--json")
-        .arg("patch-fw")
+        .arg("patch")
         .arg(&in_path)
         .arg("-o")
         .arg(&out_path)
@@ -572,7 +572,7 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
 
     // 5. Human patch-fw summary also displays V3b container + uvc_xu + osd caps cleanly.
     let patch_human = Command::new(bin_path())
-        .arg("patch-fw")
+        .arg("patch")
         .arg(&out_path)
         .arg("-o")
         .arg(&out2_path)
@@ -629,7 +629,7 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
     // 1. V2 image with CAP_ASPECT_MODE patches cleanly with --aspect-mode aspect.
     let patch_v2 = Command::new(bin_path())
         .arg("--json")
-        .arg("patch-fw")
+        .arg("patch")
         .arg(&v2_in)
         .arg("-o")
         .arg(&v2_out)
@@ -664,7 +664,7 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
 
     // 3. V3 image without CAP_ASPECT_MODE rejects --aspect-mode aspect cleanly.
     let reject_v3 = Command::new(bin_path())
-        .arg("patch-fw")
+        .arg("patch")
         .arg(&v3_in)
         .arg("-o")
         .arg(&v3_out)
@@ -692,7 +692,7 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
     for (in_path, out_path) in [(&v2_in, &v2_deint_out), (&v3_in, &v3_deint_out)] {
         let p = Command::new(bin_path())
             .arg("--json")
-            .arg("patch-fw")
+            .arg("patch")
             .arg(in_path)
             .arg("-o")
             .arg(out_path)

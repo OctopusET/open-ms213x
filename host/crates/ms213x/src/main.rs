@@ -152,12 +152,12 @@ pub enum Command {
     Flash(Box<FlashArgs>),
 
     /// Read raw bytes from XDATA (0x0100..=0xFFFF), IDATA (0x00..=0xFF), or whitelisted SFR.
-    Peek {
+    Read {
         #[command(flatten)]
         device: DeviceArgs,
 
         /// Memory space to read.
-        space: PeekSpace,
+        space: ReadSpace,
 
         /// Start address (decimal or 0x hex).
         #[arg(value_parser = parse_u16_auto)]
@@ -166,6 +166,35 @@ pub enum Command {
         /// Number of bytes to read (default: 1 for sfr, 16 for xdata/idata).
         #[arg(value_parser = parse_usize_auto)]
         len: Option<usize>,
+    },
+
+    /// Write a single volatile byte to XDATA (0x0100..=0xFFFF) or whitelisted SFR (dry-run by default; pass --apply to write).
+    Write {
+        #[command(flatten)]
+        device: DeviceArgs,
+
+        /// Memory space to write (xdata or sfr).
+        space: WriteSpace,
+
+        /// Target register address (decimal or 0x hex).
+        #[arg(value_parser = parse_u16_auto)]
+        addr: u16,
+
+        /// Byte value to write (decimal or 0x hex).
+        #[arg(value_parser = parse_u8_auto)]
+        value: u8,
+
+        /// Optional read-modify-write bitmask: new = (old & !mask) | (value & mask).
+        #[arg(short = 'm', long, value_parser = parse_u8_auto)]
+        mask: Option<u8>,
+
+        /// Actually write the register (without --apply, write performs a read-only dry-run).
+        #[arg(long)]
+        apply: bool,
+
+        /// Allow hazardous register writes (e.g. PIN_MUX SPI disable, 0xE000..=0xEFFF, recovery mode).
+        #[arg(short = 'f', long)]
+        force: bool,
     },
 
     /// Offline firmware container analyzer (V1/V2/V3/V3b, checksums, MSCF, EDID, OSD).
@@ -179,7 +208,6 @@ pub enum Command {
     },
 
     /// Offline open-firmware MSCF, header, EDID, and V3b OSD splash patcher (zero USB access).
-    #[command(alias = "patch-fw")]
     Patch(Box<PatchArgs>),
 
     /// Volatile RAM open-firmware configuration over HID opcode 0xA0 (reverts on replug).
@@ -449,10 +477,16 @@ pub enum ExportFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum PeekSpace {
+pub enum ReadSpace {
     Xdata,
     Sfr,
     Idata,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum WriteSpace {
+    Xdata,
+    Sfr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -570,6 +604,16 @@ fn parse_u16_hex(s: &str) -> Result<u16, String> {
         .or_else(|| s.trim().strip_prefix("0X"))
         .unwrap_or(s.trim());
     u16::from_str_radix(trimmed, 16).map_err(|e| format!("invalid hex u16 '{s}': {e}"))
+}
+
+fn parse_u8_auto(s: &str) -> Result<u8, String> {
+    let t = s.trim();
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u8::from_str_radix(hex, 16).map_err(|e| format!("invalid hex u8 '{s}': {e}"))
+    } else {
+        t.parse::<u8>()
+            .map_err(|e| format!("invalid u8 '{s}': {e}"))
+    }
 }
 
 fn parse_u16_auto(s: &str) -> Result<u16, String> {
@@ -767,12 +811,33 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 cli.json,
             )
         }
-        Command::Peek {
+        Command::Read {
             device,
             space,
             addr,
             len,
-        } => cmd::peek::run(&device.to_selector(), space, addr, len, cli.json).map(|()| 0),
+        } => cmd::read::run(&device.to_selector(), space, addr, len, cli.json).map(|()| 0),
+        Command::Write {
+            device,
+            space,
+            addr,
+            value,
+            mask,
+            apply,
+            force,
+        } => cmd::write::run(
+            &device.to_selector(),
+            cmd::write::WriteOptions {
+                space,
+                addr,
+                value,
+                mask,
+                apply,
+                force,
+            },
+            cli.json,
+        )
+        .map(|()| 0),
         Command::Inspect { file, extract_edid } => {
             cmd::inspect::run(&file, extract_edid.as_deref(), cli.json)
         }
@@ -936,9 +1001,6 @@ mod tests {
             .is_err()
         );
         assert!(Cli::try_parse_from(["ms213x", "inspect", "--port", "1-2", "in.bin"]).is_err());
-
-        // Compatibility alias `patch-fw` still parses cleanly.
-        assert!(Cli::try_parse_from(["ms213x", "patch-fw", "in.bin", "-o", "out.bin"]).is_ok());
     }
 
     #[test]
@@ -1178,5 +1240,69 @@ mod tests {
 
         // --force requires --full
         assert!(Cli::try_parse_from(["ms213x", "status", "--force"]).is_err());
+    }
+
+    #[test]
+    fn clap_parses_read_and_write_dry_run_default() {
+        let rd = Cli::try_parse_from(["ms213x", "read", "xdata", "0xF00C", "16"]).unwrap();
+        assert!(matches!(
+            rd.command,
+            Command::Read {
+                space: ReadSpace::Xdata,
+                addr: 0xF00C,
+                len: Some(16),
+                ..
+            }
+        ));
+
+        let def = Cli::try_parse_from(["ms213x", "write", "xdata", "0xF01D", "0x80"]).unwrap();
+        match def.command {
+            Command::Write {
+                space,
+                addr,
+                value,
+                mask,
+                apply,
+                force,
+                ..
+            } => {
+                assert_eq!(space, WriteSpace::Xdata);
+                assert_eq!(addr, 0xF01D);
+                assert_eq!(value, 0x80);
+                assert_eq!(mask, None);
+                assert!(!apply);
+                assert!(!force);
+            }
+            other => panic!("expected Write, got {other:?}"),
+        }
+
+        let rmw = Cli::try_parse_from([
+            "ms213x", "write", "--port", "8-1.1", "xdata", "0xF015", "0x00", "-m", "0x04",
+            "--apply", "-f",
+        ])
+        .unwrap();
+        match rmw.command {
+            Command::Write {
+                device,
+                space,
+                addr,
+                value,
+                mask,
+                apply,
+                force,
+            } => {
+                assert_eq!(device.port.as_deref(), Some("8-1.1"));
+                assert_eq!(space, WriteSpace::Xdata);
+                assert_eq!(addr, 0xF015);
+                assert_eq!(value, 0x00);
+                assert_eq!(mask, Some(0x04));
+                assert!(apply);
+                assert!(force);
+            }
+            other => panic!("expected Write, got {other:?}"),
+        }
+
+        // idata is not a valid WriteSpace
+        assert!(Cli::try_parse_from(["ms213x", "write", "idata", "0x10", "0x01"]).is_err());
     }
 }

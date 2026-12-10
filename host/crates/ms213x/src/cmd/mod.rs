@@ -8,5 +8,6 @@ pub mod info;
 pub mod inspect;
 pub mod list;
 pub mod patch_fw;
-pub mod peek;
+pub mod read;
 pub mod status;
+pub mod write;
