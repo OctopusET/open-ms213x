@@ -39,6 +39,7 @@ CLI (`ms213x <cmd> --help` for flags):
 
 ```sh
 ms213x list && ms213x info
+ms213x status --watch 100 --json
 ms213x dump -o backup.bin --enter-hid-only --exit-hid-only
 ms213x flash --dry-run --verify-backup backup.bin --exit-hid-only
 ms213x flash --verify-backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
