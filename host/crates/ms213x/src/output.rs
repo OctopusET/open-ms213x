@@ -1606,5 +1606,42 @@ mod tests {
         assert_eq!(full_json["hdr"]["max_fall"], 400);
         assert_eq!(full_json["hdr"]["max_display_mastering_lum"], 1000);
         assert_eq!(full_json["hdr"]["min_display_mastering_lum"], 50);
+
+        // 4. Open FW with expired HDR (hdr_valid=false) hides stale hardware-latched HDR line.
+        use ms213x_proto::regs::{TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_BASE};
+        let mut expired_mock = MockTransport::for_model(ChipModel::Ms2130);
+        let put_u32 = |x: &mut [u8], addr: u16, val: u32| {
+            let off = usize::from(addr);
+            x[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        {
+            let x = expired_mock.xdata_mut();
+            put_u32(x, REG_MD_STS, MD_STS_SYNC_VALID);
+            put_u32(x, REG_MD_HT1, 2200u32 << 16);
+            put_u32(x, REG_MD_HTIMING1, (280u32 << 16) | 1920);
+            put_u32(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
+            put_u32(x, REG_MD_HTIMING2, (44u32 << 16) | 88);
+            put_u32(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
+            put_u32(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
+            put_u32(x, REG_MD_VAL, 1080);
+            put_u32(x, REG_MD_VTL, 1125);
+            x[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + PDEC_DRM_LEN]
+                .copy_from_slice(&concise);
+            let tm = usize::from(XRAM_TELEMETRY_BASE);
+            x[tm..tm + 2].copy_from_slice(&TELEMETRY_MAGIC);
+            x[tm + 2] = TELEMETRY_VER;
+            x[tm + 3] = 5;
+            x[tm + 4] = 0x0B; // hdr_valid = false
+            x[tm + 5] = 4;
+            x[tm + 0x18] = 0xFF;
+        }
+        let mut expired_dev = Device::probe(expired_mock).unwrap();
+        let expired_st = expired_dev.read_status().unwrap();
+        assert_eq!(expired_st.hdr, None);
+        let expired_txt = format_live_status(&expired_st);
+        assert!(!expired_txt.contains("HDR:"));
+        assert!(expired_txt.contains("hdr_eotf=none"));
+        let expired_json = serde_json::to_value(&expired_st).unwrap();
+        assert!(expired_json.get("hdr").is_none());
     }
 }

@@ -1427,7 +1427,7 @@ fn check_s_rgb24_bypass_regressions(
         1,
         &make_vs_probe_q(4, 1, 166_666, 0),
     ));
-    script.push(HostStep::wait(150_000));
+    script.push(HostStep::wait(500_000));
     script.push(HostStep::hdmi_wait_cond(
         "m1_pre_f620",
         mark_f620("m1_before"),
@@ -1459,7 +1459,7 @@ fn check_s_rgb24_bypass_regressions(
         true,
         4,
     ));
-    script.push(HostStep::wait(120_000));
+    script.push(HostStep::wait(1_000_000));
     script.push(HostStep::snapshot("m1_pu_exit"));
     script.extend(hid_cfg_steps(
         "m1_pu50",
@@ -1467,7 +1467,7 @@ fn check_s_rgb24_bypass_regressions(
         true,
         4,
     ));
-    script.push(HostStep::wait(120_000));
+    script.push(HostStep::wait(1_000_000));
     script.push(HostStep::snapshot("m1_pu_reenter"));
 
     // M3: Scaled RGB24 720p (PATH=0x02) + raw_bypass_mode=2 + sharpness=1
@@ -1478,14 +1478,14 @@ fn check_s_rgb24_bypass_regressions(
         1,
         &make_vs_probe_q(4, 2, 166_666, 0),
     ));
-    script.push(HostStep::wait(150_000));
+    script.push(HostStep::wait(500_000));
     script.extend(hid_cfg_steps(
         "m3_raw2",
         [0xA0, 0x03, 1, 2, 0, 0, 0, 0],
         true,
         4,
     ));
-    script.push(HostStep::wait(120_000));
+    script.push(HostStep::wait(500_000));
     script.push(HostStep::snapshot("m3_raw2"));
     script.extend(hid_cfg_steps(
         "m3_raw0",
@@ -1493,7 +1493,7 @@ fn check_s_rgb24_bypass_regressions(
         true,
         4,
     ));
-    script.push(HostStep::wait(120_000));
+    script.push(HostStep::wait(500_000));
     script.push(HostStep::snapshot("m3_raw0"));
 
     // M2(b): Non-bypassable live RGB24 on 4k30_y444 (30->60Hz slow path 0x01)
@@ -1592,7 +1592,7 @@ fn check_s_rgb24_bypass_regressions(
     ));
     script.push(HostStep::snapshot("m2a_idle_after"));
 
-    let res = run_emu(code, &flash_bytes, script, true, 4, 0xFF, 26_000_000)?;
+    let res = run_emu(code, &flash_bytes, script, true, 4, 0xFF, 36_000_000)?;
     let marks = f620_marks.lock().expect("lock");
 
     // Verify M1
@@ -3375,6 +3375,345 @@ fn check_v2_wave3b_ultrawide_and_pr(
     Ok(())
 }
 
+/// Clone `code` and patch MSCF `nosig_mode` (offset +22) and `raw_bypass_mode` (offset +23) + CRC.
+fn patch_code_nosig_raw(
+    code: &[u8],
+    v3: bool,
+    nosig: u8,
+    raw_bypass: u8,
+) -> Result<Vec<u8>, EmuError> {
+    let mscf_off = find_mscf(code, v3)?;
+    let mut patched = code.to_vec();
+    patched[mscf_off + 22] = nosig;
+    patched[mscf_off + 23] = raw_bypass;
+    let crc = crc16_ccitt_false(&patched[mscf_off..mscf_off + 46]);
+    patched[mscf_off + 46..mscf_off + 48].copy_from_slice(&crc.to_le_bytes());
+    if v3
+        && (V3_COMMON_MIRROR_SRC..V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN).contains(&mscf_off)
+        && patched.len() >= V3_BANK0_MIRROR_DST + V3_MIRROR_LEN
+    {
+        let mut tmp = [0u8; V3_MIRROR_LEN];
+        tmp.copy_from_slice(&patched[V3_COMMON_MIRROR_SRC..V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN]);
+        patched[V3_BANK0_MIRROR_DST..V3_BANK0_MIRROR_DST + V3_MIRROR_LEN].copy_from_slice(&tmp);
+    }
+    Ok(patched)
+}
+
+/// Wave 4B FOSDEM / DWC3 EP7 protocol hardening regressions (`Emu-1`..`Emu-4`) across V2 and V3.
+fn check_wave4b_dwc3_ep7_hardening(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+) -> Result<(), EmuError> {
+    let numbered = v3;
+    let flash_bytes = make_flash_with_serial(v3);
+    let iso_ctl: usize = if v3 { 0xF720 } else { 0xF120 };
+    let mute_reg: usize = if v3 { 0xFCB9 } else { 0xF6E9 };
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let slive_addr = sym_u16(syms, "_stream_live")?;
+    let vrun_addr = sym_u16(syms, "_video_running")?;
+    let vs_dirty_addr = sym_u16(syms, "_vs_dirty")?;
+    let mjpeg_en_addr = sym_u16(syms, "_mjpeg_enabled")?;
+
+    let clear_halt_ep7: [u8; 8] = [0x02, 0x01, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00];
+    let code_hold = patch_code_nosig_raw(code, v3, 1, 0)?;
+    let code_cb = patch_code_nosig_raw(code, v3, 0, 0)?;
+
+    // Emu-1 (hold_stream Test E live resume):
+    // nosig_mode=hold_stream (no HDMI) -> VS_COMMIT -> Ep7In (NRDY) -> switch nosig_mode=colorbar
+    // -> assert ZERO CLEARSTALL on EP7 -> STARTTRANSFER emits ERDY -> Ep7In succeeds (stream_live=1, ISO_CTL=0x89).
+    let mut script_e1 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        uvc_set_step("e1_vs_commit", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
+        HostStep::wait(50_000),
+        HostStep::snapshot("e1_parked"),
+        HostStep::ep7_in(20_000),
+        HostStep::snapshot("e1_nrdy"),
+    ];
+    script_e1.extend(hid_cfg_steps(
+        "e1_nosig_cb",
+        [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script_e1.push(HostStep::hdmi_wait_cond(
+        "e1_wait_start",
+        WaitCond::new(|_c, m| m.ep7_xfer_active),
+        1_500_000,
+    ));
+    script_e1.push(HostStep::snapshot("e1_resumed_start"));
+    script_e1.push(HostStep::ep7_in(500_000));
+    script_e1.push(HostStep::hdmi_wait_cond(
+        "e1_wait_live",
+        WaitCond::new(move |c, _| {
+            c.x[slive_addr] == 1 && c.x[vrun_addr] == 1 && c.x[iso_ctl] == 0x89
+        }),
+        1_500_000,
+    ));
+    script_e1.push(HostStep::snapshot("e1_live"));
+
+    let res_e1 = run_emu(&code_hold, &flash_bytes, script_e1, v3, 4, 0xFF, 18_000_000)?;
+    let s_parked = res_e1.snapshot("e1_parked")?;
+    let s_nrdy = res_e1.snapshot("e1_nrdy")?;
+    let s_resumed = res_e1.snapshot("e1_resumed_start")?;
+    let s_live = res_e1.snapshot("e1_live")?;
+    if s_parked.ep7_xfer_active || s_parked.x[iso_ctl] != 0x80 {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-1: parked state invalid: active={} iso_ctl=0x{:02X}",
+            s_parked.ep7_xfer_active, s_parked.x[iso_ctl]
+        )));
+    }
+    if !s_nrdy.ep7_nrdy_pending || s_nrdy.x[slive_addr] != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-1: Ep7In in hold_stream did not enter NRDY Flow Control: nrdy={} live={}",
+            s_nrdy.ep7_nrdy_pending, s_nrdy.x[slive_addr]
+        )));
+    }
+    let resume_cmds = &res_e1.model.ep7_cmds[s_parked.ep7_cmd_count..s_resumed.ep7_cmd_count];
+    if resume_cmds.iter().any(|c| c.op == 5) {
+        let ops: Vec<u8> = resume_cmds.iter().map(|c| c.op).collect();
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-1: want 0->1 issued CLEARSTALL on EP7 (ops={ops:?})"
+        )));
+    }
+    if s_resumed.ep7_erdy_count < 1 || s_resumed.ep7_wedged || s_resumed.ep7_nrdy_pending {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-1: STARTTRANSFER failed to emit ERDY cleanly: erdy={} wedged={} nrdy={}",
+            s_resumed.ep7_erdy_count, s_resumed.ep7_wedged, s_resumed.ep7_nrdy_pending
+        )));
+    }
+    if s_live.x[slive_addr] != 1
+        || s_live.x[vrun_addr] != 1
+        || s_live.x[iso_ctl] != 0x89
+        || !res_e1.model.dwc3_violations.is_empty()
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-1: live resume failed: live={} vrun={} iso_ctl=0x{:02X} viols={:?}",
+            s_live.x[slive_addr],
+            s_live.x[vrun_addr],
+            s_live.x[iso_ctl],
+            res_e1.model.dwc3_violations
+        )));
+    }
+
+    // Emu-2 (Rapid open/close before XferInProgress):
+    // SET_CONFIGURATION(1) -> CLEAR_FEATURE(HALT, 0x83) while stream_live==0 && ep7_xfer_active==true
+    // -> assert ENDTRANSFER precedes CLEARSTALL -> STARTTRANSFER -> Ep7In succeeds.
+    let script_e2 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::snapshot("e2_pre_halt"),
+        HostStep::control_in("e2_clr_halt", clear_halt_ep7),
+        HostStep::snapshot("e2_post_halt"),
+        HostStep::ep7_in(500_000),
+        HostStep::hdmi_wait_cond(
+            "e2_wait_live",
+            WaitCond::new(move |c, _| {
+                c.x[slive_addr] == 1 && c.x[vrun_addr] == 1 && c.x[iso_ctl] == 0x89
+            }),
+            1_500_000,
+        ),
+        HostStep::snapshot("e2_live"),
+    ];
+    let res_e2 = run_emu(&code_cb, &flash_bytes, script_e2, v3, 4, 0xFF, 15_000_000)?;
+    let s2_pre = res_e2.snapshot("e2_pre_halt")?;
+    let s2_post = res_e2.snapshot("e2_post_halt")?;
+    let s2_live = res_e2.snapshot("e2_live")?;
+    if s2_pre.x[slive_addr] != 0 || !s2_pre.ep7_xfer_active {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-2: pre-halt precondition mismatch: live={} active={}",
+            s2_pre.x[slive_addr], s2_pre.ep7_xfer_active
+        )));
+    }
+    let e2_ops: Vec<u8> = res_e2.model.ep7_cmds[s2_pre.ep7_cmd_count..s2_post.ep7_cmd_count]
+        .iter()
+        .map(|c| c.op)
+        .collect();
+    if e2_ops != [8, 5, 6] {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-2: pre-live CLEAR_HALT expected [8, 5, 6] (ENDTRANSFER->CLEARSTALL->STARTTRANSFER), got {e2_ops:?}"
+        )));
+    }
+    if s2_live.x[slive_addr] != 1
+        || s2_live.x[iso_ctl] != 0x89
+        || !res_e2.model.dwc3_violations.is_empty()
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-2: Ep7In after pre-live CLEAR_HALT failed: live={} iso_ctl=0x{:02X} viols={:?}",
+            s2_live.x[slive_addr], s2_live.x[iso_ctl], res_e2.model.dwc3_violations
+        )));
+    }
+
+    // Emu-3 (Multi-cycle Stream #1 -> CLEAR_FEATURE(HALT) -> VS_COMMIT -> Stream #2 & #3 x3):
+    // Assert ISO_CTL=0x80 BEFORE ENDTRANSFER, CLEARSTALL, STARTTRANSFER, NO 2nd CLEARSTALL on VS_COMMIT.
+    let mut script_e3 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ];
+    for cyc in 0..3usize {
+        script_e3.push(uvc_set_step(
+            format!("e3_commit_{cyc}"),
+            2,
+            0,
+            1,
+            &make_vs_probe(1, 1, 166_666, 0),
+        ));
+        script_e3.push(HostStep::snapshot(format!("e3_post_commit_{cyc}")));
+        script_e3.push(HostStep::ep7_in(500_000));
+        script_e3.push(HostStep::hdmi_wait_cond(
+            format!("e3_wait_live_{cyc}"),
+            WaitCond::new(move |c, _| {
+                c.x[slive_addr] == 1 && c.x[vrun_addr] == 1 && c.x[iso_ctl] == 0x89
+            }),
+            1_500_000,
+        ));
+        script_e3.push(HostStep::snapshot(format!("e3_live_{cyc}")));
+        script_e3.push(HostStep::control_in(
+            format!("e3_clr_halt_{cyc}"),
+            clear_halt_ep7,
+        ));
+        script_e3.push(HostStep::snapshot(format!("e3_post_halt_{cyc}")));
+        script_e3.push(HostStep::wait(100_000));
+    }
+    let res_e3 = run_emu(&code_cb, &flash_bytes, script_e3, v3, 4, 0xFF, 28_000_000)?;
+    for cyc in 0..3usize {
+        let sc_live = res_e3.snapshot(&format!("e3_live_{cyc}"))?;
+        let sc_halt = res_e3.snapshot(&format!("e3_post_halt_{cyc}"))?;
+        if sc_live.x[slive_addr] != 1 || sc_live.x[vrun_addr] != 1 || sc_live.x[iso_ctl] != 0x89 {
+            return Err(EmuError::Assertion(format!(
+                "{target}/Emu-3 cyc {cyc}: stream not live: live={} vrun={} iso_ctl=0x{:02X}",
+                sc_live.x[slive_addr], sc_live.x[vrun_addr], sc_live.x[iso_ctl]
+            )));
+        }
+        let halt_slice = &res_e3.model.ep7_cmds[sc_live.ep7_cmd_count..sc_halt.ep7_cmd_count];
+        let halt_ops: Vec<u8> = halt_slice.iter().map(|c| c.op).collect();
+        if halt_ops != [8, 5, 6] {
+            return Err(EmuError::Assertion(format!(
+                "{target}/Emu-3 cyc {cyc}: live CLEAR_HALT expected [8, 5, 6], got {halt_ops:?}"
+            )));
+        }
+        let end_iso = if v3 {
+            halt_slice[0].iso_ctl_s
+        } else {
+            halt_slice[0].iso_ctl
+        };
+        if end_iso != 0x80 {
+            return Err(EmuError::Assertion(format!(
+                "{target}/Emu-3 cyc {cyc}: ISO_CTL was 0x{end_iso:02X} (want 0x80) at ENDTRANSFER"
+            )));
+        }
+        if cyc >= 1 {
+            let prev_halt = res_e3.snapshot(&format!("e3_post_halt_{}", cyc - 1))?;
+            let post_cm = res_e3.snapshot(&format!("e3_post_commit_{cyc}"))?;
+            let cm_cmds = &res_e3.model.ep7_cmds[prev_halt.ep7_cmd_count..post_cm.ep7_cmd_count];
+            if cm_cmds.iter().any(|c| c.op == 5) {
+                let ops: Vec<u8> = cm_cmds.iter().map(|c| c.op).collect();
+                return Err(EmuError::Assertion(format!(
+                    "{target}/Emu-3 cyc {cyc}: VS_COMMIT issued extra CLEARSTALL on EP7 (ops={ops:?})"
+                )));
+            }
+        }
+    }
+    if !res_e3.model.dwc3_violations.is_empty() {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-3: unexpected DWC3 violations: {:?}",
+            res_e3.model.dwc3_violations
+        )));
+    }
+
+    // Emu-4 (Mid-stream VS_COMMIT format switch without CLEAR_FEATURE(HALT)):
+    // Stream #1 1080p YUYV (video_running==1) -> VS_COMMIT 720p MJPEG -> main loop ticks
+    // -> assert full restart (mjpeg_enabled == 1 + scaler updated to 1280x720, 0 DWC3 violations).
+    let is_locked = WaitCond::new(move |c, _| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[mute_reg] & 1) == 0
+    });
+    let script_e4 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::hdmi_mode("1080p60_rgb", false),
+        HostStep::hdmi_wait_cond("e4_lock", is_locked, 2_500_000),
+        uvc_set_step(
+            "e4_commit_1080p_yuyv",
+            2,
+            0,
+            1,
+            &make_vs_probe(1, 1, 166_666, 0),
+        ),
+        HostStep::ep7_in(500_000),
+        HostStep::hdmi_wait_cond(
+            "e4_wait_yuyv",
+            WaitCond::new(move |c, _| {
+                c.x[slive_addr] == 1
+                    && c.x[vrun_addr] == 1
+                    && c.x[iso_ctl] == 0x89
+                    && c.x[mjpeg_en_addr] == 0
+                    && c.x[vs_dirty_addr] == 0
+            }),
+            2_000_000,
+        ),
+        HostStep::snapshot("e4_yuyv_1080p"),
+        uvc_set_step(
+            "e4_commit_720p_mjpg",
+            2,
+            0,
+            1,
+            &make_vs_probe(2, 2, 166_666, 0),
+        ),
+        HostStep::hdmi_wait_cond(
+            "e4_wait_mjpg",
+            WaitCond::new(move |c, _| {
+                c.x[slive_addr] == 1
+                    && c.x[vrun_addr] == 1
+                    && c.x[iso_ctl] == 0x89
+                    && c.x[mjpeg_en_addr] == 1
+                    && c.x[vs_dirty_addr] == 0
+            }),
+            3_500_000,
+        ),
+        HostStep::snapshot("e4_mjpg_720p"),
+    ];
+    let res_e4 = run_emu(&code_cb, &flash_bytes, script_e4, v3, 4, 0xFF, 28_000_000)?;
+    let s4_yuyv = &res_e4.snapshot("e4_yuyv_1080p")?.x[..];
+    let s4_mjpg = &res_e4.snapshot("e4_mjpg_720p")?.x[..];
+    let (sc_w_reg, sc_h_reg) = if v3 {
+        (0xF624, 0xF628)
+    } else {
+        (0xF606, 0xF60E)
+    };
+    let yuyv_dims = (r16(s4_yuyv, sc_w_reg), r16(s4_yuyv, sc_h_reg));
+    let mjpg_dims = (r16(s4_mjpg, sc_w_reg), r16(s4_mjpg, sc_h_reg));
+    if s4_yuyv[vrun_addr] != 1 || s4_yuyv[mjpeg_en_addr] != 0 || yuyv_dims != (1920, 1080) {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-4: initial 1080p YUYV mismatch: vrun={} mjpg={} dims={yuyv_dims:?}",
+            s4_yuyv[vrun_addr], s4_yuyv[mjpeg_en_addr]
+        )));
+    }
+    if s4_mjpg[vrun_addr] != 1
+        || s4_mjpg[slive_addr] != 1
+        || s4_mjpg[mjpeg_en_addr] != 1
+        || s4_mjpg[iso_ctl] != 0x89
+        || mjpg_dims != (1280, 720)
+        || !res_e4.model.dwc3_violations.is_empty()
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}/Emu-4: mid-stream 720p MJPEG switch failed: vrun={} live={} mjpg={} iso_ctl=0x{:02X} dims={mjpg_dims:?} viols={:?}",
+            s4_mjpg[vrun_addr],
+            s4_mjpg[slive_addr],
+            s4_mjpg[mjpeg_en_addr],
+            s4_mjpg[iso_ctl],
+            res_e4.model.dwc3_violations
+        )));
+    }
+    Ok(())
+}
+
 /// Run the MSCF + HID `0xA0` + UVC XU end-to-end suite.
 pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     if crc16_ccitt_false(b"123456789") != 0x29B1 {
@@ -3408,6 +3747,7 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     )?;
     check_wave3a_edid_telemetry_interlace(&code, &syms, &args.target, args.v3, cap_flags)?;
     check_wave3b_hdr_and_deinterlace(&code, &syms, &args.target, args.v3)?;
+    check_wave4b_dwc3_ep7_hardening(&code, &syms, &args.target, args.v3)?;
     if args.v3 {
         check_s_rgb24_bypass_regressions(&code, &syms, &args.target)?;
     } else {
@@ -3424,7 +3764,7 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     )?;
 
     let mut extra = String::from(
-        ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK",
+        ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK, wave4b_dwc3(Emu1..4)=OK",
     );
     if args.v3 {
         extra.push_str(", s_rgb24(M1/M2/M3)=OK");

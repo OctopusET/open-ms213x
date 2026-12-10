@@ -1671,3 +1671,71 @@ fn read_status_decodes_hdr_drm_infoframe_when_locked_only() {
     assert_eq!(hdr.metadata_id, 0);
     assert_all_logged_opcodes_readonly(locked_dev.transport());
 }
+
+#[test]
+fn read_status_gates_stale_hdr_on_open_fw_telemetry_mirror() {
+    use ms213x_proto::hdmi::{HdrEotf, MD_STS_SYNC_VALID};
+    use ms213x_proto::regs::{
+        REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2, REG_MD_HTIMING2_LL,
+        REG_MD_STS, REG_MD_VAL, REG_MD_VTIMING1, REG_MD_VTL, REG_PDEC_DRM_HB, TELEMETRY_MAGIC,
+        TELEMETRY_VER, XRAM_TELEMETRY_BASE,
+    };
+
+    let make_locked_pq_mock = |telemetry_hdr: Option<(bool, u8)>| -> MockTransport {
+        let mut mock = MockTransport::for_model(ChipModel::Ms2130);
+        let x = mock.xdata_mut();
+        put_u32_le(x, REG_MD_STS, MD_STS_SYNC_VALID);
+        put_u32_le(x, REG_MD_HT1, 2200u32 << 16);
+        put_u32_le(x, REG_MD_HTIMING1, (280u32 << 16) | 1920);
+        put_u32_le(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
+        put_u32_le(x, REG_MD_HTIMING2, (44u32 << 16) | 88);
+        put_u32_le(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
+        put_u32_le(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
+        put_u32_le(x, REG_MD_VAL, 1080);
+        put_u32_le(x, REG_MD_VTL, 1125);
+        // Hardware-latched PQ/HDR10 DRM InfoFrame in 0xE4C0..0xE4DF.
+        x[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + 6]
+            .copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
+        if let Some((hdr_valid, hdr_eotf)) = telemetry_hdr {
+            let tm = usize::from(XRAM_TELEMETRY_BASE);
+            x[tm..tm + 2].copy_from_slice(&TELEMETRY_MAGIC);
+            x[tm + 2] = TELEMETRY_VER;
+            x[tm + 3] = 42;
+            x[tm + 4] = 0x0B | if hdr_valid { 0x80 } else { 0x00 };
+            x[tm + 5] = 4;
+            x[tm + 0x18] = hdr_eotf;
+        }
+        mock
+    };
+
+    // 1. Open FW (telemetry = Some, hdr_valid = false) + stale PQ packet -> hdr == None.
+    let mut sdr_open_dev = Device::probe(make_locked_pq_mock(Some((false, 0xFF)))).unwrap();
+    let sdr_open_st = sdr_open_dev.read_status().unwrap();
+    assert!(sdr_open_st.hdmi_rx.timing_locked);
+    let sdr_tm = sdr_open_st.telemetry.expect("open FW telemetry mirror");
+    assert!(!sdr_tm.hdr_valid);
+    assert_eq!(sdr_tm.hdr_eotf, 0xFF);
+    assert_eq!(sdr_open_st.hdr, None);
+    assert_all_logged_opcodes_readonly(sdr_open_dev.transport());
+
+    // 2. Open FW (telemetry = Some, hdr_valid = true) + PQ packet -> hdr == Some(PQ).
+    let mut hdr_open_dev = Device::probe(make_locked_pq_mock(Some((true, 2)))).unwrap();
+    let hdr_open_st = hdr_open_dev.read_status().unwrap();
+    assert!(hdr_open_st.hdmi_rx.timing_locked);
+    let hdr_tm = hdr_open_st.telemetry.expect("open FW telemetry mirror");
+    assert!(hdr_tm.hdr_valid);
+    assert_eq!(hdr_tm.hdr_eotf, 2);
+    assert_eq!(
+        hdr_open_st.hdr.expect("active open FW HDR").eotf,
+        HdrEotf::Pq
+    );
+    assert_all_logged_opcodes_readonly(hdr_open_dev.transport());
+
+    // 3. Stock FW (telemetry = None) + PQ packet -> hdr == Some(PQ).
+    let mut stock_dev = Device::probe(make_locked_pq_mock(None)).unwrap();
+    let stock_st = stock_dev.read_status().unwrap();
+    assert!(stock_st.hdmi_rx.timing_locked);
+    assert_eq!(stock_st.telemetry, None);
+    assert_eq!(stock_st.hdr.expect("stock FW HDR").eotf, HdrEotf::Pq);
+    assert_all_logged_opcodes_readonly(stock_dev.transport());
+}

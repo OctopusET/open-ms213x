@@ -507,6 +507,10 @@ pub struct Snapshot {
     pub link: [u8; 16],
     pub dalepena: u32,
     pub ep7_cmd_count: usize,
+    pub ep7_xfer_active: bool,
+    pub ep7_nrdy_pending: bool,
+    pub ep7_wedged: bool,
+    pub ep7_erdy_count: usize,
     pub iso_ctl_writes: Vec<(u64, u8)>,
     pub iso_pkt_writes: Vec<(u64, u8)>,
     pub s_iso_ctl_writes: Vec<(u64, u8)>,
@@ -934,6 +938,14 @@ pub struct ChipModel {
 
     // Model5: EP7, OTG, IRQ stress, snapshots, RegModel, MidDataResetModel
     pub ep7_cmds: Vec<Ep7CmdRec>,
+    pub ep7_xfer_active: bool,
+    pub ep7_nrdy_pending: bool,
+    pub ep7_wedged: bool,
+    pub ep7_erdy_count: usize,
+    pub dwc3_clearstall_while_active: usize,
+    pub dwc3_end_while_streamer_on: usize,
+    pub dwc3_clearstall_while_nrdy: usize,
+    pub dwc3_violations: Vec<String>,
     pub snapshots: BTreeMap<String, Snapshot>,
     pub irq_stress_active: bool,
     pub irq_stress_period: u64,
@@ -1176,6 +1188,14 @@ impl ChipModel {
             unarmed: 0,
             pending_nrdy: false,
             ep7_cmds: Vec::new(),
+            ep7_xfer_active: false,
+            ep7_nrdy_pending: false,
+            ep7_wedged: false,
+            ep7_erdy_count: 0,
+            dwc3_clearstall_while_active: 0,
+            dwc3_end_while_streamer_on: 0,
+            dwc3_clearstall_while_nrdy: 0,
+            dwc3_violations: Vec::new(),
             snapshots: BTreeMap::new(),
             irq_stress_active,
             irq_stress_period,
@@ -1480,6 +1500,10 @@ impl ChipModel {
                 link,
                 dalepena: self.rega.get(&0xC720).copied().unwrap_or(0),
                 ep7_cmd_count: self.ep7_cmds.len(),
+                ep7_xfer_active: self.ep7_xfer_active,
+                ep7_nrdy_pending: self.ep7_nrdy_pending,
+                ep7_wedged: self.ep7_wedged,
+                ep7_erdy_count: self.ep7_erdy_count,
                 iso_ctl_writes: self.iso_ctl_writes.clone(),
                 iso_pkt_writes: self.iso_pkt_writes.clone(),
                 s_iso_ctl_writes: self.s_iso_ctl_writes.clone(),
@@ -1641,6 +1665,9 @@ impl ChipModel {
                 self.finish_transfer(cpu, StepOutcome::Note("ABORTED_BY_RST".into()));
                 self.pending_nrdy = false;
                 self.setup_trb = None;
+                self.ep7_xfer_active = false;
+                self.ep7_nrdy_pending = false;
+                self.ep7_wedged = false;
                 self.push_events(vec![0x101]);
                 self.push_events(vec![0x201]);
                 self.next_at = Some(cpu.icount + self.cfg.gap);
@@ -1658,6 +1685,9 @@ impl ChipModel {
                         self.setup_trb = None;
                         self.pending_nrdy = false;
                         self.cur = None;
+                        self.ep7_xfer_active = false;
+                        self.ep7_nrdy_pending = false;
+                        self.ep7_wedged = false;
                         val &= !(1 << 30);
                     }
                     let new_run = (val & 0x8000_0000) != 0;
@@ -1672,6 +1702,9 @@ impl ChipModel {
                         self.evq.clear();
                         self.pending_nrdy = false;
                         self.cur = None;
+                        self.ep7_xfer_active = false;
+                        self.ep7_nrdy_pending = false;
+                        self.ep7_wedged = false;
                     } else if !prev_run && new_run {
                         self.reconnect_count += 1;
                         let dsts = (self.rega_read(0xC70C) & !(7 | (1 << 22))) | spd;
@@ -1764,18 +1797,28 @@ impl ChipModel {
                         let v = (self.rega_read(0xC85C) & !0x007F_F400) | (5 << 16);
                         self.rega.insert(0xC85C, v);
                     }
-                } else if (val & 0x400) != 0
-                    && (val & 0x0F) == 8
-                    && (val & 0x100) != 0
-                    && !self.ep5_defer_end_cmplt
-                {
-                    self.push_events(vec![(5 << 1) | (7 << 6) | (8 << 24)]);
+                } else if (val & 0x400) != 0 && (val & 0x0F) == 8 {
+                    let aud_sblk_ctl = if self.cfg.is_s_series {
+                        cpu.x[0xF700]
+                    } else {
+                        cpu.x[0xF100]
+                    };
+                    if aud_sblk_ctl != 0x00 {
+                        self.dwc3_end_while_streamer_on += 1;
+                        self.dwc3_violations.push(format!(
+                            "ic={}: EP5 ENDTRANSFER while REG_AUD_SBLK_CTL=0x{aud_sblk_ctl:02X} != 0x00",
+                            cpu.icount
+                        ));
+                    }
+                    if (val & 0x100) != 0 && !self.ep5_defer_end_cmplt {
+                        self.push_events(vec![(5 << 1) | (7 << 6) | (8 << 24)]);
+                    }
                 }
                 self.ep5_cmds.push(rec);
                 return;
             }
 
-            // EP7 command tracking (Model5 / ModelS)
+            // EP7 command tracking & DWC3 protocol auditing (Model5 / ModelS)
             if ad == 0xC87C {
                 let mut trb0 = [0u8; 16];
                 let mut trb1 = [0u8; 16];
@@ -1783,10 +1826,68 @@ impl ChipModel {
                 trb0.copy_from_slice(&self.bm[0xF920..0xF930]);
                 trb1.copy_from_slice(&self.bm[0xF930..0xF940]);
                 link.copy_from_slice(&self.bm[0xF940..0xF950]);
+                let op = (val & 0x0F) as u8;
+                if (val & 0x400) != 0 {
+                    match op {
+                        6 => {
+                            if self.ep7_nrdy_pending && !self.ep7_wedged {
+                                self.ep7_nrdy_pending = false;
+                                self.ep7_erdy_count += 1;
+                            }
+                            self.ep7_xfer_active = true;
+                        }
+                        8 => {
+                            let iso_ctl = if self.cfg.is_s_series {
+                                cpu.x[0xF720]
+                            } else {
+                                cpu.x[0xF120]
+                            };
+                            if (iso_ctl & 0x09) != 0 {
+                                self.dwc3_end_while_streamer_on += 1;
+                                self.dwc3_violations.push(format!(
+                                    "ic={}: EP7 ENDTRANSFER while REG_ISO_CTL=0x{iso_ctl:02X} (bits 0/3 set)",
+                                    cpu.icount
+                                ));
+                            }
+                            self.ep7_xfer_active = false;
+                        }
+                        5 => {
+                            if self.ep7_xfer_active {
+                                self.dwc3_clearstall_while_active += 1;
+                                self.dwc3_violations.push(format!(
+                                    "ic={}: EP7 CLEARSTALL while ep7_xfer_active=true (DWC3 6.3.2.5.4 violation)",
+                                    cpu.icount
+                                ));
+                            }
+                            let host_ep7_reset_req = self.cur.as_ref().is_some_and(|c| {
+                                (c.setup[0] == 0x02
+                                    && c.setup[1] == 0x01
+                                    && c.setup[2] == 0x00
+                                    && c.setup[3] == 0x00
+                                    && c.setup[4] == 0x83
+                                    && c.setup[5] == 0x00)
+                                    || (c.setup[0] == 0x00 && c.setup[1] == 0x09)
+                            });
+                            if host_ep7_reset_req {
+                                self.ep7_nrdy_pending = false;
+                                self.ep7_wedged = false;
+                            } else if self.ep7_nrdy_pending {
+                                self.dwc3_clearstall_while_nrdy += 1;
+                                self.dwc3_violations.push(format!(
+                                    "ic={}: EP7 CLEARSTALL while ep7_nrdy_pending=true without host CLEAR_FEATURE(HALT) (lost ERDY TP wedge)",
+                                    cpu.icount
+                                ));
+                                self.ep7_nrdy_pending = false;
+                                self.ep7_wedged = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 self.ep7_cmds.push(Ep7CmdRec {
                     ic: cpu.icount,
                     cmd: val,
-                    op: (val & 0x0F) as u8,
+                    op,
                     param: ((val >> 16) & 0x7F) as u8,
                     par0: self.rega_read(0xC878),
                     par1: self.rega_read(0xC874),
@@ -1906,6 +2007,9 @@ impl ChipModel {
         if ad == 0xC704 {
             if (val & 0x4000_0000) != 0 {
                 self.csft = true;
+                self.ep7_xfer_active = false;
+                self.ep7_nrdy_pending = false;
+                self.ep7_wedged = false;
             }
             val &= !0x4000_0000;
         } else if ad == 0xC714 {
@@ -2265,25 +2369,40 @@ impl ChipModel {
                 self.next_at = Some(cpu.icount + 1_000);
             }
             HostAction::Ep7In(wait_after) => {
-                let trb1_ctrl = get_le32(&*self.bm, 0xF93C);
-                if (trb1_ctrl & 0x0801) != 0x0801 {
-                    self.record_error(format!(
-                        "__ep7_in__: TRB1 missing IOC|HWO before XferInProgress: 0x{trb1_ctrl:08X}"
-                    ));
-                    return;
-                }
                 let wait = if wait_after == 0 { 600_000 } else { wait_after };
-                self.deliver_events_now(cpu, &[(7 << 1) | (2 << 6)], wait);
-                push_note(&mut self.results, cpu.icount, "EP7_IN".into());
+                if self.ep7_wedged {
+                    self.next_at = Some(cpu.icount + wait);
+                    push_note(&mut self.results, cpu.icount, "EP7_IN_WEDGED".into());
+                } else if !self.ep7_xfer_active {
+                    self.ep7_nrdy_pending = true;
+                    self.next_at = Some(cpu.icount + wait);
+                    push_note(&mut self.results, cpu.icount, "EP7_IN_NRDY".into());
+                } else {
+                    let trb1_ctrl = get_le32(&*self.bm, 0xF93C);
+                    if (trb1_ctrl & 0x0801) != 0x0801 {
+                        self.record_error(format!(
+                            "__ep7_in__: TRB1 missing IOC|HWO before XferInProgress: 0x{trb1_ctrl:08X}"
+                        ));
+                        return;
+                    }
+                    self.deliver_events_now(cpu, &[(7 << 1) | (2 << 6)], wait);
+                    push_note(&mut self.results, cpu.icount, "EP7_IN".into());
+                }
             }
             HostAction::UsbReset { wait_after } => {
                 let wait = if wait_after == 0 { 150_000 } else { wait_after };
+                self.ep7_xfer_active = false;
+                self.ep7_nrdy_pending = false;
+                self.ep7_wedged = false;
                 self.deliver_events_now(cpu, &[0x0000_0101, 0x0000_0201], wait);
                 push_note(&mut self.results, cpu.icount, "USBRST".into());
             }
             HostAction::UsbResetSpeed { speed, wait_after } => {
                 self.cfg.speed = speed;
                 self.rega.insert(0xC70C, u32::from(speed));
+                self.ep7_xfer_active = false;
+                self.ep7_nrdy_pending = false;
+                self.ep7_wedged = false;
                 self.deliver_events_now(cpu, &[0x0000_0101, 0x0000_0201], wait_after);
                 push_note(&mut self.results, cpu.icount, format!("USBRST_SPD:{speed}"));
             }

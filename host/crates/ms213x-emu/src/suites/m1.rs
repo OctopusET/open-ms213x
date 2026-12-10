@@ -394,7 +394,7 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
             1,
             &make_vs_probe(1, 2, 166_666, 0),
         ),
-        HostStep::wait(150_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("mode_720p60"),
         uvc_set_step(
             "vs_commit_480p60",
@@ -403,7 +403,7 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
             1,
             &make_vs_probe(1, 3, 166_666, 0),
         ),
-        HostStep::wait(150_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("mode_480p60"),
         uvc_set_step(
             "vs_commit_1080p30",
@@ -412,7 +412,7 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
             1,
             &make_vs_probe(1, 1, 333_333, 0),
         ),
-        HostStep::wait(150_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("mode_1080p30"),
         uvc_set_step(
             "vs_commit_720p30",
@@ -421,7 +421,7 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
             1,
             &make_vs_probe(1, 2, 333_333, 0),
         ),
-        HostStep::wait(150_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("mode_720p30"),
     ];
 
@@ -1403,24 +1403,25 @@ fn suite5_stress_and_hold_stream(
     exp_link[12..16].copy_from_slice(&0x0000_0081u32.to_le_bytes());
     for c_end in &ep7_ends_5a {
         ensure!(
-            c_end.iso_ctl == 0x89 && c_end.iso_pkt == 0x00,
-            "EP7 ENDTRANSFER must precede streamer flush: ISO_CTL=0x{:02X} ISO_PKT=0x{:02X}",
+            c_end.iso_ctl == 0x80 && c_end.iso_pkt == 0x00,
+            "ISO_CTL=0x80 must precede EP7 ENDTRANSFER: ISO_CTL=0x{:02X} ISO_PKT=0x{:02X}",
             c_end.iso_ctl,
             c_end.iso_pkt
         );
+        let ctl80 = m5a
+            .iso_ctl_writes
+            .iter()
+            .rev()
+            .find(|&&(ic, v)| ic < c_end.ic && v == 0x80)
+            .map(|&(ic, _)| ic);
         let pkt80 = m5a
             .iso_pkt_writes
             .iter()
             .find(|&&(ic, v)| ic > c_end.ic && v == 0x80)
             .map(|&(ic, _)| ic);
-        let ctl80 = m5a
-            .iso_ctl_writes
-            .iter()
-            .find(|&&(ic, v)| ic > c_end.ic && v == 0x80)
-            .map(|&(ic, _)| ic);
         ensure!(
-            matches!((pkt80, ctl80), (Some(p), Some(c)) if p < c),
-            "missing post-ENDTRANSFER ISO_PKT_SIZE16=0x80 -> ISO_CTL=0x80 order after ic={}",
+            matches!((ctl80, pkt80), (Some(c), Some(p)) if c < c_end.ic && c_end.ic < p),
+            "missing ISO_CTL=0x80 -> ENDTRANSFER -> ISO_PKT_SIZE16=0x80 order around ic={}",
             c_end.ic
         );
     }

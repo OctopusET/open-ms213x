@@ -396,13 +396,13 @@ fn stress_s_fmt(
                 1,
                 &make_vs_probe_q(fmt, frm, iv, qual),
             ));
-            script.push(HostStep::wait(80_000));
+            script.push(HostStep::wait(500_000));
         }
         script.push(HostStep::control_in(format!("epst_{i}"), ep83_get_st));
         script.push(HostStep::snapshot(format!("fmt_{i}")));
     }
 
-    let res = run_m4_sim(code, flash_bytes, script, v3, syms, 4, 24_000_000, false)?;
+    let res = run_m4_sim(code, flash_bytes, script, v3, syms, 4, 36_000_000, false)?;
 
     for hi in [3usize, 15] {
         if res.first_bytes(&format!("st_h_{hi}"))? != [0x01, 0x00] {

@@ -1415,7 +1415,6 @@ void stream_state_sync(void)
         if (dwc.usb_state == USB_STATE_CONFIGURED
             && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_ENABLED)
             && !(dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED)) {
-            dwc3_ep_set_halt(DWC3_EP_VIDEO_IN, 0U);
             uvc_stream_start(0U);
         }
     } else {
@@ -1426,13 +1425,16 @@ void stream_state_sync(void)
     }
     live = stream_live;
     dirty = vs_dirty;
-    if (dirty != 0U && live != 0U && want != 0U)
-        vs_dirty = 0U;
 #if MS_IS_S_SERIES
     vrun = video_running;
     stop_pend = video_stop_pending;
     if (stop_pend != 0U)
         video_stop_pending = 0U;
+    if (dirty != 0U && vrun == 0U && live != 0U && want != 0U)
+        vs_dirty = 0U;
+#else
+    if (dirty != 0U && video_running == 0U && live != 0U && want != 0U)
+        vs_dirty = 0U;
 #endif
     EA = 1;
 
@@ -1475,12 +1477,13 @@ void stream_state_sync(void)
         want = uvc_want_stream();
         EA = 0;
         live = stream_live;
+        dirty = vs_dirty;
 #if MS_IS_S_SERIES
-        if (live == 0U || want == 0U)
+        if (live == 0U || want == 0U || dirty != 0U)
             video_stop_pending = 0U;
 #endif
         EA = 1;
-        if (live != 0U && want != 0U) {
+        if (live != 0U && want != 0U && dirty == 0U) {
             video_restart_finish(saved_st);
         } else {
             video_running = 0U;
@@ -1489,11 +1492,13 @@ void stream_state_sync(void)
         return;
     }
 #if MS_IS_S_SERIES
-    if (dirty != 0U && vrun != 0U && live != 0U && want != 0U)
+    if (dirty != 0U && vrun != 0U && live != 0U && want != 0U) {
 #else
-    if (dirty != 0U && video_running != 0U && want != 0U)
+    if (dirty != 0U && video_running != 0U && live != 0U && want != 0U) {
 #endif
-        frame_rate_apply();
+        video_running = 0U;
+        video_path_stop();
+    }
 }
 
 /* Main-loop config consumer body (BANK0): applies snapshot claimed under EA=0 in cfg.c. */

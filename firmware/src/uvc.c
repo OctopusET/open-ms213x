@@ -127,9 +127,6 @@ static __xdata uint8_t vs_fmt_tmp;
 static __xdata uint8_t vs_frm_tmp;
 static __xdata uint8_t vc_error;
 static __xdata uint8_t vs_error;
-#if !MS_IS_S_SERIES
-static __xdata uint8_t vs_halt_clear_again;
-#endif
 
 static void uvc_send_reply(uint16_t max_len) MS_NONBANKED
 {
@@ -463,9 +460,6 @@ void uvc_init(void) MS_NONBANKED
     vc_error = UVC_ERR_NO_ERROR;
     vs_error = UVC_ERR_NO_ERROR;
     pu_dirty = 0U;
-#if !MS_IS_S_SERIES
-    vs_halt_clear_again = 0U;
-#endif
 
     pu_val[0] = cfg_live.pu_def[0];
     pu_val[1] = cfg_live.pu_def[1];
@@ -482,23 +476,15 @@ void uvc_on_connect(void) MS_NONBANKED
 
 void uvc_on_reset(void) MS_NONBANKED
 {
-#if !MS_IS_S_SERIES
-    vs_halt_clear_again = 0U;
-#endif
     stream_live = 0U;
 }
 
 void uvc_on_set_config(uint8_t cfg) MS_NONBANKED
 {
     if (cfg == 0U) {
-#if !MS_IS_S_SERIES
-        vs_halt_clear_again = 0U;
-#endif
         stream_live = 0U;
         return;
     }
-    /* USB 2.0 9.4.7: clear EP 7 halt state on (re-)configuration in all modes. */
-    dwc3_ep_set_halt(DWC3_EP_VIDEO_IN, 0U);
     if (uvc_want_stream() != 0U) {
         uvc_stream_start(0U);
     } else {
@@ -566,15 +552,24 @@ void uvc_stream_arm(void) MS_NONBANKED
 void uvc_stream_stop_ep7(void) MS_NONBANKED
 {
     uint32_t cmd;
+    uint16_t t;
 
+    /* Park hardware streamer before ENDTRANSFER so it stops issuing UPDATETRANSFER. */
+    XBYTE[REG_ISO_CTL] = 0x80U;
     if (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) {
         cmd = DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_HIPRI_FORCERM
             | DWC3_DEPCMD_PARAM(dwc.eps[DWC3_EP_VIDEO_IN].resource_index);
         (void)dwc3_send_ep_cmd(DWC3_EP_VIDEO_IN, cmd, 0UL, 0UL, 0UL);
+        XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
+        /* DWC3 6.3.2.5.7: >= 100 us settle after ENDTRANSFER (CMDIOC=0); ISR-local loop. */
+        t = (MS_CPU_MHZ == 48U) ? 800U : 400U;
+        do {
+            NOP();
+            NOP();
+        } while (--t != 0U);
+    } else {
+        XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
     }
-    /* Stock ms2131/ms2131s order: ENDTRANSFER first, then ISO_PKT_SIZE16=0x80 flush strobe. */
-    XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
-    XBYTE[REG_ISO_CTL] = 0x80U;
     stream_live = 0U;
     dwc.eps[DWC3_EP_VIDEO_IN].resource_index = 0U;
     dwc.eps[DWC3_EP_VIDEO_IN].flags &=
@@ -620,22 +615,20 @@ static void uvc_s_video_park_isr(void) MS_NONBANKED
 
 void uvc_on_ep7_clear_halt(void) MS_NONBANKED
 {
-    if ((dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) != 0U
-        && stream_live != 0U) {
+    if ((dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) != 0U) {
+#if MS_IS_S_SERIES
+        uint8_t park = (stream_live != 0U || video_running != 0U) ? 1U : 0U;
+#endif
         uvc_stream_stop_ep7();
 #if MS_IS_S_SERIES
-        uvc_s_video_park_isr();
+        if (park != 0U)
+            uvc_s_video_park_isr();
 #endif
-        dwc3_ep_set_halt(DWC3_EP_VIDEO_IN, 0U);
-        if (uvc_want_stream() != 0U) {
-            uvc_stream_start(1U);
-#if !MS_IS_S_SERIES
-            vs_halt_clear_again = 1U;
-#endif
-            int1_tick_count = 0U;
-        }
-    } else {
-        dwc3_ep_set_halt(DWC3_EP_VIDEO_IN, 0U);
+    }
+    dwc3_ep_set_halt(DWC3_EP_VIDEO_IN, 0U);
+    if (uvc_want_stream() != 0U) {
+        uvc_stream_start(1U);
+        int1_tick_count = 0U;
     }
 }
 
@@ -1100,12 +1093,6 @@ void uvc_vs_out_complete(void) MS_NONBANKED
         }
         vs_dirty = 1U;
 
-#if !MS_IS_S_SERIES
-        if (vs_halt_clear_again != 0U) {
-            dwc3_ep_set_halt(DWC3_EP_VIDEO_IN, 0U);
-            vs_halt_clear_again = 0U;
-        }
-#endif
         if (uvc_want_stream() != 0U
             && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_ENABLED)
             && !(dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED)) {

@@ -212,6 +212,7 @@ pub struct ProfileOptions {
     pub check_forbidden_spi: bool,
     pub check_pin_mux: bool,
     pub check_canaries: bool,
+    pub check_dwc3_protocol: bool,
     pub done_grace_insns: u64,
     pub x3f02_canary: bool,
     pub audit_ea0_and_banks: bool,
@@ -230,6 +231,7 @@ impl Default for ProfileOptions {
             check_forbidden_spi: true,
             check_pin_mux: true,
             check_canaries: true,
+            check_dwc3_protocol: true,
             done_grace_insns: 15_000,
             x3f02_canary: false,
             audit_ea0_and_banks: false,
@@ -491,6 +493,13 @@ where
                 }
             }
         }
+        if opts.check_dwc3_protocol && !model.dwc3_violations.is_empty() {
+            return Err(EmuError::Assertion(format!(
+                "DWC3 protocol violations ({}): {}",
+                model.dwc3_violations.len(),
+                model.dwc3_violations.join("; ")
+            )));
+        }
     }
 
     let results = model.results.clone();
@@ -576,6 +585,7 @@ pub fn run_flash_profile(
         check_forbidden_spi: false,
         check_pin_mux: false,
         check_canaries: false,
+        check_dwc3_protocol: true,
         done_grace_insns: 30_000,
         x3f02_canary: false,
         audit_ea0_and_banks: false,
@@ -633,6 +643,7 @@ pub fn run_m4_sim(
         check_forbidden_spi: true,
         check_pin_mux: true,
         check_canaries: true,
+        check_dwc3_protocol: true,
         done_grace_insns: 10_000,
         x3f02_canary: v3,
         audit_ea0_and_banks,

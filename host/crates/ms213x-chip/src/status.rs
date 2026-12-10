@@ -273,14 +273,6 @@ impl<T: Transport> Device<T> {
         };
 
         let hdmi_rx = decode_hdmi_rx(&hdmi_regs);
-        let hdr = if hdmi_rx.timing_locked {
-            self.read_xdata(REG_PDEC_DRM_HB, PDEC_DRM_LEN)
-                .ok()
-                .and_then(|b| <[u8; PDEC_DRM_LEN]>::try_from(b).ok())
-                .and_then(|arr| decode_drm_infoframe(&arr))
-        } else {
-            None
-        };
         let audio = decode_audio(&audio_regs);
 
         let family = self.info.family;
@@ -363,6 +355,18 @@ impl<T: Transport> Device<T> {
             .ok()
             .and_then(|b| <[u8; XRAM_TELEMETRY_LEN]>::try_from(b).ok())
             .and_then(|arr| decode_telemetry_mirror(&arr));
+
+        // PDEC 0xE4C0..0xE4DF stays hardware-latched to the last DRM packet after returning to SDR.
+        // Open firmware expires TelemetryMirror::hdr_valid cleanly; stock firmware has no mirror, so
+        // keep unconditional 0xE4C0..0xE4DF read/decode when timing is locked.
+        let hdr = if hdmi_rx.timing_locked && telemetry.as_ref().is_none_or(|tm| tm.hdr_valid) {
+            self.read_xdata(REG_PDEC_DRM_HB, PDEC_DRM_LEN)
+                .ok()
+                .and_then(|b| <[u8; PDEC_DRM_LEN]>::try_from(b).ok())
+                .and_then(|arr| decode_drm_infoframe(&arr))
+        } else {
+            None
+        };
 
         let notes = Vec::new();
 

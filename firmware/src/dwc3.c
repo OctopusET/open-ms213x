@@ -317,6 +317,8 @@ void dwc3_audio_in_stop(void) MS_NONBANKED
 
     if (recovery_mode || dwc.num_eps <= DWC3_EP_AUDIO_IN)
         return;
+    /* Park hardware audio streamer before ENDTRANSFER so it stops touching TRBs. */
+    XBYTE[REG_AUD_SBLK_CTL] = 0x00U;
     flags = dwc.eps[DWC3_EP_AUDIO_IN].flags;
     if (!(flags & DWC3_EP_TRANSFER_STARTED) || (flags & DWC3_EP_END_TRANSFER_PENDING))
         return;

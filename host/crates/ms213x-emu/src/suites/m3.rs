@@ -1025,8 +1025,8 @@ fn check6_7_8_uac_and_acr_aupll(
         as usize;
     let ep5_flags_addr = dwc_addr + 5 * 8 + 4;
     ensure!(
-        res.snapshot("alt0_stopped")?.x[0xF100] == 0x05,
-        "SET_INTERFACE(3,0) zeroed REG_AUD_SBLK_CTL!"
+        res.snapshot("alt0_stopped")?.x[0xF100] == 0x00,
+        "SET_INTERFACE(3,0) left REG_AUD_SBLK_CTL running!"
     );
     ensure!(
         res.snapshot("alt0_stopped")?.x[ep5_flags_addr] == 0x0D,
@@ -2506,8 +2506,8 @@ fn check16_bringup_regressions(
         .map(|c| c.op)
         .collect();
     ensure!(
-        halt_ops == [5],
-        "Fix (a): pre-live CLEAR_HALT must only CLEARSTALL, got ops={halt_ops:?}"
+        halt_ops == [8, 5, 6],
+        "Wave 4B: pre-live CLEAR_HALT while active must ENDTRANSFER -> CLEARSTALL -> STARTTRANSFER, got ops={halt_ops:?}"
     );
     expect_ok(&res, "noop_if1")?;
     ensure!(
@@ -2529,22 +2529,25 @@ fn check16_bringup_regressions(
         .find(|c| c.op == 6)
         .ok_or_else(|| EmuError::Assertion("missing STARTTRANSFER".into()))?;
     ensure!(
-        end_cmd.iso_ctl == 0x89 && end_cmd.iso_pkt == 0x00,
-        "Fix (a): ENDTRANSFER must precede streamer flush"
+        end_cmd.iso_ctl == 0x80 && end_cmd.iso_pkt == 0x00,
+        "Wave 4B: ISO_CTL=0x80 must precede EP7 ENDTRANSFER (got 0x{:02X}/0x{:02X})",
+        end_cmd.iso_ctl,
+        end_cmd.iso_pkt
     );
+    let ctl80 = m
+        .iso_ctl_writes
+        .iter()
+        .rev()
+        .find(|&&(ic, v)| ic < end_cmd.ic && v == 0x80)
+        .map(|&(ic, _)| ic);
     let pkt80 = m
         .iso_pkt_writes
         .iter()
         .find(|&&(ic, v)| ic > end_cmd.ic && ic < start_cmd.ic && v == 0x80)
         .map(|&(ic, _)| ic);
-    let ctl80 = m
-        .iso_ctl_writes
-        .iter()
-        .find(|&&(ic, v)| ic > end_cmd.ic && ic < start_cmd.ic && v == 0x80)
-        .map(|&(ic, _)| ic);
     ensure!(
-        matches!((pkt80, ctl80), (Some(p), Some(c)) if p < c),
-        "Fix (a): missing ENDTRANSFER -> ISO_PKT_SIZE16=0x80 -> ISO_CTL=0x80 order"
+        matches!((ctl80, pkt80), (Some(c), Some(p)) if c < end_cmd.ic && end_cmd.ic < p),
+        "Wave 4B: missing ISO_CTL=0x80 -> ENDTRANSFER -> ISO_PKT_SIZE16=0x80 order"
     );
     let mut exp_link = [0u8; 16];
     exp_link[0..4].copy_from_slice(&0xF920u32.to_le_bytes());

@@ -74,7 +74,7 @@ Full register and wire definitions: [ms213x.h](../firmware/include/ms213x.h), [d
 ### USB DWC3, UVC, and UAC
 
 - **`UVC_HDR_ACTIVE = 0x00008C0C`**: keeps `ERR = 0` (stock `0xCC` triggers frame-0 `V4L2_BUF_FLAG_ERROR`).
-- **EP5 ISOC (`0x82`)**: reject `SETSTALL`/`CLEARSTALL`; stop via `ENDTRANSFER | HIPRI_FORCERM | CMDIOC` and wait for `EPCmdCmplt` before clearing `AUD_SBLK_CTL`.
-- **EP7 Bulk (`0x83`)**: issue `ENDTRANSFER | HIPRI_FORCERM` before parking `ISO_PKT_SIZE16=0x80`/`ISO_CTL=0x80`; rewrite `DMA_EP7_LINK_TRB` on re-arm; gate `CLEAR_FEATURE(HALT)` on `stream_live != 0`.
+- **EP5 ISOC (`0x82`)**: reject `SETSTALL`/`CLEARSTALL`; park `AUD_SBLK_CTL=0x00` before `ENDTRANSFER | HIPRI_FORCERM | CMDIOC` and wait for `EPCmdCmplt` before restarting.
+- **EP7 Bulk (`0x83`)**: park `ISO_CTL=0x80` before `ENDTRANSFER | HIPRI_FORCERM`, then write `ISO_PKT_SIZE16=0x80` and settle ~200 us in an ISR-local NOP loop (DWC3 6.3.2.5.7 `CMDIOC=0`); rewrite `DMA_EP7_LINK_TRB` on re-arm. Never run `CLEARSTALL` while `TRANSFER_STARTED == 1` (stop EP7 on `CLEAR_FEATURE(HALT)` whenever `TRANSFER_STARTED` is set) and never issue `CLEARSTALL` on `hold_stream` resume so DWC3 preserves `tSeq` and emits `ERDY TP` on `STARTTRANSFER`.
 - **DWC3 registers**: mask `DCTL.ULSTCHNGREQ [8:5]` on unrelated writes; clear `GUSB2PHYCFG0` `SUSPHY|ENBLSLPM` around `DEPCMD` at `<= HS`.
 - **Open class layout**: UVC formats `1=YUY2, 2=MJPEG, 3=NV12, 4=RGB24` (PU brightness/contrast/hue/saturation `0..100`, sharpness `0..1`); UAC `IT=1 -> FU=2 (mute only) -> OT=3`.

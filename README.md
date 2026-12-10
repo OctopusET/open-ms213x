@@ -7,11 +7,11 @@ Back up SPI flash before flashing.
 ## Status
 
 - [x] MS2130, MS2131, MS2130S, MS2131S USB 3.0/2.0 capture (up to 4K60 / 1440p144 / 1080p240)
-- [x] YUY2, MJPEG, S-series NV12/RGB24, HDMI TX loop-out (`MS2131`, `MS2131S`)
+- [x] YUY2, MJPEG, S-series NV12/RGB24, V2 Full-RGB CSC, V2 hardware pillarbox/letterbox, deinterlace bypass, HDMI TX loop-out (`MS2131`, `MS2131S`)
 - [x] HDMI-to-UAC 48/96 kHz audio, SPDIF/I2S out, UVC XU, `hsdaoh-raw`, V3b OSD splash
 - [x] UVC PU controls (`brightness`, `contrast`, `saturation`, `hue`, `sharpness`)
-- [x] USB flasher, `345f:0001` recovery, volatile `0xA0` config, offline `patch-fw` (`ms213x`)
-- [x] Custom PNG-to-OSD logo patching (`ms213x patch-fw --osd-png`)
+- [x] Live runtime EDID + HPD pulse, HDR10 DRM detection, XRAM telemetry/VSYNC (`ms213x status`, `edid`)
+- [x] USB flasher (safe `0xFE` erase), `345f:0001` recovery, volatile `0xA0` config, offline `patch-fw` (`ms213x`, `--osd-png`)
 - [ ] 6-channel UAC audio (currently 2ch + master mute)
 - [ ] External `CJC8988` analog mic/line-out real-hardware verification
 - [ ] HDMI CEC, IR, USB 3.0 LPM (HDCP not planned)

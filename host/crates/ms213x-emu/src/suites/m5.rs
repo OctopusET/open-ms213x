@@ -1261,49 +1261,49 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
         HostStep::hdmi_wait_cond("lock_1080p", is_locked.clone(), 3_000_000),
         // 1. YUY2 1080p
         step_uvc_set("c_yuy2_1080p", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
-        HostStep::wait(150_000),
+        HostStep::wait(500_000),
         HostStep::snapshot("yuy2_1080p"),
         // 2. YUY2 720p downscale
         step_uvc_set("c_yuy2_720p", 2, 0, 1, &make_vs_probe_q(1, 2, 166666, 0)),
-        HostStep::wait(150_000),
+        HostStep::wait(500_000),
         HostStep::snapshot("yuy2_720p"),
         // 3. 8-slice MJPEG 1080p + 800x600 (rem=2)
         step_uvc_set("c_mjpg_q0", 2, 0, 1, &make_vs_probe_q(2, 1, 166666, 7500)),
-        HostStep::wait(150_000),
+        HostStep::wait(500_000),
         HostStep::snapshot("mjpg_1080p"),
         step_uvc_set("c_mjpg_q1", 2, 0, 1, &make_vs_probe_q(2, 5, 166666, 5500)),
-        HostStep::wait(150_000),
+        HostStep::wait(500_000),
         HostStep::snapshot("mjpg_800x600"),
         step_uvc_set("c_mjpg_q2", 2, 0, 1, &make_vs_probe_q(2, 2, 166666, 3500)),
-        HostStep::wait(150_000),
+        HostStep::wait(500_000),
         step_uvc_set("c_mjpg_q3", 2, 0, 1, &make_vs_probe_q(2, 3, 166666, 2000)),
-        HostStep::wait(150_000),
+        HostStep::wait(500_000),
         // 4. NV12 1080p
         step_uvc_set("c_nv12_1080p", 2, 0, 1, &make_vs_probe_q(3, 1, 166666, 0)),
-        HostStep::wait(150_000),
+        HostStep::wait(500_000),
         HostStep::snapshot("nv12_1080p"),
         // 5. Upright RGB24 720p (scaled)
         step_uvc_set("c_rgb_720p", 2, 0, 1, &make_vs_probe_q(4, 2, 166666, 0)),
-        HostStep::wait(150_000),
+        HostStep::wait(500_000),
         HostStep::snapshot("rgb_720p"),
         // 6A. Transparent RGB24 1080p 1:1 bypass (auto on neutral PU + RGB input)
         step_uvc_set("c_rgb_1080p", 2, 0, 1, &make_vs_probe_q(4, 1, 166666, 0)),
-        HostStep::wait(150_000),
+        HostStep::wait(500_000),
         HostStep::snapshot("rgb_bypass_auto"),
         step_uvc_set("pu_rgb_exit", 0x02, 2, 0, &75i16.to_le_bytes()),
-        HostStep::wait(150_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("rgb_pu_exit"),
         step_uvc_set("pu_rgb_reenter", 0x02, 2, 0, &50i16.to_le_bytes()),
-        HostStep::wait(150_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("rgb_pu_reenter"),
         // 6B. Transparent RGB24 1080p with raw_bypass_mode=3
         HostStep::poke_xram(raw_bp_addr, 3),
         step_uvc_set("c_rgb_raw", 2, 0, 1, &make_vs_probe_q(4, 1, 166666, 0)),
-        HostStep::wait(150_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("rgb_bypass_raw"),
         HostStep::poke_xram(raw_bp_addr, 0),
         step_uvc_set("c_back_yuy2", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
-        HostStep::wait(150_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("back_yuy2"),
         // 7. VEHC PU controls at S base 0xFC80..0xFCBA
         step_uvc_set("pu_brt", 0x02, 2, 0, &75i16.to_le_bytes()),
@@ -1342,7 +1342,7 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
     ];
 
     let mut opts = ProfileOptions::v3(4);
-    opts.max_insns = Some(25_000_000);
+    opts.max_insns = Some(45_000_000);
     let res = run_profile(code, flash_bytes, script, opts)?;
     let m = &res.model;
 
@@ -1794,7 +1794,12 @@ fn check6b_highres_highfps_modes(
 ) -> Result<(), EmuError> {
     let sig_addr = sym_addr(syms, "_signal_present")?;
     let rx_st_addr = sym_addr(syms, "_rx_state")?;
+    let vrun_addr = sym_addr(syms, "_video_running")?;
+    let vs_dirty_addr = sym_addr(syms, "_vs_dirty")?;
     let is_locked = is_locked_cond(sig_addr, rx_st_addr);
+    let is_restarted = WaitCond::new(move |c, _| {
+        c.x[vrun_addr] == 1 && c.x[vs_dirty_addr] == 0 && (c.x[0xFCB9] & 1) == 0
+    });
 
     let modes: [(&str, u8, u8, u32); 14] = [
         ("yuy2_1440p50", 1, 6, 200000),
@@ -1829,12 +1834,16 @@ fn check6b_highres_highfps_modes(
             uvc_get(0x81, 1, 0, 1, 26, 0),
         ));
         script.push(step_uvc_set(&format!("c_{tag}"), 2, 0, 1, &probe));
-        script.push(HostStep::wait(150_000));
+        script.push(HostStep::hdmi_wait_cond(
+            format!("w_{tag}"),
+            is_restarted.clone(),
+            2_500_000,
+        ));
         script.push(HostStep::snapshot(tag));
     }
 
     let mut opts = ProfileOptions::v3(4);
-    opts.max_insns = Some(28_000_000);
+    opts.max_insns = Some(40_000_000);
     let res = run_profile(code, flash_bytes, script, opts)?;
     let m = &res.model;
 
@@ -2456,8 +2465,8 @@ fn check7_uac_3alts_and_tx_or_isolation(
     let ep5_flags_addr = sym_addr(syms, "_dwc")? + 5 * 8 + 4;
     let xalt0 = &res.snapshot("alt0")?.x[..];
     ensure(
-        xalt0[0xF700] == 0x05,
-        "SET_INTERFACE(3,0) zeroed S REG_AUD_SBLK_CTL (0xF700)!",
+        xalt0[0xF700] == 0x00,
+        "SET_INTERFACE(3,0) left S REG_AUD_SBLK_CTL (0xF700) running!",
     )?;
     ensure(
         xalt0[ep5_flags_addr] == 0x0D,
@@ -3983,8 +3992,10 @@ fn check12_s_bringup_regressions(
         .map(|c| c.op)
         .collect();
     ensure(
-        halt_ops == [5],
-        format!("Fix (a): S pre-live CLEAR_HALT must only CLEARSTALL, got ops={halt_ops:?}"),
+        halt_ops == [8, 5, 6],
+        format!(
+            "Wave 4B: S pre-live CLEAR_HALT while active must ENDTRANSFER -> CLEARSTALL -> STARTTRANSFER, got ops={halt_ops:?}"
+        ),
     )?;
     let live_halt_cmds = &m.ep7_cmds[n_mjpg..n_post_live];
     let live_halt_ops: Vec<u8> = live_halt_cmds.iter().map(|c| c.op).collect();
@@ -3995,27 +4006,26 @@ fn check12_s_bringup_regressions(
     let s_end_cmd = live_halt_cmds.iter().find(|c| c.op == 8).unwrap();
     let s_start_cmd = live_halt_cmds.iter().find(|c| c.op == 6).unwrap();
     ensure(
-        s_end_cmd.iso_ctl_s == 0x89 && s_end_cmd.iso_pkt_s == 0x00,
+        s_end_cmd.iso_ctl_s == 0x80 && s_end_cmd.iso_pkt_s == 0x00,
         format!(
-            "Fix (a): S ENDTRANSFER must precede streamer flush: 0x{:02X}/0x{:02X}",
+            "Wave 4B: S ISO_CTL=0x80 must precede ENDTRANSFER: 0x{:02X}/0x{:02X}",
             s_end_cmd.iso_ctl_s, s_end_cmd.iso_pkt_s
         ),
     )?;
-    let s_pkt80: Vec<u64> = m
-        .s_iso_pkt_writes
-        .iter()
-        .filter(|&&(ic, v)| s_end_cmd.ic < ic && ic < s_start_cmd.ic && v == 0x80)
-        .map(|&(ic, _)| ic)
-        .collect();
-    let s_ctl80: Vec<u64> = m
+    let s_ctl80 = m
         .s_iso_ctl_writes
         .iter()
-        .filter(|&&(ic, v)| s_end_cmd.ic < ic && ic < s_start_cmd.ic && v == 0x80)
-        .map(|&(ic, _)| ic)
-        .collect();
+        .rev()
+        .find(|&&(ic, v)| ic < s_end_cmd.ic && v == 0x80)
+        .map(|&(ic, _)| ic);
+    let s_pkt80 = m
+        .s_iso_pkt_writes
+        .iter()
+        .find(|&&(ic, v)| s_end_cmd.ic < ic && ic < s_start_cmd.ic && v == 0x80)
+        .map(|&(ic, _)| ic);
     ensure(
-        !s_pkt80.is_empty() && !s_ctl80.is_empty() && s_pkt80[0] < s_ctl80[0],
-        "Fix (a): S missing ENDTRANSFER -> ISO_PKT_SIZE16=0x80 -> ISO_CTL=0x80 order",
+        matches!((s_ctl80, s_pkt80), (Some(c), Some(p)) if c < s_end_cmd.ic && s_end_cmd.ic < p),
+        "Wave 4B: S missing ISO_CTL=0x80 -> ENDTRANSFER -> ISO_PKT_SIZE16=0x80 order",
     )?;
     let mut exp_link = [0u8; 16];
     exp_link[0..4].copy_from_slice(&0xF920u32.to_le_bytes());
