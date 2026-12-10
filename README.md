@@ -91,10 +91,17 @@ ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
 flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
 ```
 
-## Hardware notes
+## Documentation
 
-See [docs/hardware.md](docs/hardware.md) for the chip matrix, USB/SPI hazards,
-8051/SDCC constraints, and silicon errata.
+| Document | Scope |
+|---|---|
+| [docs/hardware.md](docs/hardware.md) | Chip matrix, packages/GPIO, RAM-copy boot, 8051/SDCC memory map, clocks, silicon errata |
+| [docs/registers.md](docs/registers.md) | Dual-family SFR, XDATA MMIO, and DWC3 register map |
+| [docs/video-pipeline.md](docs/video-pipeline.md) | Video pipeline, CSC/VEHC color contract, V2/V3 scalers, aspect ratio, SDRAM FRC, MJPEG, V3b OSD |
+| [docs/audio.md](docs/audio.md) | HDMI ACR, AUPLL, V2/V3 ASRC/mixer, 2ch/6ch UAC, MS2131 pin 73 SPDIF, CJC8988 codec |
+| [docs/edid-hdmi.md](docs/edid-hdmi.md) | DWC HDMI RX, Gen3 PHY, deep color, HDR10 DRM, HDMI TX loop-out, live EDID, HW DDC filter |
+| [docs/usb-hid-flash.md](docs/usb-hid-flash.md) | DWC3 Windows A/B, UVC/UAC, HID transport/opcodes, `MSCF` config, telemetry, SPI flash layouts |
+| [docs/development.md](docs/development.md) | Build presets, banking/ISR hygiene, live `ms213x` debugging, Linux test recipes, triage |
 
 ## License
 
