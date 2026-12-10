@@ -10,7 +10,7 @@ option('firmware',
   value: 'auto',
   description: 'Build SDCC 4.6.0 8051 firmware images')
 
-option('firmware_variants',
+option('presets',
   type: 'array',
   choices: [
     'ms2130',
@@ -36,13 +36,13 @@ option('firmware_variants',
     'ms2131-xu',
     'ms2131s-xu',
   ],
-  description: 'Firmware targets and presets to build when -Dchip=none')
+  description: 'Firmware presets to build when -Dchip=none')
 
 option('chip',
   type: 'combo',
   choices: ['none', 'ms2130', 'ms2131', 'ms2130s', 'ms2131s'],
   value: 'none',
-  description: 'Compose a single firmware image for this chip from the feature options below')
+  description: 'Compose a single firmware image for this chip from the options below')
 
 option('xu',
   type: 'boolean',
@@ -54,10 +54,10 @@ option('osd',
   value: false,
   description: 'Enable V3b flash OSD splash (S-series only, with -Dchip)')
 
-option('osd_png',
+option('splash',
   type: 'string',
   value: '',
-  description: 'Splash image path patched into V3b OSD slot (requires -Dosd=true)')
+  description: 'PNG or raw 4bpp splash image for V3b OSD slot (implies -Dosd=true, S-series only)')
 
 option('spdif',
   type: 'boolean',
@@ -75,9 +75,9 @@ option('raw_bypass',
   min: 0,
   max: 3,
   value: 0,
-  description: 'Raw bypass mode 0..3 (with -Dchip)')
+  description: 'Raw bypass bitmask 0..3 (with -Dchip)')
 
-option('output_name',
+option('name',
   type: 'string',
   value: '',
   description: 'Override composed firmware artifact basename without .bin (with -Dchip)')

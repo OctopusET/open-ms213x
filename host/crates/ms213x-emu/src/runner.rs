@@ -417,7 +417,11 @@ where
 
         if finished {
             if let Some(t) = done_at {
-                if cpu.icount >= t + opts.done_grace_insns {
+                // Never stop mid-EA=0 critical section (e.g. a 4-byte 0xE000 quartet).
+                let ea_enabled = (cpu.sfr[0xA8] & 0x80) != 0;
+                if cpu.icount >= t + opts.done_grace_insns
+                    && (ea_enabled || cpu.icount >= t + opts.done_grace_insns + 128)
+                {
                     break;
                 }
             } else {

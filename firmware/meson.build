@@ -94,7 +94,7 @@ if build_firmware
       'ms213x-emu',
       '@OUTPUT@',
     ],
-    build_by_default: true,
+    build_by_default: false,
     build_always_stale: true,
     console: true,
     install: false,
@@ -230,34 +230,26 @@ if build_firmware
   }
 
   composed_chip = get_option('chip')
-  composed_osd_png = get_option('osd_png')
+  composed_splash = get_option('splash')
   if composed_chip != 'none'
     base = chip_bases[composed_chip]
     opt_xu = get_option('xu')
-    opt_osd = get_option('osd')
+    opt_osd = get_option('osd') or composed_splash != ''
     opt_spdif = get_option('spdif')
     opt_nosig = get_option('nosig')
     opt_raw = get_option('raw_bypass')
-    opt_out = get_option('output_name').strip()
+    opt_out = get_option('name').strip()
 
     if opt_osd and base['s_series'] == 0
-      error('-Dosd=true (V3b flash OSD splash) is only supported on S-series chips (ms2130s, ms2131s)')
+      error('-Dosd / -Dsplash (V3b flash OSD splash) is only supported on S-series chips (ms2130s, ms2131s)')
     endif
-    if composed_osd_png != ''
-      if not opt_osd
-        error('-Dosd_png requires -Dosd=true')
-      endif
-      if not fs.is_file(composed_osd_png)
-        error('-Dosd_png file not found: ' + composed_osd_png)
-      endif
-      if not build_host and not sys_ms213x.found()
-        error('-Dosd_png requires the ms213x host tool (-Dhost=enabled or ms213x in PATH)')
-      endif
+    if composed_splash != '' and not fs.is_file(composed_splash)
+      error('-Dsplash file not found: ' + composed_splash)
     endif
 
     if opt_out != ''
       if opt_out.contains('/') or opt_out.contains('\\') or opt_out.contains('..')
-        error('-Doutput_name must be a plain basename without path separators')
+        error('-Dname must be a plain basename without path separators')
       endif
       if opt_out.endswith('.bin')
         opt_out = opt_out.substring(0, -4)
@@ -299,39 +291,23 @@ if build_firmware
         'osd': opt_osd ? 1 : 0,
         'default_policy': opt_nosig == 'colorbar' and opt_raw == 0 and not opt_spdif,
         'base_desc': not opt_xu,
-        'osd_png': composed_osd_png,
+        'splash': composed_splash,
       },
     }
     selected_variants = [composed_name]
   else
-    if get_option('xu') or get_option('osd') or get_option('spdif') or composed_osd_png != '' or get_option('nosig') != 'colorbar' or get_option('raw_bypass') != 0 or get_option('output_name') != ''
-      error('Feature options (-Dxu, -Dosd, -Dosd_png, -Dspdif, -Dnosig, -Draw_bypass, -Doutput_name) require -Dchip=<ms2130|ms2131|ms2130s|ms2131s>')
+    if get_option('xu') or get_option('osd') or get_option('spdif') or composed_splash != '' or get_option('nosig') != 'colorbar' or get_option('raw_bypass') != 0 or get_option('name') != ''
+      error('Feature options (-Dxu, -Dosd, -Dsplash, -Dspdif, -Dnosig, -Draw_bypass, -Dname) require -Dchip=<ms2130|ms2131|ms2130s|ms2131s>')
     endif
-    selected_variants = get_option('firmware_variants')
+    selected_variants = get_option('presets')
   endif
 
   fw_install_dir = get_option('datadir') / 'open-ms213x' / 'firmware'
   fw_src_dir = meson.current_source_dir()
   fw_inc_dir = fw_src_dir / 'include'
+  fw_default_splash = fw_src_dir / 'assets' / 'no-signal.png'
   fw_build_dir = meson.current_build_dir()
   fw_exec_py = ['-c', 'import subprocess, sys; raise SystemExit(subprocess.call(sys.argv[1:]))']
-
-  any_osd = false
-  foreach vname : selected_variants
-    if variant_specs[vname]['osd'] == 1
-      any_osd = true
-    endif
-  endforeach
-
-  osd_logo_target = disabler()
-  if any_osd
-    osd_logo_target = custom_target(
-      'fw-osd-logo',
-      output: 'osd_logo.bin',
-      command: [fwtool_bin, 'gen-osd-logo', '@OUTPUT@'],
-      build_by_default: false,
-    )
-  endif
 
   foreach vname : selected_variants
     spec = variant_specs[vname]
@@ -437,9 +413,6 @@ if build_firmware
       bank1_rels += [obj[0]]
     endforeach
 
-    v_osd_png = spec.get('osd_png', '')
-    fw_base_output = v_osd_png != '' ? (vname + '.base.bin') : (vname + '.bin')
-
     if not v_banked
       # Link crt_ms213x.rel first so DPTR-only startup overrides mcs51.lib.
       v_link_target = custom_target(
@@ -464,7 +437,7 @@ if build_firmware
       fw_target = custom_target(
         'fw-' + vname,
         input: [v_unstamped, v_link_target[1]],
-        output: [fw_base_output, vname + '.raw'],
+        output: [vname + '.bin', vname + '.raw'],
         command: [
           fwtool_bin, 'mkimage',
           '--map', '@INPUT1@',
@@ -472,7 +445,7 @@ if build_firmware
           '@INPUT0@', '@OUTPUT0@',
         ],
         build_by_default: true,
-        install: v_osd_png == '' and get_option('install_firmware'),
+        install: get_option('install_firmware'),
         install_dir: [fw_install_dir, false],
       )
     else
@@ -491,48 +464,29 @@ if build_firmware
           '@INPUT@',
         ],
       )
-      mk_inputs = [v_link_target[0], v_link_target[1]]
       mk_cmd = [fwtool_bin, 'mkimage', '--v3', '--map', '@INPUT1@', '--code-out', '@OUTPUT1@']
+      mk_dep_files = []
       if spec['osd'] == 1
-        mk_inputs += [osd_logo_target]
-        mk_cmd += ['--osd', '@INPUT2@']
+        v_splash = spec.get('splash', '')
+        splash_file = v_splash != '' ? v_splash : fw_default_splash
+        mk_cmd += ['--osd', splash_file]
+        mk_dep_files += [splash_file]
       endif
       mk_cmd += ['@INPUT0@', '@OUTPUT0@']
       fw_target = custom_target(
         'fw-' + vname,
-        input: mk_inputs,
-        output: [fw_base_output, vname + '.code'],
+        input: [v_link_target[0], v_link_target[1]],
+        output: [vname + '.bin', vname + '.code'],
+        depend_files: mk_dep_files,
         command: mk_cmd,
         build_by_default: true,
-        install: v_osd_png == '' and get_option('install_firmware'),
+        install: get_option('install_firmware'),
         install_dir: [fw_install_dir, false],
       )
     endif
 
-    if v_osd_png != ''
-      ms213x_patch_cmd = build_host ? [ms213x_bin] : [sys_ms213x]
-      fw_final_target = custom_target(
-        'fw-' + vname + '-osd-patch',
-        input: [fw_target[0]],
-        output: vname + '.bin',
-        depend_files: [v_osd_png],
-        command: ms213x_patch_cmd + [
-          'patch-fw',
-          '@INPUT@',
-          '-o', '@OUTPUT@',
-          '--osd-png', v_osd_png,
-          '--force',
-        ],
-        build_by_default: true,
-        install: get_option('install_firmware'),
-        install_dir: fw_install_dir,
-      )
-      fw_bin_targets += [fw_final_target]
-      v_bin_dep = fw_final_target
-    else
-      fw_bin_targets += [fw_target[0]]
-      v_bin_dep = fw_target
-    endif
+    fw_bin_targets += [fw_target[0]]
+    v_bin_dep = fw_target
 
     v_ihx = fw_build_dir / (vname + '.ihx')
     v_map = fw_build_dir / (vname + '.map')

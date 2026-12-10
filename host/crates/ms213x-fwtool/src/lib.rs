@@ -2,14 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-//! MS213x `3C C3` container packer (`mkimage`), static binary/map analyzer (`check-static`),
-//! and OSD bitmap generator (`gen-osd-logo`).
+//! MS213x `3C C3` container packer (`mkimage`) and 8051 static analyzer (`check-static`).
 
 pub mod check_static;
 pub mod ihex;
 pub mod map;
 pub mod mkimage;
-pub mod osd;
 
 use std::path::PathBuf;
 

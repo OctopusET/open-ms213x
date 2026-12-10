@@ -8,7 +8,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "../../../README.md"
-description = "V2/V3/V3b image packer, OSD generator, and 8051 static analyzer for MS213x"
+description = "V2/V3/V3b image packer and 8051 static analyzer for MS213x"
 keywords = ["ms2130", "ms2131", "ms213x", "sdcc", "8051"]
 categories = ["command-line-utilities", "development-tools::build-utils"]
 
@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 ms213x-proto.workspace = true
+png.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
