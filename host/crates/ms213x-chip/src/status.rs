@@ -402,11 +402,11 @@ impl<T: Transport> Device<T> {
         let raw = self.read_xdata(XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN)?;
         let arr: [u8; XRAM_TELEMETRY_LEN] = raw.try_into().map_err(|_| {
             ChipError::Unsupported(
-                "--fast requires open firmware with the 0x1F20 telemetry mirror (omit --fast for full register status)",
+                "open-firmware 0x1F20 telemetry mirror is not present (device is running stock or older firmware)",
             )
         })?;
         decode_telemetry_mirror(&arr).ok_or(ChipError::Unsupported(
-            "--fast requires open firmware with the 0x1F20 telemetry mirror (omit --fast for full register status)",
+            "open-firmware 0x1F20 telemetry mirror is not present (device is running stock or older firmware)",
         ))
     }
 }

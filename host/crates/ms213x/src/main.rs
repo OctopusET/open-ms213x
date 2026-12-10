@@ -84,15 +84,19 @@ pub enum Command {
     /// Probe connected device identity, silicon ID, info block, and framing.
     Info,
 
-    /// Read live HDMI RX, audio, scaler, picture, MJPEG, TX, and OSD telemetry.
+    /// Read live status (auto-uses safe 32-byte XRAM telemetry on open firmware; --full for raw MMIO registers).
     Status {
-        /// Poll continuously every N milliseconds (minimum 200 ms, or 100 ms with --fast).
+        /// Poll continuously every N milliseconds (minimum 100 ms on open firmware, 200 ms for --full or stock firmware).
         #[arg(long, value_name = "MS")]
         watch: Option<u64>,
 
-        /// Fast 8-transfer 32-byte XRAM telemetry mirror read (0x1F20..0x1F3F, open firmware only).
+        /// Read all low-level HDMI, audio, scaler, PLL, MJPEG, TX, and OSD registers (heavy; refused during active capture unless --force).
         #[arg(long)]
-        fast: bool,
+        full: bool,
+
+        /// Allow --full register reads while video capture is active (may saturate 8051 and drop frames on V2).
+        #[arg(long, requires = "full")]
+        force: bool,
     },
 
     /// Read live EDID from device RAM, or upload/restore runtime EDID and pulse HPD on open firmware.
@@ -611,8 +615,8 @@ fn run(cli: Cli) -> Result<u8, CliError> {
     match cli.command {
         Command::List => cmd::list::run(&selector, cli.json).map(|()| 0),
         Command::Info => cmd::info::run(&selector, cli.json).map(|()| 0),
-        Command::Status { watch, fast } => {
-            cmd::status::run(&selector, watch, fast, cli.json).map(|()| 0)
+        Command::Status { watch, full, force } => {
+            cmd::status::run(&selector, watch, full, force, cli.json).map(|()| 0)
         }
         Command::Edid {
             raw,
@@ -1043,36 +1047,55 @@ mod tests {
     }
 
     #[test]
-    fn clap_parses_status_fast_and_watch_flags() {
+    fn clap_parses_status_full_force_and_watch_flags() {
         let def = Cli::try_parse_from(["ms213x", "status"]).unwrap();
         assert!(!def.json);
         assert!(matches!(
             def.command,
             Command::Status {
                 watch: None,
-                fast: false
+                full: false,
+                force: false,
             }
         ));
 
-        let fast_once = Cli::try_parse_from(["ms213x", "status", "--fast"]).unwrap();
+        let full_once = Cli::try_parse_from(["ms213x", "status", "--full"]).unwrap();
         assert!(matches!(
-            fast_once.command,
+            full_once.command,
             Command::Status {
                 watch: None,
-                fast: true
+                full: true,
+                force: false,
             }
         ));
 
-        let fast_watch_json =
-            Cli::try_parse_from(["ms213x", "--json", "status", "--fast", "--watch", "100"])
-                .unwrap();
-        assert!(fast_watch_json.json);
+        let full_force_watch = Cli::try_parse_from([
+            "ms213x", "--json", "status", "--full", "--force", "--watch", "200",
+        ])
+        .unwrap();
+        assert!(full_force_watch.json);
         assert!(matches!(
-            fast_watch_json.command,
+            full_force_watch.command,
             Command::Status {
-                watch: Some(100),
-                fast: true
+                watch: Some(200),
+                full: true,
+                force: true,
             }
         ));
+
+        let default_watch =
+            Cli::try_parse_from(["ms213x", "--json", "status", "--watch", "100"]).unwrap();
+        assert!(default_watch.json);
+        assert!(matches!(
+            default_watch.command,
+            Command::Status {
+                watch: Some(100),
+                full: false,
+                force: false,
+            }
+        ));
+
+        // --force requires --full
+        assert!(Cli::try_parse_from(["ms213x", "status", "--force"]).is_err());
     }
 }

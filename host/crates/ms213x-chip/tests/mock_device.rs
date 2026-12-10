@@ -1823,8 +1823,8 @@ fn read_telemetry_fast_issues_exact_8_b5_transfers_and_rejects_stock() {
     assert_eq!(stock_dev.transport().tx_log().len() - before_stock, 8);
     assert!(matches!(err, ChipError::Unsupported(_)));
     let msg = err.to_string();
-    assert!(msg.contains("--fast"));
     assert!(msg.contains("0x1F20"));
+    assert!(msg.contains("telemetry mirror"));
     assert_all_logged_opcodes_readonly(stock_dev.transport());
 
     // Unsupported mirror version (e.g. ver=2) is also rejected cleanly.
