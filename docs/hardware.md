@@ -153,6 +153,12 @@ firmware over USB HID.
   so loop-out locks even when no host is actively streaming UVC.
 - **CJC8988 external codec I2C**: Clear `0xD2A1[2]` and `PIN_MUX[7,4]` before
   running the 9-clock bus-clear and codec init, then restore `PIN_MUX`.
+- **MS2131 pin 73 (`SPDIFOUT`) enable sequence**: Verified on MS2131 silicon.
+  Keep `AUD_SAO_CTRL` (`0xE260[10:1]`) clear, pulse `0xF00C[5]` (`0 -> 1`)
+  around `0xF004[5] = 1`, clear `REG_UNIT_OFF` (`0xF015[4,2]`), set `0xD090`
+  from reset `0x01` to active `0x02` (`|= 0x02`, `&= ~0x01`), clear
+  `PIN_MUX[6:5]` while preserving bit 4, and clear `0xF01D[3:0]` from `0x2`
+  (pull-up/disabled) to `0x0` (output enabled).
 
 ### Video Pipeline, SDRAM, and OSD
 
