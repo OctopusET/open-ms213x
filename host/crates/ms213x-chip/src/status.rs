@@ -386,4 +386,27 @@ impl<T: Transport> Device<T> {
             notes,
         })
     }
+
+    /// Read only the 32-byte open-firmware XRAM telemetry mirror (`0x1F20..0x1F3F`).
+    ///
+    /// Performs strictly 8 read-only 4-byte `0xB5` transfers (zero `0xE000..0xEFFF`,
+    /// `0xF6xx`, or `0xF8xx` reads) so V2 devices without Report 3 bulk HID can be
+    /// polled continuously at 5-10 Hz without saturating the 8051 CPU.
+    pub fn read_telemetry_fast(&mut self) -> Result<TelemetryMirror, ChipError> {
+        if self.info.family == ChipFamily::V1 {
+            return Err(ChipError::Unsupported(
+                "live telemetry is only supported on V2/V3 MS213x devices",
+            ));
+        }
+
+        let raw = self.read_xdata(XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN)?;
+        let arr: [u8; XRAM_TELEMETRY_LEN] = raw.try_into().map_err(|_| {
+            ChipError::Unsupported(
+                "--fast requires open firmware with the 0x1F20 telemetry mirror (omit --fast for full register status)",
+            )
+        })?;
+        decode_telemetry_mirror(&arr).ok_or(ChipError::Unsupported(
+            "--fast requires open firmware with the 0x1F20 telemetry mirror (omit --fast for full register status)",
+        ))
+    }
 }

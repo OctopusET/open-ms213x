@@ -86,9 +86,13 @@ pub enum Command {
 
     /// Read live HDMI RX, audio, scaler, picture, MJPEG, TX, and OSD telemetry.
     Status {
-        /// Poll continuously every N milliseconds (minimum 200 ms).
+        /// Poll continuously every N milliseconds (minimum 200 ms, or 100 ms with --fast).
         #[arg(long, value_name = "MS")]
         watch: Option<u64>,
+
+        /// Fast 8-transfer 32-byte XRAM telemetry mirror read (0x1F20..0x1F3F, open firmware only).
+        #[arg(long)]
+        fast: bool,
     },
 
     /// Read live EDID from device RAM, or upload/restore runtime EDID and pulse HPD on open firmware.
@@ -607,7 +611,9 @@ fn run(cli: Cli) -> Result<u8, CliError> {
     match cli.command {
         Command::List => cmd::list::run(&selector, cli.json).map(|()| 0),
         Command::Info => cmd::info::run(&selector, cli.json).map(|()| 0),
-        Command::Status { watch } => cmd::status::run(&selector, watch, cli.json).map(|()| 0),
+        Command::Status { watch, fast } => {
+            cmd::status::run(&selector, watch, fast, cli.json).map(|()| 0)
+        }
         Command::Edid {
             raw,
             write,
@@ -1034,5 +1040,39 @@ mod tests {
         assert!(
             Cli::try_parse_from(["ms213x", "edid", "--raw", "out.bin", "--hpd-pulse"]).is_err()
         );
+    }
+
+    #[test]
+    fn clap_parses_status_fast_and_watch_flags() {
+        let def = Cli::try_parse_from(["ms213x", "status"]).unwrap();
+        assert!(!def.json);
+        assert!(matches!(
+            def.command,
+            Command::Status {
+                watch: None,
+                fast: false
+            }
+        ));
+
+        let fast_once = Cli::try_parse_from(["ms213x", "status", "--fast"]).unwrap();
+        assert!(matches!(
+            fast_once.command,
+            Command::Status {
+                watch: None,
+                fast: true
+            }
+        ));
+
+        let fast_watch_json =
+            Cli::try_parse_from(["ms213x", "--json", "status", "--fast", "--watch", "100"])
+                .unwrap();
+        assert!(fast_watch_json.json);
+        assert!(matches!(
+            fast_watch_json.command,
+            Command::Status {
+                watch: Some(100),
+                fast: true
+            }
+        ));
     }
 }

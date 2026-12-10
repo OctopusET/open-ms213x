@@ -9,6 +9,30 @@ use ms213x_hid::{DeviceSelector, HidTransport};
 use crate::{CliError, output};
 
 const MIN_WATCH_MS: u64 = 200;
+const MIN_FAST_WATCH_MS: u64 = 100;
+
+fn validate_watch_interval(watch_ms: Option<u64>, fast: bool) -> Result<(), CliError> {
+    let Some(ms) = watch_ms else {
+        return Ok(());
+    };
+    let min_ms = if fast {
+        MIN_FAST_WATCH_MS
+    } else {
+        MIN_WATCH_MS
+    };
+    if ms < min_ms {
+        return Err(CliError::usage(if fast {
+            format!(
+                "--watch interval with --fast must be at least {min_ms} ms (got {ms} ms) to avoid starving the 8051 main loop"
+            )
+        } else {
+            format!(
+                "--watch interval must be at least {min_ms} ms (got {ms} ms) to avoid starving the 8051 main loop (use --fast for down to {MIN_FAST_WATCH_MS} ms on open firmware)"
+            )
+        }));
+    }
+    Ok(())
+}
 
 fn format_status_json<T: serde::Serialize>(value: &T, watch: bool) -> Result<String, CliError> {
     if watch {
@@ -19,25 +43,34 @@ fn format_status_json<T: serde::Serialize>(value: &T, watch: bool) -> Result<Str
     .map_err(|e| CliError::operational(format!("JSON serialization failed: {e}")))
 }
 
-pub fn run(selector: &DeviceSelector, watch_ms: Option<u64>, json: bool) -> Result<(), CliError> {
-    if let Some(ms) = watch_ms
-        && ms < MIN_WATCH_MS
-    {
-        return Err(CliError::usage(format!(
-            "--watch interval must be at least {MIN_WATCH_MS} ms (got {ms} ms) to avoid starving the 8051 main loop"
-        )));
-    }
+pub fn run(
+    selector: &DeviceSelector,
+    watch_ms: Option<u64>,
+    fast: bool,
+    json: bool,
+) -> Result<(), CliError> {
+    validate_watch_interval(watch_ms, fast)?;
 
     let transport = HidTransport::open(selector)?;
     let mut dev = Device::probe(transport)?;
 
     loop {
-        let status = dev.read_status()?;
-        if json {
-            let formatted = format_status_json(&status, watch_ms.is_some())?;
-            println!("{formatted}");
+        if fast {
+            let tm = dev.read_telemetry_fast()?;
+            if json {
+                let formatted = format_status_json(&tm, watch_ms.is_some())?;
+                println!("{formatted}");
+            } else {
+                output::print_telemetry_fast(&tm);
+            }
         } else {
-            output::print_live_status(&status);
+            let status = dev.read_status()?;
+            if json {
+                let formatted = format_status_json(&status, watch_ms.is_some())?;
+                println!("{formatted}");
+            } else {
+                output::print_live_status(&status);
+            }
         }
 
         let Some(ms) = watch_ms else {
@@ -71,5 +104,47 @@ mod tests {
             !watch.contains('\n'),
             "--watch --json must remain single-line NDJSON"
         );
+    }
+
+    #[test]
+    fn status_watch_interval_bounds_for_full_and_fast() {
+        assert!(validate_watch_interval(None, false).is_ok());
+        assert!(validate_watch_interval(None, true).is_ok());
+        assert!(validate_watch_interval(Some(200), false).is_ok());
+        assert!(validate_watch_interval(Some(100), true).is_ok());
+
+        let full_err = validate_watch_interval(Some(100), false).unwrap_err();
+        assert_eq!(full_err.code, 2);
+        assert!(full_err.message.contains("200 ms"));
+
+        let fast_err = validate_watch_interval(Some(50), true).unwrap_err();
+        assert_eq!(fast_err.code, 2);
+        assert!(fast_err.message.contains("100 ms"));
+    }
+
+    #[test]
+    fn status_fast_json_pretty_once_and_ndjson_on_watch() {
+        use ms213x_proto::regs::{
+            TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_LEN, decode_telemetry_mirror,
+        };
+
+        let mut buf = [0u8; XRAM_TELEMETRY_LEN];
+        buf[0..2].copy_from_slice(&TELEMETRY_MAGIC);
+        buf[2] = TELEMETRY_VER;
+        buf[3] = 11;
+        buf[4] = 0x0B;
+        buf[5] = 4;
+        buf[0x1C..0x20].copy_from_slice(&999u32.to_le_bytes());
+        let tm = decode_telemetry_mirror(&buf).unwrap();
+
+        let single = format_status_json(&tm, false).unwrap();
+        assert!(single.contains('\n'));
+        let parsed_single: ms213x_chip::TelemetryMirror = serde_json::from_str(&single).unwrap();
+        assert_eq!(parsed_single, tm);
+
+        let watch = format_status_json(&tm, true).unwrap();
+        assert!(!watch.contains('\n'));
+        let parsed_watch: ms213x_chip::TelemetryMirror = serde_json::from_str(&watch).unwrap();
+        assert_eq!(parsed_watch, tm);
     }
 }

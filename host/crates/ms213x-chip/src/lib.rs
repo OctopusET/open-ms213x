@@ -22,4 +22,5 @@ pub use flash_ops::{
     FlashWriteMethod, HidOnlyOrigin, WriteMode, check_target_id_match, dump_firmware_with_hid_only,
     enter_hid_only, run_dry_run, run_flash,
 };
+pub use ms213x_proto::regs::TelemetryMirror;
 pub use status::{EdidReadResult, LiveStatus};

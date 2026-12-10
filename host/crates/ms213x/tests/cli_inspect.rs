@@ -219,3 +219,14 @@ fn cli_status_watch_rejects_unsafe_interval() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("200 ms"));
 }
+
+#[test]
+fn cli_status_fast_watch_rejects_below_100ms() {
+    let out = Command::new(bin_path())
+        .args(["status", "--fast", "--watch", "50"])
+        .output()
+        .expect("run ms213x status --fast --watch 50");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("100 ms"));
+}

@@ -815,8 +815,10 @@ static void hdmi_rx_pixel_clk_config(uint8_t color_depth)
     if (((cur & PHY_SYSCFG_COLOR_DEPTH) >> PHY_SYSCFG_CD_SHIFT) != color_depth) {
         hdmi_rx_write32(REG_SNPS_PHYG3_CTRL, PHYG3_CTRL_REPROGRAM);
         spin2(1U);
-        phy_ireg_update(PHY_SYSTEM_CONFIG, PHY_SYSCFG_COLOR_DEPTH,
-                        (uint16_t)color_depth << PHY_SYSCFG_CD_SHIFT);
+        phy_ireg_write(PHY_SYSTEM_CONFIG,
+                       (uint16_t)((cur & (uint16_t)~PHY_SYSCFG_COLOR_DEPTH)
+                                  | (((uint16_t)color_depth << PHY_SYSCFG_CD_SHIFT)
+                                     & PHY_SYSCFG_COLOR_DEPTH)));
         hdmi_rx_write32(REG_SNPS_PHYG3_CTRL, PHYG3_CTRL_NORMAL);
     }
     rx_phy_cd = color_depth;

@@ -1739,3 +1739,105 @@ fn read_status_gates_stale_hdr_on_open_fw_telemetry_mirror() {
     assert_eq!(stock_st.hdr.expect("stock FW HDR").eotf, HdrEotf::Pq);
     assert_all_logged_opcodes_readonly(stock_dev.transport());
 }
+
+#[test]
+fn read_telemetry_fast_issues_exact_8_b5_transfers_and_rejects_stock() {
+    use ms213x_proto::regs::{TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_BASE};
+
+    for model in [ChipModel::Ms2130, ChipModel::Ms2131s] {
+        let mut mock = MockTransport::for_model(model);
+        {
+            let x = mock.xdata_mut();
+            let tm = usize::from(XRAM_TELEMETRY_BASE);
+            x[tm..tm + 2].copy_from_slice(&TELEMETRY_MAGIC);
+            x[tm + 2] = TELEMETRY_VER;
+            x[tm + 3] = 77;
+            // signal_present | hdmi_flag | video_running | hsync_pos | vsync_pos | hdr_valid
+            x[tm + 4] = 0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80;
+            x[tm + 5] = 4; // RX_ST_LOCKED
+            x[tm + 6..tm + 8].copy_from_slice(&1920u16.to_le_bytes());
+            x[tm + 8..tm + 10].copy_from_slice(&1080u16.to_le_bytes());
+            x[tm + 10..tm + 12].copy_from_slice(&6000u16.to_le_bytes());
+            x[tm + 12..tm + 14].copy_from_slice(&14850u16.to_le_bytes());
+            x[tm + 0x0E] = 2 | (1 << 2); // YCbCr444, 10bpc, PR=0
+            x[tm + 0x0F] = 9; // BT.2020
+            x[tm + 0x10] = 16; // VIC 16
+            x[tm + 0x12..tm + 0x14].copy_from_slice(&1920u16.to_le_bytes());
+            x[tm + 0x14..tm + 0x16].copy_from_slice(&1080u16.to_le_bytes());
+            x[tm + 0x16] = 60;
+            x[tm + 0x17] = 1; // YUY2
+            x[tm + 0x18] = 2; // PQ/HDR10
+            x[tm + 0x19] = 0x83; // edid_override=true, edid_fsm=3
+            x[tm + 0x1A] = 0x02; // 48 kHz
+            x[tm + 0x1B] = 60;
+            x[tm + 0x1C..tm + 0x20].copy_from_slice(&42_000u32.to_le_bytes());
+        }
+
+        let mut dev = Device::probe(mock).unwrap();
+        let before = dev.transport().tx_log().len();
+        let tm = dev.read_telemetry_fast().unwrap();
+        let fast_reqs = &dev.transport().tx_log()[before..];
+
+        assert_eq!(
+            fast_reqs.len(),
+            8,
+            "read_telemetry_fast must issue exactly 8 0xB5 transfers on {model}"
+        );
+        let addrs: Vec<u16> = fast_reqs
+            .iter()
+            .map(|rep| {
+                assert_eq!(rep[1], 0xB5, "expected 0xB5 read-data opcode");
+                assert!(is_strictly_readonly_report(rep));
+                u16::from_be_bytes([rep[2], rep[3]])
+            })
+            .collect();
+        assert_eq!(
+            addrs,
+            vec![
+                0x1F20, 0x1F24, 0x1F28, 0x1F2C, 0x1F30, 0x1F34, 0x1F38, 0x1F3C
+            ]
+        );
+        for &addr in &addrs {
+            assert!((0x1F20..=0x1F3C).contains(&addr));
+            assert!(!(0xE000..=0xEFFF).contains(&addr));
+            assert!(!(0xF600..=0xF6FF).contains(&addr));
+            assert!(!(0xF800..=0xF8FF).contains(&addr));
+        }
+
+        assert_eq!(tm.seq, 77);
+        assert!(tm.signal_present && tm.hdmi_flag && tm.video_running && tm.hdr_valid);
+        assert_eq!((tm.in_hactive, tm.in_vactive), (1920, 1080));
+        assert_eq!((tm.out_hactive, tm.out_vactive), (1920, 1080));
+        assert_eq!(tm.hdr_eotf_name(), "pq_hdr10");
+        assert!(tm.edid_override);
+        assert_eq!(tm.edid_fsm, 3);
+        assert_eq!(tm.vsync_fps_last, 60);
+        assert_eq!(tm.vsync_cnt, 42_000);
+        assert_all_logged_opcodes_readonly(dev.transport());
+    }
+
+    // Stock FW (zeroed 0x1F20..0x1F3F) fails cleanly with actionable error and still only 8 reads.
+    let mut stock_dev = Device::probe(MockTransport::for_model(ChipModel::Ms2130)).unwrap();
+    let before_stock = stock_dev.transport().tx_log().len();
+    let err = stock_dev.read_telemetry_fast().unwrap_err();
+    assert_eq!(stock_dev.transport().tx_log().len() - before_stock, 8);
+    assert!(matches!(err, ChipError::Unsupported(_)));
+    let msg = err.to_string();
+    assert!(msg.contains("--fast"));
+    assert!(msg.contains("0x1F20"));
+    assert_all_logged_opcodes_readonly(stock_dev.transport());
+
+    // Unsupported mirror version (e.g. ver=2) is also rejected cleanly.
+    let mut bad_ver_mock = MockTransport::for_model(ChipModel::Ms2130);
+    {
+        let x = bad_ver_mock.xdata_mut();
+        let tm = usize::from(XRAM_TELEMETRY_BASE);
+        x[tm..tm + 2].copy_from_slice(&TELEMETRY_MAGIC);
+        x[tm + 2] = 2;
+    }
+    let mut bad_ver_dev = Device::probe(bad_ver_mock).unwrap();
+    assert!(matches!(
+        bad_ver_dev.read_telemetry_fast(),
+        Err(ChipError::Unsupported(_))
+    ));
+}

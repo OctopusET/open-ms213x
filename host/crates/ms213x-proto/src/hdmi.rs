@@ -91,7 +91,26 @@ impl HdmiRxRegs {
         })
     }
 
+    /// Deep color depth in bits per channel (`HDMI_STS[31:28]` gated by `PDEC_GCP_AVMUTE[7:4]`).
+    pub const fn color_depth_bpc(&self) -> u8 {
+        let gcp_cd = ((self.pdec_gcp_avmute >> 4) & 0x0F) as u8;
+        if gcp_cd == 0 {
+            return 8;
+        }
+        match (self.hdmi_sts >> 28) as u8 {
+            5 => 10,
+            6 => 12,
+            7 => 16,
+            _ => 8,
+        }
+    }
+
     /// Torn-read coherence check across redundant HDMI RX timing registers.
+    ///
+    /// In deep-color modes (`> 8 bpc`), `MD_HTIMING1` (`0xE184`) runs on the TMDS clock while
+    /// `MD_HTIMING1_LL` (`0xE198`) runs on the divided pixel clock, so `h_act_1` scales by
+    /// `bpc / 8` (`*5/4` at 10 bpc, `*3/2` at 12 bpc, `*2` at 16 bpc) within `+-2` pixels to
+    /// allow for fractional TMDS clock rounding (e.g. `2400..2401` for `1920 @ 10 bpc`).
     pub const fn timing_is_coherent(&self) -> bool {
         let h_act_1 = (self.md_htiming1 & 0xFFFF) as u16;
         let h_blk_1 = (self.md_htiming1 >> 16) as u16;
@@ -105,7 +124,23 @@ impl HdmiRxRegs {
         let v_act_val = (self.md_val & 0xFFFF) as u16;
         let v_tot_vtl = (self.md_vtl & 0xFFFF) as u16;
 
-        h_act_1 == h_act_ll
+        let h_act_coherent = match self.color_depth_bpc() {
+            10 => {
+                let expected = ((h_act_ll as u32) * 5 + 2) / 4;
+                (h_act_ll > 0 || h_act_1 == 0) && (h_act_1 as u32).abs_diff(expected) <= 2
+            }
+            12 => {
+                let expected = ((h_act_ll as u32) * 3).div_ceil(2);
+                (h_act_ll > 0 || h_act_1 == 0) && (h_act_1 as u32).abs_diff(expected) <= 2
+            }
+            16 => {
+                let expected = (h_act_ll as u32) * 2;
+                (h_act_ll > 0 || h_act_1 == 0) && (h_act_1 as u32).abs_diff(expected) <= 2
+            }
+            _ => h_act_1 == h_act_ll,
+        };
+
+        h_act_coherent
             && v_act_1 == v_act_val
             && h_tot_1 == h_act_1.saturating_add(h_blk_1)
             && v_tot_vtl == v_act_1.saturating_add(v_blk_1)
@@ -359,18 +394,7 @@ pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
 
     // Deep color depth: HDMI_STS[31:28] (4->8, 5->10, 6->12, 7->16), cleared to 8 bpc
     // when GCP carries no color depth (matches hdmi_rx_controller_get_input_config).
-    let gcp_cd = ((regs.pdec_gcp_avmute >> 4) & 0x0F) as u8;
-    let dcm_mode = (regs.hdmi_sts >> 28) as u8;
-    let color_depth_bpc = if gcp_cd == 0 {
-        8
-    } else {
-        match dcm_mode {
-            5 => 10,
-            6 => 12,
-            7 => 16,
-            _ => 8,
-        }
-    };
+    let color_depth_bpc = regs.color_depth_bpc();
 
     let hsync_positive = ((regs.hdmi_sts >> 8) & 1) != 0;
     let vsync_positive = ((regs.hdmi_sts >> 9) & 1) != 0;
@@ -389,10 +413,19 @@ pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
     };
 
     let timing = if timing_locked {
-        let raw_h_active = (regs.md_htiming1 & 0xFFFF) as u16;
-        let raw_h_blank = (regs.md_htiming1 >> 16) as u16;
-        let raw_h_fp = (regs.md_htiming2 & 0xFFFF) as u16;
-        let raw_h_sync = (regs.md_htiming2 >> 16) as u16;
+        // Use pixel-clock Link-Layer horizontal timing (0xE198/0xE19C) when present;
+        // raw MD_HTIMING1/2 (0xE184/0xE188) run on the TMDS clock and are scaled by
+        // color_depth/8 in deep-color modes. Fall back to 0xE184/0xE188 if 0xE198 == 0
+        // (legacy synthetic fixtures).
+        let (htiming1, htiming2) = if regs.md_htiming1_ll != 0 {
+            (regs.md_htiming1_ll, regs.md_htiming2_ll)
+        } else {
+            (regs.md_htiming1, regs.md_htiming2)
+        };
+        let raw_h_active = (htiming1 & 0xFFFF) as u16;
+        let raw_h_blank = (htiming1 >> 16) as u16;
+        let raw_h_fp = (htiming2 & 0xFFFF) as u16;
+        let raw_h_sync = (htiming2 >> 16) as u16;
         let raw_h_bp = raw_h_blank
             .saturating_sub(raw_h_fp)
             .saturating_sub(raw_h_sync);
@@ -819,5 +852,127 @@ mod tests {
         let mut bad_cks = raw;
         bad_cks[4] ^= 0x01;
         assert_eq!(decode_drm_infoframe(&bad_cks), None);
+    }
+
+    #[test]
+    fn decode_deep_color_10bpc_silicon_capture_and_12bpc() {
+        // Live MS2130 1080p60 10-bit Deep Color silicon capture:
+        // TMDS-clock 0xE184 = 2401+349 (2750), 0xE188 = fp110+sync55, 0xE14C = 2750;
+        // pixel-clock LL 0xE198 = 1920+280 (2200), 0xE19C = fp88+sync44; dcm = 5, gcp_cd = 5.
+        let regs_10b = HdmiRxRegs {
+            src_detect: Some(0x01),
+            ckm_result: 0x0002_7BC1, // ~185.68 MHz TMDS stable
+            vm_cfg_ch_0_1: 0,
+            vm_cfg_ch_2: 0,
+            hdmi_sts: 0x5200_0752,
+            hdcp_sts: 0,
+            md_ht0: 0x1680_0000,
+            md_ht1: 2750u32 << 16,
+            md_vsc: 0,
+            md_vtc: 400_000,
+            md_val: 1080,
+            md_vtl: 1125,
+            md_sts: 0x0000_7F07,
+            md_htiming1: (349u32 << 16) | 2401,
+            md_htiming2: (55u32 << 16) | 110,
+            md_vtiming1: (45u32 << 16) | 1080,
+            md_vtiming2: (5u32 << 16) | 4,
+            md_vtiming3: 36,
+            md_htiming1_ll: (280u32 << 16) | 1920,
+            md_htiming2_ll: (44u32 << 16) | 88,
+            pdec_sts: 0,
+            pdec_vsi_payload0: 0,
+            pdec_gcp_avmute: 0x0000_0251,
+            pdec_avi_hb: 0x00E5_0D02,
+            pdec_avi_pb: 0x1000_6812,
+        };
+
+        let st_10b = decode_hdmi_rx(&regs_10b);
+        assert!(st_10b.timing_locked);
+        assert_eq!(st_10b.color_depth_bpc, 10);
+        let t_10b = st_10b.timing.expect("locked 10bpc timing");
+        assert!(!t_10b.interlaced);
+        assert_eq!(t_10b.h_active, 1920);
+        assert_eq!(t_10b.h_blank, 280);
+        assert_eq!(t_10b.h_total, 2200);
+        assert_eq!(t_10b.h_front_porch, 88);
+        assert_eq!(t_10b.h_sync, 44);
+        assert_eq!(t_10b.h_back_porch, 148);
+        assert_eq!(t_10b.v_active, 1080);
+        assert_eq!(t_10b.v_total, 1125);
+        assert!(t_10b.coherent);
+
+        // Exact 5/4 scaling (2400+350) is coherent; out-of-tolerance torn read (2405+345) is not.
+        let mut regs_10b_exact = regs_10b;
+        regs_10b_exact.md_htiming1 = (350u32 << 16) | 2400;
+        assert!(regs_10b_exact.timing_is_coherent());
+
+        let mut regs_10b_torn = regs_10b;
+        regs_10b_torn.md_htiming1 = (345u32 << 16) | 2405;
+        assert!(!regs_10b_torn.timing_is_coherent());
+
+        // 12-bit Deep Color (3/2 TMDS clock scaling: 2880+420 = 3300, LL = 1920+280).
+        let regs_12b = HdmiRxRegs {
+            hdmi_sts: 0x6200_0752,
+            pdec_gcp_avmute: 0x0000_0061,
+            md_ht1: 3300u32 << 16,
+            md_htiming1: (420u32 << 16) | 2880,
+            md_htiming2: (66u32 << 16) | 132,
+            ..regs_10b
+        };
+        let st_12b = decode_hdmi_rx(&regs_12b);
+        assert_eq!(st_12b.color_depth_bpc, 12);
+        let t_12b = st_12b.timing.expect("locked 12bpc timing");
+        assert_eq!(t_12b.h_active, 1920);
+        assert_eq!(t_12b.h_blank, 280);
+        assert_eq!(t_12b.h_total, 2200);
+        assert_eq!(t_12b.h_front_porch, 88);
+        assert_eq!(t_12b.h_sync, 44);
+        assert_eq!(t_12b.h_back_porch, 148);
+        assert_eq!(t_12b.v_active, 1080);
+        assert!(t_12b.coherent);
+
+        // 16-bit Deep Color (2x TMDS clock scaling: 3840+560 = 4400, LL = 1920+280).
+        let regs_16b = HdmiRxRegs {
+            hdmi_sts: 0x7200_0752,
+            pdec_gcp_avmute: 0x0000_0071,
+            md_ht1: 4400u32 << 16,
+            md_htiming1: (560u32 << 16) | 3840,
+            md_htiming2: (88u32 << 16) | 176,
+            ..regs_10b
+        };
+        assert_eq!(regs_16b.color_depth_bpc(), 16);
+        assert!(regs_16b.timing_is_coherent());
+
+        // 8 bpc preserves exact h_act_1 == h_act_ll coherence check (1-pixel skew rejected).
+        let regs_8b_skew = HdmiRxRegs {
+            hdmi_sts: 0x4200_0752,
+            pdec_gcp_avmute: 0,
+            md_ht1: 2200u32 << 16,
+            md_htiming1: (279u32 << 16) | 1921,
+            md_htiming2: (44u32 << 16) | 88,
+            ..regs_10b
+        };
+        assert_eq!(regs_8b_skew.color_depth_bpc(), 8);
+        assert!(!regs_8b_skew.timing_is_coherent());
+
+        // Legacy synthetic fixture fallback: when 0xE198 == 0, decode from 0xE184/0xE188.
+        let regs_legacy = HdmiRxRegs {
+            hdmi_sts: 0x4200_0752,
+            pdec_gcp_avmute: 0,
+            md_ht1: 2200u32 << 16,
+            md_htiming1: (280u32 << 16) | 1920,
+            md_htiming2: (44u32 << 16) | 88,
+            md_htiming1_ll: 0,
+            md_htiming2_ll: 0,
+            ..regs_10b
+        };
+        let t_legacy = decode_hdmi_rx(&regs_legacy).timing.expect("legacy timing");
+        assert_eq!(t_legacy.h_active, 1920);
+        assert_eq!(t_legacy.h_blank, 280);
+        assert_eq!(t_legacy.h_total, 2200);
+        assert_eq!(t_legacy.h_front_porch, 88);
+        assert_eq!(t_legacy.h_sync, 44);
+        assert_eq!(t_legacy.h_back_porch, 148);
     }
 }

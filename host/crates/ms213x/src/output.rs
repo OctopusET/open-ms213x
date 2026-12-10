@@ -8,11 +8,16 @@ use serde::Serialize;
 
 use ms213x_chip::{
     ChipInfo, DryRunReport, EdidReadResult, EdidRuntimeReport, FirmwareDump, FlashReport,
-    LiveStatus,
+    LiveStatus, TelemetryMirror,
 };
 use ms213x_hid::DeviceInfo;
+use ms213x_proto::audio::{
+    IEC958_FS_32000, IEC958_FS_44100, IEC958_FS_48000, IEC958_FS_88200, IEC958_FS_96000,
+    IEC958_FS_176400, IEC958_FS_192000,
+};
 use ms213x_proto::cfg::PatchOutput;
 use ms213x_proto::edid::EdidSummary;
+use ms213x_proto::hdmi::{HdmiColorSpace, HdrEotf};
 use ms213x_proto::image::{ContainerKind, ImageReport};
 use ms213x_proto::regs::{PIN_MUX_SPI_BIT, SPIM_CFG_ENABLE_MASK};
 
@@ -586,6 +591,167 @@ fn format_live_status(st: &LiveStatus) -> String {
 
 pub fn print_live_status(st: &LiveStatus) {
     print!("{}", format_live_status(st));
+}
+
+const fn rx_state_name(state: u8) -> &'static str {
+    match state {
+        0 => "no_signal",
+        1 => "clk_settle",
+        2 => "phy_bringup",
+        3 => "mdt_debounce",
+        4 => "locked",
+        _ => "unknown",
+    }
+}
+
+const fn color_depth_bpc(code: u8) -> u8 {
+    match code {
+        0 => 8,
+        1 => 10,
+        2 => 12,
+        3 => 16,
+        _ => 8,
+    }
+}
+
+const fn colorimetry_name(code: u8) -> &'static str {
+    match code {
+        0 => "none",
+        1 => "BT.601",
+        2 => "BT.709",
+        3 => "xvYCC601",
+        4 => "xvYCC709",
+        5 => "sYCC601",
+        6 => "opYCC601",
+        7 => "opRGB",
+        8 => "BT.2020cYCC",
+        9 => "BT.2020",
+        10 => "extended",
+        _ => "unknown",
+    }
+}
+
+fn uvc_format_label(fmt: u8) -> String {
+    match fmt {
+        1 => "YUY2".to_string(),
+        2 => "MJPEG".to_string(),
+        3 => "NV12".to_string(),
+        4 => "RGB24".to_string(),
+        other => format!("unknown({other})"),
+    }
+}
+
+const fn edid_fsm_name(state: u8) -> &'static str {
+    match state {
+        0 => "fallback",
+        1 => "read_sink",
+        2 => "hpd_hold",
+        3 => "sink_active",
+        _ => "unknown",
+    }
+}
+
+const fn iec958_fs_hz(code: u8) -> Option<u32> {
+    match code {
+        IEC958_FS_44100 => Some(44_100),
+        IEC958_FS_48000 => Some(48_000),
+        IEC958_FS_32000 => Some(32_000),
+        IEC958_FS_88200 => Some(88_200),
+        IEC958_FS_96000 => Some(96_000),
+        IEC958_FS_176400 => Some(176_400),
+        IEC958_FS_192000 => Some(192_000),
+        _ => None,
+    }
+}
+
+pub fn format_telemetry_fast(tm: &TelemetryMirror) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "State:        {} (rx_state={}, video_running={}, av_muted={})",
+        rx_state_name(tm.rx_state),
+        tm.rx_state,
+        tm.video_running,
+        tm.av_muted
+    );
+    if tm.signal_present {
+        let mode = if tm.hdmi_flag { "HDMI" } else { "DVI" };
+        let _ = writeln!(
+            out,
+            "Signal:       present (mode={mode}, sync={}{})",
+            if tm.hsync_pos { "+H" } else { "-H" },
+            if tm.vsync_pos { "+V" } else { "-V" }
+        );
+        let _ = writeln!(
+            out,
+            "Input:        {}x{}{} @ {:.2} Hz (pixclk={:.2} MHz, {}, {}bpc, PR={}, colorimetry={}({}), VIC={}, interlaced={})",
+            tm.in_hactive,
+            tm.in_vactive,
+            if tm.interlaced { "i" } else { "p" },
+            f64::from(tm.in_vfreq_x100) / 100.0,
+            f64::from(tm.in_pixclk_10k) / 100.0,
+            HdmiColorSpace::from_avi_y(tm.color_space).as_str(),
+            color_depth_bpc(tm.color_depth_code),
+            tm.pixel_repetition,
+            colorimetry_name(tm.colorimetry),
+            tm.colorimetry,
+            tm.vic,
+            tm.interlaced
+        );
+    } else {
+        let _ = writeln!(out, "Signal:       none (mode=none)");
+        let _ = writeln!(out, "Input:        none");
+    }
+    let _ = writeln!(
+        out,
+        "Output:       {}x{} @ {} fps ({})",
+        tm.out_hactive,
+        tm.out_vactive,
+        tm.stream_fps,
+        uvc_format_label(tm.cur_format)
+    );
+    if tm.hdr_valid && tm.hdr_eotf != 0xFF {
+        let eotf = HdrEotf::from_raw(tm.hdr_eotf);
+        let _ = writeln!(
+            out,
+            "HDR:          {eotf} (eotf={}({}))",
+            tm.hdr_eotf_name(),
+            tm.hdr_eotf
+        );
+    }
+    let _ = writeln!(
+        out,
+        "EDID:         {}({}) runtime_override={}",
+        edid_fsm_name(tm.edid_fsm),
+        tm.edid_fsm,
+        tm.edid_override
+    );
+    match iec958_fs_hz(tm.iec958_fs_code) {
+        Some(hz) => {
+            let _ = writeln!(
+                out,
+                "Audio:        {hz} Hz (IEC958=0x{:02X})",
+                tm.iec958_fs_code
+            );
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "Audio:        unknown (IEC958=0x{:02X})",
+                tm.iec958_fs_code
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "VSYNC:        {} ({} fps, seq={})",
+        tm.vsync_cnt, tm.vsync_fps_last, tm.seq
+    );
+    out
+}
+
+pub fn print_telemetry_fast(tm: &TelemetryMirror) {
+    print!("{}", format_telemetry_fast(tm));
 }
 
 fn format_image_report(path: &str, r: &ImageReport) -> String {
@@ -1643,5 +1809,86 @@ mod tests {
         assert!(expired_txt.contains("hdr_eotf=none"));
         let expired_json = serde_json::to_value(&expired_st).unwrap();
         assert!(expired_json.get("hdr").is_none());
+    }
+
+    #[test]
+    fn format_telemetry_fast_renders_locked_hdr_dvi_interlaced_and_nosig() {
+        use ms213x_proto::regs::{
+            TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_LEN, decode_telemetry_mirror,
+        };
+
+        // 1. Locked 1080p59.94 HDMI YCbCr444 10bpc BT.2020 PQ/HDR10.
+        let mut buf = [0u8; XRAM_TELEMETRY_LEN];
+        buf[0..2].copy_from_slice(&TELEMETRY_MAGIC);
+        buf[2] = TELEMETRY_VER;
+        buf[3] = 42;
+        buf[4] = 0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80;
+        buf[5] = 4;
+        buf[6..8].copy_from_slice(&1920u16.to_le_bytes());
+        buf[8..10].copy_from_slice(&1080u16.to_le_bytes());
+        buf[10..12].copy_from_slice(&5994u16.to_le_bytes());
+        buf[12..14].copy_from_slice(&14850u16.to_le_bytes());
+        buf[0x0E] = 2 | (1 << 2); // YCbCr444, 10bpc, PR=0
+        buf[0x0F] = 9; // BT.2020
+        buf[0x10] = 16;
+        buf[0x12..0x14].copy_from_slice(&1920u16.to_le_bytes());
+        buf[0x14..0x16].copy_from_slice(&1080u16.to_le_bytes());
+        buf[0x16] = 60;
+        buf[0x17] = 1; // YUY2
+        buf[0x18] = 2; // PQ/HDR10
+        buf[0x19] = 0x83; // sink_active + runtime override
+        buf[0x1A] = 0x02; // 48 kHz
+        buf[0x1B] = 60;
+        buf[0x1C..0x20].copy_from_slice(&123_456u32.to_le_bytes());
+
+        let locked = decode_telemetry_mirror(&buf).unwrap();
+        let locked_txt = format_telemetry_fast(&locked);
+        assert!(
+            locked_txt.contains(
+                "State:        locked (rx_state=4, video_running=true, av_muted=false)\n"
+            )
+        );
+        assert!(locked_txt.contains("Signal:       present (mode=HDMI, sync=+H+V)\n"));
+        assert!(locked_txt.contains(
+            "Input:        1920x1080p @ 59.94 Hz (pixclk=148.50 MHz, YCbCr 4:4:4, 10bpc, PR=0, colorimetry=BT.2020(9), VIC=16, interlaced=false)\n"
+        ));
+        assert!(locked_txt.contains("Output:       1920x1080 @ 60 fps (YUY2)\n"));
+        assert!(locked_txt.contains("HDR:          PQ/HDR10 (eotf=pq_hdr10(2))\n"));
+        assert!(locked_txt.contains("EDID:         sink_active(3) runtime_override=true\n"));
+        assert!(locked_txt.contains("Audio:        48000 Hz (IEC958=0x02)\n"));
+        assert!(locked_txt.contains("VSYNC:        123456 (60 fps, seq=42)\n"));
+
+        // 2. Interlaced DVI 480i with PR=1 and no HDR.
+        buf[4] = 0x01 | 0x10; // signal_present | interlaced, hdmi_flag=false, hdr_valid=false
+        buf[6..8].copy_from_slice(&720u16.to_le_bytes());
+        buf[8..10].copy_from_slice(&480u16.to_le_bytes());
+        buf[12..14].copy_from_slice(&2700u16.to_le_bytes());
+        buf[0x0E] = 1 << 4; // RGB, 8bpc, PR=1
+        buf[0x0F] = 1; // BT.601
+        buf[0x10] = 6;
+        buf[0x17] = 2; // MJPEG
+        buf[0x18] = 0xFF;
+        buf[0x1A] = 0x00; // 44.1 kHz
+        let dvi_txt = format_telemetry_fast(&decode_telemetry_mirror(&buf).unwrap());
+        assert!(dvi_txt.contains("Signal:       present (mode=DVI, sync=-H-V)\n"));
+        assert!(dvi_txt.contains(
+            "Input:        720x480i @ 59.94 Hz (pixclk=27.00 MHz, RGB, 8bpc, PR=1, colorimetry=BT.601(1), VIC=6, interlaced=true)\n"
+        ));
+        assert!(dvi_txt.contains("Output:       1920x1080 @ 60 fps (MJPEG)\n"));
+        assert!(!dvi_txt.contains("HDR:"));
+        assert!(dvi_txt.contains("Audio:        44100 Hz (IEC958=0x00)\n"));
+
+        // 3. No signal.
+        buf[4] = 0x00;
+        buf[5] = 0;
+        buf[0x19] = 0x00;
+        let nosig_txt = format_telemetry_fast(&decode_telemetry_mirror(&buf).unwrap());
+        assert!(nosig_txt.contains(
+            "State:        no_signal (rx_state=0, video_running=false, av_muted=false)\n"
+        ));
+        assert!(nosig_txt.contains("Signal:       none (mode=none)\n"));
+        assert!(nosig_txt.contains("Input:        none\n"));
+        assert!(!nosig_txt.contains("HDR:"));
+        assert!(nosig_txt.contains("EDID:         fallback(0) runtime_override=false\n"));
     }
 }
