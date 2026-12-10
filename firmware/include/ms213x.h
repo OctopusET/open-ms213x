@@ -346,6 +346,7 @@ SBIT(SPIM_DONE,  0xC8, 7);
 #endif
 
 #define REG_USB_PHY_F209        0xF209U
+#define REG_USB_PHY_F20E        0xF20EU
 #define REG_USB_GLUE_F215       0xF215U
 #define REG_USB_STARTUP_WIN     0xF21BU
 #define REG_USB_PHY_F221        0xF221U
@@ -531,6 +532,7 @@ SBIT(SPIM_DONE,  0xC8, 7);
 #define REG_PDEC_ACR_N          0xE394U
 #define REG_PDEC_AVI_HB         0xE3A0U
 #define REG_PDEC_AVI_PB         0xE3A4U
+#define REG_PDEC_AIF_PB0        0xE3C8U
 #define REG_CEAVID_CONFIG       0xE400U
 #define REG_PDEC_DRM_HB         0xE4C0U
 #define REG_PDEC_DRM_PAYLOAD0   0xE4C4U

@@ -119,7 +119,14 @@ static void tx_send_avi(uint8_t tx_cs, uint8_t clamped)
         tx_if_buf[1] |= 0x20U;
     tx_if_buf[1] |= 0x08U;
 
-    tx_if_buf[3] = (rx_info.vic < 64U) ? rx_info.vic : 0U;
+    if (rx_info.vic < 64U)
+        tx_if_buf[3] = rx_info.vic;
+    else if (rx_info.vic == 64U)
+        tx_if_buf[3] = 1U;
+    else if (rx_info.vic == 79U)
+        tx_if_buf[3] = 4U;
+    else
+        tx_if_buf[3] = 0U;
     tx_if_buf[4] = rx_info.clk_rpt & 0x0FU;
 
     if (rx_info.avi_it_content != 0U) {
@@ -142,8 +149,9 @@ static void tx_send_audio(void)
     XBYTE[REG_HD_TX_SHELL_CTRL] &= (uint8_t)~0x20U;
     for (i = 0U; i < 10U; i++)
         tx_if_buf[i] = 0U;
-    /* LPCM 2ch (CC = 1), SF/SS = 0 (refer to stream), CA = 0 (FL/FR). */
-    tx_if_buf[0] = 0x01U;
+    /* Forward CTA-861 channel count (CC) and speaker allocation (CA); default 2ch. */
+    tx_if_buf[0] = (rx_info.audio_channels != 0U) ? (rx_info.audio_channels & 0x07U) : 0x01U;
+    tx_if_buf[3] = rx_info.audio_ca;
     tx_send_infoframe(INFO_TYPE_AUDIO, 1U, 10U);
     XBYTE[REG_HD_TX_SHELL_CTRL] |= 0x20U;
 }
@@ -280,10 +288,14 @@ void hdmi_tx_apply(void)
         clamped = 1U;
     }
 
-    /* 2. Loop-out CSC (0xF03C..0xF03D). */
+    /* 2. Loop-out CSC (0xF03C..0xF03D); S-series uses 0xF00B[5] vs non-S 0xF00D[5]. */
     XBYTE[REG_RX_SYS_F065]   |= 0x08U;
     XBYTE[REG_SYS_GATE]      |= 0x20U;
+#if MS_IS_S_SERIES
+    XBYTE[REG_USB_RST_CTL]   |= 0x20U;
+#else
     XBYTE[REG_SYS_F00D]      |= 0x20U;
+#endif
     XBYTE[REG_CSC_CTRL]       = (XBYTE[REG_CSC_CTRL] & 0xF0U)
                               | tx_csc_code(rx_info.color_space)
                               | (uint8_t)(tx_csc_code(tx_cs) << 2);
@@ -340,7 +352,8 @@ void hdmi_tx_apply(void)
     XBYTE[REG_HD_TX_AUDIO_CFG] &= (uint8_t)~0x01U;
     hdmi_tx_set_audio_rate(iec958_fs_code);
     XBYTE[REG_HD_TX_AUDIO_I2S] &= (uint8_t)~0x30U;
-    XBYTE[REG_HD_TX_AUDIO_CH_EN] = (XBYTE[REG_HD_TX_AUDIO_CH_EN] & 0xF0U) | 0x01U;
+    XBYTE[REG_HD_TX_AUDIO_CH_EN] = (XBYTE[REG_HD_TX_AUDIO_CH_EN] & 0xF0U)
+                                 | ((rx_info.audio_channels > 1U) ? 0x0FU : 0x01U);
 
     XBYTE[REG_HD_TX_MISC_RST] |= 0x03U;
 

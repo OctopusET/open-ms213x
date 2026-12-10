@@ -2102,7 +2102,7 @@ fn suite6_parity(profile_a: &ProfileResult) -> Result<(), EmuError> {
         }
     }
 
-    let expected_boot_x: [(u16, u8); 35] = [
+    let expected_boot_x: [(u16, u8); 36] = [
         (0xF052, 0x75),
         (0xF053, 0x00),
         (0xF051, 0x01),
@@ -2137,6 +2137,7 @@ fn suite6_parity(profile_a: &ProfileResult) -> Result<(), EmuError> {
         (0xF00E, 0x04),
         (0xF00B, 0x03),
         (0xF209, 0x02),
+        (0xF20E, 0x08),
         (0xF221, 0x03),
     ];
     let expected_boot_x_extra: [(u16, u8); 4] = [

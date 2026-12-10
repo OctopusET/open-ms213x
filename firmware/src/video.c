@@ -185,6 +185,7 @@ __xdata uint16_t in_vfreq_x100;
 __xdata uint8_t in_predec_4k;
 static __xdata uint16_t pixel_clk_rate;
 static __xdata uint32_t vid_pclk32;
+static __xdata uint8_t usb_was_asleep;
 #if MS_IS_S_SERIES
 static __xdata uint16_t pll3_cur_10k;
 #else
@@ -1019,6 +1020,7 @@ void video_init(void)
 
     /* 5. Seed valid progressive timing, MJPEG Q-table, audio, HDMI TX, scaler + recycle */
     in_predec_4k = 0U;
+    usb_was_asleep = 0U;
     mjpeg_init();
     audio_init();
 #if MS_HAS_HDMI_TX
@@ -1465,7 +1467,33 @@ void stream_state_sync(void)
 #endif
     uint8_t b, c, h, s;
     uint8_t saved_st;
+    uint8_t asleep;
     __xdata uint8_t settle_ms;
+
+    EA = 0;
+    asleep = dwc.dev_asleep;
+    EA = 1;
+    if (asleep != 0U) {
+        if (usb_was_asleep == 0U) {
+            usb_was_asleep = 1U;
+            audio_mute_update();
+            if (video_running != 0U) {
+                video_running = 0U;
+                video_path_stop();
+            }
+        }
+        return;
+    }
+    if (usb_was_asleep != 0U) {
+        usb_was_asleep = 0U;
+        EA = 0;
+        aud_mute_dirty = 1U;
+#if MS_IS_S_SERIES
+        aud_cfg_dirty = 1U;
+#endif
+        vs_dirty = 1U;
+        EA = 1;
+    }
 
 #if MS_IS_S_SERIES
     /* Apply S-series UAC alt rate/channel/bitwidth updates outside EA=0. */
@@ -1499,11 +1527,15 @@ void stream_state_sync(void)
         vehc_range_apply();
 #if MS_IS_S_SERIES
         if (video_running != 0U && cur_format == UVC_FMT_RGB24 && raw_bypass_mode == 0U) {
+            uint8_t vf_ok = (in_vfreq_x100 >= out_timing.vfreq)
+                          ? ((uint16_t)(in_vfreq_x100 - out_timing.vfreq) < 30U)
+                          : ((uint16_t)(out_timing.vfreq - in_vfreq_x100) < 30U);
             uint8_t eligible = (signal_present != 0U
                                 && rx_info.color_space == HDMI_RGB
                                 && (in_timing.polarity & 1U) != 0U
                                 && in_timing.hactive == out_timing.hactive
-                                && in_timing.vactive == out_timing.vactive) ? 1U : 0U;
+                                && in_timing.vactive == out_timing.vactive
+                                && vf_ok != 0U) ? 1U : 0U;
             uint8_t want_bp = (eligible != 0U
                                && b == 50U && c == 50U && h == 50U && s == 50U) ? 1U : 0U;
             uint8_t in_bp = (XBYTE[XRAM_PATH_MODE] == 0x20U) ? 1U : 0U;

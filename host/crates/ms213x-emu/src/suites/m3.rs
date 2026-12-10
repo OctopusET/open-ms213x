@@ -1626,7 +1626,7 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u2", is_unplugged, 1_000_000),
         HostStep::hdmi_raw_mode("4k30_vsif", m_4k30_vsif),
-        HostStep::hdmi_wait_cond("tx_b3", is_locked_tx, 2_500_000),
+        HostStep::hdmi_wait_cond("tx_b3", is_locked_tx.clone(), 2_500_000),
         HostStep::snapshot("tx_band3"),
     ];
     let mut opts_tx = ProfileOptions::v2(4);
@@ -1719,6 +1719,42 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
             xb[0xF00E]
         );
     }
+
+    // Check 9B: Multi-channel Audio InfoFrame pass-through (PDEC_AIF_PB0) & AVI VIC 64->1, 79->4
+    let script_mc = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::sink_hpd(true, Some(dirty_256.clone())),
+        HostStep::hdmi_mode("1080p60_rgb", false),
+        HostStep::hdmi_wait_cond("mc_lock", is_locked_tx.clone(), 2_500_000),
+        HostStep::poke_xram_slice(0xE3C8, 0x0B00_0005u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xE3A4, 0x4008_A800u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xEF80, 0x0300_0000u32.to_le_bytes().to_vec()),
+        HostStep::wait(200_000),
+        HostStep::snapshot("tx_mc_64"),
+    ];
+    let mut opts_mc = ProfileOptions::v2(4);
+    opts_mc.max_insns = Some(10_000_000);
+    let res_mc = run_profile(code, flash_bytes, script_mc, opts_mc)?;
+    let xmc = &res_mc.snapshot("tx_mc_64")?.x[..];
+    ensure!(
+        (xmc[0xFB32] & 0x0F) == 0x0F,
+        "multi-ch TX 0xFB32=0x{:02X} want 0x0F",
+        xmc[0xFB32]
+    );
+    let mc_aud = &res_mc.model.tx_last_if[&0x84].2[1..];
+    ensure!(
+        mc_aud[0] == 0x05 && mc_aud[3] == 0x0B,
+        "multi-ch Audio IF PB1/PB4 mismatch: {:02X?}",
+        &mc_aud[..4]
+    );
+    let mc_avi = &res_mc.model.tx_last_if[&0x82].2[1..];
+    ensure!(
+        mc_avi[3] == 1,
+        "AVI VIC 64 remap mismatch: got {} want 1",
+        mc_avi[3]
+    );
 
     // Checks 10, 11 & 12: Live DDC hotplug FSM
     let edid_capture: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
@@ -2285,6 +2321,43 @@ fn check15_edid_filter_fuzz_regressions(
     pay_uw_3440.extend_from_slice(&b0_uw);
     pay_uw_3440.extend_from_slice(&c_uw);
 
+    // 9. Narrow CTA DTD HBlank (80 px CVT-RB2) widened to 110 px and edid-decode clean
+    let b0_nhb = build_base_edid_block0(BaseEdidParams {
+        ext_count: 1,
+        dtd_clk_10khz: 14850,
+        h_act: 1920,
+        h_blk: 280,
+        v_act: 1080,
+        v_blk: 45,
+        h_fp: 88,
+        h_sync: 44,
+        v_fp: 4,
+        v_sync: 5,
+        max_pclk_10mhz: 30,
+    });
+    let b0_rb2 = build_base_edid_block0(BaseEdidParams {
+        ext_count: 1,
+        dtd_clk_10khz: 13850,
+        h_act: 1920,
+        h_blk: 80,
+        v_act: 1080,
+        v_blk: 31,
+        h_fp: 8,
+        h_sync: 32,
+        v_fp: 3,
+        v_sync: 5,
+        max_pclk_10mhz: 30,
+    });
+    let mut c_nhb = [0u8; 128];
+    c_nhb[0..4].copy_from_slice(&[0x02, 0x03, 0x00, 0xF1]);
+    c_nhb[4..4 + body_uw.len()].copy_from_slice(&body_uw);
+    c_nhb[2] = (4 + body_uw.len()) as u8;
+    c_nhb[4 + body_uw.len()..4 + body_uw.len() + 18].copy_from_slice(&b0_rb2[54..72]);
+    let c_nhb = edid_fix_checksum(c_nhb);
+    let mut pay_narrow_hb = Vec::with_capacity(256);
+    pay_narrow_hb.extend_from_slice(&b0_nhb);
+    pay_narrow_hb.extend_from_slice(&c_nhb);
+
     for (label, payload) in [
         ("fuzz_exploit_oob", pay_exploit_oob),
         ("fuzz_dtd0_nz", pay_dtd0_nz),
@@ -2292,6 +2365,7 @@ fn check15_edid_filter_fuzz_regressions(
         ("fuzz_multi_vdb", pay_multi_vdb),
         ("fuzz_dirty_650", pay_dirty_650),
         ("fuzz_uw_3440", pay_uw_3440),
+        ("fuzz_narrow_hb", pay_narrow_hb),
     ] {
         let script = vec![
             HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -2359,6 +2433,12 @@ fn check15_edid_filter_fuzz_regressions(
                 !ed_out.contains("Duplicate VIC"),
                 "fuzz_multi_vdb retained duplicate VICs"
             );
+        }
+        if label == "fuzz_narrow_hb" {
+            let cta_dtd_ofs = 128 + usize::from(out_edid[130]);
+            let hb = u16::from(out_edid[cta_dtd_ofs + 3])
+                | (u16::from(out_edid[cta_dtd_ofs + 4] & 0x0F) << 8);
+            ensure!(hb == 110, "fuzz_narrow_hb CTA DTD hblank={hb}, want 110");
         }
     }
 

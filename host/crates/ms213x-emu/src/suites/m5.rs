@@ -277,6 +277,13 @@ fn check2_boot_descriptors_and_hid_speeds(
         ),
     )?;
     ensure(
+        get_le32(xs, 0xEFF0) == 0x0000_0010,
+        format!(
+            "{target}: 0xEFF0=0x{:08X} want 0x00000010 (HDMI_RX_CTRL_AUD)",
+            get_le32(xs, 0xEFF0)
+        ),
+    )?;
+    ensure(
         (xs[0xF00E] & 0x3F) == 0x3F,
         format!("CLK_GATE 0xF00E=0x{:02X}", xs[0xF00E]),
     )?;
@@ -1290,6 +1297,14 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
         HostStep::wait(1_000_000),
         HostStep::snapshot("rgb_bypass_raw"),
         HostStep::poke_xram(raw_bp_addr, 0),
+        // 6C. RGB24 1080p60 -> 1080p30 must use FRC 0x02 (not SDRAM-less 0x20 bypass)
+        step_uvc_set("c_rgb_1080p30", 2, 0, 1, &make_vs_probe_q(4, 1, 333333, 0)),
+        HostStep::wait(1_000_000),
+        HostStep::snapshot("rgb_1080p30_frc"),
+        // 6D. Low-res/low-fps MJPEG 640x480@30fps widens htotal at 40 MHz floor
+        step_uvc_set("c_mjpg_480p30", 2, 0, 1, &make_vs_probe_q(2, 3, 333333, 0)),
+        HostStep::wait(1_000_000),
+        HostStep::snapshot("mjpg_480p30_floor"),
         step_uvc_set("c_back_yuy2", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
         HostStep::wait(1_000_000),
         HostStep::snapshot("back_yuy2"),
@@ -1672,6 +1687,24 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
     ensure(
         (xpe[0xF007] & 0xEB) == 0x8B && xpe[0xFC8E] == 0x00 && xpe[0xFC8F] == 0x00,
         "rgb_pu_exit F007/FC8E/8F",
+    )?;
+
+    let xrf = &res.snapshot("rgb_1080p30_frc")?.x[..];
+    ensure(
+        xrf[0x1F00] == 0x02,
+        format!(
+            "rgb_1080p30_frc: 0x1F00=0x{:02X} want 0x02 (rate-mismatched RGB24 must not bypass)",
+            xrf[0x1F00]
+        ),
+    )?;
+    let xmf = &res.snapshot("mjpg_480p30_floor")?.x[..];
+    ensure(
+        r16(xmf, 0xF638) == 2539 && (decode_s_pll3_10k(xmf) - 4000).abs() <= 5,
+        format!(
+            "mjpg_480p30_floor: htotal={} pll3={} want 2539/4000",
+            r16(xmf, 0xF638),
+            decode_s_pll3_10k(xmf)
+        ),
     )?;
 
     let xby = &res.snapshot("back_yuy2")?.x[..];
@@ -2577,6 +2610,13 @@ if_ac2=0xFF, BUS_EXPIRY=2, AUD_DMA=0xE800/EC00, 0 TX/ASP/SAO writes"
     ensure(
         r16_be(xtx, 0xFD8B) == 0x03C0 && r16_be(xtx, 0xFD8D) == 0x0468,
         "48 MHz DDC_TIMING mismatch",
+    )?;
+    ensure(
+        (xtx[0xF00B] & 0x20) == 0x20,
+        format!(
+            "S HDMI TX CSC gate 0xF00B=0x{:02X} missing bit 5",
+            xtx[0xF00B]
+        ),
     )?;
     ensure(
         m_tx.tx_last_if.contains_key(&0x82) && m_tx.tx_last_if.contains_key(&0x84),

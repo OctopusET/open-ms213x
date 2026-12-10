@@ -3,6 +3,7 @@
 #include "board.h"
 #include "config.h"
 #include "cfg.h"
+#include "dwc3.h"
 #include "hdmi_rx.h"
 #include "uac.h"
 #include "audio.h"
@@ -51,6 +52,7 @@ static __xdata uint8_t mic_plugged;
 void audio_mute_update(void)
 {
     uint8_t muted = (host_aud_mute != 0U || alt_aud == 0U || av_muted != 0U
+                     || dwc.dev_asleep != 0U
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
                      || osd_logo_active != 0U
 #endif

@@ -317,6 +317,7 @@ void dwc3_audio_in_stop(void) MS_NONBANKED
 
     if (recovery_mode || dwc.num_eps <= DWC3_EP_AUDIO_IN)
         return;
+    dwc.aud_exp_strikes = 0U;
     /* Park hardware audio streamer before ENDTRANSFER so it stops touching TRBs. */
     XBYTE[REG_AUD_SBLK_CTL] = 0x00U;
     flags = dwc.eps[DWC3_EP_AUDIO_IN].flags;
@@ -383,8 +384,20 @@ void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED
         if (st != 2U) /* 2 = DEPCMD_STATUS_BUS_EXPIRY */
             break;
     }
-    if (!(dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_TRANSFER_STARTED))
+    if (dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_TRANSFER_STARTED) {
+        dwc.aud_exp_strikes = 0U;
+    } else {
         XBYTE[REG_AUD_SBLK_CTL] = 0x00U;
+        /* Self-recover via USB re-enumeration if 4 consecutive XferNotReady bursts wedge. */
+        if (i >= 20U) {
+            dwc.aud_exp_strikes++;
+            if (dwc.aud_exp_strikes >= 4U) {
+                dwc.aud_exp_strikes = 0U;
+                XBYTE[XRAM_REENUM_FLAG] = 1U;
+                reenum_pending = 1;
+            }
+        }
+    }
 }
 
 void dwc3_hid_in_enable(void) MS_NONBANKED
@@ -648,7 +661,16 @@ static void dwc3_handle_devt(uint8_t type) MS_NONBANKED
         reg = dwc3_read32(DWC3_GUSB2PHYCFG0);
         dwc3_write32(DWC3_GUSB2PHYCFG0, reg | DWC3_GUSB2PHYCFG_SUSPHY);
     } else if (type == DWC3_DEVT_WKUP) {
-        dwc.dev_asleep = 0U;
+        if (dwc.dev_asleep != 0U) {
+            dwc.dev_asleep = 0U;
+            if (!recovery_mode) {
+                aud_mute_dirty = 1U;
+#if MS_IS_S_SERIES
+                aud_cfg_dirty = 1U;
+#endif
+                vs_dirty = 1U;
+            }
+        }
     } else if (type == DWC3_DEVT_EOPF) {
         if (dwc.usb_state == USB_STATE_CONFIGURED)
             dwc.dev_asleep = 1U;
@@ -769,6 +791,12 @@ uint8_t dwc3_init(void) MS_NONBANKED
     XBYTE[REG_USB_RST_CTL]  |= 0x03U;
     XBYTE[REG_USB_PHY_F209]  = 0x02U;
     XBYTE[REG_USB_PHY_F221]  = 0x03U;
+#if !MS_IS_S_SERIES
+    /* Clear 0xF20E bit 4 (0x18 -> 0x08) and pulse 0xF00B[0] low-high before core init. */
+    XBYTE[REG_USB_PHY_F20E]  = 0x08U;
+    XBYTE[REG_USB_RST_CTL]  &= (uint8_t)~0x01U;
+    XBYTE[REG_USB_RST_CTL]  |= 0x01U;
+#endif
 
     reg = dwc3_read32(DWC3_GHWPARAMS3);
     dwc.num_eps = (uint8_t)((reg >> 12) & 0x3FUL);

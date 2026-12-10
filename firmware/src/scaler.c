@@ -153,6 +153,13 @@ static void s_mjpeg_tick_setup(uint8_t fps, uint8_t single_2m)
     XBYTE[REG_S_MJPEG_TICK_MODE]        = (single_2m != 0U) ? 0x03U : 0x00U;
 }
 
+static uint8_t s_vf_matched(void)
+{
+    uint16_t d = (sc_in_vf >= sc_out_vf) ? (uint16_t)(sc_in_vf - sc_out_vf)
+                                         : (uint16_t)(sc_out_vf - sc_in_vf);
+    return (d < 30U) ? 1U : 0U;
+}
+
 static void scaler_apply_state(void)
 {
     uint16_t ratio;
@@ -187,7 +194,9 @@ static void scaler_apply_state(void)
     } else if (signal_present == 0U) {
         sc_path_mode = 0x01U;
     } else if (cur_format == UVC_FMT_RGB24) {
+        /* SDRAM-less 0x20 bypass requires 1:1 timing and <0.30 Hz rate match. */
         if (sc_src_w == sc_dst_w && sc_src_h == sc_dst_h
+            && s_vf_matched() != 0U
             && (in_timing.polarity & 1U) != 0U
             && (raw_bypass_mode != 0U
                 || (rx_info.color_space == HDMI_RGB && pu_neutral != 0U))) {
@@ -220,10 +229,8 @@ static void scaler_apply_state(void)
     if (signal_present != 0U
         && (sc_in_pclk >= 29800U
             || (sc_in_pclk >= 29000U && rx_info.color_space == HDMI_YUV420))) {
-        ratio = (sc_in_vf >= sc_out_vf) ? (uint16_t)(sc_in_vf - sc_out_vf)
-                                        : (uint16_t)(sc_out_vf - sc_in_vf);
         if (!(sc_dst_w == sc_src_w && sc_dst_h == sc_src_h
-              && cur_format != UVC_FMT_NV12 && ratio < 30U))
+              && cur_format != UVC_FMT_NV12 && s_vf_matched() != 0U))
             sc_half_in = 1U;
     }
 
@@ -556,6 +563,9 @@ static void s_direct_mjpeg_vtotal_adjust(void)
             delay_lines -= 3U;
     }
 
+    if (in_timing.hactive == 2560U && out_timing.vactive == 720U)
+        delay_lines = 19U;
+
     WRITE_LE16(REG_S_SC_F664, delay_lines);
 }
 #else
@@ -753,7 +763,6 @@ void frame_rate_apply(void)
 #if MS_IS_S_SERIES
     uint16_t otg_vt;
     uint8_t pll_fps;
-    uint32_t clk_10k;
 #else
     uint8_t div;
     uint16_t min_ht;
@@ -816,20 +825,37 @@ void frame_rate_apply(void)
     } else {
         pll_fps = stream_fps;
     }
-    clk_10k = ((uint32_t)out_timing.htotal * (uint32_t)otg_vt * (uint32_t)pll_fps) / 10000UL;
+    sc_num32 = (uint32_t)out_timing.htotal * (uint32_t)otg_vt;
+    sc_num32 *= (uint32_t)pll_fps;
+    sc_den32 = sc_num32 / 10000UL;
 #if MS_ENABLE_OSD
     /* Cap PATH_MODE=0x01 non-NV12 OSD PLL3 to 200 MHz so Stage-2 -> MJPEG
      * stays centered and REG_SYS_F008[2] stays clear. */
     if (osd_logo_active != 0U && cur_format != UVC_FMT_NV12
-        && clk_10k > OSD_PIXCLK_CAP_10K)
-        clk_10k = OSD_PIXCLK_CAP_10K;
+        && sc_den32 > OSD_PIXCLK_CAP_10K)
+        sc_den32 = OSD_PIXCLK_CAP_10K;
 #endif
-    if (cur_format == UVC_FMT_MJPEG && clk_10k < 4000UL)
-        clk_10k = 4000UL;
-    if (clk_10k < 400UL)
-        clk_10k = 400UL;
-    if (clk_10k > 60000UL)
-        clk_10k = 60000UL;
+    /* 40 MHz MJPEG floor: widen htotal so low-res/low-fps streams keep exact fps. */
+    if (cur_format == UVC_FMT_MJPEG && sc_den32 <= 4000UL) {
+        if ((XBYTE[XRAM_PATH_MODE] & 0x03U) != 0U) {
+            sc_num32 = 40000000UL / (uint32_t)stream_fps;
+            sc_num32 /= (uint32_t)out_timing.vtotal;
+            if (sc_num32 > 0xFFFFUL)
+                sc_num32 = 0xFFFFUL;
+            if ((uint16_t)sc_num32 > out_timing.htotal)
+                out_timing.htotal = (uint16_t)sc_num32;
+            sc_den32 = 4000UL;
+        } else if ((XBYTE[XRAM_PATH_MODE] & 0x40U) != 0U) {
+            out_timing.htotal <<= 1;
+            sc_num32 = (uint32_t)out_timing.htotal * (uint32_t)out_timing.vtotal;
+            sc_num32 *= (uint32_t)pll_fps;
+            sc_den32 = sc_num32 / 10000UL;
+        }
+    }
+    if (sc_den32 < 400UL)
+        sc_den32 = 400UL;
+    if (sc_den32 > 60000UL)
+        sc_den32 = 60000UL;
 #if MS_ENABLE_OSD
     if (active != 0U && osd_logo_active != 0U) {
         /* Draw complete OSD splash while capture/Stage-2/MJPEG are stopped,
@@ -840,17 +866,17 @@ void frame_rate_apply(void)
         XBYTE[REG_USB_RST_CTL]   |= 0x80U;
         XBYTE[REG_SYS_F004]      &= (uint8_t)~0x10U;
         XBYTE[REG_SYS_F00C]       = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x01U;
-        pixclk_set_s_10k((clk_10k >= 30000UL) ? 16000U : (uint16_t)clk_10k);
+        pixclk_set_s_10k((sc_den32 >= 30000UL) ? 16000U : (uint16_t)sc_den32);
         XBYTE[REG_RX_F510] &= (uint8_t)~0x08U;
         osd_draw_frame_now();
     }
 #endif
-    pixclk_set_s_10k((uint16_t)clk_10k);
+    pixclk_set_s_10k((uint16_t)sc_den32);
     if (cur_format == UVC_FMT_MJPEG
         && ((((XBYTE[XRAM_PATH_MODE] & 0x20U) != 0U)
              && rx_info.color_space == HDMI_YUV420
              && in_timing.pixclk >= 20000U)
-            || clk_10k >= 30000UL)) {
+            || sc_den32 >= 30000UL)) {
         XBYTE[REG_SYS_F008] |= 0x04U;
     } else {
         XBYTE[REG_SYS_F008] &= (uint8_t)~0x04U;

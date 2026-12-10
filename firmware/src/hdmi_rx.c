@@ -21,6 +21,7 @@
 #define HDMI_RX_CTRL_MAIN           0x00001UL
 #define HDMI_RX_CTRL_MODET          0x00002UL
 #define HDMI_RX_CTRL_HDMI           0x00004UL
+#define HDMI_RX_CTRL_AUD            0x00010UL
 
 /* Synopsys PHY Gen3 indirect I2CM port constants */
 #define PHYG3_CTRL_REPROGRAM        0x00000052UL
@@ -63,6 +64,7 @@
 #define ACR_CTS_CHG_ISTS            (1UL << 22)
 #define ACR_N_CHG_ISTS              (1UL << 23)
 #define AVI_CKS_CHG_ISTS            (1UL << 24)
+#define AIF_CKS_CHG_ISTS            (1UL << 25)
 #define VSI_CKS_CHG_ISTS            (1UL << 27)
 #define AFIFO_ERR_MASK              0x18UL
 #define AUD_FIFO_STS_MASK           0x1FUL
@@ -391,6 +393,8 @@ void hdmirx_init(uint32_t clk_hz)
     rx_info.video_format = 0U;
     rx_info.hdmi_vic = 0U;
     rx_info.structure_3d = 0U;
+    rx_info.audio_channels = 1U;
+    rx_info.audio_ca = 0U;
 
     /* Step A: RX soft reset + AUPLL + core clock gates + DWC RX core config (17 W32) */
     hdmi_rx_write32(REG_SW_RST, HDMI_RX_CTRL_MAIN);
@@ -447,6 +451,9 @@ void hdmirx_init(uint32_t clk_hz)
     phy_eq_default();
     hdmi_rx_write32(REG_PHY_MODE, 0UL);
     hdmi_rx_sync_data_enable(0U);
+#if MS_IS_S_SERIES
+    hdmi_rx_write32(REG_SW_RST, HDMI_RX_CTRL_AUD);
+#endif
 
     {
         uint8_t i;
@@ -707,6 +714,12 @@ static void hdmi_rx_read_tmp_config(void)
     tmp_info.video_format = (vfmt == 1U || vfmt == 2U) ? vfmt : 0U;
     tmp_info.hdmi_vic     = (vfmt == 1U) ? (uint8_t)((rx_scratch32 >> 8) & 0xFFUL) : 0U;
     tmp_info.structure_3d = (vfmt == 2U) ? (uint8_t)((rx_scratch32 >> 20) & 0x0FUL) : 0U;
+
+    rx_scratch32 = hdmi_rx_read32(REG_PDEC_AIF_PB0);
+    tmp_info.audio_channels = (uint8_t)(rx_scratch32 & 0x07UL);
+    if (tmp_info.audio_channels == 0U)
+        tmp_info.audio_channels = 1U;
+    tmp_info.audio_ca = (uint8_t)(rx_scratch32 >> 24);
 }
 
 static void rx_hdr_clear(void)
@@ -776,6 +789,8 @@ static void copy_tmp_to_rx_info(void)
     rx_info.video_format   = tmp_info.video_format;
     rx_info.hdmi_vic       = tmp_info.hdmi_vic;
     rx_info.structure_3d   = tmp_info.structure_3d;
+    rx_info.audio_channels = tmp_info.audio_channels;
+    rx_info.audio_ca       = tmp_info.audio_ca;
 }
 
 static void copy_tmp_to_meas_timing(void)
@@ -1146,7 +1161,7 @@ static void rx_step_locked(void)
     }
 
     rx_scratch32 = hdmi_rx_read32(REG_PDEC_ISTS)
-                 & (AVI_CKS_CHG_ISTS | VSI_CKS_CHG_ISTS
+                 & (AVI_CKS_CHG_ISTS | AIF_CKS_CHG_ISTS | VSI_CKS_CHG_ISTS
                     | ACR_CTS_CHG_ISTS | ACR_N_CHG_ISTS
                     | PDEC_DRM_RCV_ISTS | PDEC_DRM_CKS_CHG_ISTS);
     if (rx_scratch32 != 0UL) {
@@ -1157,22 +1172,30 @@ static void rx_step_locked(void)
             rx_read_drm_infoframe();
             drm_evt = 1U;
         }
-        if ((pdec_evt & (AVI_CKS_CHG_ISTS | VSI_CKS_CHG_ISTS)) != 0UL) {
-            if (drm_evt == 0U && rx_hdr_valid != 0U && rx_hdr_ticks < 35U)
+        if ((pdec_evt & (AVI_CKS_CHG_ISTS | AIF_CKS_CHG_ISTS | VSI_CKS_CHG_ISTS)) != 0UL) {
+            uint8_t vid_chg;
+            uint8_t aud_chg;
+
+            if ((pdec_evt & (AVI_CKS_CHG_ISTS | VSI_CKS_CHG_ISTS)) != 0UL
+                && drm_evt == 0U && rx_hdr_valid != 0U && rx_hdr_ticks < 35U)
                 rx_hdr_ticks = 35U;
             hdmi_rx_read_tmp_config();
-            if (tmp_info.hdmi_flag != rx_info.hdmi_flag
-                || tmp_info.color_space != rx_info.color_space
-                || tmp_info.color_depth != rx_info.color_depth
-                || tmp_info.clk_rpt != rx_info.clk_rpt
-                || tmp_info.avi_q_yq != rx_info.avi_q_yq
-                || tmp_info.colorimetry != rx_info.colorimetry
-                || tmp_info.vic != rx_info.vic
-                || tmp_info.avi_it_content != rx_info.avi_it_content
-                || tmp_info.video_format != rx_info.video_format
-                || tmp_info.hdmi_vic != rx_info.hdmi_vic) {
+            vid_chg = (tmp_info.hdmi_flag != rx_info.hdmi_flag
+                       || tmp_info.color_space != rx_info.color_space
+                       || tmp_info.color_depth != rx_info.color_depth
+                       || tmp_info.clk_rpt != rx_info.clk_rpt
+                       || tmp_info.avi_q_yq != rx_info.avi_q_yq
+                       || tmp_info.colorimetry != rx_info.colorimetry
+                       || tmp_info.vic != rx_info.vic
+                       || tmp_info.avi_it_content != rx_info.avi_it_content
+                       || tmp_info.video_format != rx_info.video_format
+                       || tmp_info.hdmi_vic != rx_info.hdmi_vic) ? 1U : 0U;
+            aud_chg = (tmp_info.audio_channels != rx_info.audio_channels
+                       || tmp_info.audio_ca != rx_info.audio_ca) ? 1U : 0U;
+            if (vid_chg != 0U || aud_chg != 0U) {
                 copy_tmp_to_rx_info();
-                rx_apply_video_stage();
+                if (vid_chg != 0U)
+                    rx_apply_video_stage();
 #if MS_HAS_HDMI_TX
                 hdmi_tx_apply();
 #endif

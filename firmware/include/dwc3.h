@@ -157,6 +157,7 @@ struct dwc3_state {
     uint8_t ep0_stall;
     uint8_t ep0_bulk;
     uint8_t dev_asleep;
+    uint8_t aud_exp_strikes;
     uint8_t lpm_u1;
     uint8_t lpm_u2;
     uint8_t test_mode;

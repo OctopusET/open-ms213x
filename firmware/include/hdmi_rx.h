@@ -46,6 +46,8 @@ struct hdmi_info {
     uint8_t  video_format;
     uint8_t  hdmi_vic;
     uint8_t  structure_3d;
+    uint8_t  audio_channels;
+    uint8_t  audio_ca;
 };
 
 /* Exported HDMI RX runtime state */

@@ -380,6 +380,7 @@ static void ef_copy_dtds_and_finish(void)
     uint8_t orig_nat;
     uint8_t i;
     uint16_t clk;
+    uint16_t hblank;
 
     edid_cta_tmp[2] = ef_out_pos;
     /* CTA-861: dtd_start == 0 means zero data blocks and zero DTDs. */
@@ -394,6 +395,13 @@ static void ef_copy_dtds_and_finish(void)
             clk >>= 1;
             edid_cta_tmp[ef_out_pos]      = (uint8_t)(clk & 0xFFU);
             edid_cta_tmp[ef_out_pos + 1U] = (uint8_t)(clk >> 8);
+        }
+        /* Widen narrow CTA DTD horizontal blanking (< 110 px) to 110 px for RX timing lock. */
+        hblank = (uint16_t)edid_cta_tmp[ef_out_pos + 3U]
+               | ((uint16_t)(edid_cta_tmp[ef_out_pos + 4U] & 0x0FU) << 8);
+        if (hblank < 110U) {
+            edid_cta_tmp[ef_out_pos + 3U] = 110U;
+            edid_cta_tmp[ef_out_pos + 4U] &= 0xF0U;
         }
         ef_out_pos = (uint8_t)(ef_out_pos + 18U);
         p = (uint8_t)(p + 18U);
