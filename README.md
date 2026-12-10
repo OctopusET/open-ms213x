@@ -26,10 +26,12 @@ meson setup build && meson compile -C build && meson test -C build
 cargo install --path host/crates/ms213x
 ```
 
-Or compose a single custom firmware image directly with Meson options:
+Or compose a single custom firmware image with `-Dchip=ms2130|ms2131|ms2130s|ms2131s`
+plus `-Dxu`, `-Dosd` (S-series only), `-Dosd_png=<file>`, `-Dspdif`,
+`-Dnosig=colorbar|hold_stream`, `-Draw_bypass=0..3`, and `-Doutput_name=<name>`:
 
 ```sh
-meson setup build-custom -Dchip=ms2131s -Dxu=true -Dosd=true -Dspdif=true -Dosd_png=splash.png
+meson setup build-custom -Dchip=ms2131s -Dxu=true -Dosd=true -Dspdif=true -Dnosig=hold_stream -Dosd_png=splash.png
 meson compile -C build-custom && meson test -C build-custom
 ```
 
