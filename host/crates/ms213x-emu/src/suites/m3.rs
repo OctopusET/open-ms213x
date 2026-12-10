@@ -2099,7 +2099,7 @@ fn check14_spdif_i2s_hook(
             xs[0xD093]
         );
         ensure!(
-            xs[0xD096] == 0x11 && (xs[0xD090] & 0x01) == 0x01,
+            xs[0xD096] == 0x11 && (xs[0xD090] & 0x03) == 0x02,
             "{tag}: D096/D090 mismatch"
         );
         ensure!(

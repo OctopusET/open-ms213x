@@ -228,13 +228,8 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     /* Keep S/PDIF ([4:1]) and I2S ([10:5]) enabled in DWC HDMI RX AUD_SAO_CTRL. */
     hdmi_rx_clear_bits32(REG_AUD_SAO_CTRL, 0x000007FEUL);
 
-    /* Clock and power gates (preserve PIN_MUX bit 4 high). */
-    XBYTE[REG_SYS_F004]  |= 0x20U;
-    XBYTE[REG_SYS_F00C]  |= 0x20U;
-    XBYTE[REG_SYS_GATE]  |= 0x10U;
-    XBYTE[REG_UNIT_OFF]  &= (uint8_t)~0x10U;
-
-    /* 0xD090..0xD0AC serial port; leave 0xD097..0xD09A at silicon reset 10 32 54 76. */
+    /* 0xD090..0xD0AC serial port bring-up matching stock 0x7863 / MS2131S sequence;
+     * leave 0xD097..0xD09A at silicon reset 10 32 54 76. */
     XBYTE[REG_ASP_D0AB]   = 0x03U;
     XBYTE[REG_ASP_D0AC]   = 0x00U;
     XBYTE[REG_ASP_D0AA]   = 0x01U;
@@ -242,12 +237,21 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     XBYTE[REG_ASP_D0A8]   = 0x30U;
     XBYTE[REG_ASP_D0A9]   = 0x20U;
     XBYTE[REG_ASP_D0A7]   = (XBYTE[REG_ASP_D0A7] & 0x0FU) | 0xB0U;
+
+    /* Reset pulse on 0xF00C[5] around 0xF004[5] and ASP_CTRL (reset 0x01 -> active 0x02). */
+    XBYTE[REG_SYS_F00C]  &= (uint8_t)~0x20U;
+    XBYTE[REG_SYS_F004]  |= 0x20U;
+    XBYTE[REG_SYS_GATE]  |= 0x10U;
+    XBYTE[REG_UNIT_OFF]  &= (uint8_t)~0x14U;
+    XBYTE[REG_ASP_CTRL]  |= 0x02U;
+    XBYTE[REG_ASP_CTRL]  &= (uint8_t)~0x01U;
+
     XBYTE[REG_ASP_MCLK_BY_800]      = (uint8_t)cnt;
     XBYTE[REG_ASP_MCLK_BY_800 + 1U] = (uint8_t)(cnt >> 8);
     XBYTE[REG_ASP_MCLK_RATIO]       = ratio_reg;
     XBYTE[REG_ASP_FORMAT]           = 0x11U;
+    XBYTE[REG_SYS_F00C]            |= 0x20U;
     XBYTE[REG_ASP_D09C]            |= 0x08U;
-    XBYTE[REG_ASP_CTRL]            |= 0x01U;
 
     XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] & (uint8_t)~MS_SPDIF_PINMUX_CLR_MASK) | 0x10U;
 #if MS_SPDIF_PAD_MASK != 0
@@ -258,7 +262,7 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
 
 void audio_spdif_i2s_disable(void)
 {
-    XBYTE[REG_ASP_CTRL] &= (uint8_t)~0x01U;
+    XBYTE[REG_ASP_CTRL] = (XBYTE[REG_ASP_CTRL] & (uint8_t)~0x02U) | 0x01U;
     XBYTE[REG_ASP_D09C] &= (uint8_t)~0x08U;
     XBYTE[REG_ASP_D0AA]  = 0x00U;
 }

@@ -371,10 +371,18 @@ fn check_offline_patch_and_fallback(
         )));
     }
     let cap_flags = orig_blob[7];
-    if &orig_blob[8..11] != b"\x00\x04\x00" || orig_blob[11] != 22 {
-        return Err(EmuError::Assertion(
-            "unexpected MSCF fw_ver/policy_ofs".into(),
-        ));
+    let exp_ver = [
+        env!("CARGO_PKG_VERSION_MAJOR").parse::<u8>().unwrap(),
+        env!("CARGO_PKG_VERSION_MINOR").parse::<u8>().unwrap(),
+        env!("CARGO_PKG_VERSION_PATCH").parse::<u8>().unwrap(),
+    ];
+    if orig_blob[8..11] != exp_ver || orig_blob[11] != 22 {
+        return Err(EmuError::Assertion(format!(
+            "unexpected MSCF fw_ver/policy_ofs: {:?}/{} (expected {:?}/22)",
+            &orig_blob[8..11],
+            orig_blob[11],
+            exp_ver
+        )));
     }
     let edid_addr = usize::from(r16(orig_blob, 12));
     let edid_len = r16(orig_blob, 14);
@@ -630,9 +638,9 @@ fn check_offline_patch_and_fallback(
             "patched raw_bypass=3 did not set 0xF600[7]".into(),
         ));
     }
-    if has_spdif && (xb[0xD090] & 0x01) != 0x01 {
+    if has_spdif && (xb[0xD090] & 0x03) != 0x02 {
         return Err(EmuError::Assertion(
-            "patched spdif_out_mode=1 did not enable ASP 0xD090[0]".into(),
+            "patched spdif_out_mode=1 did not enable ASP 0xD090[1:0]=0x02".into(),
         ));
     }
 
@@ -1191,9 +1199,9 @@ fn check_hid_0xa0_and_recovery(
         }
         let xoff = &res.snapshot("spdif_off")?.x;
         let xon = &res.snapshot("spdif_on")?.x;
-        if (xoff[0xD090] & 0x01) != 0
+        if (xoff[0xD090] & 0x03) != 0x01
             || xoff[0xD0AA] != 0
-            || (xon[0xD090] & 0x01) != 1
+            || (xon[0xD090] & 0x03) != 0x02
             || !res.model.asp_d097_writes.is_empty()
             || (xoff[0xF01F] & 0x10) != 0x10
         {
@@ -2155,7 +2163,7 @@ fn check_uvc_xu(
     }
     if has_spdif {
         if res.first("set_cs5_1")?.outcome != StepOutcome::Ok
-            || (res.snapshot("xu_spdif1")?.x[0xD090] & 0x01) != 0x01
+            || (res.snapshot("xu_spdif1")?.x[0xD090] & 0x03) != 0x02
         {
             return Err(EmuError::Assertion("XU CS 5 SPDIF enable failed".into()));
         }

@@ -97,7 +97,7 @@
 #define MS_FW_VER_MINOR         4U
 #endif
 #ifndef MS_FW_VER_PATCH
-#define MS_FW_VER_PATCH         0U
+#define MS_FW_VER_PATCH         1U
 #endif
 
 /* Behavioral policy defaults compiled into the MSCF __code block. */
@@ -143,10 +143,10 @@
 #define MS_MJPEG_STOCK_VEHC     0
 #endif
 
-/* Pin 73 / I2S Out pad-mux hook (flip MS_SPDIF_PAD_MASK/VAL once probed). */
+/* Pin 73 (SPDIFOUT) / I2S Out pad-mux configuration (0xF01D[3:0] = 0x0 enables output). */
 #define MS_SPDIF_PINMUX_CLR_MASK    0x60U
 #define MS_SPDIF_PAD_ADDR           0xF01DU
-#define MS_SPDIF_PAD_MASK           0x00U
+#define MS_SPDIF_PAD_MASK           0x0FU
 #define MS_SPDIF_PAD_VAL            0x00U
 
 #endif /* CONFIG_H */
