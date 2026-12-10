@@ -4006,26 +4006,27 @@ fn check12_s_bringup_regressions(
     let s_end_cmd = live_halt_cmds.iter().find(|c| c.op == 8).unwrap();
     let s_start_cmd = live_halt_cmds.iter().find(|c| c.op == 6).unwrap();
     ensure(
-        s_end_cmd.iso_ctl_s == 0x80 && s_end_cmd.iso_pkt_s == 0x00,
+        s_end_cmd.iso_ctl_s == 0x89 && s_end_cmd.iso_pkt_s == 0x00,
         format!(
-            "Wave 4B: S ISO_CTL=0x80 must precede ENDTRANSFER: 0x{:02X}/0x{:02X}",
+            "Fix (a): S ENDTRANSFER must precede streamer flush: 0x{:02X}/0x{:02X}",
             s_end_cmd.iso_ctl_s, s_end_cmd.iso_pkt_s
         ),
     )?;
-    let s_ctl80 = m
-        .s_iso_ctl_writes
-        .iter()
-        .rev()
-        .find(|&&(ic, v)| ic < s_end_cmd.ic && v == 0x80)
-        .map(|&(ic, _)| ic);
-    let s_pkt80 = m
+    let s_pkt80: Vec<u64> = m
         .s_iso_pkt_writes
         .iter()
-        .find(|&&(ic, v)| s_end_cmd.ic < ic && ic < s_start_cmd.ic && v == 0x80)
-        .map(|&(ic, _)| ic);
+        .filter(|&&(ic, v)| s_end_cmd.ic < ic && ic < s_start_cmd.ic && v == 0x80)
+        .map(|&(ic, _)| ic)
+        .collect();
+    let s_ctl80: Vec<u64> = m
+        .s_iso_ctl_writes
+        .iter()
+        .filter(|&&(ic, v)| s_end_cmd.ic < ic && ic < s_start_cmd.ic && v == 0x80)
+        .map(|&(ic, _)| ic)
+        .collect();
     ensure(
-        matches!((s_ctl80, s_pkt80), (Some(c), Some(p)) if c < s_end_cmd.ic && s_end_cmd.ic < p),
-        "Wave 4B: S missing ISO_CTL=0x80 -> ENDTRANSFER -> ISO_PKT_SIZE16=0x80 order",
+        !s_pkt80.is_empty() && !s_ctl80.is_empty() && s_pkt80[0] < s_ctl80[0],
+        "Fix (a): S missing ENDTRANSFER -> ISO_PKT_SIZE16=0x80 -> ISO_CTL=0x80 order",
     )?;
     let mut exp_link = [0u8; 16];
     exp_link[0..4].copy_from_slice(&0xF920u32.to_le_bytes());

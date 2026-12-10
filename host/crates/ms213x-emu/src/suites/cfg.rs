@@ -3550,7 +3550,8 @@ fn check_wave4b_dwc3_ep7_hardening(
     }
 
     // Emu-3 (Multi-cycle Stream #1 -> CLEAR_FEATURE(HALT) -> VS_COMMIT -> Stream #2 & #3 x3):
-    // Assert ISO_CTL=0x80 BEFORE ENDTRANSFER, CLEARSTALL, STARTTRANSFER, NO 2nd CLEARSTALL on VS_COMMIT.
+    // Assert ENDTRANSFER (ISO_CTL==0x89) -> ISO_PKT_SIZE16=0x80 -> ISO_CTL=0x80 -> CLEARSTALL -> STARTTRANSFER,
+    // sblk_fifo_dirty cleared, NO 2nd CLEARSTALL on VS_COMMIT.
     let mut script_e3 = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -3598,14 +3599,47 @@ fn check_wave4b_dwc3_ep7_hardening(
                 "{target}/Emu-3 cyc {cyc}: live CLEAR_HALT expected [8, 5, 6], got {halt_ops:?}"
             )));
         }
-        let end_iso = if v3 {
-            halt_slice[0].iso_ctl_s
+        let (end_iso, clr_iso) = if v3 {
+            (halt_slice[0].iso_ctl_s, halt_slice[1].iso_ctl_s)
         } else {
-            halt_slice[0].iso_ctl
+            (halt_slice[0].iso_ctl, halt_slice[1].iso_ctl)
         };
-        if end_iso != 0x80 {
+        if end_iso != 0x89 {
             return Err(EmuError::Assertion(format!(
-                "{target}/Emu-3 cyc {cyc}: ISO_CTL was 0x{end_iso:02X} (want 0x80) at ENDTRANSFER"
+                "{target}/Emu-3 cyc {cyc}: ISO_CTL was 0x{end_iso:02X} (want 0x89) at ENDTRANSFER"
+            )));
+        }
+        if clr_iso != 0x80 {
+            return Err(EmuError::Assertion(format!(
+                "{target}/Emu-3 cyc {cyc}: ISO_CTL was 0x{clr_iso:02X} (want 0x80) at CLEARSTALL"
+            )));
+        }
+        let pkt_writes = if v3 {
+            &res_e3.model.s_iso_pkt_writes
+        } else {
+            &res_e3.model.iso_pkt_writes
+        };
+        let ctl_writes = if v3 {
+            &res_e3.model.s_iso_ctl_writes
+        } else {
+            &res_e3.model.iso_ctl_writes
+        };
+        let pkt80 = pkt_writes
+            .iter()
+            .find(|&&(ic, v)| ic > halt_slice[0].ic && ic < halt_slice[1].ic && v == 0x80)
+            .map(|&(ic, _)| ic);
+        let ctl80 = ctl_writes
+            .iter()
+            .find(|&&(ic, v)| ic > halt_slice[0].ic && ic < halt_slice[1].ic && v == 0x80)
+            .map(|&(ic, _)| ic);
+        if !matches!((pkt80, ctl80), (Some(p), Some(c)) if p < c) {
+            return Err(EmuError::Assertion(format!(
+                "{target}/Emu-3 cyc {cyc}: missing ENDTRANSFER -> ISO_PKT_SIZE16=0x80 -> ISO_CTL=0x80 -> CLEARSTALL order (pkt80={pkt80:?} ctl80={ctl80:?})"
+            )));
+        }
+        if sc_halt.sblk_fifo_dirty {
+            return Err(EmuError::Assertion(format!(
+                "{target}/Emu-3 cyc {cyc}: sblk_fifo_dirty still true after CLEAR_HALT"
             )));
         }
         if cyc >= 1 {

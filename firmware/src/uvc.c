@@ -554,13 +554,14 @@ void uvc_stream_stop_ep7(void) MS_NONBANKED
     uint32_t cmd;
     uint16_t t;
 
-    /* Park hardware streamer before ENDTRANSFER so it stops issuing UPDATETRANSFER. */
-    XBYTE[REG_ISO_CTL] = 0x80U;
     if (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) {
         cmd = DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_HIPRI_FORCERM
             | DWC3_DEPCMD_PARAM(dwc.eps[DWC3_EP_VIDEO_IN].resource_index);
         (void)dwc3_send_ep_cmd(DWC3_EP_VIDEO_IN, cmd, 0UL, 0UL, 0UL);
+        /* Silicon rule: flush SBLK FIFO while ISO_CTL is still active, then park ISO_CTL=0x80.
+         * Writing ISO_PKT_SIZE16=0x80 after ISO_CTL=0x80 leaves f0/f1 stuck full. */
         XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
+        XBYTE[REG_ISO_CTL] = 0x80U;
         /* DWC3 6.3.2.5.7: >= 100 us settle after ENDTRANSFER (CMDIOC=0); ISR-local loop. */
         t = (MS_CPU_MHZ == 48U) ? 800U : 400U;
         do {
@@ -569,6 +570,7 @@ void uvc_stream_stop_ep7(void) MS_NONBANKED
         } while (--t != 0U);
     } else {
         XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
+        XBYTE[REG_ISO_CTL] = 0x80U;
     }
     stream_live = 0U;
     dwc.eps[DWC3_EP_VIDEO_IN].resource_index = 0U;

@@ -511,6 +511,7 @@ pub struct Snapshot {
     pub ep7_nrdy_pending: bool,
     pub ep7_wedged: bool,
     pub ep7_erdy_count: usize,
+    pub sblk_fifo_dirty: bool,
     pub iso_ctl_writes: Vec<(u64, u8)>,
     pub iso_pkt_writes: Vec<(u64, u8)>,
     pub s_iso_ctl_writes: Vec<(u64, u8)>,
@@ -942,9 +943,11 @@ pub struct ChipModel {
     pub ep7_nrdy_pending: bool,
     pub ep7_wedged: bool,
     pub ep7_erdy_count: usize,
+    pub sblk_fifo_dirty: bool,
     pub dwc3_clearstall_while_active: usize,
     pub dwc3_end_while_streamer_on: usize,
     pub dwc3_clearstall_while_nrdy: usize,
+    pub dwc3_sblk_flush_violations: usize,
     pub dwc3_violations: Vec<String>,
     pub snapshots: BTreeMap<String, Snapshot>,
     pub irq_stress_active: bool,
@@ -1192,9 +1195,11 @@ impl ChipModel {
             ep7_nrdy_pending: false,
             ep7_wedged: false,
             ep7_erdy_count: 0,
+            sblk_fifo_dirty: false,
             dwc3_clearstall_while_active: 0,
             dwc3_end_while_streamer_on: 0,
             dwc3_clearstall_while_nrdy: 0,
+            dwc3_sblk_flush_violations: 0,
             dwc3_violations: Vec::new(),
             snapshots: BTreeMap::new(),
             irq_stress_active,
@@ -1504,6 +1509,7 @@ impl ChipModel {
                 ep7_nrdy_pending: self.ep7_nrdy_pending,
                 ep7_wedged: self.ep7_wedged,
                 ep7_erdy_count: self.ep7_erdy_count,
+                sblk_fifo_dirty: self.sblk_fifo_dirty,
                 iso_ctl_writes: self.iso_ctl_writes.clone(),
                 iso_pkt_writes: self.iso_pkt_writes.clone(),
                 s_iso_ctl_writes: self.s_iso_ctl_writes.clone(),
@@ -1830,6 +1836,13 @@ impl ChipModel {
                 if (val & 0x400) != 0 {
                     match op {
                         6 => {
+                            if self.sblk_fifo_dirty {
+                                self.dwc3_sblk_flush_violations += 1;
+                                self.dwc3_violations.push(format!(
+                                    "ic={}: EP7 STARTTRANSFER while sblk_fifo_dirty=true (unflushed SBLK FIFO)",
+                                    cpu.icount
+                                ));
+                            }
                             if self.ep7_nrdy_pending && !self.ep7_wedged {
                                 self.ep7_nrdy_pending = false;
                                 self.ep7_erdy_count += 1;
@@ -1837,25 +1850,25 @@ impl ChipModel {
                             self.ep7_xfer_active = true;
                         }
                         8 => {
+                            self.ep7_xfer_active = false;
+                        }
+                        5 => {
                             let iso_ctl = if self.cfg.is_s_series {
                                 cpu.x[0xF720]
                             } else {
                                 cpu.x[0xF120]
                             };
-                            if (iso_ctl & 0x09) != 0 {
-                                self.dwc3_end_while_streamer_on += 1;
-                                self.dwc3_violations.push(format!(
-                                    "ic={}: EP7 ENDTRANSFER while REG_ISO_CTL=0x{iso_ctl:02X} (bits 0/3 set)",
-                                    cpu.icount
-                                ));
-                            }
-                            self.ep7_xfer_active = false;
-                        }
-                        5 => {
                             if self.ep7_xfer_active {
                                 self.dwc3_clearstall_while_active += 1;
                                 self.dwc3_violations.push(format!(
                                     "ic={}: EP7 CLEARSTALL while ep7_xfer_active=true (DWC3 6.3.2.5.4 violation)",
+                                    cpu.icount
+                                ));
+                            }
+                            if iso_ctl != 0x80 {
+                                self.dwc3_clearstall_while_active += 1;
+                                self.dwc3_violations.push(format!(
+                                    "ic={}: EP7 CLEARSTALL while REG_ISO_CTL=0x{iso_ctl:02X} != 0x80",
                                     cpu.icount
                                 ));
                             }
@@ -2775,8 +2788,22 @@ impl Bus for ChipModel {
                     }
                     if addr == 0xF720 {
                         self.s_iso_ctl_writes.push((cpu.icount, val));
+                        if val == 0x89 {
+                            self.sblk_fifo_dirty = true;
+                        }
                     } else if addr == 0xF72A {
                         self.s_iso_pkt_writes.push((cpu.icount, val));
+                        if (val & 0x80) != 0 {
+                            if cpu.x[0xF720] != 0x80 {
+                                self.sblk_fifo_dirty = false;
+                            } else if self.sblk_fifo_dirty {
+                                self.dwc3_sblk_flush_violations += 1;
+                                self.dwc3_violations.push(format!(
+                                    "ic={}: S REG_ISO_PKT_SIZE16=0x{val:02X} flush while REG_ISO_CTL==0x80 && sblk_fifo_dirty=true",
+                                    cpu.icount
+                                ));
+                            }
+                        }
                     }
                     // S-series 32-bit SDRAM solid-fill DMA (0xF120..0xF12A)
                     if addr == 0xF120 {
@@ -3062,8 +3089,22 @@ impl Bus for ChipModel {
                     if !handled {
                         if addr == 0xF120 {
                             self.iso_ctl_writes.push((cpu.icount, val));
+                            if !self.cfg.is_s_series && val == 0x89 {
+                                self.sblk_fifo_dirty = true;
+                            }
                         } else if addr == 0xF12A {
                             self.iso_pkt_writes.push((cpu.icount, val));
+                            if !self.cfg.is_s_series && (val & 0x80) != 0 {
+                                if cpu.x[0xF120] != 0x80 {
+                                    self.sblk_fifo_dirty = false;
+                                } else if self.sblk_fifo_dirty {
+                                    self.dwc3_sblk_flush_violations += 1;
+                                    self.dwc3_violations.push(format!(
+                                        "ic={}: V2 REG_ISO_PKT_SIZE16=0x{val:02X} flush while REG_ISO_CTL==0x80 && sblk_fifo_dirty=true",
+                                        cpu.icount
+                                    ));
+                                }
+                            }
                         }
                         if addr == 0xF600 && (val & 0x01) != 0 {
                             self.f600_writes.push((

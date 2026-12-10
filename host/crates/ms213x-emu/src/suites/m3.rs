@@ -2529,25 +2529,24 @@ fn check16_bringup_regressions(
         .find(|c| c.op == 6)
         .ok_or_else(|| EmuError::Assertion("missing STARTTRANSFER".into()))?;
     ensure!(
-        end_cmd.iso_ctl == 0x80 && end_cmd.iso_pkt == 0x00,
-        "Wave 4B: ISO_CTL=0x80 must precede EP7 ENDTRANSFER (got 0x{:02X}/0x{:02X})",
+        end_cmd.iso_ctl == 0x89 && end_cmd.iso_pkt == 0x00,
+        "Fix (a): ENDTRANSFER must precede streamer flush (got 0x{:02X}/0x{:02X})",
         end_cmd.iso_ctl,
         end_cmd.iso_pkt
     );
-    let ctl80 = m
-        .iso_ctl_writes
-        .iter()
-        .rev()
-        .find(|&&(ic, v)| ic < end_cmd.ic && v == 0x80)
-        .map(|&(ic, _)| ic);
     let pkt80 = m
         .iso_pkt_writes
         .iter()
         .find(|&&(ic, v)| ic > end_cmd.ic && ic < start_cmd.ic && v == 0x80)
         .map(|&(ic, _)| ic);
+    let ctl80 = m
+        .iso_ctl_writes
+        .iter()
+        .find(|&&(ic, v)| ic > end_cmd.ic && ic < start_cmd.ic && v == 0x80)
+        .map(|&(ic, _)| ic);
     ensure!(
-        matches!((ctl80, pkt80), (Some(c), Some(p)) if c < end_cmd.ic && end_cmd.ic < p),
-        "Wave 4B: missing ISO_CTL=0x80 -> ENDTRANSFER -> ISO_PKT_SIZE16=0x80 order"
+        matches!((pkt80, ctl80), (Some(p), Some(c)) if p < c),
+        "Fix (a): missing ENDTRANSFER -> ISO_PKT_SIZE16=0x80 -> ISO_CTL=0x80 order"
     );
     let mut exp_link = [0u8; 16];
     exp_link[0..4].copy_from_slice(&0xF920u32.to_le_bytes());
