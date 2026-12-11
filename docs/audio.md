@@ -278,26 +278,31 @@ Verified on MS2131 silicon (`audio_spdif_i2s_apply()` in `firmware/src/audio.c`)
 4. Switch `REG_ASP_CTRL` (`0xD090`) from silicon reset `0x01` to active `0x02`
    (`|= 0x02`, then `&= ~0x01`).
 5. Write `REG_ASP_MCLK_BY_800` (`0xD091..0xD092`), `REG_ASP_MCLK_RATIO`
-   (`0xD093`), and `REG_ASP_FORMAT` (`0xD096 = 0x11`, 16-bit 2ch), then release
+   (`0xD093`), and `REG_ASP_FORMAT` (`0xD096 = 0x11` 16-bit 2ch on MS2131,
+   `0x21` 24-bit 2ch on MS2131S with CJC8988), then release
    ASP reset (`REG_SYS_F00C |= 0x20`) and enable output (`REG_ASP_D09C |= 0x08`).
 6. Route pad mux and enable the pin 73 output driver:
    - `REG_PIN_MUX` (`0xF01F`): clear bits `[6:5]` (`~0x60`) while keeping bit 4
      (`0x10`) set so SPI flash remains muxed.
    - `REG_PAD_F01D` (`0xF01D[3:0]`): clear low nibble from `0x2` (pull-up /
-     output disabled) to `0x0` (output enabled).
+     output disabled) to `0x0` (output enabled) when `spdif_out_mode` is on.
 
 `audio_spdif_i2s_disable()` reverses the active state (`0xD090 = (val & ~0x02) | 0x01`,
-`0xD09C &= ~0x08`, `0xD0AA = 0x00`).
+`0xD09C &= ~0x08`, `0xD0AA = 0x00`) on builds without an external codec; on
+MS2131S (`MS_HAS_EXT_CODEC=1`), ASP stays running to supply CJC8988 I2S clocks
+and only `0xF01D[3:0]` is returned to `0x2`.
 
 ## External CJC8988 Analog Codec (MS2131S)
 
 MS2131S boards commonly carry a CJC8988 (WM8988-compatible) I2S analog audio
 codec at 7-bit I2C address `0x1A` (8-bit write address `0x34`) for 3.5 mm mic
-input and headphone/line output. `firmware/src/audio.c` includes the bit-banged
-I2C driver when `MS_HAS_EXT_CODEC=1` (default on MS2131S; real-hardware
-verification of analog mic/line-out remains open in `README.md`).
+input and headphone/line output, alongside an ES7240 line-in ADC on `I2SIN_SD1`.
+`firmware/src/audio.c` includes the bit-banged I2C driver when
+`MS_HAS_EXT_CODEC=1` (default on MS2131S; verified on live MS2131S hardware
+across cold-boot I2C init, ES7240 line-in, CJC8988 mic ADC with `P0.6` jack
+detect, and CJC8988 headphone DAC output).
 
-### Bit-Banged I2C and `PIN_MUX` Guard
+### Bit-Banged I2C, `PIN_MUX` Guard, and Cold-Boot POR Retry
 
 The codec I2C lines share GPIO port pins with SPI/alternate functions:
 - `SDA`: `P2.3` (paired with `P3.3` output driver)
@@ -305,22 +310,30 @@ The codec I2C lines share GPIO port pins with SPI/alternate functions:
   stretching support)
 - Mic jack detect: `P0.6` (LQFP-100 pin 56, active low, debounced over 20 polls)
 
-Initialization sequence in `audio_codec_init()`:
-1. Clear `0xD2A1[2]` (`REG_AUD_MCLK_D2A1`) to enable codec MCLK gating cleanly.
-2. Save `REG_PIN_MUX` (`0xF01F`) and clear bits 7 and 4 (`&= ~0x90`) to release
-   `P2.3`/`P2.4` from SPI/ALT mux into GPIO mode.
-3. Run `i2c_bus_clear()` (START, 9 SCL clocks with SDA high, START, STOP) to
-   recover any slave holding SDA low across warm reboots.
+Initialization sequence in `audio_init()` and `audio_codec_init()`:
+1. `audio_init()` brings up ASP (`0xD090 = 0x02`, `0xD096 = 0x21` 24-bit 2ch
+   I2S) unconditionally, sets `0xD28E = 0x21` (`MUX4 = 1` MIX2 to USB IN,
+   `MUX5 = 0` HDMI RX direct to headphone DAC), and clears `0xD2A1[2]`.
+2. In `main()`, `audio_codec_init()` runs after `board_init_usb_pll()` and
+   `spi_init()` so SPI flash CS# (`P2.2`) is actively driven high before
+   toggling shared `P2.3`/`P2.4`.
+3. `audio_codec_init()` saves `REG_PIN_MUX` (`0xF01F`), clears bits 7 and 4
+   (`&= ~0x90`) to release `P2.3`/`P2.4` into GPIO mode, and runs
+   `i2c_bus_clear()` (START, 9 SCL clocks with SDA high, START, STOP).
 4. Write the 30-pair `cjc8988_init_table` (7-bit register address in
-   `byte0[7:1]`, 9th data bit in `byte0[0]`): software reset `R15`, input/output
-   volumes (`R0..R3`, `R21..R22`, `R40..R41`), 24-bit I2S slave (`R7 = 0x0A`),
-   256fs normal sample rate (`R8 = 0x00`), DAC-only output mixers (`R34..R37`),
-   and power-up (`R25 = 0x7C`, `R26 = 0xF8`).
-5. If the codec ACKed at least one write, softly ramp DAC digital volume
-   (`R10 = 0x15`, `R11 = 0x17`) up to `0xE8` in steps of `0x08` to suppress
-   power-on pop.
+   `byte0[7:1]`, 9th data bit in `byte0[0]`): software reset `R15` (stopping
+   immediately if `R15` NACKs, otherwise pausing `delay_units(250)`), input and
+   output volumes (`R0..R3`, `R21..R22`, `R40..R41`), 24-bit I2S slave
+   (`R7 = 0x0A`), 256fs normal sample rate (`R8 = 0x00`), DAC-only output mixers
+   (`R34..R37`), and power-up (`R25 = 0x7C`, `R26 = 0xF8`).
+5. If the codec ACKed, softly ramp DAC digital volume (`R10 = 0x15`,
+   `R11 = 0x17`) up to `0xE8` in steps of `0x08` and mark `codec_inited = 1`.
 6. Restore the saved `REG_PIN_MUX` value so SPI flash access resumes
    immediately.
+7. Because CJC8988 power-on reset can lag cold USB plug-in (stock firmware waits
+   500 ms before calling `codec_init()`), `audio_codec_poll()` retries
+   `audio_codec_init()` up to 4 times at 500 ms intervals until the codec ACKs,
+   then stops permanently on boards without a codec fitted.
 
 ### Dynamic Mic Jack Routing (`audio_codec_poll()`)
 

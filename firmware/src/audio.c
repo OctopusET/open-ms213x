@@ -31,10 +31,12 @@ SBIT(P3_4, 0xB0, 4);
 #define CJC8988_I2C_ADDR        0x34U
 #define CJC8988_VOL_TARGET      0xE8U
 #define CJC8988_VOL_STEP        0x08U
-#define I2C_HALF_UNITS          4U
+#define I2C_HALF_UNITS          6U
 #define I2C_ACK_POLLS           4U
 #define I2C_SCL_STRETCH_POLLS   8U
 #define MIC_PLUG_DEBOUNCE       20U
+#define CODEC_RETRY_POLLS       50U
+#define CODEC_RETRY_MAX         4U
 #endif
 
 __xdata uint8_t iec958_fs_code;
@@ -47,6 +49,9 @@ static __xdata uint8_t aupll_unlock_cnt;
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
 static __xdata uint8_t mic_low_cnt;
 static __xdata uint8_t mic_plugged;
+static __xdata uint8_t codec_inited;
+static __xdata uint8_t codec_retry_ticks;
+static __xdata uint8_t codec_retry_left;
 #endif
 
 void audio_mute_update(void)
@@ -272,22 +277,33 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     XBYTE[REG_ASP_MCLK_BY_800]      = (uint8_t)cnt;
     XBYTE[REG_ASP_MCLK_BY_800 + 1U] = (uint8_t)(cnt >> 8);
     XBYTE[REG_ASP_MCLK_RATIO]       = ratio_reg;
-    XBYTE[REG_ASP_FORMAT]           = 0x11U;
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+    XBYTE[REG_ASP_FORMAT]           = 0x21U; /* 2ch 24-bit I2S for CJC8988 */
+#else
+    XBYTE[REG_ASP_FORMAT]           = 0x11U; /* 2ch 16-bit */
+#endif
     XBYTE[REG_SYS_F00C]            |= 0x20U;
     XBYTE[REG_ASP_D09C]            |= 0x08U;
 
     XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] & (uint8_t)~MS_SPDIF_PINMUX_CLR_MASK) | 0x10U;
 #if MS_SPDIF_PAD_MASK != 0
-    XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
-                             | (MS_SPDIF_PAD_VAL & MS_SPDIF_PAD_MASK);
+    if (cfg_live.spdif_out_mode != 0U) {
+        XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
+                                 | (MS_SPDIF_PAD_VAL & MS_SPDIF_PAD_MASK);
+    } else {
+        XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
+                                 | (0x02U & MS_SPDIF_PAD_MASK);
+    }
 #endif
 }
 
 void audio_spdif_i2s_disable(void)
 {
+#if !(MS_IS_S_SERIES && MS_HAS_EXT_CODEC)
     XBYTE[REG_ASP_CTRL] = (XBYTE[REG_ASP_CTRL] & (uint8_t)~0x02U) | 0x01U;
     XBYTE[REG_ASP_D09C] &= (uint8_t)~0x08U;
     XBYTE[REG_ASP_D0AA]  = 0x00U;
+#endif
 #if MS_SPDIF_PAD_MASK != 0
     XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
                              | (0x02U & MS_SPDIF_PAD_MASK);
@@ -426,6 +442,7 @@ static uint8_t i2c_write_byte(uint8_t byte)
         i2c_scl_high();
         delay_units(I2C_HALF_UNITS);
         i2c_scl_low();
+        delay_units(I2C_HALF_UNITS);
         byte <<= 1;
     }
     i2c_sda_high();
@@ -458,6 +475,7 @@ static uint8_t i2c_read_byte(uint8_t nack)
         if (P2_3 != 0)
             val |= 1U;
         i2c_scl_low();
+        delay_units(I2C_HALF_UNITS);
     }
     if (nack != 0U)
         i2c_sda_high();
@@ -497,26 +515,38 @@ static uint8_t i2c_read_reg(uint8_t dev, uint8_t reg)
     return val;
 }
 
-static void audio_codec_init(void)
+void audio_codec_init(void)
 {
     uint8_t saved_mux;
     uint8_t i;
-    uint8_t acked = 0U;
+    uint8_t acks = 0U;
     uint8_t vol;
 
     XBYTE[REG_AUD_MCLK_D2A1] &= (uint8_t)~0x04U;
 
-    /* Release SPI/ALT mux (PIN_MUX bits 4 and 7) for GPIO I2C on P2.3/P2.4. */
+    /* Release SPI/ALT mux (PIN_MUX bits 4 and 7) for GPIO I2C on P2.3/P2.4.
+     * Caller must have run spi_init() first so SPI CS# (P2.2) is driven high. */
     saved_mux = XBYTE[REG_PIN_MUX];
     XBYTE[REG_PIN_MUX] = saved_mux & (uint8_t)~0x90U;
+
+    i2c_sda_high();
+    i2c_scl_high();
+    delay_units(I2C_HALF_UNITS);
 
     i2c_bus_clear();
     for (i = 0U; i < 30U; i++) {
         if (i2c_write_reg(CJC8988_I2C_ADDR, cjc8988_init_table[i][0], cjc8988_init_table[i][1]))
-            acked = 1U;
+            acks++;
+        if (i == 0U) {
+            if (acks == 0U)
+                break;
+            delay_units(250U);
+        }
     }
 
-    if (acked != 0U) {
+    if (acks != 0U) {
+        codec_inited = 1U;
+        codec_retry_left = 0U;
         vol = i2c_read_reg(CJC8988_I2C_ADDR, 0x14U);
         if (vol >= CJC8988_VOL_TARGET)
             vol = 0U;
@@ -555,6 +585,15 @@ static void audio_s_in_route(uint8_t sel)
 
 void audio_codec_poll(void)
 {
+    if (codec_inited == 0U && codec_retry_left != 0U) {
+        codec_retry_ticks++;
+        if (codec_retry_ticks >= CODEC_RETRY_POLLS) {
+            codec_retry_ticks = 0U;
+            codec_retry_left--;
+            audio_codec_init();
+        }
+    }
+
     if (P0_6 == 0) {
         if (mic_plugged == 0U) {
             mic_low_cnt++;
@@ -631,21 +670,27 @@ void audio_init(void)
 #if MS_HAS_EXT_CODEC
     XBYTE[REG_PAD_F018]      &= 0x0FU;
     XBYTE[REG_PAD_F01A]      &= 0xF0U;
-    /* MUX4 = 1 (MIX2), MUX5 = 1 (MIX3 -> I2S out), HD TX = 2 (HDMI RX); route 6 default. */
-    XBYTE[REG_AUD_MIX_D28E]   = 0x25U;
+    /* MUX4 = 1 (MIX2), MUX5 = 0 (HD RX direct -> I2S out), HD TX = 2 (HDMI RX); route 6 default. */
+    XBYTE[REG_AUD_MIX_D28E]   = 0x21U;
     XBYTE[REG_RX_SYS_F065]   |= 0x08U;
     audio_s_in_route(6U);
     mic_low_cnt = 0U;
     mic_plugged = 0U;
-    audio_codec_init();
+    codec_inited = 0U;
+    codec_retry_ticks = 0U;
+    /* CJC8988 power/POR can lag cold USB plug-in (stock waits 500 ms before init). */
+    codec_retry_left = CODEC_RETRY_MAX;
+    /* Bring up ASP I2S MCLK/BCLK/LRCK; audio_codec_init() runs in main() after spi_init(). */
+    audio_spdif_i2s_apply(IEC958_FS_48000);
+    XBYTE[REG_AUD_MCLK_D2A1] &= (uint8_t)~0x04U;
 #else
     /* MUX4 = 2 (HDMI RX direct to USB IN), MUX5 = 0 (HDMI RX), HD TX = 2 (HDMI RX). */
     XBYTE[REG_AUD_MIX_D28E]   = 0x22U;
     XBYTE[REG_RX_SYS_F065]   |= 0x08U;
-#endif
 #if MS_SPDIF_CAPABLE
     if (cfg_live.spdif_out_mode != 0U)
         audio_spdif_i2s_apply(IEC958_FS_48000);
+#endif
 #endif
 #else
     /* MS2130S: HDMI RX direct to USB IN (0xD28E[1:0] = 2), 0 writes to 0xD090..0xD0AC. */
@@ -799,8 +844,12 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
         hdmi_tx_set_audio_rate(iec958_fs_code);
 #endif
 #if MS_SPDIF_CAPABLE
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+    audio_spdif_i2s_apply(iec958_fs_code);
+#else
     if (cfg_live.spdif_out_mode != 0U)
         audio_spdif_i2s_apply(iec958_fs_code);
+#endif
 #endif
     return 1U;
 }

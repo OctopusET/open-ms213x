@@ -74,6 +74,9 @@ void main(void)
 #endif
     board_init_usb_pll();
     spi_init();
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+    audio_codec_init();
+#endif
     hid_init();
     uvc_init();
     usb_descriptors_init();

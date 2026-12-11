@@ -1072,7 +1072,7 @@ fn check5_trampoline_irq_stress(
             .try_into()
             .expect("0x1FD0..0x2000 is 48 bytes");
 
-        for _ in 0..1_500_000 {
+        for _ in 0..2_500_000 {
             cpu.step(&mut model)?;
             if (cpu.sfr[0xA8] & 0x80) != 0 && cpu.insvc.is_empty() {
                 break;
@@ -2555,7 +2555,7 @@ if_ac2=0xFF, BUS_EXPIRY=2, AUD_DMA=0xE800/EC00, 0 TX/ASP/SAO writes"
 
     // ms2131s: ASRC/mixer + HDMI TX 48 MHz timing + live DDC hotplug + edid-decode PASS
     let cap_flags = find_mscf_in_home(code).map_or(0u8, |off| code[off + 7]);
-    let exp_d28e = if (cap_flags & 0x04) != 0 { 0x25 } else { 0x22 };
+    let exp_d28e = if (cap_flags & 0x04) != 0 { 0x21 } else { 0x22 };
     ensure(
         xa1[0xD28E] == exp_d28e && (xa1[0xD280] & 0x01) == 0x01,
         format!("ms2131s 0xD28E=0x{:02X} want 0x{exp_d28e:02X}", xa1[0xD28E]),

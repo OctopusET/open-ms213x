@@ -1199,9 +1199,15 @@ fn check_hid_0xa0_and_recovery(
         }
         let xoff = &res.snapshot("spdif_off")?.x;
         let xon = &res.snapshot("spdif_on")?.x;
-        if (xoff[0xD090] & 0x03) != 0x01
-            || xoff[0xD0AA] != 0
+        let has_ext_codec = (cap_flags & 0x04) != 0;
+        let off_ok = if has_ext_codec {
+            (xoff[0xD090] & 0x03) == 0x02 && (xoff[0xF01D] & 0x0F) == 0x02
+        } else {
+            (xoff[0xD090] & 0x03) == 0x01 && xoff[0xD0AA] == 0
+        };
+        if !off_ok
             || (xon[0xD090] & 0x03) != 0x02
+            || (xon[0xF01D] & 0x0F) != 0x00
             || !res.model.asp_d097_writes.is_empty()
             || (xoff[0xF01F] & 0x10) != 0x10
         {

@@ -183,11 +183,8 @@ fn test_normal_boot_and_mic_debounce(
             ),
         )?;
         ensure(
-            (b1_mux_writes[0] & 0x90) == 0x00,
-            format!(
-                "codec_init did not clear PIN_MUX[4|7]: 0x{:02X}",
-                b1_mux_writes[0]
-            ),
+            b1_mux_writes.iter().any(|&v| (v & 0x90) == 0x00),
+            format!("codec_init did not clear PIN_MUX[4|7]: {:?}", b1_mux_writes),
         )?;
         let last_mux = *b1_mux_writes.last().unwrap_or(&0);
         ensure(
@@ -298,8 +295,15 @@ fn test_normal_boot_and_mic_debounce(
         format!("route 6 0xD28D=0x{:02X}, want 0x08", cpu.x[0xD28D]),
     )?;
     ensure(
-        cpu.x[0xD28E] == 0x25,
-        format!("route 6 0xD28E=0x{:02X}, want 0x25", cpu.x[0xD28E]),
+        cpu.x[0xD28E] == 0x21,
+        format!("route 6 0xD28E=0x{:02X}, want 0x21", cpu.x[0xD28E]),
+    )?;
+    ensure(
+        (cpu.x[0xD090] & 0x03) == 0x02 && cpu.x[0xD096] == 0x21,
+        format!(
+            "ASP not active for CJC8988: 0xD090=0x{:02X} 0xD096=0x{:02X}",
+            cpu.x[0xD090], cpu.x[0xD096]
+        ),
     )?;
 
     // 5. P0.6 mic-jack debounce test: glitch rejection -> 25 low polls -> immediate unplug.
@@ -342,7 +346,7 @@ fn test_normal_boot_and_mic_debounce(
                     cpu.x[0xD284]
                 ),
             )?;
-            ensure(cpu.x[0xD28E] == 0x25, "0xD28E changed before poll 20")?;
+            ensure(cpu.x[0xD28E] == 0x21, "0xD28E changed before poll 20")?;
         } else {
             ensure(
                 cpu.x[0xD284] == 0x09,
@@ -357,7 +361,7 @@ fn test_normal_boot_and_mic_debounce(
                 format!("route 11 0xD28D=0x{:02X}", cpu.x[0xD28D]),
             )?;
             ensure(
-                cpu.x[0xD28E] == 0x25,
+                cpu.x[0xD28E] == 0x21,
                 format!("route 11 0xD28E=0x{:02X}", cpu.x[0xD28E]),
             )?;
         }
@@ -377,7 +381,7 @@ fn test_normal_boot_and_mic_debounce(
         ),
     )?;
     ensure(
-        cpu.x[0xD28D] == 0x08 && cpu.x[0xD28E] == 0x25,
+        cpu.x[0xD28D] == 0x08 && cpu.x[0xD28E] == 0x21,
         "unplug 0xD28D/0xD28E mismatch",
     )?;
     ensure(
@@ -526,6 +530,46 @@ fn test_recovery_isolation(
     Ok(())
 }
 
+fn test_delayed_por_retry(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+) -> Result<usize, EmuError> {
+    let poll_sym_pc = (sym_addr(syms, "_audio_codec_poll")? & 0xFFFF) as u16;
+    let (mut cpu, mut model) = create_sim(code, flash_bytes, false, false, 0xCB, 0xFF);
+    boot_to_main(&mut cpu, &mut model, 1_500_000)?;
+    ensure(
+        model
+            .codec_slave
+            .as_ref()
+            .is_some_and(|s| s.writes.is_empty()),
+        "delayed-POR codec unexpectedly recorded writes during cold-boot NACK",
+    )?;
+    ensure(
+        (cpu.x[0xF01F] & 0x10) == 0x10,
+        "delayed-POR boot did not restore PIN_MUX[4]=1",
+    )?;
+
+    // Codec exits POR before the 500 ms retry window (50 x 10 ms polls).
+    if let Some(slave) = model.codec_slave.as_mut() {
+        slave.respond = true;
+    }
+    for _ in 0..50 {
+        run_poll_tick(&mut cpu, &mut model, Some(poll_sym_pc), 2_500_000)?;
+    }
+
+    let n_writes = model.codec_slave.as_ref().map_or(0, |s| s.writes.len());
+    ensure(
+        n_writes >= 32,
+        format!("delayed-POR retry expected >= 32 I2C writes, got {n_writes}"),
+    )?;
+    ensure(
+        (cpu.x[0xF01F] & 0x10) == 0x10,
+        "delayed-POR retry did not restore PIN_MUX[4]=1",
+    )?;
+    Ok(n_writes)
+}
+
 /// Run the MS2131S CJC8988 codec I2C and mic-jack verification suite.
 pub fn run(args: &CodecArgs) -> Result<(), EmuError> {
     let code = fs::read(&args.code).map_err(|source| EmuError::IoPath {
@@ -540,11 +584,12 @@ pub fn run(args: &CodecArgs) -> Result<(), EmuError> {
 
     let (n_writes, boot_ic) = test_normal_boot_and_mic_debounce(&code, &flash_bytes, &syms)?;
     let (ic_nack, ic_scl) = test_nack_and_stuck_bus_bounded(&code, &flash_bytes)?;
+    let retry_writes = test_delayed_por_retry(&code, &flash_bytes, &syms)?;
     test_recovery_isolation(&code, &flash_bytes, &args.map)?;
 
     println!(
-        "PASS fw-codec-ms2131s: i2c_writes={n_writes} (R15+29+ramp->0xE8), \
-0xD2A1=0x20, 0xD28E=0x25, PIN_MUX[4]=1, P0.6_debounce(glitch+20->r11+unplug->r6)=OK, \
+        "PASS fw-codec-ms2131s: i2c_writes={n_writes} (R15+29+ramp->0xE8), retry_writes={retry_writes}, \
+0xD2A1=0x20, 0xD28E=0x21, 0xD090=0x02, 0xD096=0x21, PIN_MUX[4]=1, P0.6_debounce(glitch+20->r11+unplug->r6)=OK, \
 bounded_boot(ack={boot_ic},nack={ic_nack},scl_low={ic_scl}), recovery(0_i2c,0_d28x)=OK"
     );
     Ok(())

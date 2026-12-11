@@ -839,6 +839,10 @@ impl ChipModelConfig {
             is_s_series: true,
             f620_self_clear: true,
             unarmed_setup: Some(0xFB00),
+            codec_i2c: Some(CodecI2cConfig {
+                respond: true,
+                stuck_scl_low: false,
+            }),
             speed,
             ..Self::default()
         }
@@ -1128,12 +1132,10 @@ impl ChipModel {
         }
 
         if cfg.level == ModelLevel::Full {
-            if cfg.codec_i2c.is_none() {
-                // Model7 default AUPLL silicon reset & lock status.
-                cpu.x[0xFC01] = 0x44;
-                cpu.x[0xFC16] = 0x03;
-            }
-            if cfg.is_s_series && cfg.codec_i2c.is_none() {
+            // Model7 default AUPLL silicon reset & lock status.
+            cpu.x[0xFC01] = 0x44;
+            cpu.x[0xFC16] = 0x03;
+            if cfg.is_s_series {
                 // ModelS power-on 0xF007 bit 3 high.
                 cpu.x[0xF007] = 0x08;
             }
@@ -2664,7 +2666,7 @@ impl Bus for ChipModel {
                 }
             }
 
-            if override_val.is_none() && self.cfg.codec_i2c.is_none() {
+            if override_val.is_none() {
                 if addr == 0xF041 {
                     self.f041_reads.push(cpu.icount);
                 } else if matches!(addr, 0xD10B | 0xD11B | 0xD12B | 0xD18B) {
@@ -2733,17 +2735,12 @@ impl Bus for ChipModel {
                 if addr == 0xF01F {
                     self.pin_mux_writes_detailed
                         .push((cpu.icount, cpu.bank, pc, val));
-                    self.pin_mux_writes.push((cpu.icount, val));
                 }
                 if (0xD280..=0xD2A6).contains(&addr) {
                     self.audio_reg_writes.push((cpu.icount, addr, val));
                 }
-                if addr == 0xF054 {
-                    cpu.sfr[0x88] &= !0x20;
-                } else if addr == 0xF055 {
-                    cpu.sfr[0x88] &= !0x08;
-                }
-            } else {
+            }
+            {
                 // FlashModel 0xF21E log
                 if self.cfg.writable_flash && addr == 0xF21E {
                     self.f21e_writes.push(val);

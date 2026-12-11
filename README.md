@@ -10,7 +10,7 @@ and MS2131S HDMI capture chips. Back up SPI flash before flashing.
 - [x] Audio: HDMI-to-UAC 48/96 kHz 2ch, S-series 48 kHz 6ch (5.1), SPDIF output (MS2131 pin 73 verified)
 - [x] Controls: UVC PU, UVC Extension Unit, live EDID + HPD pulse, HDR10 DRM detection, live telemetry (`ms213x status`, `edid`)
 - [x] Tooling: USB flasher (safe `0xFE` erase), 345f:0001 recovery, volatile `0xA0` config, offline `patch` (`--splash`)
-- [ ] External CJC8988 analog mic/line-out real-hardware verification
+- [x] External CJC8988 analog mic/line-out real-hardware verification
 - [ ] HDMI CEC, IR, USB 3.0 LPM (HDCP not planned)
 
 ## Build
