@@ -25,7 +25,7 @@ __xdata struct sink_edid_caps sink_caps;
 __xdata uint8_t tx_active;
 static __xdata uint8_t tx_if_buf[32];
 
-static uint8_t tx_csc_code(uint8_t cs)
+static uint8_t tx_csc_code(uint8_t cs) MS_SAMEBANK
 {
     if (cs == HDMI_YCBCR444)
         return CSC_YCBCR444;
@@ -34,7 +34,7 @@ static uint8_t tx_csc_code(uint8_t cs)
     return CSC_RGB;
 }
 
-static void serm_mode_set(uint8_t mode)
+static void serm_mode_set(uint8_t mode) MS_SAMEBANK
 {
     XBYTE[REG_SERM_MODE] = (XBYTE[REG_SERM_MODE] & (uint8_t)~SERM_MODE_MASK)
                          | (mode & SERM_MODE_MASK);
@@ -74,7 +74,7 @@ void hdmi_tx_set_audio_rate(uint8_t iec_fs)
     XBYTE[REG_HD_TX_AUDIO_RATE] = (XBYTE[REG_HD_TX_AUDIO_RATE] & 0x80U) | sel;
 }
 
-static void tx_send_infoframe(uint8_t type, uint8_t ver, uint8_t len)
+static void tx_send_infoframe(uint8_t type, uint8_t ver, uint8_t len) MS_SAMEBANK
 {
     uint8_t sum;
     uint8_t i;
@@ -92,7 +92,7 @@ static void tx_send_infoframe(uint8_t type, uint8_t ver, uint8_t len)
         XBYTE[REG_HD_TX_INFO_PACK] = tx_if_buf[i];
 }
 
-static void tx_send_avi(uint8_t tx_cs, uint8_t clamped)
+static void tx_send_avi(uint8_t tx_cs, uint8_t clamped) MS_SAMEBANK
 {
     uint8_t i;
     uint8_t col;
@@ -142,7 +142,7 @@ static void tx_send_avi(uint8_t tx_cs, uint8_t clamped)
     XBYTE[REG_HD_TX_SHELL_CTRL] |= 0x40U;
 }
 
-static void tx_send_audio(void)
+static void tx_send_audio(void) MS_SAMEBANK
 {
     uint8_t i;
 
@@ -156,7 +156,7 @@ static void tx_send_audio(void)
     XBYTE[REG_HD_TX_SHELL_CTRL] |= 0x20U;
 }
 
-static void tx_send_vsif(void)
+static void tx_send_vsif(void) MS_SAMEBANK
 {
     uint8_t i;
 
@@ -241,7 +241,7 @@ void hdmi_tx_init(void)
 
 /* Non-S HDMI TX shell stalls at idle until the fractional PLL is pulsed once
  * after mode/PHY apply and unmute; guard leaves live UVC streaming untouched. */
-static void fracpll_pulse_on(void)
+static void fracpll_pulse_on(void) MS_SAMEBANK
 {
     uint8_t ctl = XBYTE[REG_FRACPLL_CTL];
     uint8_t gate = XBYTE[REG_CLK_GATE];

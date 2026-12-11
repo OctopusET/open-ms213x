@@ -52,6 +52,7 @@ void video_aspect_reapply(void);
 void out_timing_apply(const __xdata struct video_timing *t);
 void copy_timing_code(__xdata struct video_timing *dst,
                       const __code struct video_timing *src);
+void video_reset_in_timing_1080p(void);
 void frame_rate_mode(uint16_t in_vf, uint16_t out_vf);
 uint8_t video_restart_begin(__xdata uint8_t *settle_ms);
 void video_restart_finish(uint8_t saved_st);

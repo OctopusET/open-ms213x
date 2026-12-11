@@ -285,95 +285,118 @@ static uint32_t vs_max_interval(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NO
     return IV_5FPS;
 }
 
+static const __code uint32_t vs_iv_tbl[] = {
+#if MS_IS_S_SERIES
+    IV_240FPS,
+    IV_144FPS,
+    IV_120FPS,
+#endif
+    IV_60FPS,
+    IV_50FPS,
+    IV_30FPS,
+    IV_25FPS,
+    IV_10FPS,
+    IV_5FPS
+};
+
+#if MS_IS_S_SERIES
+#define IV_IDX_240              0U
+#define IV_IDX_144              1U
+#define IV_IDX_120              2U
+#define IV_IDX_60               3U
+#define IV_IDX_50               4U
+#define IV_IDX_30               5U
+#define IV_IDX_25               6U
+#define IV_IDX_10               7U
+#define IV_IDX_5                8U
+#else
+#define IV_IDX_60               0U
+#define IV_IDX_50               1U
+#define IV_IDX_30               2U
+#define IV_IDX_25               3U
+#define IV_IDX_10               4U
+#define IV_IDX_5                5U
+#endif
+
 /* Snap vs_iv_tmp to nearest legal discrete interval (ties prefer >= req). */
 static void vs_snap_interval_tmp(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
 {
+    uint16_t iv32;
+    uint8_t idx;
+
     if (vs_iv_tmp == 0UL) {
         vs_iv_tmp = vs_default_interval(speed, fmt, frame);
         return;
     }
+    iv32 = (vs_iv_tmp >= 0x200000UL) ? 0xFFFFU : (uint16_t)(vs_iv_tmp >> 5);
+
 #if MS_IS_S_SERIES
     if (speed == USB_SPEED_SUPER) {
         if (fmt == UVC_FMT_YUY2) {
             if (frame == 6U) {
-                vs_iv_tmp = (vs_iv_tmp <= 266666UL) ? IV_50FPS : IV_30FPS;
-                return;
+                idx = (iv32 <= 8333U) ? IV_IDX_50 : IV_IDX_30;
+                goto done;
             }
             if (frame == 7U) {
-                vs_iv_tmp = (vs_iv_tmp <= 366666UL) ? IV_30FPS : IV_25FPS;
-                return;
+                idx = (iv32 <= 11458U) ? IV_IDX_30 : IV_IDX_25;
+                goto done;
             }
         } else if (fmt == UVC_FMT_MJPEG) {
             if (frame == 1U) {
-                if (vs_iv_tmp < 55555UL)        vs_iv_tmp = IV_240FPS;
-                else if (vs_iv_tmp < 76388UL)   vs_iv_tmp = IV_144FPS;
-                else if (vs_iv_tmp < 125000UL)  vs_iv_tmp = IV_120FPS;
-                else if (vs_iv_tmp < 183333UL)  vs_iv_tmp = IV_60FPS;
-                else if (vs_iv_tmp <= 266666UL) vs_iv_tmp = IV_50FPS;
-                else                            vs_iv_tmp = IV_30FPS;
-                return;
-            }
-            if (frame == 6U) {
-                if (vs_iv_tmp < 118055UL)       vs_iv_tmp = IV_144FPS;
-                else if (vs_iv_tmp < 250000UL)  vs_iv_tmp = IV_60FPS;
-                else                            vs_iv_tmp = IV_30FPS;
-                return;
-            }
-            if (frame >= 7U) {
-                vs_iv_tmp = (vs_iv_tmp < 250000UL) ? IV_60FPS : IV_30FPS;
-                return;
+                if (iv32 < 1736U)      { idx = IV_IDX_240; goto done; }
+                if (iv32 < 2387U)      { idx = IV_IDX_144; goto done; }
+                if (iv32 < 3906U)      { idx = IV_IDX_120; goto done; }
+            } else if (frame == 6U) {
+                if (iv32 < 3689U)      idx = IV_IDX_144;
+                else if (iv32 < 7812U) idx = IV_IDX_60;
+                else                   idx = IV_IDX_30;
+                goto done;
+            } else if (frame >= 7U) {
+                idx = (iv32 < 7812U) ? IV_IDX_60 : IV_IDX_30;
+                goto done;
             }
         } else if (fmt == UVC_FMT_NV12) {
             if (frame == 1U) {
-                if (vs_iv_tmp < 125000UL)       vs_iv_tmp = IV_120FPS;
-                else if (vs_iv_tmp < 183333UL)  vs_iv_tmp = IV_60FPS;
-                else if (vs_iv_tmp <= 266666UL) vs_iv_tmp = IV_50FPS;
-                else                            vs_iv_tmp = IV_30FPS;
-                return;
-            }
-            if (frame == 6U) {
-                vs_iv_tmp = (vs_iv_tmp < 250000UL) ? IV_60FPS : IV_30FPS;
-                return;
-            }
-            if (frame == 7U) {
-                vs_iv_tmp = IV_30FPS;
-                return;
+                if (iv32 < 3906U)      { idx = IV_IDX_120; goto done; }
+            } else if (frame == 6U) {
+                idx = (iv32 < 7812U) ? IV_IDX_60 : IV_IDX_30;
+                goto done;
+            } else if (frame == 7U) {
+                idx = IV_IDX_30;
+                goto done;
             }
         }
-        if (vs_iv_tmp < 183333UL)
-            vs_iv_tmp = IV_60FPS;
-        else if (vs_iv_tmp <= 266666UL)
-            vs_iv_tmp = IV_50FPS;
-        else
-            vs_iv_tmp = IV_30FPS;
-        return;
+        goto snap_60_50_30;
     }
-    if (fmt == UVC_FMT_MJPEG) {
+    if (fmt == UVC_FMT_MJPEG)
+        goto snap_60_50_30;
 #else
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
+    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)
+        goto snap_60_50_30;
 #endif
-        if (vs_iv_tmp < 183333UL)
-            vs_iv_tmp = IV_60FPS;
-        else if (vs_iv_tmp <= 266666UL)
-            vs_iv_tmp = IV_50FPS;
-        else
-            vs_iv_tmp = IV_30FPS;
-        return;
-    }
     if (frame == 1U || frame == 4U) {
-        vs_iv_tmp = IV_5FPS;
-        return;
+        idx = IV_IDX_5;
+    } else if (frame == 2U) {
+        idx = (iv32 < 46875U) ? IV_IDX_10 : IV_IDX_5;
+    } else if (iv32 <= 11458U) {
+        idx = IV_IDX_30;
+    } else if (iv32 < 21875U) {
+        idx = IV_IDX_25;
+    } else {
+        idx = IV_IDX_10;
     }
-    if (frame == 2U) {
-        vs_iv_tmp = (vs_iv_tmp < 1500000UL) ? IV_10FPS : IV_5FPS;
-        return;
-    }
-    if (vs_iv_tmp <= 366666UL)
-        vs_iv_tmp = IV_30FPS;
-    else if (vs_iv_tmp < 700000UL)
-        vs_iv_tmp = IV_25FPS;
+    goto done;
+
+snap_60_50_30:
+    if (iv32 < 5729U)
+        idx = IV_IDX_60;
+    else if (iv32 <= 8333U)
+        idx = IV_IDX_50;
     else
-        vs_iv_tmp = IV_10FPS;
+        idx = IV_IDX_30;
+
+done:
+    vs_iv_tmp = vs_iv_tbl[idx];
 }
 
 static void vs_build_record_tmp(__xdata uint8_t *dst) MS_NONBANKED

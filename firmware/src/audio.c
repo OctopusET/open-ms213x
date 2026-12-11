@@ -71,7 +71,7 @@ void audio_mute_update(void)
 }
 
 #if MS_IS_S_SERIES
-static void audio_s_rate_set(uint32_t rate_hz)
+static void audio_s_rate_set(uint32_t rate_hz) MS_SAMEBANK
 {
     uint8_t r0 = 0x40U;
     uint8_t r1 = 0x71U;
@@ -96,7 +96,7 @@ static void audio_s_rate_set(uint32_t rate_hz)
 }
 
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
-static void audio_s_in_route(uint8_t sel);
+static void audio_s_in_route(uint8_t sel) MS_SAMEBANK;
 #endif
 
 void audio_s_apply_alt(void)
@@ -354,19 +354,19 @@ static const __code uint8_t cjc8988_init_table[30][2] = {
     { 0x35U, 0xF8U }  /* R26: PWR2 DAC/LOUT1/LOUT2 on */
 };
 
-static void i2c_sda_high(void)
+static void i2c_sda_high(void) MS_SAMEBANK
 {
     P3_3 = 1;
     P2_3 = 1;
 }
 
-static void i2c_sda_low(void)
+static void i2c_sda_low(void) MS_SAMEBANK
 {
     P2_3 = 0;
     P3_3 = 0;
 }
 
-static void i2c_scl_high(void)
+static void i2c_scl_high(void) MS_SAMEBANK
 {
     uint8_t polls;
 
@@ -379,13 +379,13 @@ static void i2c_scl_high(void)
     }
 }
 
-static void i2c_scl_low(void)
+static void i2c_scl_low(void) MS_SAMEBANK
 {
     P2_4 = 0;
     P3_4 = 0;
 }
 
-static void i2c_start(void)
+static void i2c_start(void) MS_SAMEBANK
 {
     i2c_sda_high();
     delay_units(I2C_HALF_UNITS);
@@ -397,7 +397,7 @@ static void i2c_start(void)
     delay_units(I2C_HALF_UNITS);
 }
 
-static void i2c_stop(void)
+static void i2c_stop(void) MS_SAMEBANK
 {
     i2c_sda_low();
     delay_units(I2C_HALF_UNITS);
@@ -407,7 +407,7 @@ static void i2c_stop(void)
     delay_units(I2C_HALF_UNITS);
 }
 
-static void i2c_bus_clear(void)
+static void i2c_bus_clear(void) MS_SAMEBANK
 {
     uint8_t i;
 
@@ -427,7 +427,7 @@ static void i2c_bus_clear(void)
     i2c_stop();
 }
 
-static uint8_t i2c_write_byte(uint8_t byte)
+static uint8_t i2c_write_byte(uint8_t byte) MS_SAMEBANK
 {
     uint8_t i;
     uint8_t polls;
@@ -461,7 +461,7 @@ static uint8_t i2c_write_byte(uint8_t byte)
     return ack;
 }
 
-static uint8_t i2c_read_byte(uint8_t nack)
+static uint8_t i2c_read_byte(uint8_t nack) MS_SAMEBANK
 {
     uint8_t i;
     uint8_t val = 0U;
@@ -490,7 +490,7 @@ static uint8_t i2c_read_byte(uint8_t nack)
     return val;
 }
 
-static uint8_t i2c_write_reg(uint8_t dev, uint8_t reg, uint8_t val)
+static uint8_t i2c_write_reg(uint8_t dev, uint8_t reg, uint8_t val) MS_SAMEBANK
 {
     uint8_t ok = 0U;
 
@@ -501,7 +501,7 @@ static uint8_t i2c_write_reg(uint8_t dev, uint8_t reg, uint8_t val)
     return ok;
 }
 
-static uint8_t i2c_read_reg(uint8_t dev, uint8_t reg)
+static uint8_t i2c_read_reg(uint8_t dev, uint8_t reg) MS_SAMEBANK
 {
     uint8_t val = 0U;
 
@@ -564,7 +564,7 @@ void audio_codec_init(void)
     XBYTE[REG_PIN_MUX] = saved_mux;
 }
 
-static void audio_s_in_route(uint8_t sel)
+static void audio_s_in_route(uint8_t sel) MS_SAMEBANK
 {
     if (sel == 11U) {
         /* Route 11: I2SIN2 (MUX2=SD1) + I2SIN1 mic (MUX3=SD0) + HDMI -> MIX1=SUM, MIX2=SUM. */
@@ -632,10 +632,11 @@ void audio_init(void)
     audio_s_rate_set(48000UL);
     XBYTE[REG_RX_SYS_F061]  = (XBYTE[REG_RX_SYS_F061] & 0xCFU) | 0x20U;
 
-    /* 2. Audio clock / slot block (0xF0B0..0xF0BB) and default 2ch packing (0xD2A2/A4/A6 = 9) */
-    XBYTE[REG_AUD_CLK_F0B9] |= 0x10U;
-    XBYTE[REG_AUD_CLK_F0BA] |= 0x32U;
-    XBYTE[REG_AUD_CLK_F0BB] |= 0x54U;
+    /* 2. Audio clock / slot block (0xF0B0..0xF0BB) and default 2ch packing (0xD2A2/A4/A6 = 9).
+     * Crossbar 10 23 54 swaps CTA-861 LFE/FC into SMPTE 5.1 (FL,FR,FC,LFE,BL,BR) for 0x003F. */
+    XBYTE[REG_AUD_CLK_F0B9]  = 0x10U;
+    XBYTE[REG_AUD_CLK_F0BA]  = 0x23U;
+    XBYTE[REG_AUD_CLK_F0BB]  = 0x54U;
     XBYTE[REG_AUD_CLK_F0B1] |= 0xF3U;
     XBYTE[REG_AUD_CLK_F0B2]  = 0x0FU;
     XBYTE[REG_AUD_CLK_F0B3]  = 0x00U;
@@ -753,7 +754,7 @@ void audio_init(void)
 #endif
 }
 
-static uint8_t acr_within_hysteresis(uint16_t cur, uint16_t ref)
+static uint8_t acr_within_hysteresis(uint16_t cur, uint16_t ref) MS_SAMEBANK
 {
     uint16_t diff;
 

@@ -91,7 +91,7 @@ uint16_t scale_ratio_q12(uint16_t a, uint16_t b)
 #endif
 
 #if MS_IS_S_SERIES
-static void s_otg_commit_strobe(void)
+static void s_otg_commit_strobe(void) MS_SAMEBANK
 {
     uint8_t p;
 
@@ -104,7 +104,7 @@ static void s_otg_commit_strobe(void)
     }
 }
 
-static void s_sdram_win_disable(uint16_t base)
+static void s_sdram_win_disable(uint16_t base) MS_SAMEBANK
 {
     XBYTE[base + 0x01U] &= (uint8_t)~0x2BU;
     XBYTE[base + 0x0BU] &= (uint8_t)~0xA0U;
@@ -113,7 +113,7 @@ static void s_sdram_win_disable(uint16_t base)
 static void s_sdram_win_enable(uint16_t base, uint16_t stride,
                                uint32_t s1, uint32_t e1,
                                uint32_t s2, uint32_t e2,
-                               uint8_t en1, uint8_t enb)
+                               uint8_t en1, uint8_t enb) MS_SAMEBANK
 {
     XBYTE[base + 0x03U] = 0x0DU;
     XBYTE[base + 0x0CU] = 0x25U;
@@ -127,7 +127,7 @@ static void s_sdram_win_enable(uint16_t base, uint16_t stride,
     XBYTE[base + 0x0BU] = (XBYTE[base + 0x0BU] & (uint8_t)~0xA0U) | enb;
 }
 
-static void s_mjpeg_tick_setup(uint8_t fps, uint8_t single_2m)
+static void s_mjpeg_tick_setup(uint8_t fps, uint8_t single_2m) MS_SAMEBANK
 {
     uint32_t frame_ticks;
     uint32_t active_ticks;
@@ -153,14 +153,14 @@ static void s_mjpeg_tick_setup(uint8_t fps, uint8_t single_2m)
     XBYTE[REG_S_MJPEG_TICK_MODE]        = (single_2m != 0U) ? 0x03U : 0x00U;
 }
 
-static uint8_t s_vf_matched(void)
+static uint8_t s_vf_matched(void) MS_SAMEBANK
 {
     uint16_t d = (sc_in_vf >= sc_out_vf) ? (uint16_t)(sc_in_vf - sc_out_vf)
                                          : (uint16_t)(sc_out_vf - sc_in_vf);
     return (d < 30U) ? 1U : 0U;
 }
 
-static void scaler_apply_state(void)
+static void scaler_apply_state(void) MS_SAMEBANK
 {
     uint16_t ratio;
     uint8_t hsel;
@@ -194,9 +194,10 @@ static void scaler_apply_state(void)
     } else if (signal_present == 0U) {
         sc_path_mode = 0x01U;
     } else if (cur_format == UVC_FMT_RGB24) {
-        /* SDRAM-less 0x20 bypass requires 1:1 timing and <0.30 Hz rate match. */
+        /* SDRAM-less 0x20 bypass requires 1:1 progressive timing and <0.30 Hz rate match
+         * (raw_bypass_mode == 3 relaxes rate match for non-60 Hz hsdaoh sources). */
         if (sc_src_w == sc_dst_w && sc_src_h == sc_dst_h
-            && s_vf_matched() != 0U
+            && (s_vf_matched() != 0U || raw_bypass_mode == 3U)
             && (in_timing.polarity & 1U) != 0U
             && (raw_bypass_mode != 0U
                 || (rx_info.color_space == HDMI_RGB && pu_neutral != 0U))) {
@@ -407,7 +408,7 @@ static void scaler_apply_state(void)
     XBYTE[REG_S_SC2_HMODE] = (sc_win_w == sc2_out_w) ? 0x82U : 0x80U;
     XBYTE[REG_S_SC2_VMODE] = (sc_win_h == sc_dst_h) ? 0x82U : 0x80U;
 
-    /* Restore REG_S_IN_FMT / REG_S_IN_WIN[5] from input color space before format override. */
+    /* Restore REG_S_IN_FMT / REG_S_IN_WIN[5] / REG_S_IN_CSC before format override. */
     if (signal_present != 0U) {
         if (rx_info.color_space == HDMI_YCBCR444)
             hsel = 1U;
@@ -422,7 +423,10 @@ static void scaler_apply_state(void)
             XBYTE[REG_S_IN_WIN] |= 0x28U;
         else
             XBYTE[REG_S_IN_WIN] = (XBYTE[REG_S_IN_WIN] | 0x08U) & (uint8_t)~0x20U;
+    } else {
+        XBYTE[REG_S_IN_FMT] = 0x10U;
     }
+    XBYTE[REG_S_IN_CSC] = 0x08U;
 
     hsel = (((sc_path_mode & 0x20U) != 0U) ? 0x01U : 0x00U)
          | ((sc_half_in != 0U) ? 0x00U : 0x02U)
@@ -500,7 +504,21 @@ static void scaler_apply_state(void)
         }
         XBYTE[REG_S_IN_OUT]    = 0x00U;
     } else {
-        XBYTE[REG_S_SC1_FMT]   = 0x01U;
+        if (raw_bypass_mode == 3U
+#if MS_ENABLE_OSD
+            && osd_logo_active == 0U
+#endif
+           ) {
+            /* Transparent YUY2 4:2:2 raw bypass (hsdaoh): disable chroma interp and VEHC. */
+            XBYTE[REG_S_IN_FMT]    = 0x12U;
+            XBYTE[REG_S_IN_CSC]    = 0x0AU;
+            XBYTE[REG_S_SC1_FMT]   = 0x11U;
+            XBYTE[REG_SHARPNESS]   = 0x00U;
+            XBYTE[REG_LUMA_PROC]   = 0x11U;
+            XBYTE[REG_CHROMA_PROC] = 0x11U;
+        } else {
+            XBYTE[REG_S_SC1_FMT]   = 0x01U;
+        }
         XBYTE[REG_S_SC2_PACK0] = 0x12U;
         XBYTE[REG_S_SC2_PACK1] = 0x01U;
         XBYTE[REG_S_PATH_F06D] = 0x20U;
@@ -520,7 +538,7 @@ static void scaler_apply_state(void)
 #endif
 }
 
-static void s_direct_mjpeg_vtotal_adjust(void)
+static void s_direct_mjpeg_vtotal_adjust(void) MS_SAMEBANK
 {
     uint16_t delay_lines;
     uint16_t min_h;
@@ -569,7 +587,7 @@ static void s_direct_mjpeg_vtotal_adjust(void)
     WRITE_LE16(REG_S_SC_F664, delay_lines);
 }
 #else
-static uint16_t sc_aspect_scale(uint16_t a, uint16_t b, uint16_t d)
+static uint16_t sc_aspect_scale(uint16_t a, uint16_t b, uint16_t d) MS_SAMEBANK
 {
     sc_num32 = (uint32_t)a * (uint32_t)b;
     sc_num32 += (uint32_t)(d >> 1);
@@ -578,7 +596,7 @@ static uint16_t sc_aspect_scale(uint16_t a, uint16_t b, uint16_t d)
     return (sc_num32 > 0xFFFFUL) ? 0xFFFFU : (uint16_t)sc_num32;
 }
 
-static void scaler_compute_aspect(void)
+static void scaler_compute_aspect(void) MS_SAMEBANK
 {
     uint16_t tmp;
     uint16_t ar_w;
@@ -624,7 +642,7 @@ static void scaler_compute_aspect(void)
     }
 }
 
-static void scaler_compute_win(void)
+static void scaler_compute_win(void) MS_SAMEBANK
 {
     uint16_t tot_fps;
 
@@ -672,7 +690,7 @@ static void scaler_compute_win(void)
     sc_win_w = (sc_win_w >= 2U) ? (uint16_t)(sc_win_w & (uint16_t)~1U) : 2U;
 }
 
-static void scaler_apply_state(void)
+static void scaler_apply_state(void) MS_SAMEBANK
 {
     uint16_t ratio;
     uint8_t sel;
@@ -695,12 +713,15 @@ static void scaler_apply_state(void)
     WRITE_LE16(REG_OUT_HEIGHT,  sc_win_h);
 
     ratio = (uint16_t)((sc_src_w - 1U) / sc_win_w);
-    if (ratio < 1U)      sel = 0x04U;
-    else if (ratio < 2U) sel = 0x08U;
-    else if (ratio < 4U) sel = 0x10U;
-    else if (ratio < 8U) sel = 0x20U;
-    else                 sel = 0x30U;
-    XBYTE[REG_SCALER_HDECIM] = (XBYTE[REG_SCALER_HDECIM] & 0xC3U) | sel;
+    if (ratio < 1U) {
+        XBYTE[REG_SCALER_HDECIM] = (XBYTE[REG_SCALER_HDECIM] & 0xC0U) | 0x04U;
+    } else {
+        if (ratio < 2U)      sel = 0x08U;
+        else if (ratio < 4U) sel = 0x10U;
+        else if (ratio < 8U) sel = 0x20U;
+        else                 sel = 0x30U;
+        XBYTE[REG_SCALER_HDECIM] = (XBYTE[REG_SCALER_HDECIM] & 0xC3U) | sel;
+    }
 
     ratio = (uint16_t)((sc_src_h - 1U) / sc_win_h);
     if (ratio < 1U)      sel = 0x03U;
@@ -746,7 +767,7 @@ void scaler_window_apply(void)
 }
 
 #if !MS_IS_S_SERIES
-static uint16_t compute_htotal_for_div(uint8_t div)
+static uint16_t compute_htotal_for_div(uint8_t div) MS_SAMEBANK
 {
     sc_num32 = 480000000UL / (uint32_t)div;
     sc_den32 = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;

@@ -199,10 +199,12 @@ Key AUPLL rules and bugs fixed in `audio_clk_div_config()`:
     RX input channels `0..5` (low nibble `[3:0]` = even slot, high nibble
     `[7:4]` = odd slot: `0xF0B9` = slots 1/0, `0xF0BA` = slots 3/2, `0xF0BB` =
     slots 5/4).
-  - Boot default `0x10, 0x32, 0x54` passes HDMI channels through in CEA-861
-    order (`FL, FR, LFE, FC, BL, BR`). Writing `0xF0BA = 0x23` (`10 23 54`)
-    swaps slots 2 and 3 in hardware into SMPTE 5.1 order
-    (`FL, FR, FC, LFE, BL, BR`) with zero crosstalk.
+  - Silicon reset default `0x10, 0x32, 0x54` passes HDMI channels through in
+    CEA-861 order (`FL, FR, LFE, FC, BL, BR`). `open-ms213x` sets
+    `0xF0BA = 0x23` (`10 23 54`) by default in `audio_init()`, swapping slots 2
+    and 3 in hardware into native SMPTE 5.1 order (`FL, FR, FC, LFE, BL, BR`)
+    matching `wChannelConfig = 0x003F` with zero crosstalk (2ch UAC uses only
+    slots 0..1 via `0xF0B9 = 0x10`, so stereo is unaffected).
 - Channel packing / mixer coefficients (`0xD2A2`, `0xD2A4`, `0xD2A6`):
   - `0x09` for 2-channel modes (stereo).
   - `0x00` for 6-channel passthrough mode.
@@ -231,28 +233,24 @@ topology `IT(1, 0x0602 Digital Audio) -> FU(2, Master Mute only) -> OT(3, 0x0101
   settings from IF 3 so IF 3 exposes `Alt 0` (idle) and `Alt 1` (48 kHz,
   16-bit, 6ch), paired with a 6-channel LPCM (`0x0D`) + 5.1 (`0x0F`) fallback
   EDID. Full UVC video capture (IF 0..1) and HID control (IF 4) remain active.
-- **CEA-861 channel slot order and remapping**: Hardware emits 6-channel 48 kHz
-  16-bit PCM (576 bytes per 1 ms frame) directly from HDMI RX (`MUX4 = 2`) in
-  CEA-861 / HDMI speaker-allocation `0x0F` slot order:
+- **Native SMPTE 5.1 channel slot order (`0xF0BA = 0x23`)**: HDMI RX delivers
+  6-channel 48 kHz 16-bit PCM (576 bytes per 1 ms frame, `MUX4 = 2`) in
+  CEA-861 / HDMI speaker-allocation `0x0F` slot order (`FL, FR, LFE, FC, BL, BR`).
+  Because `open-ms213x` programs the S-series hardware crossbar to
+  `0xF0B9..0xF0BB = 10 23 54` (`0xF0BA = 0x23`) by default, UAC slots 2 and 3
+  are swapped in hardware into native SMPTE 5.1 / Windows WAVEFORMATEXTENSIBLE
+  order matching `wChannelConfig = 0x003F`:
   ```text
   Slot 0: FL   (Front Left)
   Slot 1: FR   (Front Right)
-  Slot 2: LFE  (Low Frequency Effects / Subwoofer)
-  Slot 3: FC   (Front Center)
+  Slot 2: FC   (Front Center)
+  Slot 3: LFE  (Low Frequency Effects / Subwoofer)
   Slot 4: BL   (Back/Surround Left)
   Slot 5: BR   (Back/Surround Right)
   ```
-  Slots 2 and 3 (`LFE`, `FC`) are swapped relative to Windows
-  WAVEFORMATEXTENSIBLE / SMPTE 5.1 order (`FL, FR, FC, LFE, BL, BR`) and the
-  UAC 1.0 `wChannelConfig = 0x003F` mask. You can remap slots 2 and 3 either in
-  hardware (live volatile register write, verified on MS2131S silicon):
-  ```sh
-  ms213x write --apply xdata 0xF0BA 0x23
-  ```
-  or in software with FFmpeg:
-  ```sh
-  ffmpeg -i in_6ch.wav -af "pan=5.1|c0=c0|c1=c1|c2=c3|c3=c2|c4=c4|c5=c5" out_smpte51.wav
-  ```
+  No software `ffmpeg pan` channel swap is needed on `open-ms213x`. To restore
+  raw CEA-861 (`LFE`/`FC`) slot order at runtime if a pipeline expects it,
+  write `ms213x write --apply xdata 0xF0BA 0x32`.
 - **Windows `usbaudio.sys` cache and USB power cycle**:
   - On default 3-alt S-series builds (Alt 1 = 96 kHz 2ch, Alt 2 = 48 kHz 2ch,
     Alt 3 = 48 kHz 6ch), Windows `usbaudio.sys` latches Alt 1 and cannot easily

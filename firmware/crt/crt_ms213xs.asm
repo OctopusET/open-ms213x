@@ -19,6 +19,10 @@
 	.area GSINIT  (CODE)
 	.area GSFINAL (CODE)
 	.area CSEG    (CODE)
+	.area CONST   (CODE)
+	.area XINIT   (CODE)
+	.area BANK0   (CODE)
+	.area BANK0_CONST (CODE)
 
 	.globl s_XINIT
 	.globl l_XINIT

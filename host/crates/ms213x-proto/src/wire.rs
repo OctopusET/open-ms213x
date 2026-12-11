@@ -23,10 +23,17 @@ pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
 pub const FEATURE_REPORT_LEN: usize = 9;
 /// Vendor command payload length in bytes.
 pub const PAYLOAD_LEN: usize = 8;
-/// HID Report ID 3 bulk flash read transfer length: `[0x03, data[0..4095]]`.
+/// HID Report ID 3 bulk flash transfer constants.
+///
+/// Stock `hid_report_vs` (`96 FF 0F`) declares 4095 payload bytes (4096 B with Report ID),
+/// while some vendor S-series descriptors (`96 00 10`) declare 4096 payload bytes (4097 B on
+/// Windows). `0xE7` chunk arms remain capped at `BULK_CHUNK_MAX` (4095 bytes).
 pub const BULK_REPORT_ID: u8 = 0x03;
 pub const BULK_REPORT_LEN: usize = 4096;
 pub const BULK_CHUNK_MAX: usize = 4095;
+pub const BULK_REPORT3_PAYLOAD_LEN_4095: usize = 4095;
+pub const BULK_REPORT3_PAYLOAD_LEN_4096: usize = 4096;
+pub const BULK_REPORT_MAX_LEN: usize = BULK_REPORT3_PAYLOAD_LEN_4096 + 1;
 /// Firmware `buf[]` size for `0xF7` buffered flash read stream.
 pub const FLASH_BURST_MAX: u16 = 4096;
 /// SPI NOR 4 KiB erase sector size used by `0xFB`.
@@ -209,6 +216,39 @@ pub struct DescriptorInfo {
     pub len: usize,
     pub framing: Framing,
     pub has_bulk_report3: bool,
+    pub report3_payload_len: Option<usize>,
+}
+
+impl DescriptorInfo {
+    /// Total Report ID 3 feature-report wire length (`report3_payload_len + 1`),
+    /// returning `Some(4096)` for 4095-byte descriptors or `Some(4097)` for 4096-byte
+    /// descriptors, or `None` when Report ID 3 bulk transfers are unavailable.
+    pub const fn report3_wire_len(&self) -> Option<usize> {
+        match self.report3_payload_len {
+            Some(payload_len) => Some(payload_len + 1),
+            None => None,
+        }
+    }
+}
+
+/// Return `Some(payload_len)` iff `len` is a supported Report ID 3 payload length
+/// (`4095` or `4096` bytes).
+pub const fn supported_report3_payload_len(len: u32) -> Option<usize> {
+    match len {
+        4095 => Some(BULK_REPORT3_PAYLOAD_LEN_4095),
+        4096 => Some(BULK_REPORT3_PAYLOAD_LEN_4096),
+        _ => None,
+    }
+}
+
+/// Return the total Report ID 3 feature-report wire length (`4096` or `4097` bytes)
+/// for a supported descriptor payload length (`4095` or `4096` bytes).
+pub const fn bulk_report3_wire_len(payload_len: usize) -> Option<usize> {
+    match payload_len {
+        BULK_REPORT3_PAYLOAD_LEN_4095 => Some(BULK_REPORT3_PAYLOAD_LEN_4095 + 1),
+        BULK_REPORT3_PAYLOAD_LEN_4096 => Some(BULK_REPORT3_PAYLOAD_LEN_4096 + 1),
+        _ => None,
+    }
 }
 
 /// Parse a USB configuration descriptor to extract the exact HID report descriptor length
@@ -327,12 +367,17 @@ pub fn classify_report_descriptor(
     }
 
     let has_id1_8 = feature_reports.contains(&(Some(1), 8));
-    let has_id3_4095 = feature_reports.contains(&(Some(3), BULK_CHUNK_MAX as u32));
+    let report3_bytes = feature_reports
+        .iter()
+        .filter(|(rid, _)| *rid == Some(BULK_REPORT_ID))
+        .fold(0u32, |acc, (_, bytes)| acc.saturating_add(*bytes));
+    let report3_payload_len = supported_report3_payload_len(report3_bytes);
     if has_id1_8 {
         return Ok(DescriptorInfo {
             len: desc.len(),
             framing: Framing::NumberedReport1,
-            has_bulk_report3: has_id3_4095,
+            has_bulk_report3: report3_payload_len.is_some(),
+            report3_payload_len,
         });
     }
 
@@ -345,6 +390,7 @@ pub fn classify_report_descriptor(
             len: desc.len(),
             framing: Framing::UnnumberedReport0,
             has_bulk_report3: false,
+            report3_payload_len: None,
         });
     }
 
@@ -1416,10 +1462,71 @@ mod tests {
         let v2 = classify_report_descriptor(&HID_REPORT_ALT, 0x345F, 0x2131).unwrap();
         assert_eq!(v2.framing, Framing::UnnumberedReport0);
         assert!(!v2.has_bulk_report3);
+        assert_eq!(v2.report3_payload_len, None);
+        assert_eq!(v2.report3_wire_len(), None);
 
         let v3 = classify_report_descriptor(&HID_REPORT_VS, 0x345F, 0x2133).unwrap();
         assert_eq!(v3.framing, Framing::NumberedReport1);
         assert!(v3.has_bulk_report3);
+        assert_eq!(v3.report3_payload_len, Some(4095));
+        assert_eq!(v3.report3_wire_len(), Some(4096));
+    }
+
+    #[test]
+    fn descriptor_guard_accepts_report3_4095_and_4096_and_rejects_other_sizes() {
+        // Vendor S-series descriptor with Report ID 3 Count = 4096 (96 00 10 -> 4097 B on Windows).
+        let mut desc_4096 = HID_REPORT_VS;
+        desc_4096[47] = 0x00;
+        desc_4096[48] = 0x10;
+        let info_4096 = classify_report_descriptor(&desc_4096, 0x345F, 0x2133).unwrap();
+        assert_eq!(info_4096.framing, Framing::NumberedReport1);
+        assert!(info_4096.has_bulk_report3);
+        assert_eq!(info_4096.report3_payload_len, Some(4096));
+        assert_eq!(info_4096.report3_wire_len(), Some(4097));
+
+        // Report ID 3 split across two 2048-byte Feature items sums to 4096 bytes.
+        let desc_split_4096: [u8; 40] = [
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
+            0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, //
+            0x85, 0x03, 0x75, 0x08, 0x96, 0x00, 0x08, 0xB1, 0x02, // 2048 B
+            0x75, 0x08, 0x96, 0x00, 0x08, 0xB1, 0x02, // + 2048 B = 4096 B
+            0xC0, 0x00, 0x00, 0x00,
+        ];
+        let info_split =
+            classify_report_descriptor(&desc_split_4096[..37], 0x345F, 0x2132).unwrap();
+        assert!(info_split.has_bulk_report3);
+        assert_eq!(info_split.report3_payload_len, Some(4096));
+        assert_eq!(info_split.report3_wire_len(), Some(4097));
+
+        // Numbered Report 1 without Report 3 disables bulk reads cleanly.
+        let desc_no_r3: [u8; 21] = [
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
+            0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, 0xC0,
+        ];
+        let info_no_r3 = classify_report_descriptor(&desc_no_r3, 0x345F, 0x2133).unwrap();
+        assert_eq!(info_no_r3.framing, Framing::NumberedReport1);
+        assert!(!info_no_r3.has_bulk_report3);
+        assert_eq!(info_no_r3.report3_payload_len, None);
+        assert_eq!(info_no_r3.report3_wire_len(), None);
+
+        // Unsupported Report 3 lengths (4094, 4097, 64) disable bulk Report 3.
+        for bad_len in [64u16, 4094, 4097] {
+            let mut desc_bad = HID_REPORT_VS;
+            let [lo, hi] = bad_len.to_le_bytes();
+            desc_bad[47] = lo;
+            desc_bad[48] = hi;
+            let info_bad = classify_report_descriptor(&desc_bad, 0x345F, 0x2133).unwrap();
+            assert_eq!(info_bad.framing, Framing::NumberedReport1);
+            assert!(!info_bad.has_bulk_report3);
+            assert_eq!(info_bad.report3_payload_len, None);
+            assert_eq!(info_bad.report3_wire_len(), None);
+        }
+
+        assert_eq!(bulk_report3_wire_len(4095), Some(4096));
+        assert_eq!(bulk_report3_wire_len(4096), Some(4097));
+        assert_eq!(bulk_report3_wire_len(4094), None);
+        assert_eq!(bulk_report3_wire_len(4097), None);
+        assert_eq!(bulk_report3_wire_len(0), None);
     }
 
     #[test]

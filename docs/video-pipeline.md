@@ -127,9 +127,9 @@ Why `0xB4` vs `0xA4` matters:
 
 | Register | Name | Purpose |
 |---|---|---|
-| `0xF130` | `REG_S_IN_FMT` | `0x10 | code`: `0` RGB, `1` YCbCr 4:4:4, `2` YCbCr 4:2:2, `3` YCbCr 4:2:0 |
+| `0xF130` | `REG_S_IN_FMT` | `0x10 | code`: `0` RGB, `1` YCbCr 4:4:4, `2` YCbCr 4:2:2 (`0x12` in YUY2 transparent bypass), `3` YCbCr 4:2:0 |
 | `0xF131` | `REG_S_IN_WIN` | Bit 3 (`0x08`) enable; bit 5 (`0x20`) YCbCr 4:2:0 flag (must be cleared on non-4:2:0) |
-| `0xF135` | `REG_S_IN_CSC` | Bit 3 (`0x08`) CSC/staging enable |
+| `0xF135` | `REG_S_IN_CSC` | Bit 3 (`0x08`) normal CSC/staging enable; `0x0A` (bit 1 set) in YUY2 transparent bypass |
 | `0xF136` | `REG_S_IN_OUT` | Output path format: `0x00` YUY2/NV12/MJPEG, `0x08` RGB24, `0x0C` bit-exact RGB24 bypass |
 
 On YCbCr 4:2:0 input, V3 does not run a 2:1 UHD pre-decimator. Instead it sets
@@ -148,6 +148,7 @@ same relative offsets:
 | Offset | Register | Purpose |
 |---|---|---|
 | `+0x00` | `REG_SHARPNESS` | Bit 0 enables peaking filter (default off to avoid ringing halos) |
+| `+0x04` | `REG_PIC_F6B4` (`PK_GAIN_HP`) | Peaking gain when `REG_SHARPNESS[0]` is enabled (`0x7A` stock, `0x5A` natural, `0x00` minimum) |
 | `+0x0E` | `REG_LUMA_PROC` | `0x11` bypasses luma processing; `0x00` enables brightness/contrast |
 | `+0x0F` | `REG_CHROMA_PROC` | `0x11` bypasses chroma processing; `0x00` enables hue/saturation |
 | `+0x10` | `REG_BRIGHTNESS` | Signed 8-bit offset (0 = neutral) |
@@ -185,12 +186,16 @@ Configured via `-Draw_bypass=0..3` or `MSCF` key 1:
 | `0` | None | Normal pipeline (VEHC bypassed only when PU sliders are neutral) |
 | `1` | `RAW_BYPASS_VEHC_BIT` (`0x01`) | Forces VEHC bypass (`0x11`), sharpness off; on V2 sets `REG_SCALER_STROBE[7] = 1` and disables the bandwidth width-halving throttle; on V3 forces transparent RGB24 bypass |
 | `2` | `RAW_BYPASS_422_BIT` (`0x02`) | Bit 1 alone has no V2 4:2:2 effect unless bit 0 is also set; on V3 forces transparent RGB24 bypass |
-| `3` | `0x03` | On V2: transparent raw 4:2:2 pass-through (`0xF030 = 0x02`, `0xF039 = 0x00`, bypasses CSC, pre-decimator, VEHC, and scaler width throttle; useful for raw digital transport such as `hsdaoh`). On V3: bit-exact RGB24 pass-through (`0xF130 = 0x11`, `0xF131 = 0x08`, `0xF136 = 0x0C`, `PATH_MODE = 0x20`, zero CSC/sharpening/VEHC) |
+| `3` | `0x03` | On V2: transparent raw 4:2:2 pass-through (`0xF030 = 0x02`, `0xF039 = 0x00`, bypasses CSC, pre-decimator, VEHC, and scaler width throttle; useful for raw digital transport such as `hsdaoh`). On V3 YUY2: transparent YUY2 pass-through (`0xF130 = 0x12`, `0xF135 = 0x0A`, `0xF618 = 0x11` disabling chroma interpolation, `0xFC80 = 0x00`, `0xFC8E/0xFC8F = 0x11`). On V3 RGB24: bit-exact zero-SDRAM RGB24 pass-through (`0xF130 = 0x11`, `0xF131 = 0x08`, `0xF136 = 0x0C`, `PATH_MODE = 0x20`, zero CSC/sharpening/VEHC) |
 
 On V3, even with `raw_bypass_mode == 0`, 1:1 progressive HDMI RGB -> UVC RGB24
-capture with neutral PU sliders automatically enters `PATH_MODE = 0x20`
-transparent RGB24 bypass and exits it cleanly if a host moves any PU slider off
-50 (`stream_state_sync()` sets `vs_dirty = 1` on the neutrality edge).
+capture with neutral PU sliders and matching refresh rate (`s_vf_matched()`)
+automatically enters `PATH_MODE = 0x20` transparent RGB24 bypass and exits it
+cleanly if a host moves any PU slider off 50 (`stream_state_sync()` sets
+`vs_dirty = 1` on the neutrality edge). When `raw_bypass_mode == 3`, V3 RGB24
+relaxes `s_vf_matched()` on 1:1 progressive inputs so non-60 Hz `hsdaoh`/MISRC
+sources stay in zero-SDRAM `PATH_MODE = 0x20` (1080p) instead of falling back
+to SDRAM RGB24 (capped at 1280x720).
 
 ## Non-S (V2) Scaler, Aspect Ratio, and 170 Mpx/s SDRAM Cliff
 
@@ -198,8 +203,11 @@ V2 splits scaling around the single SDRAM frame buffer (`0xF580..0xF5AF`):
 - **Stage A (pre-SDRAM downscaler, `0xF601..0xF60F`)**: Scales `sc_src_w x sc_src_h`
   down to the SDRAM storage window `sc_win_w x sc_win_h` (capped at 1920x1080).
   Horizontal decimation (`REG_SCALER_HDECIM`, `0xF601[5:2]`) selects 1x/2x/4x/8x/12x
-  taps (`0x04, 0x08, 0x10, 0x20, 0x30`), and vertical decimation (`0xF609`)
-  selects `0x03, 0x00, 0x24, 0x44` based on `(src - 1) / win`.
+  taps (`0x04, 0x08, 0x10, 0x20, 0x30`), while `0xF601[1:0]` controls the
+  horizontal half-pixel column blur filter (cleared to `0x00` on `ratio < 1U`
+  and committed via `0xF600[0]` strobe for 1:1 pixel-exact output). Vertical
+  decimation (`0xF609`) selects `0x03, 0x00, 0x24, 0x44` based on
+  `(src - 1) / win`.
 - **Stage B (post-SDRAM upscaler, `0xF65B..0xF663`)**: Scales `sc_win_w x sc_win_h`
   up to the active display box `sc_disp_w x sc_disp_h` using unsigned Q12 ratios
   in `REG_HSCALE` (`0xF65B`) and `REG_VSCALE` (`0xF65D`):
@@ -258,8 +266,9 @@ V3 separates downscaling and upscaling across two dedicated blocks:
 - **Stage 1 (pre-SDRAM downscaler, `0xF604..0xF618`)**: Always performs
   downscaling (`sc_win_w = min(sc1_in_w, sc2_out_w)`, `sc_win_h = min(sc_src_h, sc_dst_h)`).
   Stage 1 output width is mirrored to `REG_S_CAP_OUT_W` (`0xF11C`).
-  `REG_S_SC1_FMT` (`0xF618`) selects capture packing: `0` RGB24 / direct MJPEG,
-  `1` YUY2 / scaled MJPEG, `3` NV12.
+  `REG_S_SC1_FMT` (`0xF618`) selects capture packing (`[2:0]`: `0` RGB24 / direct
+  MJPEG, `1` YUY2 / scaled MJPEG, `3` NV12) and bit 4 (`0x10`) disables chroma
+  interpolation (`0x11` for V3 `raw_bypass_mode == 3` YUY2 transparent bypass).
 - **Stage 2 (post-SDRAM direct-size upscaler, `0xF622..0xF637`)**: Operates in
   direct-size mode (`REG_S_SC2_HMODE` `0xF632` and `REG_S_SC2_VMODE` `0xF633`
   bit 7 = 1; bit 1 = 1 bypasses when `in == out`, so `0x82` is 1:1 bypass and

@@ -175,7 +175,7 @@ static __xdata uint8_t  osd_band_ahi[4];
 static __xdata uint16_t osd_band_uv_alo[4];
 static __xdata uint8_t  osd_band_uv_ahi[4];
 
-static void osd_spi_step(void)
+static void osd_spi_step(void) MS_SAMEBANK
 {
     osd_spi_ex0 = EX0 ? 1U : 0U;
     EX0 = 0;
@@ -183,7 +183,7 @@ static void osd_spi_step(void)
     EX0 = osd_spi_ex0;
 }
 
-static void osd_spi_advance(void)
+static void osd_spi_advance(void) MS_SAMEBANK
 {
     uint32_t a = osd_spi_addr;
     uint8_t c = osd_spi_chunk;
@@ -195,7 +195,7 @@ static void osd_spi_advance(void)
 
 /* Mask only EX0 (USB INT0) around small SPI reads so usb_isr HID 0xF4/0xF5/0xF7
  * never races on P2.2 CS or SPIM SFRs while EA stays 1 (T0/T1 live, max_EA0 intact). */
-static void osd_spi_read_buf(void)
+static void osd_spi_read_buf(void) MS_SAMEBANK
 {
     osd_spi_ofs = 0U;
     while (osd_spi_rem > 0U) {
@@ -207,7 +207,7 @@ static void osd_spi_read_buf(void)
     }
 }
 
-static void osd_probe_flash(void)
+static void osd_probe_flash(void) MS_SAMEBANK
 {
     uint8_t s;
     uint8_t i;
@@ -227,7 +227,7 @@ static void osd_probe_flash(void)
 }
 
 /* Explicit byte writes keep 32-bit SDRAM window byte order compiler-independent. */
-static void osd_win_write_wb(uint32_t word_addr)
+static void osd_win_write_wb(uint32_t word_addr) MS_SAMEBANK
 {
     uint16_t page = (uint16_t)(word_addr >> 10);
     uint16_t ofs = (uint16_t)((word_addr & 0x03FFUL) << 2);
@@ -241,7 +241,7 @@ static void osd_win_write_wb(uint32_t word_addr)
     XBYTE[REG_WIN_PAGE_HI] = 0x00U;
 }
 
-static void osd_draw_nv12_row(void)
+static void osd_draw_nv12_row(void) MS_SAMEBANK
 {
     uint8_t idx;
     uint8_t p0;
@@ -276,7 +276,7 @@ static void osd_draw_nv12_row(void)
     }
 }
 
-static void osd_draw_yuy2_row(void)
+static void osd_draw_yuy2_row(void) MS_SAMEBANK
 {
     uint8_t px_pair;
 
@@ -330,7 +330,7 @@ uint8_t osd_sdram_fill(uint32_t base_addr, uint32_t count, uint32_t fill_word)
 }
 
 /* Fast register-resident row-strided DMA fill chunk (<=255 lines, 0 DSEG slocs). */
-static void osd_fill_chunk(uint8_t n)
+static void osd_fill_chunk(uint8_t n) MS_SAMEBANK
 {
     uint16_t a  = osd_alo;
     uint8_t hi  = osd_ahi;
@@ -355,7 +355,7 @@ static void osd_fill_chunk(uint8_t n)
     osd_ahi = hi;
 }
 
-static void osd_fill_plane_lines(void)
+static void osd_fill_plane_lines(void) MS_SAMEBANK
 {
     XBYTE[REG_SDRAM_FILL_DATA_0] = osd_wb[0];
     XBYTE[REG_SDRAM_FILL_DATA_1] = osd_wb[1];
@@ -373,7 +373,7 @@ static void osd_fill_plane_lines(void)
 }
 
 /* Compute 24-bit word address: (osd_ahi<<16) + osd_t0 * osd_rstride + osd_alo, 0 DSEG slocs. */
-static void osd_set_plane_addr(void)
+static void osd_set_plane_addr(void) MS_SAMEBANK
 {
     uint16_t a  = osd_alo;
     uint8_t hi  = osd_ahi;
@@ -391,7 +391,7 @@ static void osd_set_plane_addr(void)
 }
 
 /* Load precomputed band start address + col_words (O(1)) when osd_tb2 < 4, else compute. */
-static void osd_load_rect_addr(uint8_t is_uv, uint16_t col_words)
+static void osd_load_rect_addr(uint8_t is_uv, uint16_t col_words) MS_SAMEBANK
 {
     if (osd_tb2 < 4U) {
         if (is_uv != 0U) {
@@ -412,7 +412,7 @@ static void osd_load_rect_addr(uint8_t is_uv, uint16_t col_words)
     }
 }
 
-static void osd_fill_rect(void)
+static void osd_fill_rect(void) MS_SAMEBANK
 {
     osd_rx0 &= (uint16_t)~3U;
     osd_rw  &= (uint16_t)~3U;
@@ -459,7 +459,7 @@ static void osd_fill_rect(void)
     }
 }
 
-static void osd_smpte_setup_geom(void)
+static void osd_smpte_setup_geom(void) MS_SAMEBANK
 {
     osd_by[0] = 0U;
     osd_by[1] = (uint16_t)(((uint16_t)(osd_area_h * 7U)) / 12U) & (uint16_t)~1U;
@@ -500,7 +500,7 @@ static const __code uint8_t smpte_b3_num[10] = {
     0U, 0U, 9U, 18U, 27U, 30U, 32U, 34U, 36U, 42U
 };
 
-static void osd_smpte_draw_plate(void)
+static void osd_smpte_draw_plate(void) MS_SAMEBANK
 {
     if (osd_area_w < OSD_LOGO_W || osd_area_h < OSD_LOGO_H)
         return;
@@ -540,7 +540,7 @@ static void osd_smpte_draw_plate(void)
     osd_fill_rect();
 }
 
-static void osd_smpte_draw_step(void)
+static void osd_smpte_draw_step(void) MS_SAMEBANK
 {
     osd_tb0 = (uint8_t)(osd_bg_step - 1U);
 
@@ -634,7 +634,7 @@ void osd_on_mode_change(uint16_t win_w, uint16_t win_h, uint8_t decim_x2)
     XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
 }
 
-static void osd_activate_regs(void)
+static void osd_activate_regs(void) MS_SAMEBANK
 {
     osd_logo_active = 1U;
     osd_row_idx = 0U;
@@ -684,7 +684,7 @@ void osd_logo_exit(void)
     audio_mute_update();
 }
 
-static void osd_logo_draw_step(void)
+static void osd_logo_draw_step(void) MS_SAMEBANK
 {
     uint16_t row;
     uint8_t j;

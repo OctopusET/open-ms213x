@@ -17,7 +17,7 @@ use ms213x_proto::chip::{ChipFamily, is_hid_only_pid, is_s_series_pid, lookup_kn
 use ms213x_proto::wire::{
     BULK_REPORT_ID, BULK_REPORT_LEN, FEATURE_REPORT_LEN, Framing, HID_MAX_DESCRIPTOR_SIZE,
     OP_BULK_FLASH_ARM, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_WRITE_DATA, PAYLOAD_LEN,
-    ReadOnlyCmd, classify_report_descriptor, encode_feature_report,
+    ReadOnlyCmd, bulk_report3_wire_len, classify_report_descriptor, encode_feature_report,
     parse_hid_report_desc_len_from_config, validate_bulk_arm_report, validate_flash_report,
     validate_xfer8_report,
 };
@@ -594,6 +594,7 @@ pub struct UsbfsTransport {
     info: DeviceInfo,
     framing: Framing,
     has_bulk_report3: bool,
+    report3_payload_len: Option<usize>,
     unshifted_report1: bool,
     #[cfg(target_os = "linux")]
     lock_file: Option<std::fs::File>,
@@ -606,6 +607,7 @@ impl fmt::Debug for UsbfsTransport {
             .field("iface_num", &self.iface_num)
             .field("framing", &self.framing)
             .field("has_bulk_report3", &self.has_bulk_report3)
+            .field("report3_payload_len", &self.report3_payload_len)
             .field("unshifted_report1", &self.unshifted_report1)
             .finish()
     }
@@ -672,6 +674,7 @@ impl UsbfsTransport {
             info,
             framing: dinfo.framing,
             has_bulk_report3: dinfo.has_bulk_report3,
+            report3_payload_len: dinfo.report3_payload_len,
             unshifted_report1: false,
             #[cfg(target_os = "linux")]
             lock_file,
@@ -766,6 +769,10 @@ impl Transport for UsbfsTransport {
         self.has_bulk_report3
     }
 
+    fn bulk_report3_payload_len(&self) -> Option<usize> {
+        self.report3_payload_len
+    }
+
     fn device_info(&self) -> &DeviceInfo {
         &self.info
     }
@@ -808,6 +815,10 @@ impl Transport for UsbfsTransport {
         if self.framing != Framing::NumberedReport1 || !self.has_bulk_report3 {
             return Err(TransportError::UnsupportedBulkRead);
         }
+        let wire_len = self
+            .report3_payload_len
+            .and_then(bulk_report3_wire_len)
+            .ok_or(TransportError::UnsupportedBulkRead)?;
         let armed_len = usize::from(validate_bulk_arm_report(
             arm_report,
             self.info.vid,
@@ -822,7 +833,7 @@ impl Transport for UsbfsTransport {
             arm_report,
         )?;
 
-        match self.get_feature_wire(BULK_REPORT_ID, BULK_REPORT_LEN) {
+        match self.get_feature_wire(BULK_REPORT_ID, wire_len) {
             Ok(raw) if raw.len() > armed_len && raw[0] == BULK_REPORT_ID => {
                 buf.fill(0);
                 let copy_len = raw.len().min(BULK_REPORT_LEN);
@@ -877,6 +888,10 @@ impl Transport for UsbfsTransport {
         if self.framing != Framing::NumberedReport1 || !self.has_bulk_report3 {
             return Err(TransportError::UnsupportedBulkWrite);
         }
+        let wire_len = self
+            .report3_payload_len
+            .and_then(bulk_report3_wire_len)
+            .ok_or(TransportError::UnsupportedBulkWrite)?;
         validate_flash_report(
             arm_report,
             self.info.vid,
@@ -902,12 +917,24 @@ impl Transport for UsbfsTransport {
             u16::from(self.iface_num),
             arm_report,
         )?;
-        if let Err(e) = self.set_feature_wire(
-            ControlType::Class,
-            Recipient::Interface,
-            u16::from(self.iface_num),
-            payload_report,
-        ) {
+        let write_res = if wire_len == BULK_REPORT_LEN {
+            self.set_feature_wire(
+                ControlType::Class,
+                Recipient::Interface,
+                u16::from(self.iface_num),
+                payload_report,
+            )
+        } else {
+            let mut wire = vec![0xFFu8; wire_len];
+            wire[..BULK_REPORT_LEN].copy_from_slice(payload_report);
+            self.set_feature_wire(
+                ControlType::Class,
+                Recipient::Interface,
+                u16::from(self.iface_num),
+                &wire,
+            )
+        };
+        if let Err(e) = write_res {
             self.disarm_bulk();
             return Err(e);
         }

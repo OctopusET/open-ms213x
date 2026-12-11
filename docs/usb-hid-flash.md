@@ -147,14 +147,27 @@ descriptor length first:
 
 | Descriptor Length | Framing | `wValue` | Wire Length | Targets |
 |---|---|---|---|---|
-| 23 bytes | Unnumbered Report 0 | `0x0300` | 8 B (`payload[0..8]`) | Non-S V2 normal mode only |
-| 54 bytes | Numbered Report 1 (+ Bulk Reports 2/3) | `0x0301` (`0x0302` 64 B, `0x0303` 4096 B) | 9 B (`[0x01, payload[0..8]]`) | S-series normal mode, and ALL 345f:0001 recovery modes |
+| 23 bytes | Unnumbered Report 0 | `0x0300` (accepts `0x03xx`) | 8 B (`payload[0..8]`) | Non-S V2 normal mode only |
+| 54 bytes | Numbered Report 1 (+ Bulk Reports 2/3) | `0x0301` (`0x0302` 64 B, `0x0303` 4096 B or 4097 B) | 9 B (`[0x01, payload[0..8]]`) | S-series normal mode, and ALL 345f:0001 recovery modes |
 
 Why strict descriptor-driven framing is non-negotiable:
 - **Report 0 bricks stock S-series and recovery mode**: Stock S firmware routes
   any HID `SET_REPORT` with `wValue != 0x0301` straight into `flash_write(0)`,
   corrupting the SPI boot header. Open S firmware strictly STALLs `0x0300` and
   malformed reports with zero SPI writes.
+- **V2 `libhsdaoh` `wValue = 0x03xx` compatibility**: `libhsdaoh` sends
+  unnumbered 8-byte V2 feature reports with `wValue = 0x0300 | payload[0]`
+  (for example `0x03B6` for `0xB6`). Matching stock V2 behavior, open V2
+  normal-mode firmware accepts any `wValue_hi == 0x03` with `wLength == 8`,
+  while keeping V2 recovery mode (`345f:0001`) strictly `0x0301` / 9 bytes.
+- **Multi-interface S-series `usagePage == 0xFF00` and Report 3 sizing**: On
+  multi-interface S-series devices (Windows/macOS), host HID discovery prefers
+  collections advertising vendor `usagePage == 0xFF00` over `0` and does not
+  reject vendor-page collections solely because `interface_number != 4`. For
+  bulk Report 3 (`0x0303`), stock descriptors declare either `Report Count 4095`
+  (`96 FF 0F`, 4096 B wire transfer with Report ID) or `Report Count 4096`
+  (`96 00 10`, 4097 B on Windows); host tools parse the exact Report 3 payload
+  length (`4095` or `4096`) rather than assuming one fixed size.
 - **Recovery mode (`345f:0001`) has zero endpoints**: Because `bNumEndpoints = 0`,
   Linux `usbhid` creates no `/dev/hidraw*` node. `ms213x` talks to it over raw
   USB EP0 via `nusb`, reading the exact `wDescriptorLength` from the
@@ -364,6 +377,16 @@ sum over code bytes, BE16):
   pending interrupts. Keeping the entire `EA = 0` sequence inside `HOME`
   eliminates bank switches and ISR preemption; verified 20/20 on live `MS2131S`
   hardware with ~1.2 s Mask ROM SPI-to-SRAM reload.
+- **Why V2 (`MS2130` / `MS2131`) excludes Mask ROM cold reset**: On V2 silicon,
+  writing `0xFF11 = 0x00` + `0xFFFF = 0x01` triggers a genuine Mask ROM
+  SPI-to-SRAM reload from a fresh cold boot (while `0xFF11 = 0x01` +
+  `0xFFFF = 0x01` resets only the 8051 CPU from SRAM). However, once
+  `usb_reenumerate()` (`0xFC 0x01`) has executed, `0xFF11 = 0x00` +
+  `0xFFFF = 0x01` hangs deterministically (even when executed atomically inside
+  firmware with `dwc3_disconnect()`, `spin2(200)`, `EA = 0`, `spi_init()`, and
+  `0xFF13/FF12/FF11/FFFF`), leaving the device off USB until physically
+  replugged. `MS_CAP2_COLD_RESET` and `flash --reboot` Mask ROM reload
+  therefore remain strictly V3 S-series only.
 - **`ms213x flash --reboot` behavior**: `ms213x flash` probes `0xA0 0x06`
   (`GET_INFO2`) to check `MS_CAP2_COLD_RESET`. Only after 100% SHA-256 readback
   verification succeeds on a V3 S-series device advertising
@@ -374,10 +397,11 @@ sum over code bytes, BE16):
   without `MS_CAP2_COLD_RESET`, `--reboot` keeps soft `exit_hid_only()` and
   explicitly tells the user to unplug and replug USB to cold-boot the new
   firmware. `ms213x dump` always uses soft `exit_hid_only()` only.
-- **Hardware pin-2 SO rescue**: If SPI flash is corrupted or unbootable, hold
-  SPI NOR pin 2 (`SO` / `DO`) to GND while plugging USB in. The Mask ROM fails
-  header verification and enumerates directly in Mask ROM mode (`534d:2130` or
-  `534d:2131` on non-S, `345f:0001` on S). Release pin 2 once enumerated and
-  reflash with `--in-recovery --no-backup-check --reboot`.
+- **Hardware pin-1 CS# / pin-2 SO rescue (hard-brick recovery)**: If SPI flash
+  is corrupted or unbootable, shorting SPI NOR pin 1 (`CS#`) or pin 2
+  (`SO` / `DO`) to GND during USB plug-in prevents valid flash header reads and
+  forces Mask ROM fallback (`534d:2130` or `534d:2131` on non-S, `345f:0001` on
+  S). Release the pin once enumerated and reflash with
+  `--in-recovery --no-backup-check --reboot`.
 - **External 3.3V SPI programmer**: Disconnect USB power first, clip onto the
   SOIC-8 SPI NOR flash, and write the backup with `flashrom`.

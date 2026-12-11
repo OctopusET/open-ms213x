@@ -60,7 +60,7 @@ static const __code uint8_t dvi_cta_prefix[21] = {
     0xE2, 0x00, 0x4A
 };
 
-static uint8_t edid_header_valid(void)
+static uint8_t edid_header_valid(void) MS_SAMEBANK
 {
     uint8_t i;
 
@@ -73,7 +73,7 @@ static uint8_t edid_header_valid(void)
     return 1U;
 }
 
-static uint8_t edid_checksum_valid(const __xdata uint8_t *b)
+static uint8_t edid_checksum_valid(const __xdata uint8_t *b) MS_SAMEBANK
 {
     uint8_t sum = 0U;
     uint8_t i;
@@ -83,7 +83,7 @@ static uint8_t edid_checksum_valid(const __xdata uint8_t *b)
     return (sum == 0U) ? 1U : 0U;
 }
 
-static uint8_t edid_calc_checksum(const __xdata uint8_t *b)
+static uint8_t edid_calc_checksum(const __xdata uint8_t *b) MS_SAMEBANK
 {
     uint8_t sum = 0U;
     uint8_t i;
@@ -94,7 +94,7 @@ static uint8_t edid_calc_checksum(const __xdata uint8_t *b)
 }
 
 /* Reads one 128-byte EDID block (0..3) via HW DDC 8-byte bursts into dst[0..127]. */
-static uint8_t ddc_read_block(uint8_t blk_idx, __xdata uint8_t *dst)
+static uint8_t ddc_read_block(uint8_t blk_idx, __xdata uint8_t *dst) MS_SAMEBANK
 {
     uint8_t off = (blk_idx & 1U) ? 0x80U : 0x00U;
     uint8_t use_seg = (blk_idx >= 2U) ? 1U : 0U;
@@ -132,7 +132,7 @@ static uint8_t ddc_read_block(uint8_t blk_idx, __xdata uint8_t *dst)
     return 1U;
 }
 
-static void y420_vic_add(uint8_t vic)
+static void y420_vic_add(uint8_t vic) MS_SAMEBANK
 {
     uint8_t i;
 
@@ -145,7 +145,7 @@ static void y420_vic_add(uint8_t vic)
     y420_vics[ef_y420_cnt++] = vic;
 }
 
-static uint8_t remap_4k_vic(uint8_t vic)
+static uint8_t remap_4k_vic(uint8_t vic) MS_SAMEBANK
 {
     switch (vic) {
     case 96U:  return 94U;
@@ -158,7 +158,7 @@ static uint8_t remap_4k_vic(uint8_t vic)
     }
 }
 
-static void ef_copy_raw_block(uint8_t src_p, uint8_t total_len)
+static void ef_copy_raw_block(uint8_t src_p, uint8_t total_len) MS_SAMEBANK
 {
     uint8_t i;
 
@@ -169,7 +169,7 @@ static void ef_copy_raw_block(uint8_t src_p, uint8_t total_len)
         edid_cta_tmp[ef_out_pos++] = edid_blk1[src_p + i];
 }
 
-static void ef_handle_adb(uint8_t p, uint8_t len)
+static void ef_handle_adb(uint8_t p, uint8_t len) MS_SAMEBANK
 {
     uint8_t sad_hdr;
     uint8_t sad_out;
@@ -223,7 +223,7 @@ static void ef_handle_adb(uint8_t p, uint8_t len)
     }
 }
 
-static void ef_handle_vdb(uint8_t p, uint8_t len)
+static void ef_handle_vdb(uint8_t p, uint8_t len) MS_SAMEBANK
 {
     uint8_t vdb_hdr;
     uint8_t vdb_out;
@@ -265,7 +265,7 @@ static void ef_handle_vdb(uint8_t p, uint8_t len)
     }
 }
 
-static void ef_handle_vsdb(uint8_t p, uint8_t len)
+static void ef_handle_vsdb(uint8_t p, uint8_t len) MS_SAMEBANK
 {
     uint8_t o0 = edid_blk1[p + 1U];
     uint8_t o1 = edid_blk1[p + 2U];
@@ -286,7 +286,7 @@ static void ef_handle_vsdb(uint8_t p, uint8_t len)
     ef_copy_raw_block(p, (uint8_t)(1U + len));
 }
 
-static void ef_handle_ext(uint8_t p, uint8_t len)
+static void ef_handle_ext(uint8_t p, uint8_t len) MS_SAMEBANK
 {
     uint8_t ext_tag = edid_blk1[p + 1U];
     uint8_t start = ef_out_pos;
@@ -308,7 +308,7 @@ static void ef_handle_ext(uint8_t p, uint8_t len)
     }
 }
 
-static void ef_filter_block0(void)
+static void ef_filter_block0(void) MS_SAMEBANK
 {
     uint8_t ofs;
     uint16_t clk;
@@ -328,7 +328,7 @@ static void ef_filter_block0(void)
     edid_blk0[127] = edid_calc_checksum(edid_blk0);
 }
 
-static void ef_append_required(void)
+static void ef_append_required(void) MS_SAMEBANK
 {
     uint8_t i;
 
@@ -373,7 +373,7 @@ static void ef_append_required(void)
     }
 }
 
-static void ef_copy_dtds_and_finish(void)
+static void ef_copy_dtds_and_finish(void) MS_SAMEBANK
 {
     uint8_t p;
     uint8_t n_dtds = 0U;
@@ -421,7 +421,7 @@ static void ef_copy_dtds_and_finish(void)
         edid_blk1[i] = edid_cta_tmp[i];
 }
 
-static uint8_t ef_match_dtd_vic(uint8_t ofs)
+static uint8_t ef_match_dtd_vic(uint8_t ofs) MS_SAMEBANK
 {
     uint16_t clk = get_le16_x(&edid_blk0[ofs]);
     uint16_t hact;
@@ -450,7 +450,7 @@ static uint8_t ef_match_dtd_vic(uint8_t ofs)
     return 0U;
 }
 
-static uint8_t edid_filter_256(uint8_t has_cta)
+static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
 {
     uint8_t i;
     uint8_t p;
@@ -567,7 +567,7 @@ static uint8_t edid_filter_256(uint8_t has_cta)
     return 1U;
 }
 
-static void edid_write_ram_256(void)
+static void edid_write_ram_256(void) MS_SAMEBANK
 {
     uint8_t i;
     uint8_t b;
@@ -586,7 +586,7 @@ static void edid_write_ram_256(void)
     XBYTE[REG_EDID_GATE] &= (uint8_t)~EDID_GATE_OPEN;
 }
 
-static uint8_t edid_read_and_filter_once(void)
+static uint8_t edid_read_and_filter_once(void) MS_SAMEBANK
 {
     uint8_t ext;
     uint8_t has_cta = 0U;

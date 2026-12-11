@@ -434,9 +434,13 @@ if build_firmware
       isr_rels += [obj[0]]
     endforeach
 
-    bank0_flags = v_banked ? ['--codeseg', 'BANK0', '--constseg', 'CONST'] : []
+    bank0_srcs = fw_bank0_srcs
+    if spec['osd'] == 1
+      bank0_srcs += ['osd']
+    endif
+    bank0_flags = v_banked ? ['--codeseg', 'BANK0', '--constseg', 'BANK0_CONST'] : []
     bank0_rels = []
-    foreach stem : fw_bank0_srcs
+    foreach stem : bank0_srcs
       obj = custom_target(
         'fw-' + vname + '-' + stem,
         input: files('src' / (stem + '.c')),
@@ -450,9 +454,6 @@ if build_firmware
     bank1_srcs = fw_bank1_base_srcs
     if spec['hdmi_tx'] == 1
       bank1_srcs += ['hdmi_tx', 'edid_filter']
-    endif
-    if spec['osd'] == 1
-      bank1_srcs += ['osd']
     endif
     bank1_flags = v_banked ? ['--codeseg', 'BANK1', '--constseg', 'CONST'] : []
     bank1_rels = []

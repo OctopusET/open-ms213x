@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include "config.h"
+
 /* Compile-time default for raw/bypass capture mode (bit 0: VEHC/1:1, bit 1: raw 4:2:2) */
 #ifndef MS_RAW_BYPASS_DEFAULT
 #define MS_RAW_BYPASS_DEFAULT   0U
@@ -60,13 +62,13 @@ extern __xdata uint8_t rx_hdr_valid;
 extern __xdata uint8_t rx_hdr_eotf;
 extern __xdata uint8_t rx_hdr_pkt[26];
 
-/* Explicit ascending byte-lane 32-bit LE DWC HDMI RX MMIO helpers */
-uint32_t hdmi_rx_read32(uint16_t addr);
-void hdmi_rx_write32(uint16_t addr, uint32_t v);
-void hdmi_rx_modify32(uint16_t addr, uint32_t mask, uint32_t val);
-void hdmi_rx_set_bits32(uint16_t addr, uint32_t mask);
-void hdmi_rx_clear_bits32(uint16_t addr, uint32_t mask);
-void hdmi_rx_modify_bool32(uint16_t addr, uint32_t mask, uint8_t on);
+/* Explicit ascending byte-lane 32-bit LE DWC HDMI RX MMIO helpers (BANK1-only). */
+uint32_t hdmi_rx_read32(uint16_t addr) MS_SAMEBANK;
+void hdmi_rx_write32(uint16_t addr, uint32_t v) MS_SAMEBANK;
+void hdmi_rx_modify32(uint16_t addr, uint32_t mask, uint32_t val) MS_SAMEBANK;
+void hdmi_rx_set_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK;
+void hdmi_rx_clear_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK;
+void hdmi_rx_modify_bool32(uint16_t addr, uint32_t mask, uint8_t on) MS_SAMEBANK;
 
 /* HDMI RX core, PHY Gen3, analog EQ sweep, and non-blocking FSM */
 void hdmirx_init(uint32_t clk_hz);

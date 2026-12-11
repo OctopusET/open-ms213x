@@ -408,7 +408,11 @@ layouts.
   any HID `SET_REPORT` with `wValue != 0x0301` straight to `flash_write(0)`,
   corrupting the boot header. Always inspect the HID report descriptor length
   first: 54 bytes means numbered Report 1; 23 bytes means unnumbered Report 0
-  (non-S only). Open S firmware rejects all non-Report-1 writes with STALL.
+  (non-S only). Open S firmware rejects all non-Report-1 writes with STALL,
+  while open V2 normal mode accepts `wValue = 0x03xx` (8 B unnumbered) for
+  `libhsdaoh` compatibility. On multi-interface S-series hosts, prefer
+  `usagePage == 0xFF00` and accept both 4095-byte and 4096-byte Report 3
+  descriptor lengths.
 - **Recovery mode (345f:0001) has zero endpoints**: Because `bNumEndpoints = 0`,
   Linux `usbhid` creates no hidraw node. `ms213x` accesses it over raw USB EP0.
   Always read the exact `wDescriptorLength` from the configuration descriptor
@@ -437,7 +441,14 @@ layouts.
   `MS_CAP2_COLD_RESET = 0x01`), running `dwc3_disconnect() -> delay -> EA = 0
   -> spi_init() -> SFR 0xFC = 0 -> NOP -> SFR 0xFA = 0 -> NOP -> SFR 0xFE = 1`
   atomically inside `HOME` (Bank 0). Confirmed 20/20 on live `MS2131S` hardware
-  with ~1.2 s Mask ROM SPI-to-SRAM reload.
+  with ~1.2 s Mask ROM SPI-to-SRAM reload. On V2 (`MS2130`/`MS2131`),
+  `0xFF11 = 0 + 0xFFFF = 1` reloads SPI flash from a fresh cold boot (while
+  `0xFF11 = 1 + 0xFFFF = 1` resets only the 8051 CPU from SRAM) but hangs
+  deterministically once `usb_reenumerate()` (`0xFC 0x01`) has run, even when
+  executed atomically inside firmware; cold reset is therefore V3-only.
+- **Hard-brick Mask ROM recovery**: Shorting SPI Flash pin 1 (`CS#`) or pin 2
+  (`SO` / `DO`) to GND during USB plug-in forces Mask ROM fallback on
+  hard-bricked boards; release once enumerated and reflash.
 
 ### Audio and HDMI Errata
 
@@ -500,11 +511,21 @@ contract.
   times with `spin2(1U)`, then write `0x00`.
 - **Stream stop cleanup**: Clear `0xF04C[1:0]` on V2 and `0xF04C[2:0]` on V3.
   On S-series, park capture in `uvc_s_video_park_isr()` whenever EP7 halts.
-- **CSC and VEHC bypass**: S-series RGB-to-YUV CSC is unity-gain BT.709 Full.
-  On V2 (`0xF039`), bit 5 (`0x20`) selects BT.709 and bit 4 (`0x10`) enables
-  Full-to-Limited scaling (`0xB4` for Full RGB/DVI vs `0xA4` for Limited RGB).
-  Keep neutral VEHC bypassed (`0x11` in `LUMA_PROC`/`CHROMA_PROC`) to avoid
-  -1 LSB peak-chroma attenuation.
+- **V2 horizontal 1:1 column blur filter (`0xF601[1:0]`)**: `REG_SCALER_HDECIM`
+  (`0xF601`) bits `[1:0]` enable a horizontal half-pixel blur filter; clearing
+  `[1:0]` to `0x00` on `ratio < 1U` (committed via `0xF600[0]` strobe) restores
+  1:1 pixel-exact columns.
+- **CSC, peaking, and VEHC bypass**: S-series RGB-to-YUV CSC is unity-gain
+  BT.709 Full. On V2 (`0xF039`), bit 5 (`0x20`) selects BT.709 and bit 4
+  (`0x10`) enables Full-to-Limited scaling (`0xB4` for Full RGB/DVI vs `0xA4`
+  for Limited RGB). Keep neutral VEHC bypassed (`0x11` in
+  `LUMA_PROC`/`CHROMA_PROC`) to avoid -1 LSB peak-chroma attenuation. When
+  peaking (`0xF6B0`/`0xFC80` bit 0) is enabled, `0xF6B4`/`0xFC84` (`PK_GAIN_HP`)
+  sets peaking gain (`0x7A` stock, `0x5A` natural, `0x00` minimum). On V3
+  `raw_bypass_mode == 3`, YUY2 uses `0xF130 = 0x12`, `0xF135 = 0x0A`, and
+  `0xF618 = 0x11` (disabling chroma interpolation) with VEHC bypassed, while
+  RGB24 relaxes `s_vf_matched()` to stay in zero-SDRAM `PATH_MODE = 0x20` on
+  non-60 Hz 1:1 progressive sources.
 - **Hardware aspect ratio (V2 only)**: On V2, `REG_OTG_WIN2` (`0xF63A`) sets
   the outer UVC active area while `WIN1` (`0xF62E`) and `WIN3` (`0xF646`) set
   the centered picture box, `0xF668..0xF66B` (`0x10, 0x80, 0x80, 0x02`) fills
@@ -546,8 +567,11 @@ See [usb-hid-flash.md](usb-hid-flash.md) and [audio.md](audio.md) for details.
   writes, and clear `GUSB2PHYCFG0` `SUSPHY | ENBLSLPM` around `DEPCMD` at
   USB 2.0 High-Speed or below.
 - **S-series 6-channel (5.1) UAC**: Hardware emits 6ch 48 kHz 16-bit PCM
-  (576 B/ms, `AUD_CTRL = 0x40`, `0xD2A2/A4/A6 = 0x00`, `MUX4 = 2`) in CEA-861
-  slot order (`FL, FR, LFE, FC, BL, BR`; ch2/ch3 swapped relative to Windows
-  `FL, FR, FC, LFE, BL, BR`). Because Windows `usbaudio.sys` latches a single
-  alternate setting, `-Duac_6ch=true` exposes only Alt 1 (6ch) plus a 6ch LPCM
-  / 5.1 (`0x0F`) speaker-allocation fallback EDID.
+  (576 B/ms, `AUD_CTRL = 0x40`, `0xD2A2/A4/A6 = 0x00`, `MUX4 = 2`). Silicon
+  reset crossbar `0xF0B9..0xF0BB = 10 32 54` uses CEA-861 order (`FL, FR, LFE,
+  FC, BL, BR`); `open-ms213x` sets `0xF0BA = 0x23` (`10 23 54`) by default so
+  6ch UAC outputs native SMPTE 5.1 (`FL, FR, FC, LFE, BL, BR`) matching
+  `wChannelConfig = 0x003F` with no software channel swap. Because Windows
+  `usbaudio.sys` latches a single alternate setting, `-Duac_6ch=true` exposes
+  only Alt 1 (6ch) plus a 6ch LPCM / 5.1 (`0x0F`) speaker-allocation fallback
+  EDID.

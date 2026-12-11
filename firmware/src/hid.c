@@ -545,9 +545,9 @@ void hid_class_setup(void) MS_NONBANKED
             hid_stage_numbered_reply();
             return;
         }
-        /* Accept 0x0300 (hidraw) and 0x0301 wLength=8 (libusb ms213x_flash); stall 9B 0x0301. */
+        /* Accept 0x0300 (hidraw) and any 8B feature report (0x0301/hsdaoh 0x03xx); stall 9B 0x0301. */
         if (setup.wValue != HID_REPORT_FEATURE_0
-            && !(setup.wValue == HID_REPORT_FEATURE_1 && setup.wLength == 8U))
+            && !(setup.wValue_hi == 0x03U && setup.wLength == 8U))
             goto stall;
         if (setup.wLength > 8U)
             setup.wLength = 8U;
@@ -575,8 +575,7 @@ void hid_class_setup(void) MS_NONBANKED
             if (setup.wValue != HID_REPORT_FEATURE_1 || setup.wLength != 9U)
                 goto stall;
         } else {
-            if ((setup.wValue != HID_REPORT_FEATURE_0 && setup.wValue != HID_REPORT_FEATURE_1)
-                || setup.wLength != 8U)
+            if (setup.wValue_hi != 0x03U || setup.wLength != 8U)
                 goto stall;
         }
 #endif

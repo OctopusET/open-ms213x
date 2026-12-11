@@ -300,10 +300,11 @@ Key indirect Synopsys PHY Gen3 registers accessed through `REG_IREG_INDEX`
 | `0xF070` | `-` | `REG_FRAME_BYTES` | LE24 R | V2 live frame byte counter |
 | `0xF082` | `0xF082` | `REG_USB_GLUE_F082` | 8 W | Written `0x00` on USB init |
 | `0xF084..0xF086` | `0xF084..0xF086` | `REG_AUD_TRIPLE_0..2` | 3 B R/W | Audio rate preset triplet (`40 71 02` 48k, `80 71 02` 96k, `FF 6F 02` 192k) |
+| `0xF090` | `-` | `-` | 8 R | Bit 6: MS2131 loop-through HDMI OUT HPD mirror (inverted; canonical sink HPD is `0xFB02[0]`) |
 | `0xF098` | `-` | `REG_AUD_GATE_F098` | 8 R/W | V2 audio init gate (`0x11`) |
 | `0xF0A0..0xF0A6` | `-` | `REG_AUD_MIX1..3`, `REG_AUD_MIX_SRC` | R/W | V2 audio mixers (relocated to `0xD284..0xD289` on V3); `0xF0A6[0]` I2S1 source |
 | `0xF0B0` | `0xF0B0` | `REG_AUD_CTRL` | 8 R/W | Bit 0 enable, bit 2 mute, V3 bit 3 run, V3 `[5:4]` width (`0x10`=24b), V3 bit 6 (`0x40`) 6ch |
-| `0xF0B1..0xF0BB` | `0xF0B1..0xF0BB` | `REG_AUD_CLK_F0B1..F0BB` | 8 R/W | Audio clock/FIFO block (`F0B9..F0BB` V3-only 6ch crossbar nibble map: low/high nibble = even/odd UAC slot source `0..5`; default `10 32 54`, `10 23 54` swaps LFE/FC to SMPTE 5.1) |
+| `0xF0B1..0xF0BB` | `0xF0B1..0xF0BB` | `REG_AUD_CLK_F0B1..F0BB` | 8 R/W | Audio clock/FIFO block (`F0B9..F0BB` V3-only 6ch crossbar nibble map: low/high nibble = even/odd UAC slot source `0..5`; silicon reset `10 32 54` CEA-861, `open-ms213x` sets `0xF0BA = 0x23` (`10 23 54`) by default for native SMPTE 5.1 matching `wChannelConfig = 0x003F`) |
 
 ### `0xF100..0xF16F` / `0xF700..0xF76F`: USB Streamers and V3 Input / Fill DMA / MJPEG Tick
 
@@ -331,7 +332,7 @@ DMA, and the direct-MJPEG tick generator.
 | `-` | `0xF121..0xF123` | `REG_SDRAM_FILL_CNT_0..2` | LE24 W | V3 SDRAM fill DMA 32-bit word count |
 | `-` | `0xF124..0xF126` | `REG_SDRAM_FILL_ADDR_0..2` | LE24 W | V3 SDRAM fill DMA base 32-bit word address |
 | `-` | `0xF127..0xF12A` | `REG_SDRAM_FILL_DATA_0..3` | LE32 W | V3 SDRAM fill DMA 32-bit constant fill pattern |
-| `-` | `0xF130..0xF136` | `REG_S_IN_FMT/WIN/CSC/OUT` | 8 R/W | V3 input staging (`F130[1:0]` 0=RGB/1=444/2=422/3=420, `F131[5]` 420 flag, `F136` RGB24 `0x08`/`0x0C`) |
+| `-` | `0xF130..0xF136` | `REG_S_IN_FMT/WIN/CSC/OUT` | 8 R/W | V3 input staging (`F130[1:0]` 0=RGB/1=444/2=422/3=420, `0x12` forces 4:2:2; `F131[5]` 420 flag; `F135` `0x08` normal / `0x0A` YUY2 transparent bypass; `F136` RGB24 `0x08`/`0x0C`) |
 | `-` | `0xF141..0xF151` | `REG_S_MJPEG_TICK_*` | LE32 / 8 R/W | V3 direct-MJPEG frame tick timer (150 MHz PLL1 reference) |
 
 ### `0xF200..0xF223`: USB PHY and Bring-Up Glue
@@ -370,13 +371,13 @@ have different meanings across generations.
 | Non-S (V2) | S-Series (V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|---|
 | `0xF600` | `0xF600` | `REG_SCALER_STROBE` | 8 R/W | Bit 0 commits scaler update; V2 bit 7 raw bypass |
-| `0xF601` | `0xF604` | `REG_SCALER_HDECIM` / `REG_S_SC1_DECIM` | 8 R/W | Stage-1 horizontal decimation |
+| `0xF601` | `0xF604` | `REG_SCALER_HDECIM` / `REG_S_SC1_DECIM` | 8 R/W | Stage-1 horizontal decimation (`[5:2]` taps); on V2, `[1:0]` controls horizontal half-pixel column blur filter (`0x00` = 1:1 pixel-exact, cleared on `ratio < 1U` with `0xF600[0]` strobe) |
 | `0xF604` | `0xF610` | `REG_SCALER_IN_W` / `REG_S_SC1_IN_W` | LE16 R/W | Stage-1 input width (V2 keeps raw TMDS width under pixel repetition) |
 | `0xF606` | `0xF614` | `REG_OUT_WIDTH` / `REG_S_SC1_OUT_W` | LE16 R/W | Stage-1 output / SDRAM window width |
 | `0xF609` | `0xF605..0xF606` | `REG_SCALER_VDECIM` / `REG_S_SC1_COEF0/1` | 8 R/W | Stage-1 vertical decimation / coefficients |
 | `0xF60C` | `0xF612` | `REG_SCALER_IN_H` / `REG_S_SC1_IN_H` | LE16 R/W | Stage-1 input height |
 | `0xF60E` | `0xF616` | `REG_OUT_HEIGHT` / `REG_S_SC1_OUT_H` | LE16 R/W | Stage-1 output / SDRAM window height |
-| `-` | `0xF618` | `REG_S_SC1_FMT` | 8 R/W | V3 `[2:0]` capture mode: `3` = NV12, `1` = scaler YUY2/MJPEG, `0` = RGB24/direct MJPEG |
+| `-` | `0xF618` | `REG_S_SC1_FMT` | 8 R/W | V3 `[2:0]` capture mode (`3` = NV12, `1` = scaler YUY2/MJPEG, `0` = RGB24/direct MJPEG); bit 4 (`0x10`) disables chroma interpolation (`0x11` in YUY2 transparent bypass) |
 | `0xF620` | `0xF620` | `REG_OTG_STROBE` | 8 R/W | Bit 0 OTG update strobe (self-clearing; polled on V3) |
 | `0xF621` | `0xF621` | `REG_OTG_CTRL` | 8 R/W | OTG enable / control |
 | `0xF622` | `0xF638` | `REG_OTG_HTOTAL` / `REG_S_OTG_HTOTAL` | LE16 R/W | Output `htotal` (halved on V3 dual-pixel NV12) |
@@ -405,7 +406,8 @@ V3).
 | Non-S (V2) | S-Series (V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|---|
 | `0xF6B0` | `0xFC80` | `REG_SHARPNESS` | 8 R/W | Bit 0 enables hardware peaking/sharpness |
-| `0xF6B4..0xF6B5` | `0xFC84..0xFC85` | `REG_PIC_F6B4/F6B5` | 8 R/W | VEHC picture defaults |
+| `0xF6B4` | `0xFC84` | `REG_PIC_F6B4` (`PK_GAIN_HP`) | 8 R/W | Peaking gain (`0x7A` stock, `0x5A` natural, `0x00` minimum) when `0xF6B0`/`0xFC80` bit 0 is enabled |
+| `0xF6B5` | `0xFC85` | `REG_PIC_F6B5` | 8 R/W | VEHC picture default |
 | `0xF6BE` | `0xFC8E` | `REG_LUMA_PROC` | 8 R/W | `0x11` bypasses luma VEHC (neutral); `0x00` enables brightness/contrast |
 | `0xF6BF` | `0xFC8F` | `REG_CHROMA_PROC` | 8 R/W | `0x11` bypasses chroma VEHC (neutral); `0x00` enables saturation/hue |
 | `0xF6C0` | `0xFC90` | `REG_BRIGHTNESS` | i8 R/W | Signed brightness offset (`0x00` neutral) |
@@ -506,13 +508,24 @@ described in the hazards section above.
 | `0xFDE9` | `REG_SERM_CTRL` | 8 R/W | Clear bit 3 before updating serial timing |
 | `0xFDEB` / `0xFDED` | `REG_SERM_TIMING_A/B` | BE16 R/W | Serial clock timing counts (4.0 us / 4.7 us) |
 
-### `0xFF00..0xFF13`: Chip Identity and V2 CPU Clock Select
+### `0xFF00..0xFFFF`: Chip Identity, V2 CPU Clock Select, and V2 Reset
 
 | Non-S (V2) | S-Series (V3) | Symbol (`regs.rs`) | Width / Access | Description |
 |---|---|---|---|---|
 | `0xFF00..0xFF02` | `0xFF00..0xFF02` | `REG_CHIP_ID_213X` | 3 B R | Generation ID: `A7`/`B7 13 0A` (V2 non-S) vs `C7 13 0A` (V3 S-series) |
-| `0xFF10..0xFF12` | `-` | `-` | 3 B R/W | Reads `02 01 00` on V2 (boot status, remap latch, reset control); undecoded `FF FF FF` on V3 (replaced by `SFR 0xFD`, `0xFA`, `0xFE`) |
+| `0xFF10..0xFF12` | `-` | `-` | 3 B R/W | Reads `02 01 00` on V2 (`0xFF10` boot status, `0xFF11` boot remap latch `0`=Mask ROM / `1`=CODE SRAM, `0xFF12` reset control); undecoded `FF FF FF` on V3 (replaced by `SFR 0xFD`, `0xFA`, `0xFE`) |
 | `0xFF13` | `-` | `CPU_CLK_SEL` | 8 R/W | V2 bit 0 selects integer PLL slot 0 (`0x00` = 24 MHz XTAL); replaced by `SFR 0xFC` on V3 |
+| `0xFFFF` | `-` | `-` | 8 R/W | V2 MCU reset trigger (write `0x01`): resets 8051 into `0xFF11` mapping (see silicon note below) |
+
+V2 cold-reset silicon note (`0xFF11` + `0xFFFF`): from a fresh cold boot,
+writing `0xFF11 = 0x00` then `0xFFFF = 0x01` triggers a genuine Mask ROM
+SPI-to-SRAM reload, whereas `0xFF11 = 0x01` + `0xFFFF = 0x01` resets only the
+8051 CPU from existing CODE SRAM. However, once `usb_reenumerate()`
+(`0xFC 0x01`) has executed, `0xFF11 = 0x00` + `0xFFFF = 0x01` hangs
+deterministically (even when executed atomically inside firmware with
+`dwc3_disconnect()`, `EA = 0`, and `spi_init()`), requiring a physical USB
+replug. `MS_CAP2_COLD_RESET` and `ms213x flash --reboot` Mask ROM reload
+therefore remain strictly V3 S-series only.
 
 ## DWC3 Controller Registers via SFR Window A (`0xC110..0xC89F`)
 

@@ -96,7 +96,7 @@ void edid_init(void)
     src_det_last = 0U;
 }
 
-static uint8_t edid_stage_valid(void)
+static uint8_t edid_stage_valid(void) MS_SAMEBANK
 {
     uint8_t i;
     uint8_t sum;

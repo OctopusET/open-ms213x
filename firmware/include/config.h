@@ -17,8 +17,10 @@
 /* Annotate HOME functions so --model-huge emits plain LCALL/RET without banking. */
 #if MS_BANKED
 #define MS_NONBANKED            __nonbanked
+#define MS_SAMEBANK             __nonbanked
 #else
 #define MS_NONBANKED
+#define MS_SAMEBANK
 #endif
 
 /* 1 = HDMI TX loop-out + live DDC hotplug EDID filter (MS2131 / MS2131S), 0 = RX only. */

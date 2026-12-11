@@ -18,8 +18,8 @@ use ms213x_proto::chip::{is_hid_only_pid, is_s_series_pid, lookup_known_device};
 use ms213x_proto::wire::{
     BULK_REPORT_ID, BULK_REPORT_LEN, DescriptorInfo, FEATURE_REPORT_LEN, Framing,
     OP_BULK_FLASH_ARM, OP_READ_FLASH_8, OP_READ_FLASH_BURST, PAYLOAD_LEN, ReadOnlyCmd,
-    classify_report_descriptor, encode_feature_report, validate_bulk_arm_report,
-    validate_flash_report, validate_xfer8_report,
+    bulk_report3_wire_len, classify_report_descriptor, encode_feature_report,
+    validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
 };
 
 use crate::transport::{
@@ -30,6 +30,7 @@ use crate::usbfs::{
 };
 
 const MAX_DESC_BUF: usize = 4096;
+const VENDOR_USAGE_PAGE: u16 = 0xFF00;
 
 #[cfg(target_os = "linux")]
 struct FlockGuard<'a> {
@@ -54,14 +55,57 @@ impl Drop for FlockGuard<'_> {
     }
 }
 
-fn is_vendor_hid_interface(interface_number: i32, usage_page: u16) -> bool {
-    if usage_page != 0 && usage_page != 0xFF00 {
+pub(crate) fn is_vendor_hid_interface(interface_number: i32, usage_page: u16) -> bool {
+    if usage_page == VENDOR_USAGE_PAGE {
+        return true;
+    }
+    if usage_page != 0 {
         return false;
     }
-    if interface_number > 0 && interface_number != 4 {
-        return false;
+    // When usage_page is unreported (0), allow only known MacroSilicon HID interfaces:
+    // normal-mode IF 4, recovery/HID-only IF 0, or unknown (-1).
+    interface_number <= 0 || interface_number == 4
+}
+
+fn usage_page_rank(usage_page: u16) -> u8 {
+    match usage_page {
+        VENDOR_USAGE_PAGE => 0,
+        0 => 1,
+        _ => 2,
     }
-    true
+}
+
+fn cmp_candidate(a: &DeviceInfo, b: &DeviceInfo) -> std::cmp::Ordering {
+    usage_page_rank(a.usage_page)
+        .cmp(&usage_page_rank(b.usage_page))
+        .then_with(|| a.path.cmp(&b.path))
+}
+
+fn hid_device_group_key(dev: &DeviceInfo) -> (u16, u16, Option<String>, Option<String>) {
+    if let Some(port) = dev.port_key() {
+        (dev.vid, dev.pid, Some(port.to_string()), None)
+    } else {
+        (dev.vid, dev.pid, None, dev.serial.clone())
+    }
+}
+
+/// Prefer explicit `usage_page == 0xFF00` HID nodes over fallback (`0` / other) HID nodes
+/// belonging to the same physical device, and order candidates with `0xFF00` ranked first.
+pub(crate) fn prefer_vendor_usage_page(mut candidates: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
+    let vendor_groups: HashSet<(u16, u16, Option<String>, Option<String>)> = candidates
+        .iter()
+        .filter(|d| d.transport_kind == TransportKind::Hidraw && d.usage_page == VENDOR_USAGE_PAGE)
+        .map(hid_device_group_key)
+        .collect();
+
+    candidates.retain(|d| {
+        if d.transport_kind != TransportKind::Hidraw || d.usage_page == VENDOR_USAGE_PAGE {
+            return true;
+        }
+        !vendor_groups.contains(&hid_device_group_key(d))
+    });
+    candidates.sort_by(cmp_candidate);
+    candidates
 }
 
 fn clean_opt_string(s: Option<&str>) -> Option<String> {
@@ -224,8 +268,7 @@ fn collect_candidates(
         });
     }
 
-    devices.sort_by(|a, b| a.path.cmp(&b.path));
-    devices
+    prefer_vendor_usage_page(devices)
 }
 
 /// Merge `hidraw` and `usbfs` discovery lists, deduplicating by `(vid, pid, port_key, iface)`
@@ -238,6 +281,7 @@ pub(crate) fn merge_and_dedup_devices(
     hid_nodes: Vec<DeviceInfo>,
     usb_nodes: Vec<DeviceInfo>,
 ) -> Vec<DeviceInfo> {
+    let hid_nodes = prefer_vendor_usage_page(hid_nodes);
     let mut merged = Vec::with_capacity(hid_nodes.len() + usb_nodes.len());
     let mut seen: HashSet<(u16, u16, String, i32)> = HashSet::new();
     let mut portless_hid_counts: HashMap<(u16, u16, i32), usize> = HashMap::new();
@@ -271,7 +315,7 @@ pub(crate) fn merge_and_dedup_devices(
         merged.push(node);
     }
 
-    merged.sort_by(|a, b| a.path.cmp(&b.path));
+    merged.sort_by(cmp_candidate);
     merged
 }
 
@@ -279,7 +323,7 @@ pub(crate) fn filter_candidates(
     mut candidates: Vec<DeviceInfo>,
     selector: &DeviceSelector,
 ) -> Vec<DeviceInfo> {
-    candidates.sort_by(|a, b| a.path.cmp(&b.path));
+    candidates.sort_by(cmp_candidate);
     candidates
         .into_iter()
         .enumerate()
@@ -292,9 +336,12 @@ pub(crate) fn select_single_device(
     candidates: Vec<DeviceInfo>,
     selector: &DeviceSelector,
 ) -> Result<DeviceInfo, TransportError> {
-    let matched = filter_candidates(candidates, selector);
+    let mut matched = filter_candidates(candidates, selector);
     if matched.is_empty() {
         return Err(TransportError::NoDevice);
+    }
+    if matched.len() > 1 {
+        matched = prefer_vendor_usage_page(matched);
     }
     if matched.len() > 1 {
         let candidates = matched
@@ -443,6 +490,7 @@ pub struct HidTransport {
     info: DeviceInfo,
     framing: Framing,
     has_bulk_report3: bool,
+    report3_payload_len: Option<usize>,
     unshifted_report1: bool,
     #[cfg(target_os = "linux")]
     lock_file: Option<std::fs::File>,
@@ -454,9 +502,88 @@ impl fmt::Debug for HidTransport {
             .field("info", &self.info)
             .field("framing", &self.framing)
             .field("has_bulk_report3", &self.has_bulk_report3)
+            .field("report3_payload_len", &self.report3_payload_len)
             .field("unshifted_report1", &self.unshifted_report1)
             .finish()
     }
+}
+
+fn read_bulk_report3_with<FGet>(
+    wire_len: usize,
+    armed_len: usize,
+    buf: &mut [u8; BULK_REPORT_LEN],
+    mut get_feature: FGet,
+) -> Result<usize, TransportError>
+where
+    FGet: FnMut(&mut [u8]) -> Result<usize, String>,
+{
+    buf.fill(0);
+    if wire_len == BULK_REPORT_LEN {
+        buf[0] = BULK_REPORT_ID;
+        match get_feature(buf) {
+            Ok(n) if n > armed_len && buf[0] == BULK_REPORT_ID => Ok(armed_len),
+            Ok(n) => {
+                if buf[0] != BULK_REPORT_ID {
+                    Err(TransportError::Proto(ProtoError::ReportIdMismatch {
+                        expected: BULK_REPORT_ID,
+                        actual: buf[0],
+                    }))
+                } else {
+                    Err(TransportError::ShortTransfer {
+                        expected: armed_len + 1,
+                        actual: n,
+                    })
+                }
+            }
+            Err(e) => Err(TransportError::Hid(format!(
+                "Report 3 get_feature_report failed: {e}"
+            ))),
+        }
+    } else {
+        let mut wire = vec![0u8; wire_len];
+        wire[0] = BULK_REPORT_ID;
+        match get_feature(&mut wire) {
+            Ok(n) if n > armed_len && wire[0] == BULK_REPORT_ID => {
+                let copy_len = n.min(BULK_REPORT_LEN);
+                buf[..copy_len].copy_from_slice(&wire[..copy_len]);
+                Ok(armed_len)
+            }
+            Ok(n) => {
+                if wire[0] != BULK_REPORT_ID {
+                    Err(TransportError::Proto(ProtoError::ReportIdMismatch {
+                        expected: BULK_REPORT_ID,
+                        actual: wire[0],
+                    }))
+                } else {
+                    Err(TransportError::ShortTransfer {
+                        expected: armed_len + 1,
+                        actual: n,
+                    })
+                }
+            }
+            Err(e) => Err(TransportError::Hid(format!(
+                "Report 3 get_feature_report failed: {e}"
+            ))),
+        }
+    }
+}
+
+fn write_bulk_report3_with<FSend>(
+    wire_len: usize,
+    payload_report: &[u8; BULK_REPORT_LEN],
+    mut send_feature: FSend,
+) -> Result<(), TransportError>
+where
+    FSend: FnMut(&[u8]) -> Result<(), String>,
+{
+    let res = if wire_len == BULK_REPORT_LEN {
+        send_feature(payload_report)
+    } else {
+        let mut wire = vec![0xFFu8; wire_len];
+        wire[..BULK_REPORT_LEN].copy_from_slice(payload_report);
+        send_feature(&wire)
+    };
+    res.map_err(|e| TransportError::Hid(format!("Report 3 write send_feature_report failed: {e}")))
 }
 
 impl HidTransport {
@@ -526,6 +653,7 @@ impl HidTransport {
             info,
             framing: dinfo.framing,
             has_bulk_report3: dinfo.has_bulk_report3,
+            report3_payload_len: dinfo.report3_payload_len,
             unshifted_report1: false,
             #[cfg(target_os = "linux")]
             lock_file,
@@ -563,6 +691,10 @@ impl Transport for HidTransport {
 
     fn has_bulk_report3(&self) -> bool {
         self.has_bulk_report3
+    }
+
+    fn bulk_report3_payload_len(&self) -> Option<usize> {
+        self.report3_payload_len
     }
 
     fn device_info(&self) -> &DeviceInfo {
@@ -606,6 +738,10 @@ impl Transport for HidTransport {
         if self.framing != Framing::NumberedReport1 || !self.has_bulk_report3 {
             return Err(TransportError::UnsupportedBulkRead);
         }
+        let wire_len = self
+            .report3_payload_len
+            .and_then(bulk_report3_wire_len)
+            .ok_or(TransportError::UnsupportedBulkRead)?;
         let armed_len = usize::from(validate_bulk_arm_report(
             arm_report,
             self.info.vid,
@@ -624,32 +760,16 @@ impl Transport for HidTransport {
             TransportError::Hid(format!("0xE7 arm send_feature_report failed: {e}"))
         })?;
 
-        buf.fill(0);
-        buf[0] = BULK_REPORT_ID;
-        match self.device.get_feature_report(buf) {
-            Ok(n) if n > armed_len && buf[0] == BULK_REPORT_ID => Ok(armed_len),
-            Ok(n) => {
-                // Disarm hid_spi_todo with 0xFD while still holding flock before returning error.
-                self.disarm_bulk_unlocked();
-                if buf[0] != BULK_REPORT_ID {
-                    Err(TransportError::Proto(ProtoError::ReportIdMismatch {
-                        expected: BULK_REPORT_ID,
-                        actual: buf[0],
-                    }))
-                } else {
-                    Err(TransportError::ShortTransfer {
-                        expected: armed_len + 1,
-                        actual: n,
-                    })
-                }
-            }
-            Err(e) => {
-                self.disarm_bulk_unlocked();
-                Err(TransportError::Hid(format!(
-                    "Report 3 get_feature_report failed: {e}"
-                )))
-            }
+        let res = read_bulk_report3_with(wire_len, armed_len, buf, |wire| {
+            self.device
+                .get_feature_report(wire)
+                .map_err(|e| e.to_string())
+        });
+        if res.is_err() {
+            // Disarm hid_spi_todo with 0xFD while still holding flock before returning error.
+            self.disarm_bulk_unlocked();
         }
+        res
     }
 
     fn send_flash_cmd(&mut self, report: &[u8; FEATURE_REPORT_LEN]) -> Result<(), TransportError> {
@@ -683,6 +803,10 @@ impl Transport for HidTransport {
         if self.framing != Framing::NumberedReport1 || !self.has_bulk_report3 {
             return Err(TransportError::UnsupportedBulkWrite);
         }
+        let wire_len = self
+            .report3_payload_len
+            .and_then(bulk_report3_wire_len)
+            .ok_or(TransportError::UnsupportedBulkWrite)?;
         validate_flash_report(
             arm_report,
             self.info.vid,
@@ -711,13 +835,15 @@ impl Transport for HidTransport {
         self.device.send_feature_report(arm_report).map_err(|e| {
             TransportError::Hid(format!("0xE7 write arm send_feature_report failed: {e}"))
         })?;
-        if let Err(e) = self.device.send_feature_report(payload_report) {
+        let res = write_bulk_report3_with(wire_len, payload_report, |wire| {
+            self.device
+                .send_feature_report(wire)
+                .map_err(|e| e.to_string())
+        });
+        if res.is_err() {
             self.disarm_bulk_unlocked();
-            return Err(TransportError::Hid(format!(
-                "Report 3 write send_feature_report failed: {e}"
-            )));
         }
-        Ok(())
+        res
     }
 
     fn read_flash_8_unshifted(&mut self, offset: u32) -> Result<[u8; PAYLOAD_LEN], TransportError> {
@@ -824,6 +950,13 @@ impl Transport for UnifiedTransport {
         match self {
             Self::Hid(t) => t.has_bulk_report3(),
             Self::Usb(t) => t.has_bulk_report3(),
+        }
+    }
+
+    fn bulk_report3_payload_len(&self) -> Option<usize> {
+        match self {
+            Self::Hid(t) => t.bulk_report3_payload_len(),
+            Self::Usb(t) => t.bulk_report3_payload_len(),
         }
     }
 
@@ -1276,5 +1409,246 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn vendor_hid_interface_accepts_ff00_on_any_iface_and_preserves_linux_fallbacks() {
+        // Explicit vendor usage page 0xFF00 is accepted on any interface number
+        // (including non-4 vendor HID interfaces on multi-interface S-series builds).
+        for iface in [-1, 0, 1, 2, 3, 4, 5, 6] {
+            assert!(is_vendor_hid_interface(iface, 0xFF00));
+        }
+
+        // Unreported usage page (0) preserves Linux normal-mode IF 4, recovery IF 0, and -1,
+        // while rejecting unrelated interfaces.
+        assert!(is_vendor_hid_interface(-1, 0));
+        assert!(is_vendor_hid_interface(0, 0));
+        assert!(is_vendor_hid_interface(4, 0));
+        for iface in [1, 2, 3, 5, 6] {
+            assert!(!is_vendor_hid_interface(iface, 0));
+        }
+
+        // Standard/non-vendor usage pages are always rejected, even on IF 0 or IF 4.
+        for usage_page in [0x0001u16, 0x000C, 0xFF01, 0xFFFF] {
+            for iface in [-1, 0, 4, 5] {
+                assert!(!is_vendor_hid_interface(iface, usage_page));
+            }
+        }
+    }
+
+    #[test]
+    fn prefer_vendor_usage_page_ranks_and_disambiguates_multi_interface_s_series() {
+        // Linux multi-interface S-series on the same USB port: fallback usage_page=0 has an
+        // alphabetically earlier path, while vendor usage_page=0xFF00 is on IF 5.
+        let mut fallback = make_candidate(0x2132, ChipModel::Ms2130s, "SER30S", "/dev/hidraw0");
+        fallback.interface_number = 4;
+        fallback.usage_page = 0;
+
+        let mut vendor = make_candidate(0x2132, ChipModel::Ms2130s, "SER30S", "/dev/hidraw5");
+        vendor.interface_number = 5;
+        vendor.usage_page = 0xFF00;
+        vendor.hid_phys = Some("usb-0000:00:14.0-1/input5".into());
+
+        // Ranking puts usage_page == 0xFF00 ahead of 0 regardless of path order.
+        let ranked = filter_candidates(
+            vec![fallback.clone(), vendor.clone()],
+            &DeviceSelector::default(),
+        );
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].path, "/dev/hidraw5");
+        assert_eq!(ranked[0].usage_page, 0xFF00);
+        assert_eq!(ranked[1].path, "/dev/hidraw0");
+
+        // Selection and dedup pick the 0xFF00 node cleanly without AmbiguousDevice.
+        let chosen = select_single_device(
+            vec![fallback.clone(), vendor.clone()],
+            &DeviceSelector::default(),
+        )
+        .unwrap();
+        assert_eq!(chosen.path, "/dev/hidraw5");
+        assert_eq!(chosen.interface_number, 5);
+
+        let merged = merge_and_dedup_devices(vec![fallback.clone(), vendor.clone()], vec![]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].path, "/dev/hidraw5");
+
+        // Explicit --path still selects the fallback node if specifically requested.
+        let explicit = select_single_device(
+            vec![fallback.clone(), vendor.clone()],
+            &DeviceSelector {
+                path: Some("/dev/hidraw0".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(explicit.path, "/dev/hidraw0");
+
+        // Portless macOS/Windows multi-interface S-series (with or without serial): 0xFF00 wins.
+        for serial in [Some("MACSER".to_string()), None] {
+            let mut win_zero = make_candidate(
+                0x2132,
+                ChipModel::Ms2130s,
+                "",
+                "IOService:/AppleUSBXHCI/IOHIDDevice@0",
+            );
+            win_zero.serial = serial.clone();
+            win_zero.busnum = None;
+            win_zero.devnum = None;
+            win_zero.usb_port = None;
+            win_zero.hid_phys = None;
+            win_zero.interface_number = 4;
+            win_zero.usage_page = 0;
+
+            let mut win_ff00 = win_zero.clone();
+            win_ff00.path = "IOService:/AppleUSBXHCI/IOHIDDevice@9".into();
+            win_ff00.interface_number = 5;
+            win_ff00.usage_page = 0xFF00;
+
+            let picked =
+                select_single_device(vec![win_zero, win_ff00], &DeviceSelector::default()).unwrap();
+            assert_eq!(picked.path, "IOService:/AppleUSBXHCI/IOHIDDevice@9");
+            assert_eq!(picked.usage_page, 0xFF00);
+        }
+
+        // Single fallback Linux normal (IF 4) and recovery (IF 0) nodes with usage_page=0 survive
+        // when no 0xFF00 sibling exists.
+        let only_fallback =
+            select_single_device(vec![fallback.clone()], &DeviceSelector::default()).unwrap();
+        assert_eq!(only_fallback.path, "/dev/hidraw0");
+
+        let mut rec_zero = make_candidate(0x0001, ChipModel::Ms213xRomV3, "", "/dev/hidraw2");
+        rec_zero.interface_number = 0;
+        rec_zero.usage_page = 0;
+        let only_rec = select_single_device(vec![rec_zero], &DeviceSelector::default()).unwrap();
+        assert_eq!(only_rec.path, "/dev/hidraw2");
+        assert_eq!(only_rec.interface_number, 0);
+
+        // Two distinct physical devices (different USB ports), one 0xFF00 and one 0, must remain
+        // ambiguous so a second attached board is never silently ignored.
+        let mut board_b = fallback;
+        board_b.path = "/dev/hidraw9".into();
+        board_b.usb_port = Some("1-2".into());
+        board_b.hid_phys = Some("usb-0000:00:14.0-2/input4".into());
+        let err =
+            select_single_device(vec![vendor, board_b], &DeviceSelector::default()).unwrap_err();
+        assert!(matches!(
+            err,
+            TransportError::AmbiguousDevice { count: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn bulk_report3_framing_supports_4096_and_4097_wire_lengths() {
+        // Descriptor with Report ID 3 Count = 4096 (96 00 10 -> 4097 wire bytes).
+        let mut desc_4096 = HID_REPORT_VS;
+        desc_4096[47] = 0x00;
+        desc_4096[48] = 0x10;
+
+        let selector = DeviceSelector {
+            path: Some("/dev/hidraw10".into()),
+            ..Default::default()
+        };
+        let (_, info, dinfo) = open_selected_with(
+            dual_s_candidates(),
+            &selector,
+            |path| Ok(path.to_string()),
+            |_| Ok(desc_4096.to_vec()),
+        )
+        .unwrap();
+        assert_eq!(info.has_bulk_report3, Some(true));
+        assert!(dinfo.has_bulk_report3);
+        assert_eq!(dinfo.report3_payload_len, Some(4096));
+        assert_eq!(dinfo.report3_wire_len(), Some(4097));
+
+        // Read with 4096-byte wire length passes a 4096-byte buffer directly.
+        let mut out_4096 = [0u8; BULK_REPORT_LEN];
+        let mut seen_read_len = 0usize;
+        let got = read_bulk_report3_with(4096, 4095, &mut out_4096, |wire| {
+            seen_read_len = wire.len();
+            assert_eq!(wire[0], BULK_REPORT_ID);
+            wire[1] = 0x3C;
+            wire[4095] = 0xC3;
+            Ok(4096)
+        })
+        .unwrap();
+        assert_eq!(seen_read_len, 4096);
+        assert_eq!(got, 4095);
+        assert_eq!(out_4096[0], BULK_REPORT_ID);
+        assert_eq!(out_4096[1], 0x3C);
+        assert_eq!(out_4096[4095], 0xC3);
+
+        // Read with 4097-byte wire length passes a 4097-byte buffer and unpacks [0..4096].
+        let mut out_4097 = [0u8; BULK_REPORT_LEN];
+        let mut seen_read_len_4097 = 0usize;
+        let got = read_bulk_report3_with(4097, 4095, &mut out_4097, |wire| {
+            seen_read_len_4097 = wire.len();
+            assert_eq!(wire[0], BULK_REPORT_ID);
+            wire[1] = 0xA5;
+            wire[4095] = 0x5A;
+            wire[4096] = 0xEE;
+            Ok(4097)
+        })
+        .unwrap();
+        assert_eq!(seen_read_len_4097, 4097);
+        assert_eq!(got, 4095);
+        assert_eq!(out_4097[0], BULK_REPORT_ID);
+        assert_eq!(out_4097[1], 0xA5);
+        assert_eq!(out_4097[4095], 0x5A);
+
+        // Short transfer and wrong Report ID fail cleanly on 4097-byte wire transfers too.
+        let mut err_buf = [0u8; BULK_REPORT_LEN];
+        let short_err = read_bulk_report3_with(4097, 16, &mut err_buf, |wire| {
+            assert_eq!(wire.len(), 4097);
+            Ok(16)
+        })
+        .unwrap_err();
+        assert!(matches!(
+            short_err,
+            TransportError::ShortTransfer {
+                expected: 17,
+                actual: 16
+            }
+        ));
+
+        let id_err = read_bulk_report3_with(4097, 16, &mut err_buf, |wire| {
+            wire[0] = 0x01;
+            Ok(4097)
+        })
+        .unwrap_err();
+        assert!(matches!(
+            id_err,
+            TransportError::Proto(ProtoError::ReportIdMismatch {
+                expected: BULK_REPORT_ID,
+                actual: 0x01
+            })
+        ));
+
+        // Write with 4096-byte wire length sends 4096 bytes untouched.
+        let mut payload = [0xFFu8; BULK_REPORT_LEN];
+        payload[0] = BULK_REPORT_ID;
+        payload[1] = 0x12;
+        payload[4095] = 0x34;
+
+        let mut sent_4096 = Vec::new();
+        write_bulk_report3_with(4096, &payload, |wire| {
+            sent_4096 = wire.to_vec();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sent_4096.len(), 4096);
+        assert_eq!(sent_4096[0], BULK_REPORT_ID);
+        assert_eq!(sent_4096[1], 0x12);
+        assert_eq!(sent_4096[4095], 0x34);
+
+        // Write with 4097-byte wire length pads byte 4096 with 0xFF (SPI NOR erased value).
+        let mut sent_4097 = Vec::new();
+        write_bulk_report3_with(4097, &payload, |wire| {
+            sent_4097 = wire.to_vec();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sent_4097.len(), 4097);
+        assert_eq!(&sent_4097[..4096], &payload[..]);
+        assert_eq!(sent_4097[4096], 0xFF);
     }
 }

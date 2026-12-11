@@ -11,7 +11,9 @@ use thiserror::Error;
 
 use ms213x_proto::ProtoError;
 use ms213x_proto::chip::{ChipFamily, ChipModel, lookup_known_device};
-use ms213x_proto::wire::{BULK_REPORT_LEN, FEATURE_REPORT_LEN, Framing, PAYLOAD_LEN};
+use ms213x_proto::wire::{
+    BULK_CHUNK_MAX, BULK_REPORT_LEN, FEATURE_REPORT_LEN, Framing, PAYLOAD_LEN,
+};
 
 /// Errors produced by HID/USB enumeration, opening, locking, or transfer layers.
 #[derive(Debug, Error)]
@@ -207,9 +209,16 @@ pub trait Transport {
     /// Active HID Feature Report framing determined from the HID report descriptor.
     fn framing(&self) -> Framing;
 
-    /// True if the device's report descriptor exposes Report ID 3 (4095-byte bulk feature read/write).
+    /// True if the device's report descriptor exposes Report ID 3 (4095- or 4096-byte bulk
+    /// feature read/write).
     fn has_bulk_report3(&self) -> bool {
         false
+    }
+
+    /// Report ID 3 payload length declared by the HID report descriptor (`4095` or `4096`),
+    /// or `None` when Report ID 3 bulk transfers are unavailable.
+    fn bulk_report3_payload_len(&self) -> Option<usize> {
+        self.has_bulk_report3().then_some(BULK_CHUNK_MAX)
     }
 
     /// USB/HID metadata of the connected device.
@@ -233,7 +242,8 @@ pub trait Transport {
         report: &[u8; FEATURE_REPORT_LEN],
     ) -> Result<[u8; FEATURE_REPORT_LEN], TransportError>;
 
-    /// Atomic `SET_REPORT(1, 0xE7 arm)` followed directly by `GET_REPORT(3)` (4096 B).
+    /// Atomic `SET_REPORT(1, 0xE7 arm)` followed directly by `GET_REPORT(3)` (4096 or 4097 B
+    /// on the wire depending on the device's Report 3 descriptor size).
     ///
     /// Pairing `SET_REPORT(1, 0xE7)` directly with `GET_REPORT(3)` inside one atomic call
     /// guarantees `GET_REPORT(1)` is never invoked while `hid_spi_todo > 0`.
@@ -258,7 +268,8 @@ pub trait Transport {
         Err(TransportError::UnsupportedFlashOp)
     }
 
-    /// Atomic `SET_REPORT(1, 0xE7 arm)` followed directly by `SET_REPORT(3, payload)` (4096 B).
+    /// Atomic `SET_REPORT(1, 0xE7 arm)` followed directly by `SET_REPORT(3, payload)` (4096 or
+    /// 4097 B on the wire depending on the device's Report 3 descriptor size).
     ///
     /// Disarms `hid_spi_todo` via `0xFD` on failure while holding any device lock.
     fn bulk_write_flash_chunk(

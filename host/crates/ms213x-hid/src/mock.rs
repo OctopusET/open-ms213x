@@ -33,13 +33,14 @@ use ms213x_proto::regs::{
     XRAM_TELEMETRY_BASE,
 };
 use ms213x_proto::wire::{
-    BULK_REPORT_ID, BULK_REPORT_LEN, CFG_SUB_EDID_CMD, FEATURE_REPORT_LEN, FLASH_BURST_MAX,
-    Framing, OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR, OP_FLASH_SIZE,
-    OP_HID_ONLY_SET, OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_READ_SFR,
-    OP_WRITE_DATA, OP_WRITE_FLASH_1, OP_WRITE_FLASH_4, OP_WRITE_SFR, OPEN_CFG_ACK_MASK,
-    OPEN_CFG_SUB_GET_DEFAULT, OPEN_CFG_SUB_GET_INFO, OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM,
-    OPEN_CFG_SUB_SET_KEY, PAYLOAD_LEN, SECTOR_SIZE, classify_report_descriptor, is_sfr_readable,
-    is_sfr_writable, validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
+    BULK_CHUNK_MAX, BULK_REPORT_ID, BULK_REPORT_LEN, CFG_SUB_EDID_CMD, FEATURE_REPORT_LEN,
+    FLASH_BURST_MAX, Framing, OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR,
+    OP_FLASH_SIZE, OP_HID_ONLY_SET, OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8,
+    OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA, OP_WRITE_FLASH_1, OP_WRITE_FLASH_4,
+    OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT, OPEN_CFG_SUB_GET_INFO,
+    OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY, PAYLOAD_LEN, SECTOR_SIZE,
+    classify_report_descriptor, is_sfr_readable, is_sfr_writable, validate_bulk_arm_report,
+    validate_flash_report, validate_xfer8_report,
 };
 
 use crate::hid::{filter_candidates, select_single_device};
@@ -133,6 +134,7 @@ pub struct MockTransport {
     family: ChipFamily,
     framing: Framing,
     has_bulk_report3: bool,
+    report3_payload_len: Option<usize>,
     info: DeviceInfo,
     normal_vid: u16,
     normal_pid: u16,
@@ -222,6 +224,7 @@ impl MockTransport {
             family,
             framing,
             has_bulk_report3: has_bulk,
+            report3_payload_len: has_bulk.then_some(BULK_CHUNK_MAX),
             info,
             normal_vid: vid,
             normal_pid: pid,
@@ -269,6 +272,7 @@ impl MockTransport {
         let dinfo = classify_report_descriptor(descriptor, vid, pid)?;
         let mut mock = Self::new(vid, pid, family, dinfo.framing);
         mock.has_bulk_report3 = dinfo.has_bulk_report3;
+        mock.report3_payload_len = dinfo.report3_payload_len;
         mock.info.descriptor_len = Some(dinfo.len);
         mock.info.has_bulk_report3 = Some(dinfo.has_bulk_report3);
         Ok(mock)
@@ -592,6 +596,11 @@ impl MockTransport {
 
         self.framing = framing;
         self.has_bulk_report3 = has_bulk;
+        self.report3_payload_len = if has_bulk {
+            self.report3_payload_len.or(Some(BULK_CHUNK_MAX))
+        } else {
+            None
+        };
         self.unshifted_report1 = false;
         self.hid_spi_todo = 0;
 
@@ -645,6 +654,10 @@ impl Transport for MockTransport {
 
     fn has_bulk_report3(&self) -> bool {
         self.has_bulk_report3
+    }
+
+    fn bulk_report3_payload_len(&self) -> Option<usize> {
+        self.report3_payload_len
     }
 
     fn device_info(&self) -> &DeviceInfo {
@@ -1236,6 +1249,7 @@ pub struct MockHandle {
     info: DeviceInfo,
     framing: Framing,
     has_bulk_report3: bool,
+    report3_payload_len: Option<usize>,
 }
 
 impl MockHandle {
@@ -1245,12 +1259,14 @@ impl MockHandle {
         let info = dev.device_info().clone();
         let framing = dev.framing();
         let has_bulk_report3 = dev.has_bulk_report3();
+        let report3_payload_len = dev.bulk_report3_payload_len();
         drop(dev);
         Self {
             inner,
             info,
             framing,
             has_bulk_report3,
+            report3_payload_len,
         }
     }
 }
@@ -1262,6 +1278,10 @@ impl Transport for MockHandle {
 
     fn has_bulk_report3(&self) -> bool {
         self.has_bulk_report3
+    }
+
+    fn bulk_report3_payload_len(&self) -> Option<usize> {
+        self.report3_payload_len
     }
 
     fn device_info(&self) -> &DeviceInfo {
@@ -1871,5 +1891,31 @@ mod tests {
             rec.read_flash_8_unshifted(0).unwrap(),
             [0x3C, 0xC3, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66]
         );
+    }
+
+    #[test]
+    fn mock_open_with_descriptor_tracks_report3_4095_and_4096_lengths() {
+        const DESC_4095: [u8; 54] = [
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
+            0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x08, 0x09, 0x01, 0xB1,
+            0x02, 0x85, 0x02, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x3F, 0x09, 0x01,
+            0xB1, 0x02, 0x85, 0x03, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x96, 0xFF, 0x0F,
+            0x09, 0x01, 0xB1, 0x02, 0xC0,
+        ];
+        let mut desc_4096 = DESC_4095;
+        desc_4096[47] = 0x00;
+        desc_4096[48] = 0x10;
+
+        let dev_4095 =
+            MockTransport::open_with_descriptor(0x345F, 0x2133, ChipFamily::V3, &DESC_4095)
+                .unwrap();
+        assert!(dev_4095.has_bulk_report3());
+        assert_eq!(dev_4095.bulk_report3_payload_len(), Some(4095));
+
+        let dev_4096 =
+            MockTransport::open_with_descriptor(0x345F, 0x2133, ChipFamily::V3, &desc_4096)
+                .unwrap();
+        assert!(dev_4096.has_bulk_report3());
+        assert_eq!(dev_4096.bulk_report3_payload_len(), Some(4096));
     }
 }

@@ -90,7 +90,7 @@ void pll_s_program(uint8_t inst, uint16_t clk_10k)
     }
 
     nint = (uint8_t)(vco / SPLL_REF_10K);
-    rem  = vco % SPLL_REF_10K;
+    rem  = vco - ((uint32_t)((uint16_t)nint * 75U) << 5);
     frac = (rem << 20) / SPLL_REF_10K;
 
     XBYTE[base + SPLL_OFF_CTL1] &= (uint8_t)~0x40U;
@@ -195,13 +195,13 @@ static __xdata uint16_t otg_in_vs;
 static __xdata uint16_t otg_in_ve;
 #endif
 
-static void write_le16_reg(uint16_t addr, uint16_t val)
+static void write_le16_reg(uint16_t addr, uint16_t val) MS_SAMEBANK
 {
     XBYTE[addr]      = (uint8_t)val;
     XBYTE[addr + 1U] = (uint8_t)(val >> 8);
 }
 
-static void write_le24_reg(uint16_t addr, uint32_t val)
+static void write_le24_reg(uint16_t addr, uint32_t val) MS_SAMEBANK
 {
     XBYTE[addr]      = (uint8_t)val;
     XBYTE[addr + 1U] = (uint8_t)(val >> 8);
@@ -224,8 +224,13 @@ void copy_timing_code(__xdata struct video_timing *dst,
     dst->vsyncwidth = src->vsyncwidth;
 }
 
+void video_reset_in_timing_1080p(void)
+{
+    copy_timing_code(&in_timing, &video_modes[VIDEO_MODE_1080P_IDX]);
+}
+
 #if !MS_IS_S_SERIES
-static void fracpll_enable(uint8_t on)
+static void fracpll_enable(uint8_t on) MS_SAMEBANK
 {
     if (on != 0U) {
         XBYTE[REG_FRACPLL_CTL] &= (uint8_t)~0x07U;
@@ -239,7 +244,7 @@ static void fracpll_enable(uint8_t on)
     }
 }
 
-static void pixel_pll_program(uint16_t clk_10k)
+static void pixel_pll_program(uint16_t clk_10k) MS_SAMEBANK
 {
     uint8_t i;
     uint8_t sel = 0U;
@@ -260,7 +265,7 @@ static void pixel_pll_program(uint16_t clk_10k)
     }
 
     nint = (uint8_t)(vco / PIXCLK_REF_10K);
-    rem  = vco % PIXCLK_REF_10K;
+    rem  = vco - ((uint32_t)((uint16_t)nint * 75U) << 5);
     frac = (rem << 20) / PIXCLK_REF_10K;
 
     XBYTE[REG_FRACPLL_CTL1] &= (uint8_t)~0x40U;
@@ -283,7 +288,7 @@ static void pixel_pll_program(uint16_t clk_10k)
     XBYTE[REG_FRACPLL_CTL16] = 0x01U;
 }
 
-static void pixclk_wait_ready(void)
+static void pixclk_wait_ready(void) MS_SAMEBANK
 {
     uint8_t retries;
 
@@ -294,7 +299,7 @@ static void pixclk_wait_ready(void)
     }
 }
 
-static void pll2_enable_180m(void)
+static void pll2_enable_180m(void) MS_SAMEBANK
 {
     uint8_t retries;
 
@@ -331,7 +336,7 @@ static void pll2_enable_180m(void)
     }
 }
 
-static void pll2_power_off(void)
+static void pll2_power_off(void) MS_SAMEBANK
 {
     XBYTE[REG_PLL2_CTL]  &= (uint8_t)~0x01U;
     XBYTE[REG_CLK_GATE]  &= (uint8_t)~0x02U;
@@ -428,13 +433,13 @@ void rx_interlace_set(uint8_t interlaced)
 }
 
 #if !MS_IS_S_SERIES
-static uint16_t abs_diff_u16(uint16_t a, uint16_t b)
+static uint16_t abs_diff_u16(uint16_t a, uint16_t b) MS_SAMEBANK
 {
     return (a >= b) ? (uint16_t)(a - b) : (uint16_t)(b - a);
 }
 #endif
 
-static void scale_in_pixclk_dc(uint8_t cd)
+static void scale_in_pixclk_dc(uint8_t cd) MS_SAMEBANK
 {
     if (cd == 1U) {
         vid_pclk32 = (uint32_t)in_timing.pixclk << 2;
@@ -477,7 +482,7 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
         code = 0U;
 
     XBYTE[REG_S_IN_FMT] = (XBYTE[REG_S_IN_FMT] & 0xFCU) | 0x10U | code;
-    XBYTE[REG_S_IN_CSC] |= 0x08U;
+    XBYTE[REG_S_IN_CSC] = 0x08U;
 
     /* Explicitly clear 0xF131[5] whenever not YUV420 to avoid stale latch state. */
     if (info->color_space == HDMI_YUV420) {
@@ -614,7 +619,7 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
 }
 
 #if MS_IS_S_SERIES
-static void otg_write_win_s(uint16_t base, uint16_t hs, uint16_t he, uint16_t vs, uint16_t ve)
+static void otg_write_win_s(uint16_t base, uint16_t hs, uint16_t he, uint16_t vs, uint16_t ve) MS_SAMEBANK
 {
     write_le16_reg(base,      hs);
     write_le16_reg(base + 2U, he);
@@ -622,7 +627,7 @@ static void otg_write_win_s(uint16_t base, uint16_t hs, uint16_t he, uint16_t vs
     write_le16_reg(base + 6U, ve);
 }
 #else
-static void otg_write_win(uint16_t base, uint16_t hs, uint16_t he, uint16_t vs, uint16_t ve)
+static void otg_write_win(uint16_t base, uint16_t hs, uint16_t he, uint16_t vs, uint16_t ve) MS_SAMEBANK
 {
     write_le16_reg(base,        hs);
     write_le16_reg(base + 2U,   he);
@@ -709,7 +714,7 @@ void out_timing_apply(const __xdata struct video_timing *t)
 }
 
 #if !MS_IS_S_SERIES
-static void output_recycle_twice(void)
+static void output_recycle_twice(void) MS_SAMEBANK
 {
     uint8_t pass;
 
@@ -750,7 +755,7 @@ void s_capture_ctl_apply(void)
         XBYTE[REG_CAPTURE_CTL] |= 0x03U;
 }
 
-static void s_win_pll2_rearm(void)
+static void s_win_pll2_rearm(void) MS_SAMEBANK
 {
     uint8_t pm = XBYTE[XRAM_PATH_MODE];
     uint16_t base = ((pm & 0x0CU) != 0U) ? REG_S_MJPEG_SDRAM_BASE : 0xF580U;
@@ -800,7 +805,7 @@ void pixclk_set_divider(uint8_t div)
 
 #if MS_IS_S_SERIES
 /* Matches scaler_apply_state() transparent RGB24 bypass condition (0xF136=0x0C). */
-static uint8_t s_rgb24_bypass_active(void)
+static uint8_t s_rgb24_bypass_active(void) MS_SAMEBANK
 {
     uint8_t pu_neutral;
 
@@ -815,6 +820,31 @@ static uint8_t s_rgb24_bypass_active(void)
     pu_neutral = (pu_val[0] == 50U && pu_val[1] == 50U
                && pu_val[2] == 50U && pu_val[3] == 50U) ? 1U : 0U;
     return (XBYTE[XRAM_PATH_MODE] == 0x20U && pu_neutral != 0U) ? 1U : 0U;
+}
+
+static void s_rgb24_bypass_sync_pu(uint8_t b, uint8_t c, uint8_t h, uint8_t s) MS_SAMEBANK
+{
+    uint8_t vf_ok;
+    uint8_t eligible;
+    uint8_t want_bp;
+    uint8_t in_bp;
+
+    if (video_running == 0U || cur_format != UVC_FMT_RGB24 || raw_bypass_mode != 0U)
+        return;
+    vf_ok = (in_vfreq_x100 >= out_timing.vfreq)
+          ? ((uint16_t)(in_vfreq_x100 - out_timing.vfreq) < 30U)
+          : ((uint16_t)(out_timing.vfreq - in_vfreq_x100) < 30U);
+    eligible = (signal_present != 0U
+                && rx_info.color_space == HDMI_RGB
+                && (in_timing.polarity & 1U) != 0U
+                && in_timing.hactive == out_timing.hactive
+                && in_timing.vactive == out_timing.vactive
+                && vf_ok != 0U) ? 1U : 0U;
+    want_bp = (eligible != 0U
+               && b == 50U && c == 50U && h == 50U && s == 50U) ? 1U : 0U;
+    in_bp = (XBYTE[XRAM_PATH_MODE] == 0x20U) ? 1U : 0U;
+    if (want_bp != in_bp)
+        uvc_mark_vs_dirty();
 }
 #endif
 
@@ -877,6 +907,19 @@ void vehc_range_apply(void)
     }
 }
 
+static uint8_t vehc_scale_pu(uint8_t v, uint8_t bias) MS_SAMEBANK
+{
+    uint16_t num;
+
+    if (v < 50U) {
+        num = (uint16_t)v * 128U + 25U;
+    } else {
+        num = (uint16_t)(v - 50U) * 127U + 25U;
+        bias ^= 0x80U;
+    }
+    return (uint8_t)((uint8_t)(num / 50U) + bias);
+}
+
 void vehc_apply_pu(uint8_t dirty_mask, uint8_t brt, uint8_t con, uint8_t hue, uint8_t sat)
 {
     if (cfg_live.mjpeg_vehc_mode != 0U
@@ -889,30 +932,10 @@ void vehc_apply_pu(uint8_t dirty_mask, uint8_t brt, uint8_t con, uint8_t hue, ui
         return;
     }
     /* Neutral calibration gains: brightness=0, contrast=128, saturation=128, hue=0. */
-    if (dirty_mask & 0x01U) {
-        if (brt < 50U)
-            XBYTE[REG_BRIGHTNESS] = (uint8_t)(((uint16_t)brt * 128U + 25U) / 50U + 128U);
-        else
-            XBYTE[REG_BRIGHTNESS] = (uint8_t)(((uint16_t)(brt - 50U) * 127U + 25U) / 50U);
-    }
-    if (dirty_mask & 0x02U) {
-        if (con < 50U)
-            XBYTE[REG_CONTRAST] = (uint8_t)(((uint16_t)con * 256U + 50U) / 100U);
-        else
-            XBYTE[REG_CONTRAST] = (uint8_t)(128U + ((uint16_t)(con - 50U) * 127U + 25U) / 50U);
-    }
-    if (dirty_mask & 0x04U) {
-        if (hue < 50U)
-            XBYTE[REG_HUE] = (uint8_t)(((uint16_t)hue * 128U + 25U) / 50U + 128U);
-        else
-            XBYTE[REG_HUE] = (uint8_t)(((uint16_t)(hue - 50U) * 127U + 25U) / 50U);
-    }
-    if (dirty_mask & 0x08U) {
-        if (sat < 50U)
-            XBYTE[REG_SATURATION] = (uint8_t)(((uint16_t)sat * 128U + 25U) / 50U);
-        else
-            XBYTE[REG_SATURATION] = (uint8_t)(128U + ((uint16_t)(sat - 50U) * 127U + 25U) / 50U);
-    }
+    if (dirty_mask & 0x01U) XBYTE[REG_BRIGHTNESS] = vehc_scale_pu(brt, 0x80U);
+    if (dirty_mask & 0x02U) XBYTE[REG_CONTRAST]   = vehc_scale_pu(con, 0x00U);
+    if (dirty_mask & 0x04U) XBYTE[REG_HUE]        = vehc_scale_pu(hue, 0x80U);
+    if (dirty_mask & 0x08U) XBYTE[REG_SATURATION] = vehc_scale_pu(sat, 0x00U);
 }
 
 void video_init(void)
@@ -1027,7 +1050,7 @@ void video_init(void)
     hdmi_tx_init();
     edid_filter_init();
 #endif
-    copy_timing_code(&in_timing, &video_modes[VIDEO_MODE_1080P_IDX]);
+    video_reset_in_timing_1080p();
     copy_timing_code(&out_timing, &video_modes[VIDEO_MODE_1080P_IDX]);
     in_vfreq_x100 = 6000U;
     stream_fps = 60U;
@@ -1061,7 +1084,7 @@ void video_init(void)
     EX1 = 1;
 }
 
-static uint8_t clamp_settle_ms(uint16_t fps, uint8_t max_ms)
+static uint8_t clamp_settle_ms(uint16_t fps, uint8_t max_ms) MS_SAMEBANK
 {
     uint16_t ms;
 
@@ -1311,6 +1334,7 @@ void video_path_stop(void)
 #else
     pll2_power_off();
     fracpll_enable(0U);
+    XBYTE[REG_PIXCLK_DIV] = 0x00U;
     /* Preserve USB reset bits [1:0] in REG_USB_RST_CTL (0xF00B) and REG_SYS_F003. */
     XBYTE[REG_USB_RST_CTL] &= 0x03U;
     XBYTE[REG_SYS_F00C]    &= 0xFEU;
@@ -1390,7 +1414,7 @@ void video_aspect_reapply(void)
 
 #define STALL_POLLS             1428U
 
-static void capture_restart(void)
+static void capture_restart(void) MS_SAMEBANK
 {
     uint8_t saved_ea;
 
@@ -1526,25 +1550,7 @@ void stream_state_sync(void)
         vehc_apply_pu(dirty, b, c, h, s);
         vehc_range_apply();
 #if MS_IS_S_SERIES
-        if (video_running != 0U && cur_format == UVC_FMT_RGB24 && raw_bypass_mode == 0U) {
-            uint8_t vf_ok = (in_vfreq_x100 >= out_timing.vfreq)
-                          ? ((uint16_t)(in_vfreq_x100 - out_timing.vfreq) < 30U)
-                          : ((uint16_t)(out_timing.vfreq - in_vfreq_x100) < 30U);
-            uint8_t eligible = (signal_present != 0U
-                                && rx_info.color_space == HDMI_RGB
-                                && (in_timing.polarity & 1U) != 0U
-                                && in_timing.hactive == out_timing.hactive
-                                && in_timing.vactive == out_timing.vactive
-                                && vf_ok != 0U) ? 1U : 0U;
-            uint8_t want_bp = (eligible != 0U
-                               && b == 50U && c == 50U && h == 50U && s == 50U) ? 1U : 0U;
-            uint8_t in_bp = (XBYTE[XRAM_PATH_MODE] == 0x20U) ? 1U : 0U;
-            if (want_bp != in_bp) {
-                EA = 0;
-                vs_dirty = 1U;
-                EA = 1;
-            }
-        }
+        s_rgb24_bypass_sync_pu(b, c, h, s);
 #endif
     }
 
@@ -1698,25 +1704,8 @@ void cfg_apply_claimed(void)
     if (dirty & (CFG_DIRTY_SHARPNESS | CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
         vehc_range_apply();
 #if MS_IS_S_SERIES
-        if ((dirty & CFG_DIRTY_PU) != 0U
-            && video_running != 0U
-            && cur_format == UVC_FMT_RGB24
-            && raw_bypass_mode == 0U) {
-            uint8_t vf_ok = (in_vfreq_x100 >= out_timing.vfreq)
-                          ? ((uint16_t)(in_vfreq_x100 - out_timing.vfreq) < 30U)
-                          : ((uint16_t)(out_timing.vfreq - in_vfreq_x100) < 30U);
-            uint8_t eligible = (signal_present != 0U
-                                && rx_info.color_space == HDMI_RGB
-                                && (in_timing.polarity & 1U) != 0U
-                                && in_timing.hactive == out_timing.hactive
-                                && in_timing.vactive == out_timing.vactive
-                                && vf_ok != 0U) ? 1U : 0U;
-            uint8_t want_bp = (eligible != 0U
-                               && b == 50U && c == 50U && h == 50U && s == 50U) ? 1U : 0U;
-            uint8_t in_bp = (XBYTE[XRAM_PATH_MODE] == 0x20U) ? 1U : 0U;
-            if (want_bp != in_bp)
-                uvc_mark_vs_dirty();
-        }
+        if ((dirty & CFG_DIRTY_PU) != 0U)
+            s_rgb24_bypass_sync_pu(b, c, h, s);
 #endif
     }
 
