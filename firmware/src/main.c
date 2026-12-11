@@ -67,6 +67,7 @@ static void chip_cold_reset(void) MS_NONBANKED
 static void usb_reenumerate(void) MS_NONBANKED
 {
     uint8_t wait = 50U;
+    uint8_t need_video_stop;
 
     /* Let EP0 status stage complete before dropping off the bus. */
     while (wait != 0U && dwc.ep0state != EP0_SETUP_PHASE) {
@@ -75,14 +76,54 @@ static void usb_reenumerate(void) MS_NONBANKED
     }
     spin2(5U);
 
+    if (!recovery_mode) {
+        /* Stop active USB video/audio streamers and endpoints before halting
+         * hardware capture pipelines and dropping off the bus. */
+        EA = 0;
+        uac_on_reset();
+        uvc_on_reset();
+        dwc3_audio_in_disable();
+        dwc3_video_in_disable();
+        dwc3_hid_in_disable();
+        need_video_stop = (video_running != 0U) ? 1U : 0U;
+#if MS_IS_S_SERIES
+        if (video_stop_pending != 0U) {
+            video_stop_pending = 0U;
+            need_video_stop = 1U;
+        }
+#endif
+        video_running = 0U;
+        EA = 1;
+
+        /* Let ENDTRANSFER completions drain and stop hardware audio/video
+         * DMA pipelines (BANK0/BANK1 calls) with interrupts enabled. */
+        delay_units(200U);
+        audio_mute_update();
+#if MS_IS_S_SERIES
+        audio_s_apply_alt();
+#endif
+        if (need_video_stop != 0U) {
+            video_path_stop();
+        }
+#if MS_IS_S_SERIES && MS_ENABLE_OSD
+        else {
+            osd_logo_exit();
+        }
+#elif MS_IS_S_SERIES && MS_ENABLE_HUD
+        else {
+            hud_exit();
+        }
+#endif
+    }
+
     EA = 0;
     reenum_pending = 0;
     XBYTE[XRAM_REENUM_FLAG] = 0U;
-    dwc3_disconnect();
     if (!recovery_mode) {
         uac_on_reset();
         uvc_on_reset();
     }
+    dwc3_disconnect();
     recovery_mode = hid_only;
     EA = 1;
 
@@ -141,26 +182,6 @@ void main(void)
             chip_cold_reset();
 #endif
         if (reenum_pending) {
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-            if (hid_only) {
-                if (video_running != 0U) {
-                    video_running = 0U;
-                    video_path_stop();
-                } else {
-                    osd_logo_exit();
-                }
-            }
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-            if (hid_only) {
-                if (video_running != 0U) {
-                    video_running = 0U;
-                    video_path_stop();
-                } else {
-                    hud_exit();
-                }
-            }
-#endif
             usb_reenumerate();
             idle_dropped = 0;
             continue;

@@ -755,12 +755,21 @@ void dwc3_poll_events(void) MS_NONBANKED
 static void dwc3_wait_halt(uint8_t want_halted) MS_NONBANKED
 {
     uint16_t retries;
+    uint16_t pending;
     uint8_t halted;
 
     for (retries = 500U; retries > 0U; retries--) {
         halted = ((dwc3_read32(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) != 0UL) ? 1U : 0U;
         if (halted == want_halted)
             break;
+        if (want_halted != 0U) {
+            /* Ack any late events so GEVNTCOUNT0 > 0 never blocks DEVCTRLHLT. */
+            pending = (uint16_t)(dwc3_read32(DWC3_GEVNTCOUNT0) & 0xFFFFUL);
+            if (pending != 0U) {
+                dwc3_write32(DWC3_GEVNTCOUNT0, 0x80000000UL | (uint32_t)pending);
+                dwc.evt_ofs = (uint8_t)((dwc.evt_ofs + pending) & 0xFCU);
+            }
+        }
         delay_units(1U);
     }
 }
@@ -768,8 +777,20 @@ static void dwc3_wait_halt(uint8_t want_halted) MS_NONBANKED
 void dwc3_disconnect(void) MS_NONBANKED
 {
     uint32_t reg;
+    uint16_t pending;
+    uint8_t need_settle;
 
+    need_settle = ((dwc.eps[DWC3_EP_AUDIO_IN].flags
+                    | dwc.eps[DWC3_EP_HID_IN].flags)
+                   & DWC3_EP_TRANSFER_STARTED) ? 1U : 0U;
     dwc3_disable_all_eps();
+    if (need_settle != 0U)
+        delay_units(200U);
+    pending = (uint16_t)(dwc3_read32(DWC3_GEVNTCOUNT0) & 0xFFFFUL);
+    if (pending != 0U) {
+        dwc3_write32(DWC3_GEVNTCOUNT0, 0x80000000UL | (uint32_t)pending);
+        dwc.evt_ofs = (uint8_t)((dwc.evt_ofs + pending) & 0xFCU);
+    }
     reg = dwc3_read32(DWC3_DCTL) & ~(DWC3_DCTL_RUN_STOP | DWC3_DCTL_KEEP_CONNECT);
     dwc3_dctl_write_safe(reg);
     dwc3_wait_halt(1U);

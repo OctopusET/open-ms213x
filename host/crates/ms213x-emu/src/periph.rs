@@ -461,6 +461,23 @@ pub struct ColdResetEvent {
     pub kind: ColdResetEventKind,
 }
 
+/// Hardware streamer and DWC3 state captured when `DCTL.RUN_STOP` clears to 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisconnectSnapshot {
+    pub icount: u64,
+    pub iso_ctl: u8,
+    pub iso_pkt: u8,
+    pub aud_sblk_ctl: u8,
+    pub cap_ctl: u8,
+    pub cap_path: u8,
+    pub aud_ctrl: u8,
+    pub uac_mute: u8,
+    pub dalepena: u32,
+    pub gevntcount: u32,
+    pub ep7_xfer_active: bool,
+    pub sblk_fifo_dirty: bool,
+}
+
 /// Recorded DWC3 EP7 (`0xC87C`) command and streamer state.
 #[derive(Debug, Clone)]
 pub struct Ep7CmdRec {
@@ -1114,6 +1131,7 @@ pub struct ChipModel {
 
     // FlashModel soft-reenum & EP0 OUT TRB tracking
     pub disconnect_count: usize,
+    pub disconnect_snapshots: Vec<DisconnectSnapshot>,
     pub reconnect_count: usize,
     pub ep0_out_trbs: Vec<(u16, u32)>,
     pub wait_reenum_target: Option<usize>,
@@ -1361,6 +1379,7 @@ impl ChipModel {
             rand_irq_next: 0,
             rand_irq_counts: [0; 4],
             disconnect_count: 0,
+            disconnect_snapshots: Vec::new(),
             reconnect_count: 0,
             ep0_out_trbs: Vec::new(),
             wait_reenum_target: None,
@@ -1758,6 +1777,25 @@ impl ChipModel {
                     let new_run = (val & 0x8000_0000) != 0;
                     let spd = u32::from(self.cfg.speed);
                     if prev_run && !new_run {
+                        let (iso_ctl, iso_pkt, aud_sblk_ctl) = if self.cfg.is_s_series {
+                            (cpu.x[0xF720], cpu.x[0xF72A], cpu.x[0xF700])
+                        } else {
+                            (cpu.x[0xF120], cpu.x[0xF12A], cpu.x[0xF100])
+                        };
+                        self.disconnect_snapshots.push(DisconnectSnapshot {
+                            icount: cpu.icount,
+                            iso_ctl,
+                            iso_pkt,
+                            aud_sblk_ctl,
+                            cap_ctl: cpu.x[0xF007],
+                            cap_path: cpu.x[0xF04C],
+                            aud_ctrl: cpu.x[0xF0B0],
+                            uac_mute: cpu.x[0xD09D],
+                            dalepena: self.rega_read(0xC720),
+                            gevntcount: self.rega_read(0xC40C),
+                            ep7_xfer_active: self.ep7_xfer_active,
+                            sblk_fifo_dirty: self.sblk_fifo_dirty,
+                        });
                         self.disconnect_count += 1;
                         self.record_cold_reset_event(cpu, ColdResetEventKind::Dwc3Disconnect);
                         let dsts = (self.rega_read(0xC70C) & !7) | spd | (1 << 22);

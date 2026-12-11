@@ -221,6 +221,19 @@ if build_firmware
       'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0, 'uac_6ch': 1,
       'default_policy': false, 'base_desc': false,
     },
+    'ms2131s-6ch24': {
+      'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
+      'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0,
+      'uac_6ch': 1, 'uac_6ch_24bit': 1,
+      'default_policy': false, 'base_desc': false,
+    },
+    'ms2131s-hud': {
+      'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
+      'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0, 'hud': 1,
+      'default_policy': false, 'base_desc': false,
+    },
     'ms2130-xu-hold': {
       'target': 'ms2130', 'banked': 0, 's_series': 0, 'hdmi_tx': 0, 'ext_codec': 0,
       'pid': '0x2130U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
@@ -377,6 +390,13 @@ if build_firmware
       error('Feature options (-Dxu, -Dosd, -Dsplash, -Dspdif, -Duac_6ch, -Duac_6ch_24bit, -Dnosig, -Draw_bypass, -Dname) require -Dchip=<ms2130|ms2131|ms2130s|ms2131s>')
     endif
     selected_variants = get_option('presets')
+    if 'ms2131s' in selected_variants
+      foreach extra_v : ['ms2131s-6ch24', 'ms2131s-hud']
+        if extra_v not in selected_variants
+          selected_variants += [extra_v]
+        endif
+      endforeach
+    endif
   endif
 
   fw_install_dir = get_option('datadir') / 'open-ms213x' / 'firmware'

@@ -82,6 +82,15 @@ subdir('host')
 subdir('firmware')
 subdir('udev')
 
+test(
+  'hw-test-self-test',
+  py3,
+  args: ['-m', 'ms213x_hwtest', 'self-test'],
+  env: {'PYTHONPATH': meson.project_source_root() / 'tools' / 'hw-test'},
+  suite: 'tools',
+  timeout: 60,
+)
+
 summary({
   'host': build_host,
   'firmware': build_firmware,

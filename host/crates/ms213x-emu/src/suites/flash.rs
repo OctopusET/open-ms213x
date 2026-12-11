@@ -2,16 +2,18 @@
 
 //! USB re-flashing, `0xFC` HID-only mode (`345f:0001`), and `P2.1` cold-boot suite.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
 use clap::Args;
+use ms213x_fwtool::map::parse_map_symbols_file;
 
 use crate::EmuError;
 use crate::fixtures::{
-    CFG_DESC_RECOVERY, HID_REPORT_VS, gd, hid_get, hid_set, r16, utf16_desc, uvc_get,
+    CFG_DESC_RECOVERY, HID_REPORT_VS, gd, hid_get, hid_set, r16, set_if_req, utf16_desc, uvc_get,
 };
-use crate::periph::{ColdResetEventKind, HostStep, StepOutcome};
+use crate::periph::{ColdResetEventKind, HostStep, StepOutcome, WaitCond};
 use crate::runner::{ProfileResult, run_flash_profile};
 
 /// CLI arguments for `ms213x-emu flash`.
@@ -1293,6 +1295,274 @@ fn test4_cold_reset_gating_and_sequence(
     Ok(())
 }
 
+fn sym_u16(syms: &BTreeMap<String, u32>, name: &str) -> Result<usize, EmuError> {
+    syms.get(name)
+        .map(|&v| (v & 0xFFFF) as usize)
+        .ok_or_else(|| EmuError::Assertion(format!("missing symbol '{name}' in .map")))
+}
+
+/// Test 5: Active UVC video (EP7) + UAC audio (EP5) streaming -> `0xFC 0x01` clean recovery.
+fn test5_active_stream_fc_recovery(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    spec: TargetSpec,
+) -> Result<(), EmuError> {
+    let v3 = spec.v3;
+    let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
+    let iso_ctl_addr: usize = if v3 { 0xF720 } else { 0xF120 };
+    let aud_sblk_addr: usize = if v3 { 0xF700 } else { 0xF100 };
+
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let vrun_addr = sym_u16(syms, "_video_running")?;
+    let slive_addr = sym_u16(syms, "_stream_live")?;
+    let alt_aud_addr = sym_u16(syms, "_alt_aud")?;
+
+    let script = vec![
+        // Phase 1: Boot normal mode, lock 1080p60 HDMI, start BOTH UVC video (EP7) + UAC audio (EP5).
+        HostStep::control_in("dev_norm0", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr0",
+            [0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("set_cfg0", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::hdmi_mode("1080p60_rgb", false),
+        HostStep::hdmi_wait_cond(
+            "wait_hdmi_lock",
+            WaitCond::new(move |c, _m| c.x[sig_addr] == 1),
+            10_000_000,
+        ),
+        HostStep::ep7_in(700_000),
+        HostStep::hdmi_wait_cond(
+            "wait_video_live",
+            WaitCond::new(move |c, _m| {
+                c.x[vrun_addr] == 1
+                    && c.x[slive_addr] == 1
+                    && c.x[iso_ctl_addr] == 0x89
+                    && (c.x[0xF04C] & 0x01) == 0x01
+                    && (c.x[0xF007] & 0x03) != 0
+            }),
+            10_000_000,
+        ),
+        HostStep::control_in("uac_alt_on", set_if_req(3, 1)),
+        HostStep::ep5_nrdy(0x1000, 0),
+        HostStep::hdmi_wait_cond(
+            "wait_audio_live",
+            WaitCond::new(move |c, _m| {
+                c.x[alt_aud_addr] == 1
+                    && c.x[aud_sblk_addr] == 0x05
+                    && c.x[0xD09D] == 0
+                    && (c.x[0xF0B0] & 0x04) == 0
+                    && (!v3 || (c.x[0xF0B0] & 0x01) == 0x01)
+            }),
+            5_000_000,
+        ),
+        HostStep::snapshot("streaming_active"),
+        // Phase 2: Send 0xFC 0x01 while video AND audio are actively streaming.
+        hid_set_step(
+            "fc_enter_live",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
+        ),
+        HostStep::wait_reenum(2),
+        // Phase 3: Enumerate 345f:0001 recovery mode and verify clean HID flash query (no stall).
+        HostStep::control_in("dev_rec", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr_rec",
+            [0x00, 0x05, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("cfg_rec", gd(2, 0, 64, 0)),
+        HostStep::control_in(
+            "set_cfg_rec",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        hid_set_step("s_f4_rec", 0x0301, 0, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
+        HostStep::control_in("g_f4_rec", hid_get(0x0301, 0, 9)),
+        HostStep::snapshot("in_recovery"),
+        // Phase 4: Exit recovery cleanly back to normal VID:PID.
+        hid_set_step("fc_exit0", 0x0301, 0, &[1, 0xFC, 0x00, 0, 0, 0, 0, 0, 0]),
+        HostStep::wait_reenum(3),
+        HostStep::control_in("dev_norm1", gd(1, 0, 18, 0)),
+    ];
+
+    let res = run_flash_profile(
+        code,
+        flash_bytes,
+        script,
+        v3,
+        spec.reenum_addr,
+        4,
+        0xFF,
+        80_000_000,
+    )?;
+
+    // 1. Verify BOTH video (EP7) and audio (EP5) were actively streaming before 0xFC 0x01.
+    let snap_live = res.snapshot("streaming_active")?;
+    let ic_stream = snap_live.ic;
+    if snap_live.x[vrun_addr] != 1
+        || snap_live.x[slive_addr] != 1
+        || snap_live.x[iso_ctl_addr] != 0x89
+        || (snap_live.x[0xF04C] & 0x01) != 0x01
+        || (snap_live.x[0xF007] & 0x03) == 0
+        || !snap_live.ep7_xfer_active
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} video stream not active before 0xFC 0x01: vrun={} slive={} iso_ctl=0x{:02X} f04c=0x{:02X} f007=0x{:02X} ep7_active={}",
+            snap_live.x[vrun_addr],
+            snap_live.x[slive_addr],
+            snap_live.x[iso_ctl_addr],
+            snap_live.x[0xF04C],
+            snap_live.x[0xF007],
+            snap_live.ep7_xfer_active
+        )));
+    }
+    if snap_live.x[alt_aud_addr] != 1
+        || snap_live.x[aud_sblk_addr] != 0x05
+        || snap_live.x[0xD09D] != 0
+        || (snap_live.x[0xF0B0] & 0x04) != 0
+        || (v3 && (snap_live.x[0xF0B0] & 0x01) != 0x01)
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} audio stream not active before 0xFC 0x01: alt={} aud_sblk=0x{:02X} mute=0x{:02X} f0b0=0x{:02X}",
+            snap_live.x[alt_aud_addr],
+            snap_live.x[aud_sblk_addr],
+            snap_live.x[0xD09D],
+            snap_live.x[0xF0B0]
+        )));
+    }
+    if !res
+        .model
+        .ep5_cmds
+        .iter()
+        .any(|c| c.ic < ic_stream && c.op == 6 && c.status == 0)
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} missing EP5 STARTTRANSFER before 0xFC 0x01"
+        )));
+    }
+
+    // 2. Assert hardware video/audio streamers, video capture path, and active EPs were ALL
+    //    stopped strictly BEFORE DCTL.RUN_STOP cleared to 0.
+    let disc = *res.model.disconnect_snapshots.first().ok_or_else(|| {
+        EmuError::Assertion(format!(
+            "{target} missing DCTL.RUN_STOP=0 disconnect snapshot"
+        ))
+    })?;
+    if disc.icount <= ic_stream {
+        return Err(EmuError::Assertion(format!(
+            "{target} disconnect ic={} did not occur after streaming_active ic={ic_stream}",
+            disc.icount
+        )));
+    }
+    if disc.iso_ctl != 0x80 || disc.iso_pkt != 0x80 || disc.sblk_fifo_dirty {
+        return Err(EmuError::Assertion(format!(
+            "{target} video USB streamer still active at DCTL.RUN_STOP=0: iso_ctl=0x{:02X} iso_pkt=0x{:02X} dirty={}",
+            disc.iso_ctl, disc.iso_pkt, disc.sblk_fifo_dirty
+        )));
+    }
+    if disc.aud_sblk_ctl != 0x00 {
+        return Err(EmuError::Assertion(format!(
+            "{target} audio USB streamer still active at DCTL.RUN_STOP=0: aud_sblk_ctl=0x{:02X}",
+            disc.aud_sblk_ctl
+        )));
+    }
+    let cap_ctl_mask = if v3 { 0xF3 } else { 0x03 };
+    if (disc.cap_path & 0x01) != 0 || (disc.cap_ctl & cap_ctl_mask) != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{target} video capture path still active at DCTL.RUN_STOP=0: f04c=0x{:02X} f007=0x{:02X}",
+            disc.cap_path, disc.cap_ctl
+        )));
+    }
+    if disc.uac_mute != 1 || (disc.aud_ctrl & 0x04) == 0 || (v3 && (disc.aud_ctrl & 0x01) != 0) {
+        return Err(EmuError::Assertion(format!(
+            "{target} hardware audio not muted/stopped at DCTL.RUN_STOP=0: uac_mute=0x{:02X} f0b0=0x{:02X}",
+            disc.uac_mute, disc.aud_ctrl
+        )));
+    }
+    if disc.ep7_xfer_active || (disc.dalepena & ((1 << 5) | (1 << 7) | (1 << 9))) != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{target} active DWC3 endpoints not disabled before DCTL.RUN_STOP=0: ep7_active={} dalepena=0x{:08X}",
+            disc.ep7_xfer_active, disc.dalepena
+        )));
+    }
+    if (disc.gevntcount & 0xFFFC) != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{target} DWC3 event ring not drained before DCTL.RUN_STOP=0: gevntcount=0x{:08X}",
+            disc.gevntcount
+        )));
+    }
+
+    let ep7_end_ic = res
+        .model
+        .ep7_cmds
+        .iter()
+        .find(|c| c.ic > ic_stream && c.ic < disc.icount && c.op == 8)
+        .map(|c| c.ic)
+        .ok_or_else(|| {
+            EmuError::Assertion(format!(
+                "{target} missing EP7 ENDTRANSFER between streaming_active and DCTL.RUN_STOP=0"
+            ))
+        })?;
+    let ep5_end_ic = res
+        .model
+        .ep5_cmds
+        .iter()
+        .find(|c| c.ic > ic_stream && c.ic < disc.icount && c.op == 8)
+        .map(|c| c.ic)
+        .ok_or_else(|| {
+            EmuError::Assertion(format!(
+                "{target} missing EP5 ENDTRANSFER between streaming_active and DCTL.RUN_STOP=0"
+            ))
+        })?;
+
+    // 3. Verify clean re-enumeration into 345f:0001 recovery mode without stalling.
+    let dev_rec = res.first_bytes("dev_rec")?;
+    let (rec_vid, rec_pid) = (r16(dev_rec, 8), r16(dev_rec, 10));
+    if (rec_vid, rec_pid) != (0x345F, 0x0001) {
+        return Err(EmuError::Assertion(format!(
+            "{target} dev_rec VID:PID={rec_vid:04X}:{rec_pid:04X}, want 345F:0001"
+        )));
+    }
+    if res.first_bytes("cfg_rec")? != CFG_DESC_RECOVERY {
+        return Err(EmuError::Assertion(format!(
+            "{target} recovery cfg descriptor mismatch after active-stream 0xFC 0x01"
+        )));
+    }
+    let exp_f4: [u8; 9] = if v3 {
+        [0x01, 0xF4, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00]
+    } else {
+        [0x01, 0xF4, 0xF4, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00]
+    };
+    if res.first_bytes("g_f4_rec")? != exp_f4 {
+        return Err(EmuError::Assertion(format!(
+            "{target} 0xF4 in recovery mode failed after active-stream 0xFC 0x01"
+        )));
+    }
+    let snap_rec = res.snapshot("in_recovery")?;
+    if snap_rec.x[vrun_addr] != 0 || snap_rec.x[slive_addr] != 0 || snap_rec.x[alt_aud_addr] != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{target} stream state not reset in recovery: vrun={} slive={} alt_aud={}",
+            snap_rec.x[vrun_addr], snap_rec.x[slive_addr], snap_rec.x[alt_aud_addr]
+        )));
+    }
+    let dev_norm1 = res.first_bytes("dev_norm1")?;
+    let (norm_vid, norm_pid) = (r16(dev_norm1, 8), r16(dev_norm1, 10));
+    if (norm_vid, norm_pid) != (0x345F, spec.pid) {
+        return Err(EmuError::Assertion(format!(
+            "{target} dev_norm1 VID:PID={norm_vid:04X}:{norm_pid:04X}, want 345F:{:04X}",
+            spec.pid
+        )));
+    }
+
+    println!(
+        "PASS Flash Test 5 ({target} active UVC+UAC stream -> 0xFC 0x01 -> 345f:0001): EP5/EP7 ENDTRANSFER ({ep5_end_ic}/{ep7_end_ic}) + video_path_stop + streamers parked < RUN_STOP=0 ({}), 0 DWC3 violations",
+        disc.icount
+    );
+    Ok(())
+}
+
 /// Run the USB re-flashing and recovery-mode verification suite.
 pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
     let spec = target_spec(&args.target)?;
@@ -1311,12 +1581,14 @@ pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
         path: args.bin.clone(),
         source,
     })?;
+    let syms = parse_map_symbols_file(&args.map)?;
     let flash_bytes = make_seed_flash(&bin_bytes, spec.v3);
 
     test1_p21_boot_normal(&code, &flash_bytes, &args.target, spec)?;
     test2_ms213x_flash_normal(&code, &flash_bytes, &args.target, spec)?;
     test3_fc_hid_only_bulk_and_exit(&code, &flash_bytes, &args.target, spec)?;
     test4_cold_reset_gating_and_sequence(&code, &flash_bytes, &args.target, spec)?;
+    test5_active_stream_fc_recovery(&code, &flash_bytes, &syms, &args.target, spec)?;
     println!("ALL FLASH CHECKS PASSED ({})", args.target);
     Ok(())
 }
