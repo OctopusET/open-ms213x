@@ -1651,8 +1651,11 @@ void cfg_apply_claimed(void)
     uint8_t q_def;
     uint8_t row;
 
-    if (dirty & CFG_DIRTY_NOSIG)
+    if (dirty & CFG_DIRTY_NOSIG) {
         nosig_mode = cfg_live.nosig_mode;
+        if (signal_present == 0U && video_running != 0U)
+            uvc_mark_vs_dirty();
+    }
 
     if (dirty & CFG_DIRTY_PU) {
         b = cfg_live.pu_def[0];
@@ -1699,11 +1702,15 @@ void cfg_apply_claimed(void)
             && video_running != 0U
             && cur_format == UVC_FMT_RGB24
             && raw_bypass_mode == 0U) {
+            uint8_t vf_ok = (in_vfreq_x100 >= out_timing.vfreq)
+                          ? ((uint16_t)(in_vfreq_x100 - out_timing.vfreq) < 30U)
+                          : ((uint16_t)(out_timing.vfreq - in_vfreq_x100) < 30U);
             uint8_t eligible = (signal_present != 0U
                                 && rx_info.color_space == HDMI_RGB
                                 && (in_timing.polarity & 1U) != 0U
                                 && in_timing.hactive == out_timing.hactive
-                                && in_timing.vactive == out_timing.vactive) ? 1U : 0U;
+                                && in_timing.vactive == out_timing.vactive
+                                && vf_ok != 0U) ? 1U : 0U;
             uint8_t want_bp = (eligible != 0U
                                && b == 50U && c == 50U && h == 50U && s == 50U) ? 1U : 0U;
             uint8_t in_bp = (XBYTE[XRAM_PATH_MODE] == 0x20U) ? 1U : 0U;

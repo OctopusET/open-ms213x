@@ -35,8 +35,8 @@
 #endif
 #endif
 
-/* Compile-time SPDIF/I2S output capability gate. */
-#define MS_SPDIF_CAPABLE        (MS_ENABLE_SPDIF_I2S_OUT && (!MS_IS_S_SERIES || MS_HAS_HDMI_TX))
+/* Compile-time SPDIF/I2S output capability gate (LQFP-100 MS2131/MS2131S pin 73 only). */
+#define MS_SPDIF_CAPABLE        (MS_ENABLE_SPDIF_I2S_OUT && MS_HAS_HDMI_TX)
 
 /* Compile-time hardware aspect-ratio (pillarbox/letterbox) capability gate. */
 #define MS_ASPECT_CAPABLE       (!MS_IS_S_SERIES)

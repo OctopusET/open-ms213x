@@ -216,7 +216,7 @@ void hdmi_rx_audio_fifo_reset(uint8_t hold)
         XBYTE[REG_AUPLL_F0_LATCH] |= 0x01U;
 }
 
-#if MS_ENABLE_SPDIF_I2S_OUT && (!MS_IS_S_SERIES || MS_HAS_HDMI_TX)
+#if MS_SPDIF_CAPABLE
 struct asp_rate_entry {
     uint8_t  iec_fs;
     uint8_t  ratio_reg;
@@ -288,6 +288,10 @@ void audio_spdif_i2s_disable(void)
     XBYTE[REG_ASP_CTRL] = (XBYTE[REG_ASP_CTRL] & (uint8_t)~0x02U) | 0x01U;
     XBYTE[REG_ASP_D09C] &= (uint8_t)~0x08U;
     XBYTE[REG_ASP_D0AA]  = 0x00U;
+#if MS_SPDIF_PAD_MASK != 0
+    XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
+                             | (0x02U & MS_SPDIF_PAD_MASK);
+#endif
 }
 
 void audio_spdif_i2s_sync(void)
@@ -639,7 +643,7 @@ void audio_init(void)
     XBYTE[REG_AUD_MIX_D28E]   = 0x22U;
     XBYTE[REG_RX_SYS_F065]   |= 0x08U;
 #endif
-#if MS_ENABLE_SPDIF_I2S_OUT && MS_HAS_HDMI_TX
+#if MS_SPDIF_CAPABLE
     if (cfg_live.spdif_out_mode != 0U)
         audio_spdif_i2s_apply(IEC958_FS_48000);
 #endif
@@ -794,7 +798,7 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
     if (tx_active != 0U)
         hdmi_tx_set_audio_rate(iec958_fs_code);
 #endif
-#if MS_ENABLE_SPDIF_I2S_OUT && (!MS_IS_S_SERIES || MS_HAS_HDMI_TX)
+#if MS_SPDIF_CAPABLE
     if (cfg_live.spdif_out_mode != 0U)
         audio_spdif_i2s_apply(iec958_fs_code);
 #endif

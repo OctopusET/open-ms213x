@@ -30,7 +30,7 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force);
 void audio_watchdog_reset(void);
 void audio_watchdog_poll(void);
 
-#if MS_ENABLE_SPDIF_I2S_OUT && (!MS_IS_S_SERIES || MS_HAS_HDMI_TX)
+#if MS_ENABLE_SPDIF_I2S_OUT && MS_HAS_HDMI_TX
 void audio_spdif_i2s_apply(uint8_t iec_fs);
 void audio_spdif_i2s_disable(void);
 void audio_spdif_i2s_sync(void);

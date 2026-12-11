@@ -289,6 +289,9 @@ if build_firmware
     if opt_uac_6ch and base['s_series'] == 0
       error('-Duac_6ch (6-channel UAC-only mode) is only supported on S-series chips (ms2130s, ms2131s)')
     endif
+    if opt_spdif and base['hdmi_tx'] == 0
+      error('-Dspdif (pin 73 SPDIFOUT) is only supported on LQFP-100 chips (ms2131, ms2131s)')
+    endif
     if composed_splash != '' and not fs.is_file(composed_splash)
       error('-Dsplash file not found: ' + composed_splash)
     endif
@@ -378,7 +381,7 @@ if build_firmware
       '-DMS_CPU_MHZ=' + spec['cpu_mhz'],
       '-DMS_MJPEG_QTAB_ZIGZAG=' + spec['qtab_zigzag'].to_string(),
       '-DMS_HAS_EXT_CODEC=' + spec['ext_codec'].to_string(),
-      '-DMS_ENABLE_SPDIF_I2S_OUT=' + spec['spdif'].to_string(),
+      '-DMS_ENABLE_SPDIF_I2S_OUT=' + spec['hdmi_tx'].to_string(),
       '-DMS_ENABLE_UVC_XU=' + spec['xu'].to_string(),
       '-DMS_ENABLE_OSD=' + spec['osd'].to_string(),
       '-DMS_UAC_6CH=' + spec.get('uac_6ch', 0).to_string(),
