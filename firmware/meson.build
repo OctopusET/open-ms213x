@@ -287,7 +287,7 @@ if build_firmware
       error('-Dosd / -Dsplash (V3b flash OSD splash) is only supported on S-series chips (ms2130s, ms2131s)')
     endif
     if opt_uac_6ch and base['s_series'] == 0
-      error('-Duac_6ch (6-channel UAC-only mode) is only supported on S-series chips (ms2130s, ms2131s)')
+      error('-Duac_6ch (6ch-only UAC Alt 1, composite UVC+UAC+HID) is only supported on S-series chips (ms2130s, ms2131s)')
     endif
     if opt_spdif and base['hdmi_tx'] == 0
       error('-Dspdif (pin 73 SPDIFOUT) is only supported on LQFP-100 chips (ms2131, ms2131s)')

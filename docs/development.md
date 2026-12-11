@@ -118,7 +118,7 @@ Useful build options from `meson_options.txt`:
 
 Suffix flags: `-xu` (`MS_ENABLE_UVC_XU=1`), `-osd` (`MS_ENABLE_OSD=1`, V3b
 slot), `-spdif` (boot-default SPDIF/I2S ON), `-hold` (`nosig=hold_stream`),
-`-6ch` (6ch UAC-only Alt 1 + 6ch EDID), `-raw3` (`raw_bypass=3`).
+`-6ch` (6ch-only UAC Alt 1, composite UVC+UAC+HID + 6ch EDID), `-raw3` (`raw_bypass=3`).
 
 ### Running Emulator and Static Suites Selectively
 
@@ -472,5 +472,5 @@ alsabat -P plughw:HDMI,0 -C plughw:MS213x,0 -f dat --roundtriplatency
 | MS2131 HDMI TX loop-out stays blank when host is not capturing | TX FracPLL idle stall when UVC is stopped | `ms213x read xdata 0xFB02 6` (TX HPD & AVMUTE) | Ensure `fracpll_pulse_on()` runs after HDMI TX unmute in `hdmi_tx.c` |
 | Silent HDMI audio at 88.2 to 192 kHz | RX audio FIFO wedged (`0xE27C == 0x1D`) or AUPLL unlocked (`0xFC01[4] = 1`) | `ms213x read xdata 0xE27C 4`, `0xE364 4`, `0xFC01 1`, `0xFC16 1` | Keep `0xFC01[4] = 0` (`0x06`); rewrite PHY CDR `0x08`/`0x31`/`0x51`/`0x71` and pulse `0xE240[0]` |
 | Stale audio rate displayed after HDMI audio stops | `PDEC_ACR_N`/`CTS` (`0xE394`/`0xE390`) stay latched across silent transitions | Compare `0xE364[7]` and `0xE27C[4:0]` against `0xE390`/`0xE394` | Gate audio presence on `PDEC_AUD_STS[7]` or `AUD_FIFO_STS[4:0]` |
-| 6ch UAC missing on Windows or Center/LFE swapped | Windows `usbaudio.sys` latches Alt 1 only; silicon outputs CEA-861 order (`FL, FR, LFE, FC, BL, BR`) | `arecord -l`; `ms213x read xdata 0xF0B0 1` (`0x49`) and `0xD2A2 5` (`00`) | Use `ms2130s-6ch` / `ms2131s-6ch` (`-Duac_6ch=true`); remap ch2/ch3 in DAW/OBS if Windows channel order is required |
+| 6ch UAC missing on Windows or Center/LFE swapped | Windows `usbaudio.sys` latches Alt 1 only (and caches by VID/PID/serial); DirectShow (`dshow`) forces 2ch; silicon defaults to CEA-861 order (`FL, FR, LFE, FC, BL, BR`) | `arecord -l`; `ms213x read xdata 0xF0B0 1` (`0x49`), `0xF0B9 3` (`10 32 54`), `0xD2A2 5` (`00`) | Use `ms2130s-6ch` / `ms2131s-6ch` (`-Duac_6ch=true`) with WASAPI (not `dshow`); swap slots 2/3 via `0xF0BA=0x23` or `ffmpeg -af "pan=5.1|c0=c0|c1=c1|c2=c3|c3=c2|c4=c4|c5=c5"` |
 | No SPDIF signal on MS2131 pin 73 | `SPDIFOUT` pad disabled (`0xF01D[3:0] != 0`), `PIN_MUX[6:5]` set, or `0xD090` still `0x01` | `ms213x read xdata 0xD090 1`, `0xF015 1`, `0xF01D 3`, `0xE260 4` | Build with `-Dspdif=true` (or enable key `spdif_out`); verify `0xD090 = 0x02`, `0xF01D[3:0] = 0`, `0xE260[10:1] = 0` |

@@ -89,7 +89,7 @@
 #error "MS_ENABLE_OSD requires S-series target"
 #endif
 
-/* Optional S-series 6-channel (5.1) UAC-only mode (Alt 1 = 48k/16b/6ch + 6ch EDID). */
+/* Optional S-series 6ch-only UAC Alt 1 (composite UVC+UAC+HID) + 6ch EDID. */
 #ifndef MS_UAC_6CH
 #define MS_UAC_6CH              0
 #endif

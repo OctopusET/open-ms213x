@@ -225,9 +225,16 @@ void usb_descriptors_init(void) MS_NONBANKED
         }
     }
     if (all_digits != 0U) {
+#if MS_UAC_6CH
+        /* Perturb last digit so Windows creates a fresh device instance vs 2ch builds. */
+        serial_tmp[15] = (serial_tmp[15] == '9') ? '0' : (uint8_t)(serial_tmp[15] + 1U);
+#endif
         fill_utf16_serial(16U, 0U);
     } else {
         copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
+#if MS_UAC_6CH
+        serial_tmp[7] = (serial_tmp[7] == '9') ? '0' : (uint8_t)(serial_tmp[7] + 1U);
+#endif
         fill_utf16_serial(8U, 1U);
     }
 #else

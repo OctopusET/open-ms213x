@@ -16,17 +16,25 @@
 #define UVC_XU_DESC_BYTES
 #endif
 
-/* Normal device descriptors (345f:2130/2131/2132/2133, composite IAD EF/02/01) */
+/* Normal device descriptors (345f:2130/2131/2132/2133, composite IAD EF/02/01).
+ * MS_UAC_6CH bumps bcdDevice (0x3101/0x2101) alongside the serial digit so
+ * Windows usbaudio.sys creates a fresh 6ch endpoint instead of reusing 2ch cache. */
+#if MS_UAC_6CH
+#define USB_BCD_DEV_LO              0x01U
+#else
+#define USB_BCD_DEV_LO              0x00U
+#endif
+
 const __code uint8_t DEV_DESC_SS_INIT[18] = {
     0x12, 0x01, 0x20, 0x03, 0xEF, 0x02, 0x01, 0x09,
     0x5F, 0x34, (uint8_t)(MS_DEFAULT_PID & 0xFFU), (uint8_t)(MS_DEFAULT_PID >> 8),
-    0x00, 0x31, 0x01, 0x02, 0x03, 0x01
+    USB_BCD_DEV_LO, 0x31, 0x01, 0x02, 0x03, 0x01
 };
 
 const __code uint8_t DEV_DESC_HS_INIT[18] = {
     0x12, 0x01, 0x00, 0x02, 0xEF, 0x02, 0x01, 0x40,
     0x5F, 0x34, (uint8_t)(MS_DEFAULT_PID & 0xFFU), (uint8_t)(MS_DEFAULT_PID >> 8),
-    0x00, 0x21, 0x01, 0x02, 0x03, 0x01
+    USB_BCD_DEV_LO, 0x21, 0x01, 0x02, 0x03, 0x01
 };
 
 /* Recovery device descriptors (fixed 345f:0001, class 0/0/0; ignores flash override) */

@@ -303,7 +303,7 @@ Key indirect Synopsys PHY Gen3 registers accessed through `REG_IREG_INDEX`
 | `0xF098` | `-` | `REG_AUD_GATE_F098` | 8 R/W | V2 audio init gate (`0x11`) |
 | `0xF0A0..0xF0A6` | `-` | `REG_AUD_MIX1..3`, `REG_AUD_MIX_SRC` | R/W | V2 audio mixers (relocated to `0xD284..0xD289` on V3); `0xF0A6[0]` I2S1 source |
 | `0xF0B0` | `0xF0B0` | `REG_AUD_CTRL` | 8 R/W | Bit 0 enable, bit 2 mute, V3 bit 3 run, V3 `[5:4]` width (`0x10`=24b), V3 bit 6 (`0x40`) 6ch |
-| `0xF0B1..0xF0BB` | `0xF0B1..0xF0BB` | `REG_AUD_CLK_F0B1..F0BB` | 8 R/W | Audio clock/FIFO block (`F0B9..F0BB` V3-only `0x10`/`0x32`/`0x54`) |
+| `0xF0B1..0xF0BB` | `0xF0B1..0xF0BB` | `REG_AUD_CLK_F0B1..F0BB` | 8 R/W | Audio clock/FIFO block (`F0B9..F0BB` V3-only 6ch crossbar nibble map: low/high nibble = even/odd UAC slot source `0..5`; default `10 32 54`, `10 23 54` swaps LFE/FC to SMPTE 5.1) |
 
 ### `0xF100..0xF16F` / `0xF700..0xF76F`: USB Streamers and V3 Input / Fill DMA / MJPEG Tick
 

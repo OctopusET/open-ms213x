@@ -1810,8 +1810,8 @@ fn audit_xu_cfg_descriptor(
     Ok(())
 }
 
-/// Detect V3 6-channel UAC-only builds (`MS_UAC_6CH=1`) from IF 3 descriptors:
-/// only Alt 0 + Alt 1 are present and Alt 1 advertises 6-channel PCM.
+/// Detect V3 6ch-only UAC Alt 1 (composite UVC+UAC+HID) builds (`MS_UAC_6CH=1`)
+/// from IF 3 descriptors: only Alt 0 + Alt 1 are present and Alt 1 advertises 6-channel PCM.
 fn is_v3_uac_6ch_cfg(cfg: &[u8]) -> bool {
     let Ok(tlvs) = parse_tlv(cfg) else {
         return false;
@@ -1832,6 +1832,121 @@ fn is_v3_uac_6ch_cfg(cfg: &[u8]) -> bool {
         }
     }
     if3_alts == [0, 1] && alt1_ch == Some(6)
+}
+
+/// Verify V3 `bcdDevice` and serial cache-busting behavior for `MS_UAC_6CH=1` vs normal 3-alt builds
+/// across 16-digit SPI flash serials (including `'9' -> '0'` wrap) and blank-flash SS/HS fallbacks.
+fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<bool, EmuError> {
+    let mut flash_5 = vec![0xFFu8; 0x2_0000];
+    flash_5[0x018040..0x018050].copy_from_slice(b"2026112400002135");
+    let res_ss_5 = run_emu(
+        code,
+        &flash_5,
+        vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("cfg", gd(2, 0, 2048, 0)),
+            HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
+        ],
+        true,
+        4,
+        0xFF,
+        6_000_000,
+    )?;
+    let uac_6ch = is_v3_uac_6ch_cfg(res_ss_5.first_bytes("cfg")?);
+    let exp_bcd_ss: u16 = if uac_6ch { 0x3101 } else { 0x3100 };
+    let exp_bcd_hs: u16 = if uac_6ch { 0x2101 } else { 0x2100 };
+    let got_bcd_ss = r16(res_ss_5.first_bytes("dev")?, 12);
+    if got_bcd_ss != exp_bcd_ss {
+        return Err(EmuError::Assertion(format!(
+            "{target}: SS bcdDevice=0x{got_bcd_ss:04X}, want 0x{exp_bcd_ss:04X} (uac_6ch={uac_6ch})"
+        )));
+    }
+    let exp_ser_5 = if uac_6ch {
+        "2026112400002136"
+    } else {
+        "2026112400002135"
+    };
+    if res_ss_5.first_bytes("str3")? != utf16_desc(exp_ser_5).as_slice() {
+        return Err(EmuError::Assertion(format!(
+            "{target}: SS flash serial mismatch (want {exp_ser_5}, uac_6ch={uac_6ch})"
+        )));
+    }
+
+    // Wraparound check ('9' -> '0') on 16-digit SPI flash serial.
+    let mut flash_9 = vec![0xFFu8; 0x2_0000];
+    flash_9[0x018040..0x018050].copy_from_slice(b"2026112400002139");
+    let res_ss_9 = run_emu(
+        code,
+        &flash_9,
+        vec![HostStep::control_in("str3", gd(3, 3, 255, 0x0409))],
+        true,
+        4,
+        0xFF,
+        6_000_000,
+    )?;
+    let exp_ser_9 = if uac_6ch {
+        "2026112400002130"
+    } else {
+        "2026112400002139"
+    };
+    if res_ss_9.first_bytes("str3")? != utf16_desc(exp_ser_9).as_slice() {
+        return Err(EmuError::Assertion(format!(
+            "{target}: SS flash serial wrap mismatch (want {exp_ser_9}, uac_6ch={uac_6ch})"
+        )));
+    }
+
+    // Blank flash fallback serial + bcdDevice at both SS and HS.
+    let blank_flash = vec![0xFFu8; 0x2_0000];
+    let res_ss_blank = run_emu(
+        code,
+        &blank_flash,
+        vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
+        ],
+        true,
+        4,
+        0xFF,
+        6_000_000,
+    )?;
+    let exp_fb_ss = if uac_6ch { "20210624" } else { "20210623" };
+    if res_ss_blank.first_bytes("str3")? != utf16_desc(exp_fb_ss).as_slice() {
+        return Err(EmuError::Assertion(format!(
+            "{target}: SS blank-flash serial mismatch (want {exp_fb_ss}, uac_6ch={uac_6ch})"
+        )));
+    }
+
+    let res_hs_blank = run_emu(
+        code,
+        &blank_flash,
+        vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("cfg", gd(2, 0, 2048, 0)),
+            HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
+        ],
+        true,
+        0,
+        0xFF,
+        6_000_000,
+    )?;
+    if is_v3_uac_6ch_cfg(res_hs_blank.first_bytes("cfg")?) != uac_6ch {
+        return Err(EmuError::Assertion(format!(
+            "{target}: HS/SS UAC 6ch config mismatch"
+        )));
+    }
+    let got_bcd_hs = r16(res_hs_blank.first_bytes("dev")?, 12);
+    if got_bcd_hs != exp_bcd_hs {
+        return Err(EmuError::Assertion(format!(
+            "{target}: HS bcdDevice=0x{got_bcd_hs:04X}, want 0x{exp_bcd_hs:04X} (uac_6ch={uac_6ch})"
+        )));
+    }
+    let exp_fb_hs = if uac_6ch { "42601202" } else { "32601202" };
+    if res_hs_blank.first_bytes("str3")? != utf16_desc(exp_fb_hs).as_slice() {
+        return Err(EmuError::Assertion(format!(
+            "{target}: HS blank-flash serial mismatch (want {exp_fb_hs}, uac_6ch={uac_6ch})"
+        )));
+    }
+    Ok(uac_6ch)
 }
 
 /// Verify optional UVC 1.0 Extension Unit (`bUnitID=4`) when `MS_CAP_UVC_XU` (`0x08`) is set.
@@ -3838,7 +3953,9 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     check_wave3a_edid_telemetry_interlace(&code, &syms, &args.target, args.v3, cap_flags)?;
     check_wave3b_hdr_and_deinterlace(&code, &syms, &args.target, args.v3)?;
     check_wave4b_dwc3_ep7_hardening(&code, &syms, &args.target, args.v3)?;
+    let mut v3_uac_6ch = false;
     if args.v3 {
+        v3_uac_6ch = check_v3_uac_6ch_identity(&code, &args.target)?;
         check_s_rgb24_bypass_regressions(&code, &syms, &args.target)?;
     } else {
         check_v2_aspect_ratio(&code, &syms, &args.target)?;
@@ -3857,6 +3974,9 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
         ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK, wave4b_dwc3(Emu1..4)=OK",
     );
     if args.v3 {
+        if v3_uac_6ch {
+            extra.push_str(", uac_6ch_id(bcd=3101/2101+ser_bump)=OK");
+        }
         extra.push_str(", s_rgb24(M1/M2/M3)=OK");
     } else {
         extra

@@ -35,7 +35,7 @@ Set `-Dchip` to build a single custom image instead of all presets (see
 | `-Dosd` | `true`, `false` | V3b no-signal OSD splash (S-series only) |
 | `-Dsplash` | `<file>` | PNG/JPEG splash (implies `-Dosd=true`, S-series only) |
 | `-Dspdif` | `true`, `false` | SPDIF/I2S on at boot (MS2131/MS2131S only) |
-| `-Duac_6ch` | `true`, `false` | 6ch (5.1) UAC Alt 1 + 6ch EDID (S-series only) |
+| `-Duac_6ch` | `true`, `false` | 6ch-only UAC Alt 1 (composite UVC+UAC+HID) + 6ch EDID (S-series only) |
 | `-Dnosig` | `colorbar`, `hold_stream` | No-signal behavior |
 | `-Draw_bypass` | `0..3` | Raw 4:2:2/RGB24 bypass (`3` for `hsdaoh`) |
 | `-Dname` | `<basename>` | Output filename override |
@@ -85,7 +85,7 @@ Suffixes:
 - `-osd`: V3b no-signal splash (customizable via `ms213x patch --splash`)
 - `-spdif`: SPDIF/I2S on at boot (MS2131/MS2131S images always support runtime toggle)
 - `-hold`: hold stream on signal loss instead of colorbars
-- `-6ch`: 6ch (5.1) UAC Alt 1 + 6ch EDID
+- `-6ch`: 6ch-only UAC Alt 1 (composite UVC+UAC+HID) + 6ch EDID
 - `-raw3`: `raw_bypass=3` (raw 4:2:2/RGB24 for `hsdaoh`)
 
 ### Recovery

@@ -189,6 +189,20 @@ Key AUPLL rules and bugs fixed in `audio_clk_div_config()`:
   - Bit 3 (`0x08`): S-series stream enable
   - Bit 4 (`0x10`): 24-bit PCM (`0` = 16-bit, `1` = 24-bit)
   - Bit 6 (`0x40`): 6-channel PCM (`0` = 2ch, `1` = 6ch)
+  - Bits 6 and 4 are independent on S-series silicon: combining them
+    (`0xF0B0 = 0x59` with `MPS = 864 B = 0x0360`, `S24_3LE`) streams glitch-free
+    48 kHz / 24-bit / 6ch PCM with full 24-bit dynamic range (verified on
+    MS2131S silicon), while stock and release descriptors expose 16-bit 576 B
+    for broad UAC 1.0 host compatibility.
+- 6-channel hardware crossbar (`REG_AUD_CLK_F0B9..F0BB`, `0xF0B9..0xF0BB`):
+  - Verified on MS2131S silicon: each byte maps two UAC output slots from HDMI
+    RX input channels `0..5` (low nibble `[3:0]` = even slot, high nibble
+    `[7:4]` = odd slot: `0xF0B9` = slots 1/0, `0xF0BA` = slots 3/2, `0xF0BB` =
+    slots 5/4).
+  - Boot default `0x10, 0x32, 0x54` passes HDMI channels through in CEA-861
+    order (`FL, FR, LFE, FC, BL, BR`). Writing `0xF0BA = 0x23` (`10 23 54`)
+    swaps slots 2 and 3 in hardware into SMPTE 5.1 order
+    (`FL, FR, FC, LFE, BL, BR`) with zero crosstalk.
 - Channel packing / mixer coefficients (`0xD2A2`, `0xD2A4`, `0xD2A6`):
   - `0x09` for 2-channel modes (stereo).
   - `0x00` for 6-channel passthrough mode.
@@ -208,13 +222,18 @@ topology `IT(1, 0x0602 Digital Audio) -> FU(2, Master Mute only) -> OT(3, 0x0101
 | MS2130S / MS2131S (default) | Alt 1: 96 kHz, 24-bit, 2ch | 576 B | `0x19` | `0x09` | `1` (MS2131S) / `2` (MS2130S) |
 | MS2130S / MS2131S (default) | Alt 2: 48 kHz, 16-bit, 2ch | 192 B | `0x09` | `0x09` | `1` (MS2131S) / `2` (MS2130S) |
 | MS2130S / MS2131S (default) | Alt 3: 48 kHz, 16-bit, 6ch (5.1) | 576 B | `0x49` | `0x00` | `2` (HDMI RX direct) |
-| S-series `-Duac_6ch=true` | Alt 1 only: 48 kHz, 16-bit, 6ch (5.1) | 576 B | `0x49` | `0x00` | `2` (HDMI RX direct) |
+| S-series `-Duac_6ch=true` | 6ch-only UAC Alt 1 (composite UVC+UAC+HID): 48 kHz, 16-bit, 6ch (5.1) | 576 B | `0x49` | `0x00` | `2` (HDMI RX direct) |
 
-### S-Series 6-Channel (5.1) Channel Order and Windows Note
+### S-Series 6-Channel (5.1) Channel Order, Windows WASAPI/OBS, and Linux Notes
 
-- **CEA-861 channel slot order**: Hardware emits 6-channel 48 kHz 16-bit PCM
-  (576 bytes per 1 ms frame) directly from HDMI RX (`MUX4 = 2`) in CEA-861 /
-  HDMI speaker-allocation `0x0F` slot order:
+- **Composite UVC+UAC+HID stays active**: Building with `-Duac_6ch=true`
+  (`ms2130s-6ch.bin`, `ms2131s-6ch.bin`) trims only the two stereo UAC alt
+  settings from IF 3 so IF 3 exposes `Alt 0` (idle) and `Alt 1` (48 kHz,
+  16-bit, 6ch), paired with a 6-channel LPCM (`0x0D`) + 5.1 (`0x0F`) fallback
+  EDID. Full UVC video capture (IF 0..1) and HID control (IF 4) remain active.
+- **CEA-861 channel slot order and remapping**: Hardware emits 6-channel 48 kHz
+  16-bit PCM (576 bytes per 1 ms frame) directly from HDMI RX (`MUX4 = 2`) in
+  CEA-861 / HDMI speaker-allocation `0x0F` slot order:
   ```text
   Slot 0: FL   (Front Left)
   Slot 1: FR   (Front Right)
@@ -223,18 +242,51 @@ topology `IT(1, 0x0602 Digital Audio) -> FU(2, Master Mute only) -> OT(3, 0x0101
   Slot 4: BL   (Back/Surround Left)
   Slot 5: BR   (Back/Surround Right)
   ```
-  Note that slots 2 and 3 (`LFE`, `FC`) are swapped relative to the standard
-  Windows WAVEFORMATEXTENSIBLE / SMPTE 5.1 order (`FL, FR, FC, LFE, BL, BR`).
-  Linux ALSA/PipeWire or FFmpeg (`pan` / `channelmap` filter) can remap slots
-  2 and 3 if the downstream consumer expects SMPTE order.
-- **Why `-Duac_6ch=true` exists**: On default S-series builds with three alt
-  settings (Alt 1 = 96 kHz 2ch, Alt 2 = 48 kHz 2ch, Alt 3 = 48 kHz 6ch), Linux
-  ALSA exposes all alt settings cleanly, whereas Windows `usbaudio.sys` latches
-  a single alt setting and cannot easily expose the 6-channel alt alongside
-  2-channel alts. Building with `-Duac_6ch=true` (`ms2130s-6ch.bin`,
-  `ms2131s-6ch.bin`) exposes only Alt 1 (48 kHz 16-bit 6ch) in the USB
-  descriptor and pairs it with a 6-channel LPCM + 5.1 (`0x0F`) speaker
-  allocation fallback EDID so HDMI sources automatically output 5.1 PCM.
+  Slots 2 and 3 (`LFE`, `FC`) are swapped relative to Windows
+  WAVEFORMATEXTENSIBLE / SMPTE 5.1 order (`FL, FR, FC, LFE, BL, BR`) and the
+  UAC 1.0 `wChannelConfig = 0x003F` mask. You can remap slots 2 and 3 either in
+  hardware (live volatile register write, verified on MS2131S silicon):
+  ```sh
+  ms213x write --apply xdata 0xF0BA 0x23
+  ```
+  or in software with FFmpeg:
+  ```sh
+  ffmpeg -i in_6ch.wav -af "pan=5.1|c0=c0|c1=c1|c2=c3|c3=c2|c4=c4|c5=c5" out_smpte51.wav
+  ```
+- **Windows `usbaudio.sys` cache and USB power cycle**:
+  - On default 3-alt S-series builds (Alt 1 = 96 kHz 2ch, Alt 2 = 48 kHz 2ch,
+    Alt 3 = 48 kHz 6ch), Windows `usbaudio.sys` latches Alt 1 and cannot easily
+    switch to the 6-channel alt. Use `-Duac_6ch=true` (`ms2130s-6ch.bin` /
+    `ms2131s-6ch.bin`) on Windows.
+  - Because Windows caches audio endpoint formats by USB device instance ID
+    (`VID/PID/Serial`), `MS_UAC_6CH=1` automatically bumps `bcdDevice`
+    (`0x3101` SS / `0x2101` HS vs `0x3100`/`0x2100`) and increments the last
+    ASCII digit of the USB serial modulo 10 (both the 16-digit SPI flash serial
+    at `0x018040` and `STR_SERIAL_FALLBACK` `"20210623" -> "20210624"`, skipped
+    when `cfg_live.serial_override` is explicitly set) so Windows creates a
+    fresh 6ch endpoint instead of reusing a cached 2ch endpoint.
+  - Perform a full USB replug/power cycle (or S-series `ms213x flash --reboot`
+    cold reset) after flashing so Windows re-enumerates the updated descriptors.
+    If you pass an explicit `ms213x patch --serial` that matches a previous 2ch
+    install, uninstall the audio device in Device Manager or pick a new serial.
+- **Windows WASAPI and OBS Studio 5.1 setup**:
+  - Avoid DirectShow (`dshow`) for 5.1 capture: Windows `dshow` forces stereo
+    (2ch) audio even when the USB endpoint is 6ch. Use WASAPI instead.
+  - In Windows Sound settings (Recording -> capture card -> Advanced), confirm
+    the format is set to 6 channel, 16-bit, 48000 Hz.
+  - In OBS Studio: set **Settings -> Audio -> Channels** to **5.1**, disable
+    audio capture inside the UVC **Video Capture Device** source (do not use its
+    embedded DirectShow audio), and add a separate **Audio Input Capture
+    (WASAPI)** source pointing to `USB3 Digital Audio` (or `USB2 Digital Audio`).
+- **Linux Alt 3 and runtime `ms213x edid` upload**:
+  - On Linux ALSA/PipeWire, default 3-alt S-series images (`ms2130s.bin`,
+    `ms2131s.bin`) already expose 6ch on IF 3 Alt 3 (`arecord -D hw:CARD=...,DEV=0
+    -f S16_LE -r 48000 -c 6`), so flashing `-6ch` is not required for 6ch USB
+    streaming.
+  - However, non-`-6ch` fallback EDIDs advertise only 2ch LPCM (`0x09` + SADB
+    `0x01`), so HDMI sources will output stereo until you upload a 6ch LPCM /
+    5.1 EDID at runtime via `ms213x edid upload <6ch.edid>` (volatile; reverts
+    on power cycle) or flash a `-6ch` image.
 
 ## Audio Serial Port (`0xD090..0xD0AC`) and Verified MS2131 Pin 73 SPDIF
 
