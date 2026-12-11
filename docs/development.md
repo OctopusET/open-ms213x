@@ -109,25 +109,16 @@ Useful build options from `meson_options.txt`:
 
 ### Built-In Presets (17 Images)
 
-| Preset | Chip | Layout | Notable Options |
+| Chip | Layout | Base features | Presets |
 |---|---|---|---|
-| `ms2130` | MS2130 | V2 flat | Base YUY2/MJPEG, V2 HW aspect |
-| `ms2131` | MS2131 | V2 flat | +HDMI TX loop-out |
-| `ms2130s` | MS2130S | V3a banked | +NV12/RGB24, raster Q-table |
-| `ms2131s` | MS2131S | V3a banked | +HDMI TX, NV12/RGB24, CJC8988, 48 MHz CPU |
-| `ms2130-xu` | MS2130 | V2 flat | +UVC Extension Unit (`MS_ENABLE_UVC_XU=1`) |
-| `ms2131-xu` | MS2131 | V2 flat | +UVC Extension Unit |
-| `ms2130s-xu` | MS2130S | V3a banked | +UVC Extension Unit |
-| `ms2131s-xu` | MS2131S | V3a banked | +UVC Extension Unit |
-| `ms2130s-xu-osd` | MS2130S | V3b banked | +UVC XU + V3b no-signal OSD splash |
-| `ms2131s-xu-osd` | MS2131S | V3b banked | +UVC XU + V3b no-signal OSD splash |
-| `ms2130s-6ch` | MS2130S | V3a banked | +6ch (5.1) UAC-only Alt 1 + 6ch EDID |
-| `ms2131s-6ch` | MS2131S | V3a banked | +6ch (5.1) UAC-only Alt 1 + 6ch EDID |
-| `ms2130s-xu-hold` | MS2130S | V3a banked | +UVC XU + `nosig=hold_stream` |
-| `ms2131-xu-hold` | MS2131 | V2 flat | +UVC XU + `nosig=hold_stream` |
-| `ms2131s-xu-osd-spdif-hold` | MS2131S | V3b banked | +UVC XU + V3b OSD + SPDIF + `nosig=hold_stream` |
-| `ms2130-raw3` | MS2130 | V2 flat | +`raw_bypass=3` (VEHC 1:1 + raw 4:2:2) |
-| `ms2131-raw3` | MS2131 | V2 flat | +`raw_bypass=3` (VEHC 1:1 + raw 4:2:2) |
+| MS2130 | V2 flat | YUY2/MJPEG, V2 HW aspect | `ms2130`, `-xu`, `-raw3` |
+| MS2131 | V2 flat | +HDMI TX loop-out, runtime SPDIF | `ms2131`, `-xu`, `-xu-hold`, `-raw3` |
+| MS2130S | V3a (V3b w/ `-osd`) | +NV12/RGB24, raster Q-table | `ms2130s`, `-xu`, `-xu-osd`, `-xu-hold`, `-6ch` |
+| MS2131S | V3a (V3b w/ `-osd`) | +HDMI TX, NV12/RGB24, CJC8988, 48 MHz CPU, runtime SPDIF | `ms2131s`, `-xu`, `-xu-osd`, `-xu-osd-spdif-hold`, `-6ch` |
+
+Suffix flags: `-xu` (`MS_ENABLE_UVC_XU=1`), `-osd` (`MS_ENABLE_OSD=1`, V3b
+slot), `-spdif` (boot-default SPDIF/I2S ON), `-hold` (`nosig=hold_stream`),
+`-6ch` (6ch UAC-only Alt 1 + 6ch EDID), `-raw3` (`raw_bypass=3`).
 
 ### Running Emulator and Static Suites Selectively
 
