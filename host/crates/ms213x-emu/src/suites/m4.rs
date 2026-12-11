@@ -746,9 +746,9 @@ fn stress_s_usb_hotplug(
     let exp_ss_cfg: usize = if v3 {
         if has_xu { 1520 } else { 1494 }
     } else if has_xu {
-        716
+        746
     } else {
-        690
+        720
     };
     let exp_hs_cfg: usize = if v3 {
         if has_xu { 1176 } else { 1150 }

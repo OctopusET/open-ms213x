@@ -49,13 +49,18 @@ static uint8_t spi_wait_done(void) MS_NONBANKED
 
 void spi_init(void) MS_NONBANKED
 {
-    /* Keep PIN_MUX bit 4 set at idle and SPIM_CFG |= 0xD0 so 0xF4/dump never wedges. */
+    /* Keep PIN_MUX bit 4 set at idle and flush RX FIFO so 0xF4/dump never shifts or wedges. */
     XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] | 0x10U) & (uint8_t)~0x80U;
     P3_2 = 0;
     P2_2 = 1;
-    SPIM_CFG |= SPIM_CFG_ON;
     SPIM_CTRL &= (uint8_t)~SPIM_CTRL_BURST;
+    SPIM_CFG &= (uint8_t)~0x40U;
+    SPIM_CFG |= SPIM_CFG_ON;
     SPIM_CMD = SPIM_CMD_NEXT;
+    (void)SPIM_DATA;
+    (void)SPIM_DATA;
+    (void)SPIM_DATA;
+    (void)SPIM_DATA;
 }
 
 void spi_ensure_ready(void) MS_NONBANKED

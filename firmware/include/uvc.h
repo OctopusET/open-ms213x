@@ -92,6 +92,8 @@
 #else
 #define UVC_NUM_FORMATS                     2U
 #define UVC_BULK_MAX_PAYLOAD                0x00003C00UL
+#define UVC_MAX_FRAMES                      6U
+#define UVC_SS_FRAMES_YUY2                  6U
 #endif
 #define UVC_NUM_FRAMES                      5U
 #define UVC_PROBE_LEN                       26U

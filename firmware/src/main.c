@@ -16,7 +16,9 @@
 #include "osd.h"
 #endif
 
+#if MS_IS_S_SERIES
 #define REG_USB_REENUM_F21E     0xF21EU
+#endif
 
 /* Compile date string recognized by ms213x inspect. */
 const __code char fw_compile_date[] = __DATE__;
@@ -84,7 +86,9 @@ static void usb_reenumerate(void) MS_NONBANKED
     /* Hold pull-up off ~400 ms (matching stock) so hosts detect disconnect. */
     spin2(200U);
     spin2(200U);
+#if MS_IS_S_SERIES
     XBYTE[REG_USB_REENUM_F21E] = 0x58U;
+#endif
 
     EA = 0;
     hid_reset_xfer();

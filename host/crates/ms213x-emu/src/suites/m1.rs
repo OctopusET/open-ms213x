@@ -561,7 +561,7 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
     );
     ensure!(expect_data(&res, "bos")? == BOS_DESC, "BOS mismatch");
     ensure!(
-        expect_data(&res, "hid_desc")? == &CFG_DESC_M1_SS[668..677],
+        expect_data(&res, "hid_desc")? == &CFG_DESC_M1_SS[698..707],
         "HID desc mismatch"
     );
     ensure!(

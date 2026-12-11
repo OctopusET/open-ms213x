@@ -61,12 +61,13 @@ static const __code uint32_t vs_frame_size_rgb24[UVC_SS_FRAMES_RGB24] = {
     1440000UL  /* 5: 800x600   */
 };
 #else
-static const __code uint32_t vs_frame_size_tbl[UVC_NUM_FRAMES] = {
+static const __code uint32_t vs_frame_size_tbl[UVC_MAX_FRAMES] = {
     4147200UL, /* 1: 1920x1080 (16 bpp) */
     1843200UL, /* 2: 1280x720  */
     614400UL,  /* 3: 640x480   */
     3840000UL, /* 4: 1600x1200 */
-    960000UL   /* 5: 800x600   */
+    960000UL,  /* 5: 800x600   */
+    7372800UL  /* 6: 2560x1440 */
 };
 #endif
 
@@ -147,8 +148,8 @@ static uint8_t vs_max_frame(uint8_t speed, uint8_t fmt) MS_NONBANKED
             return UVC_SS_FRAMES_NV12;
     }
 #else
-    (void)speed;
-    (void)fmt;
+    if (speed == USB_SPEED_SUPER && fmt == UVC_FMT_YUY2)
+        return UVC_SS_FRAMES_YUY2;
 #endif
     return UVC_NUM_FRAMES;
 }
@@ -170,7 +171,7 @@ static uint32_t vs_frame_bytes(uint8_t fmt, uint8_t frame) MS_NONBANKED
         frame = 1U;
 #else
     (void)fmt;
-    if (frame < 1U || frame > UVC_NUM_FRAMES)
+    if (frame < 1U || frame > UVC_MAX_FRAMES)
         frame = 1U;
 #endif
     return vs_frame_size_tbl[frame - 1U];
@@ -222,8 +223,11 @@ static uint32_t vs_default_interval(uint8_t speed, uint8_t fmt, uint8_t frame) M
     if (fmt == UVC_FMT_MJPEG)
         return IV_60FPS;
 #else
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)
-        return (fmt != UVC_FMT_MJPEG && frame == 1U) ? IV_30FPS : IV_60FPS;
+    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
+        if (fmt != UVC_FMT_MJPEG && (frame == 1U || frame == 6U))
+            return IV_30FPS;
+        return IV_60FPS;
+    }
 #endif
     if (frame == 1U || frame == 4U)
         return IV_5FPS;
@@ -256,8 +260,11 @@ static uint32_t vs_min_interval(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NO
     if (fmt == UVC_FMT_MJPEG)
         return IV_60FPS;
 #else
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)
+    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
+        if (fmt == UVC_FMT_YUY2 && frame == 6U)
+            return IV_30FPS;
         return IV_60FPS;
+    }
 #endif
     if (frame == 1U || frame == 4U)
         return IV_5FPS;
@@ -371,6 +378,10 @@ static void vs_snap_interval_tmp(uint8_t speed, uint8_t fmt, uint8_t frame) MS_N
     if (fmt == UVC_FMT_MJPEG)
         goto snap_60_50_30;
 #else
+    if (speed == USB_SPEED_SUPER && fmt == UVC_FMT_YUY2 && frame == 6U) {
+        idx = IV_IDX_30;
+        goto done;
+    }
     if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)
         goto snap_60_50_30;
 #endif

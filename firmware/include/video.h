@@ -46,6 +46,8 @@ void pixclk_set_s_10k(uint16_t clk_10k);
 void s_capture_ctl_apply(void);
 #else
 void pixclk_set_divider(uint8_t div);
+uint8_t video_is_hi_res(void);
+void video_frc_win_apply(uint8_t single_buf, uint16_t pitch);
 void video_housekeeping_poll(void);
 void video_aspect_reapply(void);
 #endif

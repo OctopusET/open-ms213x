@@ -819,6 +819,7 @@ pub struct ChipModelConfig {
     pub track_xdata_writes: bool,
     pub track_sfr_writes: bool,
     pub track_hdmi_bus_always: bool,
+    pub eq_pass_taps_210m: Option<BTreeSet<u8>>,
 }
 
 impl Default for ChipModelConfig {
@@ -849,6 +850,7 @@ impl Default for ChipModelConfig {
             track_xdata_writes: false,
             track_sfr_writes: false,
             track_hdmi_bus_always: false,
+            eq_pass_taps_210m: None,
         }
     }
 }
@@ -3119,7 +3121,16 @@ impl Bus for ChipModel {
                     } else if addr == 0xF5C0 && (val & 0x01) != 0 {
                         let tap = cpu.x[0xF5C1] & 0x1F;
                         self.eq_sweep_taps.push(tap);
-                        cpu.x[0xF5C0] = (val & !0x01) | u8::from(self.eq_pass_taps.contains(&tap));
+                        let pass = if !self.cfg.is_s_series
+                            && cpu.x[0xD123] == 69
+                            && (cpu.x[0xD124] & 0x07) == 3
+                            && let Some(taps_210m) = &self.cfg.eq_pass_taps_210m
+                        {
+                            taps_210m.contains(&tap)
+                        } else {
+                            self.eq_pass_taps.contains(&tap)
+                        };
+                        cpu.x[0xF5C0] = (val & !0x01) | u8::from(pass);
                         handled = true;
                     }
                     if !handled && addr == 0xE808 {

@@ -26,9 +26,9 @@
 #define STR_PROD_DEFAULT_LEN        32U
 #define STR_PROD_RECOVERY_LEN       34U
 #else
-#define CFG_DESC_M3_SS_LEN          (690U + UVC_XU_DESC_LEN)
+#define CFG_DESC_M3_SS_LEN          (720U + UVC_XU_DESC_LEN)
 #define CFG_DESC_M3_HS_LEN          (652U + UVC_XU_DESC_LEN)
-#define CFG_DESC_M3_SS_HID_OFS      (668U + UVC_XU_DESC_LEN)
+#define CFG_DESC_M3_SS_HID_OFS      (698U + UVC_XU_DESC_LEN)
 #define CFG_DESC_M3_HS_HID_OFS      (636U + UVC_XU_DESC_LEN)
 #define STR_PROD_DEFAULT_LEN        30U
 #define STR_PROD_RECOVERY_LEN       32U

@@ -220,6 +220,12 @@ if build_firmware
       'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0, 'uac_6ch': 1,
       'default_policy': false, 'base_desc': false,
     },
+    'ms2130-xu-hold': {
+      'target': 'ms2130', 'banked': 0, 's_series': 0, 'hdmi_tx': 0, 'ext_codec': 0,
+      'pid': '0x2130U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
+      'nosig': 1, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 0,
+      'default_policy': false, 'base_desc': false,
+    },
     'ms2130s-xu-hold': {
       'target': 'ms2130s', 'banked': 1, 's_series': 1, 'hdmi_tx': 0, 'ext_codec': 0,
       'pid': '0x2132U', 'cpu_mhz': '24U', 'qtab_zigzag': 0,

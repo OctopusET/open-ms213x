@@ -11,7 +11,9 @@
 #define DWC3_GHWPARAMS3                 0xC14CU
 #define DWC3_GUCTL2                     0xC19CU
 #define DWC3_GUSB2PHYCFG0               0xC200U
+#define DWC3_GUSB2PHYCFG_SUSPHY         (1UL << 6)
 #define DWC3_GUSB3PIPECTL0              0xC2C0U
+#define DWC3_GUSB3PIPECTL_SUSPHY        (1UL << 17)
 #define DWC3_GEVNTADRLO0                0xC400U
 #define DWC3_GEVNTADRHI0                0xC404U
 #define DWC3_GEVNTSIZ0                  0xC408U

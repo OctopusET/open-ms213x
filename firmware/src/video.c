@@ -157,7 +157,11 @@ void pll_s_fixed_5(void)
 /* Full 15-entry progressive mode table (315 B in CONST, 0 B XRAM) */
 const __code struct video_timing video_modes[VIDEO_NUM_MODES] = {
     { 7U, 4360U, 2250U, 3840U, 2160U, 29700U, 3000U, 100U, 82U,  10U, 5U },
+#if MS_IS_S_SERIES
     { 7U, 3000U, 1500U, 2560U, 1440U, 11980U, 3000U, 100U, 10U,  10U, 5U },
+#else
+    { 7U, 2636U, 1518U, 2560U, 1440U, 12000U, 3000U,  60U, 10U,  10U, 5U },
+#endif
     { 7U, 2200U, 1125U, 1920U, 1080U, 14850U, 6000U,  96U, 20U,  44U, 5U },
     { 7U, 2160U, 1250U, 1600U, 1200U, 16200U, 6000U, 248U, 20U, 192U, 3U },
     { 7U, 1792U,  795U, 1360U,  768U,  8550U, 6002U, 184U, 13U, 112U, 6U },
@@ -193,6 +197,11 @@ static __xdata uint16_t otg_in_hs;
 static __xdata uint16_t otg_in_he;
 static __xdata uint16_t otg_in_vs;
 static __xdata uint16_t otg_in_ve;
+static __xdata uint8_t eq_tap_cache[2];
+static __xdata uint8_t eq_tap_valid;
+static __xdata uint8_t pll2_rate_hi;
+static __xdata uint8_t frc_single_buf;
+static __xdata uint8_t pixclk_div_reg;
 #endif
 
 static void write_le16_reg(uint16_t addr, uint16_t val) MS_SAMEBANK
@@ -299,11 +308,11 @@ static void pixclk_wait_ready(void) MS_SAMEBANK
     }
 }
 
-static void pll2_enable_180m(void) MS_SAMEBANK
+static void pll2_enable(uint8_t hi_210m) MS_SAMEBANK
 {
     uint8_t retries;
 
-    /* Slot 2 (180 MHz): VCO = 900 MHz (24/4 * 150), postdiv = 5 (0xF4), matching silicon. */
+    /* Slot 2: 180 MHz (M=4, N=150, P=5 -> 900/5) or 210 MHz (M=4, N=140, P=4 -> 840/4). */
     XBYTE[REG_SLOT_HOLD] |= 0x02U;
     delay_units(10U);
     XBYTE[REG_SLOT_PWR1] |= 0x02U;
@@ -319,11 +328,12 @@ static void pll2_enable_180m(void) MS_SAMEBANK
 
     XBYTE[REG_PLL2_PREDIV]  = 0x03U;
     XBYTE[REG_PLL2_FB_LSB]  = 0x01U;
-    XBYTE[REG_PLL2_FB_HI]   = 0x4AU;
+    XBYTE[REG_PLL2_FB_HI]   = (hi_210m != 0U) ? 69U : 0x4AU;
     XBYTE[REG_PLL2_POSTDIV] = (XBYTE[REG_PLL2_POSTDIV] & 0x0FU) | 0xF0U;
     XBYTE[REG_PLL2_PROF9]   = 0x10U;
     XBYTE[REG_PLL2_PROF10]  = 0x04U;
-    XBYTE[REG_PLL2_POSTDIV] = (XBYTE[REG_PLL2_POSTDIV] & 0xF8U) | 0x04U;
+    XBYTE[REG_PLL2_POSTDIV] = (XBYTE[REG_PLL2_POSTDIV] & 0xF8U)
+                            | ((hi_210m != 0U) ? 0x03U : 0x04U);
 
     XBYTE[REG_PLL2_CTL] |= 0x01U;
     delay_units(10U);
@@ -333,6 +343,48 @@ static void pll2_enable_180m(void) MS_SAMEBANK
         if ((XBYTE[REG_PLL2_LOCK] & 0x01U) != 0U)
             break;
         delay_units(10U);
+    }
+}
+
+static void sdram_eq_tap_apply(uint8_t hi_210m) MS_SAMEBANK
+{
+    uint8_t bit = (hi_210m != 0U) ? 0x02U : 0x01U;
+
+    if ((eq_tap_valid & bit) == 0U) {
+        if (source_scan() != 0U) {
+            eq_tap_cache[hi_210m] = XBYTE[REG_RX_EQ_TAP] & 0x1FU;
+            eq_tap_valid |= bit;
+        }
+    } else if (pll2_rate_hi != hi_210m) {
+        XBYTE[REG_RX_EQ_TAP] = (XBYTE[REG_RX_EQ_TAP] & (uint8_t)~0x1FU)
+                             | eq_tap_cache[hi_210m];
+        XBYTE[REG_RX_F5CF] |= 0x80U;
+        delay_units(1U);
+        XBYTE[REG_RX_F5CF] &= (uint8_t)~0x80U;
+    }
+    pll2_rate_hi = hi_210m;
+}
+
+uint8_t video_is_hi_res(void)
+{
+    return ((uint32_t)out_timing.hactive * (uint32_t)out_timing.vactive > 2097152UL)
+         ? 1U : 0U;
+}
+
+void video_frc_win_apply(uint8_t single_buf, uint16_t pitch)
+{
+    frc_single_buf = single_buf;
+    write_le16_reg(REG_RX_WIDTH_A, pitch);
+    write_le16_reg(REG_RX_WIDTH_B, pitch);
+    write_le24_reg(REG_RX_WIN1_START, 0x000000UL);
+    write_le24_reg(REG_RX_WIN1_END,   (single_buf != 0U) ? 0x1FFFFFUL : 0x0FFFFFUL);
+    write_le24_reg(REG_RX_WIN2_START, (single_buf != 0U) ? 0x000000UL : 0x100000UL);
+    write_le24_reg(REG_RX_WIN2_END,   0x1FFFFFUL);
+    write_le24_reg(REG_RX_WIN3_START, 0x180000UL);
+    write_le24_reg(REG_RX_WIN3_END,   0x1FFFFFUL);
+    if (single_buf != 0U) {
+        XBYTE[REG_RX_F58E] |= 0x22U;
+        XBYTE[REG_RX_F582] |= 0x80U;
     }
 }
 
@@ -383,7 +435,7 @@ void frame_rate_mode(uint16_t in_vf, uint16_t out_vf)
         XBYTE[REG_RX_F582] &= (uint8_t)~0x80U;
     }
 #else
-    if (in_vf > out_vf) {
+    if (frc_single_buf != 0U || in_vf > out_vf) {
         XBYTE[REG_RX_F58E] |= 0x22U;
         XBYTE[REG_RX_F582] |= 0x80U;
     } else {
@@ -799,7 +851,8 @@ void pixclk_set_divider(uint8_t div)
     pixel_clk_rate = (uint16_t)v;
     pixel_pll_program(pixel_clk_rate);
     pixclk_wait_ready();
-    XBYTE[REG_PIXCLK_DIV] = (uint8_t)(div - 1U);
+    pixclk_div_reg = (uint8_t)(div - 1U);
+    XBYTE[REG_PIXCLK_DIV] = pixclk_div_reg;
 }
 #endif
 
@@ -954,10 +1007,14 @@ void video_init(void)
     pll_s_program(2U, 20000U);
 #else
     pixel_clk_rate = PIXCLK_MIN_10K;
+    pixclk_div_reg = 2U;
+    eq_tap_valid = 0U;
+    pll2_rate_hi = 0U;
+    frc_single_buf = 0U;
     XBYTE[REG_SYS_F008] &= 0xFBU;
     pixel_pll_program(pixel_clk_rate);
     pixclk_wait_ready();
-    pll2_enable_180m();
+    pll2_enable(0U);
 
     XBYTE[REG_PAD_F017] = 0x22U;
     XBYTE[REG_PAD_F018] = 0x22U;
@@ -1002,12 +1059,16 @@ void video_init(void)
     XBYTE[REG_RX_F514] &= (uint8_t)~0x02U;
 
     f5ed_f5cf_enable(1U);
-    (void)source_scan();
+    if (source_scan() != 0U) {
+        eq_tap_cache[0] = XBYTE[REG_RX_EQ_TAP] & 0x1FU;
+        eq_tap_valid = 0x01U;
+    }
     XBYTE[REG_RX_F583]    = 0x10U;
 #endif
 
     XBYTE[REG_RX_F58C]    = 0x25U;
     XBYTE[REG_FRONT_F056] |= 0x01U;
+#if MS_IS_S_SERIES
     write_le16_reg(REG_RX_WIDTH_A, 960U);
     write_le16_reg(REG_RX_WIDTH_B, 960U);
     write_le24_reg(REG_RX_WIN1_START, 0x000000UL);
@@ -1016,6 +1077,9 @@ void video_init(void)
     write_le24_reg(REG_RX_WIN2_END,   0x1FFFFFUL);
     write_le24_reg(REG_RX_WIN3_START, 0x180000UL);
     write_le24_reg(REG_RX_WIN3_END,   0x1FFFFFUL);
+#else
+    video_frc_win_apply(0U, 960U);
+#endif
     XBYTE[REG_RX_F581] |= 0x20U;
     XBYTE[REG_RX_F581] |= 0x01U;
     XBYTE[REG_RX_F58B] |= 0x80U;
@@ -1110,6 +1174,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     uint8_t saved_f008;
     uint16_t saved_pclk;
 #endif
+#else
+    uint8_t hi_res;
 #endif
 
     st = (uint8_t)((XBYTE[REG_VIDEO_MUTE] << 7) | (XBYTE[REG_TST_PAT_SEL] & 0x1FU));
@@ -1150,9 +1216,11 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     XBYTE[REG_SYS_F004]     = (XBYTE[REG_SYS_F004] & (uint8_t)~0x10U) | 0x6FU;
     XBYTE[REG_SYS_F00C]     = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x7BU;
 #else
+    hi_res = video_is_hi_res();
     pixel_pll_program(pixel_clk_rate);
     pixclk_wait_ready();
-    pll2_enable_180m();
+    XBYTE[REG_PIXCLK_DIV] = pixclk_div_reg;
+    pll2_enable(hi_res);
 
     XBYTE[REG_SYS_F003]    |= 0xFCU;
     XBYTE[REG_SYS_F004]    |= 0x01U;
@@ -1163,6 +1231,9 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     f5ed_f5cf_enable(1U);
     XBYTE[REG_PATH_STATE]    = 0x23U;
     XBYTE[REG_UNIT_OFF]     &= (uint8_t)~0x01U;
+#if !MS_IS_S_SERIES
+    sdram_eq_tap_apply(hi_res);
+#endif
     XBYTE[REG_RX_BLOCK]     |= 0x01U;
     XBYTE[REG_CAP_HOLD_F050] &= (uint8_t)~0x01U;
 

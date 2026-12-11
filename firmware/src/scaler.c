@@ -11,8 +11,12 @@
 #endif
 
 #define PIXEL_BUDGET            248832000UL
+#define PIXEL_BUDGET_210M       360000000UL
 #define OTG_WIN_MAX_W           1920U
 #define OTG_WIN_MAX_H           1080U
+#define OTG_WIN_HI_MAX_W        2560U
+#define OTG_WIN_HI_MAX_H        1440U
+#define SC_SHRINK_MAX_W         2048U
 #define IN_WIN_CUSTOM           0x80U
 #define S_OTG_STROBE_POLLS      50U
 #define OSD_PIXCLK_CAP_10K      20000UL
@@ -24,9 +28,10 @@ static const __code uint8_t uvc_frame_mode_idx[UVC_MAX_FRAMES] = {
     2U, 7U, 12U, 3U, 9U, 1U, 0U, 14U
 };
 #else
-/* UVC bFrameIndex 1..5 -> video_modes[] index (1080p, 720p, 480p, 1600x1200, 800x600) */
-static const __code uint8_t uvc_frame_mode_idx[UVC_NUM_FRAMES] = {
-    2U, 7U, 12U, 3U, 9U
+/* UVC bFrameIndex 1..6 -> video_modes[] index:
+ * 1:1080p, 2:720p, 3:480p, 4:1600x1200, 5:800x600, 6:1440p */
+static const __code uint8_t uvc_frame_mode_idx[UVC_MAX_FRAMES] = {
+    2U, 7U, 12U, 3U, 9U, 1U
 };
 #endif
 
@@ -645,15 +650,30 @@ static void scaler_compute_aspect(void) MS_SAMEBANK
 static void scaler_compute_win(void) MS_SAMEBANK
 {
     uint16_t tot_fps;
+    uint8_t hi_res;
+    uint16_t max_w;
+    uint16_t max_h;
+    uint32_t budget;
+    uint32_t wr_lim;
 
     if (sc_fps == 0U) sc_fps = 30U;
 
+    hi_res = video_is_hi_res();
+    max_w = (hi_res != 0U) ? OTG_WIN_HI_MAX_W : OTG_WIN_MAX_W;
+    max_h = (hi_res != 0U) ? OTG_WIN_HI_MAX_H : OTG_WIN_MAX_H;
+    budget = (hi_res != 0U) ? PIXEL_BUDGET_210M : PIXEL_BUDGET;
+    wr_lim = (hi_res != 0U) ? 25000UL : 17000UL;
+
     sc_win_w = (sc_src_w < sc_disp_w) ? sc_src_w : sc_disp_w;
-    if (sc_win_w > OTG_WIN_MAX_W)
-        sc_win_w = OTG_WIN_MAX_W;
+    if (sc_win_w > max_w)
+        sc_win_w = max_w;
     sc_win_h = (sc_src_h < sc_disp_h) ? sc_src_h : sc_disp_h;
-    if (sc_win_h > OTG_WIN_MAX_H)
-        sc_win_h = OTG_WIN_MAX_H;
+    if (sc_win_h > max_h)
+        sc_win_h = max_h;
+
+    /* Pre-scaler hardware drops pixels past x=2048 whenever shrinking horizontally. */
+    if (sc_src_w > sc_win_w && sc_win_w > SC_SHRINK_MAX_W)
+        sc_win_w = SC_SHRINK_MAX_W;
 
     tot_fps = (uint16_t)(sc_in_vf / 100U) + (uint16_t)sc_fps;
     if (tot_fps == 0U)
@@ -670,10 +690,10 @@ static void scaler_compute_win(void) MS_SAMEBANK
             if (sc_predec == 0U && sc_src_w != 0U) {
                 sc_num32 = (uint32_t)sc_in_pclk * (uint32_t)sc_win_w;
                 sc_num32 /= (uint32_t)sc_src_w;
-                if (sc_num32 > 17000UL)
+                if (sc_num32 > wr_lim)
                     wr_over = 1U;
             }
-            sc_num32 = PIXEL_BUDGET / (uint32_t)sc_win_h;
+            sc_num32 = budget / (uint32_t)sc_win_h;
             sc_den32 = sc_num32 / (uint32_t)tot_fps;
             if (sc_den32 < (uint32_t)sc_win_w) {
                 sc_win_w >>= 1;
@@ -762,6 +782,15 @@ void scaler_window_apply(void)
     sc_dst_h   = out_timing.vactive;
     sc_fps     = stream_fps;
     scaler_apply_state();
+#if !MS_IS_S_SERIES
+    {
+        uint8_t sb = video_is_hi_res();
+        uint16_t pitch = (out_timing.hactive > OTG_WIN_MAX_W)
+                       ? (uint16_t)(out_timing.hactive >> 1)
+                       : 960U;
+        video_frc_win_apply(sb, pitch);
+    }
+#endif
     rx_interlace_set(((in_timing.polarity & 1U) == 0U && cfg_live.deinterlace == 0U) ? 1U : 0U);
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 }
@@ -802,15 +831,9 @@ void frame_rate_apply(void)
         XBYTE[REG_SYS_F00C]      &= 0xFEU;
     }
 
-#if MS_IS_S_SERIES
     idx = (cur_frame >= 1U && cur_frame <= UVC_MAX_FRAMES)
         ? uvc_frame_mode_idx[cur_frame - 1U]
         : VIDEO_MODE_1080P_IDX;
-#else
-    idx = (cur_frame >= 1U && cur_frame <= UVC_NUM_FRAMES)
-        ? uvc_frame_mode_idx[cur_frame - 1U]
-        : VIDEO_MODE_1080P_IDX;
-#endif
     copy_timing_code(&out_timing, &video_modes[idx]);
     vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
     vehc_range_apply();
@@ -905,31 +928,36 @@ void frame_rate_apply(void)
     out_timing_apply(&out_timing);
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 #else
-    min_ht = (uint16_t)(out_timing.hactive + (out_timing.hoffset << 1));
-    sc_den32 = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal * (uint32_t)min_ht;
-    sc_num32 = (sc_den32 != 0UL) ? (480000000UL / sc_den32 + 2UL) : 240UL;
-    if (sc_num32 > 240UL)
-        div = 240U;
-    else if (sc_num32 < 3UL)
-        div = 3U;
-    else
-        div = (uint8_t)sc_num32;
+    if (out_timing.hactive > OTG_WIN_MAX_W) {
+        /* Native 2560x1440@30: 120 MHz read clock (0xF006=3), htotal=2636, vtotal=1518. */
+        div = 4U;
+    } else {
+        min_ht = (uint16_t)(out_timing.hactive + (out_timing.hoffset << 1));
+        sc_den32 = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal * (uint32_t)min_ht;
+        sc_num32 = (sc_den32 != 0UL) ? (480000000UL / sc_den32 + 2UL) : 240UL;
+        if (sc_num32 > 240UL)
+            div = 240U;
+        else if (sc_num32 < 3UL)
+            div = 3U;
+        else
+            div = (uint8_t)sc_num32;
 
-    for (;;) {
-        out_timing.htotal = compute_htotal_for_div(div);
-        if (out_timing.htotal > min_ht)
-            break;
-        if (div == 3U) {
-            min_ht = (uint16_t)(out_timing.hactive + out_timing.hoffset);
-            while (stream_fps > 1U) {
-                out_timing.htotal = compute_htotal_for_div(3U);
-                if (out_timing.htotal > min_ht)
-                    break;
-                stream_fps--;
+        for (;;) {
+            out_timing.htotal = compute_htotal_for_div(div);
+            if (out_timing.htotal > min_ht)
+                break;
+            if (div == 3U) {
+                min_ht = (uint16_t)(out_timing.hactive + out_timing.hoffset);
+                while (stream_fps > 1U) {
+                    out_timing.htotal = compute_htotal_for_div(3U);
+                    if (out_timing.htotal > min_ht)
+                        break;
+                    stream_fps--;
+                }
+                break;
             }
-            break;
+            div--;
         }
-        div--;
     }
 
     out_timing.vfreq = (uint16_t)stream_fps * 100U;

@@ -2,7 +2,7 @@
 
 //! Flat MS2130/MS2131 MJPEG, scaler, UAC/ACR/AUPLL, HDMI TX/DDC, and bring-up suite.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -129,11 +129,11 @@ fn check1_2_descriptors_and_regression(
 
     let ss_cfg = expect_data(&res_ss, "cfg")?;
     ensure!(
-        ss_cfg == CFG_DESC_M1_SS && ss_cfg.len() == 690,
+        ss_cfg == CFG_DESC_M1_SS && ss_cfg.len() == 720,
         "SS cfg mismatch"
     );
     ensure!(
-        expect_data(&res_ss, "hid_desc")? == &CFG_DESC_M1_SS[668..677],
+        expect_data(&res_ss, "hid_desc")? == &CFG_DESC_M1_SS[698..707],
         "SS hid_desc mismatch"
     );
     ensure!(
@@ -219,7 +219,7 @@ fn check1_2_descriptors_and_regression(
 
     // Structural TLV audit of SS and HS config descriptors
     for (label, cfg, exp_len, exp_vs_len) in [
-        ("SS", ss_cfg, 690usize, 0x01BDu16),
+        ("SS", ss_cfg, 720usize, 0x01DBu16),
         ("HS", hs_cfg, 652usize, 0x01A9u16),
     ] {
         let tlvs = parse_tlv(cfg)?;
@@ -262,8 +262,13 @@ fn check1_2_descriptors_and_regression(
             .filter(|d| d[1] == 0x24 && d[2] == 0x07)
             .map(|d| d[3])
             .collect();
+        let exp_yuy2: &[u8] = if label == "SS" {
+            &[1, 2, 3, 4, 5, 6]
+        } else {
+            &[1, 2, 3, 4, 5]
+        };
         ensure!(
-            yuy2_frames == [1, 2, 3, 4, 5],
+            yuy2_frames.as_slice() == exp_yuy2,
             "{label} yuy2_frames={yuy2_frames:?}"
         );
         ensure!(
@@ -316,7 +321,7 @@ fn check1_2_descriptors_and_regression(
     }
 
     println!(
-        "PASS M3 Checks 1-2 (SS 690B / HS 652B descriptors + PID 0x{expected_pid:04X} + M1/M2 reg): UVC 2x5 frames, UAC async ISO 0x82, STR_AUDIO SS/HS, EDID=256B OK"
+        "PASS M3 Checks 1-2 (SS 720B / HS 652B descriptors + PID 0x{expected_pid:04X} + M1/M2 reg): UVC YUY2 6f + MJPEG 5f, UAC async ISO 0x82, STR_AUDIO SS/HS, EDID=256B OK"
     );
     Ok(())
 }
@@ -2748,6 +2753,269 @@ fn check16_bringup_regressions(
     Ok(())
 }
 
+// Check 17: Native V2 2560x1440@30 YUY2 (PLL2 210 MHz, dual-rate cached 0xF5C1 taps,
+// single-buffer FRC window, dynamic pitch 1280, OTG hoffset=60/htotal=2636/vtotal=1518,
+// 0xF006=3, <=2048 horizontal shrink cap, and clean 1080p60 restore).
+fn check17_native_1440p30(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let sig_addr = *syms
+        .get("_signal_present")
+        .ok_or_else(|| EmuError::Assertion("missing _signal_present".into()))?
+        as usize;
+    let rx_st_addr = *syms
+        .get("_rx_state")
+        .ok_or_else(|| EmuError::Assertion("missing _rx_state".into()))?
+        as usize;
+
+    let is_locked = WaitCond::new(move |c: &C51, _m: &ChipModel| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
+    });
+    let is_unplugged =
+        WaitCond::new(move |c: &C51, _m: &ChipModel| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+
+    let m_1440p = hdmi_mode("1440p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 1440p60_rgb fixture".into()))?;
+    let mut m_3440p = m_1440p.clone();
+    for (reg, val) in &mut m_3440p.regs {
+        if *reg == 0xE184 || *reg == 0xE198 {
+            *val = (160u32 << 16) | 3440u32;
+        }
+    }
+
+    let script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        // Probe YUY2 frame 6 requesting 60 fps -> must snap to 30 fps (333333) & 7,372,800 B
+        uvc_set_step("p_1440", 1, 0, 1, &make_vs_probe(1, 6, 166_666, 0)),
+        HostStep::control_in("gp_1440", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        // Probe MJPEG frame 6 -> must clamp to frame 1
+        uvc_set_step("p_mj6", 1, 0, 1, &make_vs_probe(2, 6, 166_666, 0)),
+        HostStep::control_in("gp_mj6", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        // Commit 2560x1440@30 YUY2 and start streaming with 1440p60 input
+        uvc_set_step("c_1440", 2, 0, 1, &make_vs_probe(1, 6, 333_333, 0)),
+        HostStep::ep7_in(700_000),
+        HostStep::hdmi_raw_mode("1440p60_rgb", m_1440p),
+        HostStep::hdmi_wait_cond("l_1440", is_locked.clone(), 2_500_000),
+        HostStep::snapshot("s_1440_1to1"),
+        // Switch input to 3440x1440 -> verify <=2048 horizontal pre-scaler shrink cap
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_1440", is_unplugged, 1_500_000),
+        HostStep::hdmi_raw_mode("3440x1440_60", m_3440p),
+        HostStep::hdmi_wait_cond("l_3440", is_locked, 2_500_000),
+        HostStep::snapshot("s_3440_to_1440"),
+        // Switch output back to 1920x1080@60 -> must restore 180 MHz, 0x0FFFFF, pitch 960, 0xF006=2, cached tap 14
+        uvc_set_step("c_1080", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
+        HostStep::wait(500_000),
+        HostStep::snapshot("s_back_1080"),
+        // Switch output to 2560x1440@30 a second time -> must restore cached tap 25 with zero re-sweep
+        uvc_set_step("c_1440_again", 2, 0, 1, &make_vs_probe(1, 6, 333_333, 0)),
+        HostStep::wait(500_000),
+        HostStep::snapshot("s_1440_cached"),
+    ];
+
+    let mut opts = ProfileOptions::v2(4);
+    opts.cfg.eq_pass_taps_210m = Some((20..=30).collect::<BTreeSet<u8>>());
+    opts.max_insns = Some(25_000_000);
+    let res = run_profile(code, flash_bytes, script, opts)?;
+
+    let gp1440 = expect_data(&res, "gp_1440")?;
+    ensure!(
+        gp1440[2] == 1 && gp1440[3] == 6 && u32_le(gp1440, 4) == 333_333,
+        "1440p probe mismatch: fmt={} frm={} iv={}",
+        gp1440[2],
+        gp1440[3],
+        u32_le(gp1440, 4)
+    );
+    ensure!(
+        u32_le(gp1440, 18) == 7_372_800,
+        "1440p dwMaxVideoFrameSize={} want 7372800",
+        u32_le(gp1440, 18)
+    );
+    let gpmj6 = expect_data(&res, "gp_mj6")?;
+    ensure!(
+        gpmj6[2] == 2 && gpmj6[3] == 1,
+        "MJPEG frame 6 did not clamp to 1: fmt={} frm={}",
+        gpmj6[2],
+        gpmj6[3]
+    );
+
+    // Verify 1:1 2560x1440@30 YUY2 hardware state
+    let x14 = &res.snapshot("s_1440_1to1")?.x[..];
+    ensure!(
+        x14[0xD121] == 3 && x14[0xD122] == 1 && x14[0xD123] == 69 && (x14[0xD124] & 0x07) == 3,
+        "PLL2 not 210 MHz: D121..D124={:02X} {:02X} {:02X} {:02X}",
+        x14[0xD121],
+        x14[0xD122],
+        x14[0xD123],
+        x14[0xD124]
+    );
+    ensure!(
+        (x14[0xF5C1] & 0x1F) == 25,
+        "210 MHz SDRAM tap={} want 25",
+        x14[0xF5C1] & 0x1F
+    );
+    ensure!(
+        r24(x14, 0xF591) == 0x00_0000
+            && r24(x14, 0xF584) == 0x1F_FFFF
+            && r24(x14, 0xF594) == 0x00_0000
+            && r24(x14, 0xF587) == 0x1F_FFFF
+            && (x14[0xF58E] & 0x22) == 0x22
+            && (x14[0xF582] & 0x80) == 0x80,
+        "1440p single-buffer FRC mismatch: w1={:06X}..{:06X} w2={:06X}..{:06X} F58E={:02X} F582={:02X}",
+        r24(x14, 0xF591),
+        r24(x14, 0xF584),
+        r24(x14, 0xF594),
+        r24(x14, 0xF587),
+        x14[0xF58E],
+        x14[0xF582]
+    );
+    ensure!(
+        r16(x14, 0xF597) == 1280 && r16(x14, 0xF599) == 1280,
+        "1440p pitch={}/{} want 1280/1280",
+        r16(x14, 0xF597),
+        r16(x14, 0xF599)
+    );
+    ensure!(
+        r16(x14, 0xF622) == 2636
+            && r16(x14, 0xF624) == 1518
+            && r16(x14, 0xF62E) == 60
+            && r16(x14, 0xF630) == 2620
+            && r16(x14, 0xF63A) == 60
+            && r16(x14, 0xF63C) == 2620
+            && r16(x14, 0xF646) == 60
+            && r16(x14, 0xF648) == 2620
+            && x14[0xF006] == 3,
+        "1440p OTG timing mismatch: htot={} vtot={} hs={}/{}/{} f006={}",
+        r16(x14, 0xF622),
+        r16(x14, 0xF624),
+        r16(x14, 0xF62E),
+        r16(x14, 0xF63A),
+        r16(x14, 0xF646),
+        x14[0xF006]
+    );
+    ensure!(
+        r16(x14, 0xF604) == 2560
+            && r16(x14, 0xF60C) == 1440
+            && r16(x14, 0xF606) == 2560
+            && r16(x14, 0xF60E) == 1440
+            && r16(x14, 0xF65B) == 0x1000
+            && r16(x14, 0xF65D) == 0x1000
+            && r16(x14, 0xF660) == 2560
+            && r16(x14, 0xF662) == 1440
+            && (x14[0xF601] & 0x3F) == 0x04
+            && x14[0xF609] == 0x03,
+        "1440p 1:1 scaler mismatch: in={}x{} win={}x{} scale={:04X}/{:04X} hdec={:02X}",
+        r16(x14, 0xF604),
+        r16(x14, 0xF60C),
+        r16(x14, 0xF606),
+        r16(x14, 0xF60E),
+        r16(x14, 0xF65B),
+        r16(x14, 0xF65D),
+        x14[0xF601]
+    );
+
+    // Verify <=2048 horizontal pre-scaler shrink cap on 3440x1440 -> 2560x1440
+    let x34 = &res.snapshot("s_3440_to_1440")?.x[..];
+    ensure!(
+        r16(x34, 0xF604) == 3440
+            && r16(x34, 0xF606) == 2048
+            && r16(x34, 0xF660) == 2560
+            && r16(x34, 0xF65B) == 0x0CCD,
+        "3440->1440 shrink cap mismatch: in={} win={} disp={} hscale={:04X}",
+        r16(x34, 0xF604),
+        r16(x34, 0xF606),
+        r16(x34, 0xF660),
+        r16(x34, 0xF65B)
+    );
+
+    // Verify clean restore to 1920x1080@60 (180 MHz, double-buffer 0x0FFFFF, pitch 960, 0xF006=2, cached tap 14)
+    let x10 = &res.snapshot("s_back_1080")?.x[..];
+    ensure!(
+        x10[0xD121] == 3 && x10[0xD122] == 1 && x10[0xD123] == 0x4A && (x10[0xD124] & 0x07) == 4,
+        "1080p restore PLL2 not 180 MHz: D121..D124={:02X} {:02X} {:02X} {:02X}",
+        x10[0xD121],
+        x10[0xD122],
+        x10[0xD123],
+        x10[0xD124]
+    );
+    ensure!(
+        r24(x10, 0xF591) == 0x00_0000
+            && r24(x10, 0xF584) == 0x0F_FFFF
+            && r24(x10, 0xF594) == 0x10_0000
+            && r24(x10, 0xF587) == 0x1F_FFFF,
+        "1080p restore double-buffer FRC mismatch: w1={:06X}..{:06X} w2={:06X}..{:06X}",
+        r24(x10, 0xF591),
+        r24(x10, 0xF584),
+        r24(x10, 0xF594),
+        r24(x10, 0xF587)
+    );
+    ensure!(
+        r16(x10, 0xF597) == 960 && r16(x10, 0xF599) == 960,
+        "1080p restore pitch={}/{} want 960/960",
+        r16(x10, 0xF597),
+        r16(x10, 0xF599)
+    );
+    ensure!(
+        x10[0xF006] == 2,
+        "1080p restore 0xF006={} want 2",
+        x10[0xF006]
+    );
+    ensure!(
+        (x10[0xF5C1] & 0x1F) == 14,
+        "1080p restore cached tap={} want 14",
+        x10[0xF5C1] & 0x1F
+    );
+
+    // Verify second 1440p switch restores cached 210 MHz tap 25 without re-sweeping
+    let x14c = &res.snapshot("s_1440_cached")?.x[..];
+    ensure!(
+        (x14c[0xF5C1] & 0x1F) == 25 && x14c[0xD123] == 69 && (x14c[0xD124] & 0x07) == 3,
+        "1440p cached restore mismatch: tap={} D123={} D124={:02X}",
+        x14c[0xF5C1] & 0x1F,
+        x14c[0xD123],
+        x14c[0xD124]
+    );
+    // Total 32-tap sweeps across entire run must be strictly 2 (boot 180M + first 210M),
+    // so eq_sweep_taps has 32 (boot) + 2 (recycle) + 32 (first 210M) = 66 entries (plus <=4 stop kicks).
+    ensure!(
+        res.model.eq_sweep_taps.len() < 80,
+        "dual-rate tap cache missed: {} kicks (expected 2 sweeps only)",
+        res.model.eq_sweep_taps.len()
+    );
+
+    // Verify HS clamps frame 6 to frame 1
+    let res_hs = run_profile(
+        code,
+        flash_bytes,
+        vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            uvc_set_step("p_hs6", 1, 0, 1, &make_vs_probe(1, 6, 333_333, 0)),
+            HostStep::control_in("gp_hs6", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        ],
+        ProfileOptions::v2(0),
+    )?;
+    let gphs6 = expect_data(&res_hs, "gp_hs6")?;
+    ensure!(
+        gphs6[2] == 1 && gphs6[3] == 1 && u32_le(gphs6, 4) == 2_000_000,
+        "HS YUY2 frame 6 did not clamp to 1080p5: fmt={} frm={} iv={}",
+        gphs6[2],
+        gphs6[3],
+        u32_le(gphs6, 4)
+    );
+
+    println!(
+        "PASS M3 Check 17 ({target} native 2560x1440@30 YUY2): PLL2 210MHz+tap25, 1-buf 0x1FFFFF, pitch 1280, 2636x1518/hs=60/F006=3, <=2048 shrink cap, 1080p60 restore (180MHz+tap14+0x0FFFFF+960+F006=2) OK"
+    );
+    Ok(())
+}
+
 /// Run the M3 flat MS2130/MS2131 regression suite.
 pub fn run(args: &M3Args) -> Result<(), EmuError> {
     let code = fs::read(&args.raw).map_err(|source| EmuError::IoPath {
@@ -2780,6 +3048,7 @@ pub fn run(args: &M3Args) -> Result<(), EmuError> {
         check15_edid_filter_fuzz_regressions(&code, &flash_bytes, &syms, &args.map, fw_dir)?;
     }
     check16_bringup_regressions(&code, &flash_bytes, target)?;
+    check17_native_1440p30(&code, &flash_bytes, &syms, target)?;
 
     println!("PASS flat emulator suite ({target})");
     Ok(())

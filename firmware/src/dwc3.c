@@ -803,6 +803,12 @@ uint8_t dwc3_init(void) MS_NONBANKED
     if (dwc.num_eps == 0U || dwc.num_eps > DWC3_MAX_EPS)
         dwc.num_eps = DWC3_MAX_EPS;
 
+    /* Clear PHY suspend bits before core soft reset (Synopsys DWC3 databook). */
+    dwc3_write32(DWC3_GUSB3PIPECTL0,
+                 dwc3_read32(DWC3_GUSB3PIPECTL0) & ~DWC3_GUSB3PIPECTL_SUSPHY);
+    dwc3_write32(DWC3_GUSB2PHYCFG0,
+                 dwc3_read32(DWC3_GUSB2PHYCFG0) & ~DWC3_GUSB2PHYCFG_SUSPHY);
+
     /* Core soft reset. */
     reg = dwc3_read32(DWC3_DCTL);
     dwc3_write32(DWC3_DCTL, reg | DWC3_DCTL_CSFTRST);
