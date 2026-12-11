@@ -107,6 +107,9 @@ flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
 | [docs/usb-hid-flash.md](docs/usb-hid-flash.md) | DWC3 Windows A/B, UVC/UAC, HID transport/opcodes, `MSCF` config, telemetry, SPI flash layouts |
 | [docs/development.md](docs/development.md) | Build presets, banking/ISR hygiene, live `ms213x` debugging, Linux test recipes, triage |
 
+The companion matching decompilation and register/hardware reference corpus
+lives in [ms213x-decomp](https://github.com/OctopusET/ms213x-decomp).
+
 ## License
 
 GPL-2.0-only ([LICENSE](LICENSE)).
