@@ -87,13 +87,26 @@ pub enum Command {
         device: DeviceArgs,
     },
 
+    /// Run a one-shot read-only hardware and environment diagnostic (USB speed, permissions, firmware, EDID, HDMI RX, V4L2/ALSA).
+    Doctor {
+        #[command(flatten)]
+        device: DeviceArgs,
+    },
+
     /// Read live status (uses safe 32-byte XRAM telemetry on open firmware; --full for raw MMIO).
     Status {
         #[command(flatten)]
         device: DeviceArgs,
 
-        /// Poll continuously every N milliseconds (min 100 ms on open FW, 200 ms for --full or stock FW).
-        #[arg(short = 'w', long, value_name = "MS")]
+        /// Poll continuously every N milliseconds (default 100 ms; range 20..=60000 ms).
+        #[arg(
+            short = 'w',
+            long,
+            value_name = "MS",
+            num_args = 0..=1,
+            default_missing_value = "100",
+            value_parser = parse_watch_ms_arg
+        )]
         watch: Option<u64>,
 
         /// Read all low-level HDMI, audio, scaler, PLL, MJPEG, TX, and OSD registers (refused while capturing unless --force).
@@ -229,10 +242,29 @@ pub enum EdidCommand {
         out: Option<PathBuf>,
     },
 
-    /// Upload a 128-byte or 256-byte EDID binary to volatile RAM and pulse HPD (open firmware only).
+    /// List built-in edid-decode-verified 256-byte EDID presets (offline; supports --json).
+    #[command(alias = "preset")]
+    Presets,
+
+    /// Upload a 128-byte or 256-byte EDID binary or built-in preset to volatile RAM and pulse HPD (open firmware only).
+    #[command(visible_alias = "upload")]
     Write {
-        /// Path to 128-byte or 256-byte EDID binary.
-        file: PathBuf,
+        /// Path to 128-byte or 256-byte EDID binary (mutually exclusive with --preset).
+        #[arg(
+            value_name = "FILE",
+            required_unless_present = "preset",
+            conflicts_with = "preset"
+        )]
+        file: Option<PathBuf>,
+
+        /// Built-in EDID preset name (see `ms213x edid presets`; mutually exclusive with <FILE>).
+        #[arg(
+            long,
+            value_name = "NAME",
+            required_unless_present = "file",
+            conflicts_with = "file"
+        )]
+        preset: Option<String>,
 
         /// HPD low hold duration in milliseconds (100..=1000).
         #[arg(
@@ -345,8 +377,12 @@ pub struct PatchArgs {
     pub profile: Option<PathBuf>,
 
     /// Replace embedded 256-byte fallback EDID from a validated EDID binary.
-    #[arg(long, value_name = "EDID.BIN")]
+    #[arg(long, value_name = "EDID.BIN", conflicts_with = "edid_preset")]
     pub edid: Option<PathBuf>,
+
+    /// Replace embedded 256-byte fallback EDID from a built-in preset (see `ms213x edid presets`).
+    #[arg(long, value_name = "NAME", conflicts_with = "edid")]
+    pub edid_preset: Option<String>,
 
     /// Override 3C C3 header USB vendor ID in hex (e.g. 345f or 0x345f).
     #[arg(long, value_parser = parse_u16_hex)]
@@ -564,6 +600,17 @@ fn parse_deinterlace_arg(s: &str) -> Result<DeinterlaceMode, String> {
     DeinterlaceMode::parse_str(s).map_err(|e| e.to_string())
 }
 
+fn parse_watch_ms_arg(s: &str) -> Result<u64, String> {
+    let ms = s
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| cmd::status::watch_interval_error_message())?;
+    if !(cmd::status::WATCH_MIN_MS..=cmd::status::WATCH_MAX_MS).contains(&ms) {
+        return Err(cmd::status::watch_interval_error_message());
+    }
+    Ok(ms)
+}
+
 fn parse_hold_ms_arg(s: &str) -> Result<u16, String> {
     let ms = s.trim().parse::<u16>().map_err(|_| {
         format!(
@@ -707,6 +754,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
     match cli.command {
         Command::List { device } => cmd::list::run(&device.to_selector(), cli.json).map(|()| 0),
         Command::Info { device } => cmd::info::run(&device.to_selector(), cli.json).map(|()| 0),
+        Command::Doctor { device } => cmd::doctor::run(&device.to_selector(), cli.json),
         Command::Status {
             device,
             watch,
@@ -714,24 +762,35 @@ fn run(cli: Cli) -> Result<u8, CliError> {
             force,
         } => cmd::status::run(&device.to_selector(), watch, full, force, cli.json).map(|()| 0),
         Command::Edid { device, action } => {
+            if matches!(action, Some(EdidCommand::Presets)) {
+                return cmd::edid::run_presets(cli.json).map(|()| 0);
+            }
             let args = match action {
                 None => cmd::edid::EdidCliArgs {
                     raw_out: None,
                     write_path: None,
+                    write_preset: None,
                     restore: false,
                     hpd_pulse: false,
                     hold_ms: EDID_HPD_HOLD_DEFAULT_MS,
                 },
+                Some(EdidCommand::Presets) => unreachable!(),
                 Some(EdidCommand::Read { out }) => cmd::edid::EdidCliArgs {
                     raw_out: out,
                     write_path: None,
+                    write_preset: None,
                     restore: false,
                     hpd_pulse: false,
                     hold_ms: EDID_HPD_HOLD_DEFAULT_MS,
                 },
-                Some(EdidCommand::Write { file, hold_ms }) => cmd::edid::EdidCliArgs {
+                Some(EdidCommand::Write {
+                    file,
+                    preset,
+                    hold_ms,
+                }) => cmd::edid::EdidCliArgs {
                     raw_out: None,
-                    write_path: Some(file),
+                    write_path: file,
+                    write_preset: preset,
                     restore: false,
                     hpd_pulse: false,
                     hold_ms,
@@ -739,6 +798,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 Some(EdidCommand::Restore { hold_ms }) => cmd::edid::EdidCliArgs {
                     raw_out: None,
                     write_path: None,
+                    write_preset: None,
                     restore: true,
                     hpd_pulse: false,
                     hold_ms,
@@ -746,6 +806,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 Some(EdidCommand::Pulse { hold_ms }) => cmd::edid::EdidCliArgs {
                     raw_out: None,
                     write_path: None,
+                    write_preset: None,
                     restore: false,
                     hpd_pulse: true,
                     hold_ms,
@@ -848,6 +909,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 force,
                 profile,
                 edid,
+                edid_preset,
                 vid,
                 pid,
                 serial,
@@ -874,6 +936,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 force,
                 profile,
                 edid,
+                edid_preset,
                 vid,
                 pid,
                 video,
@@ -1155,14 +1218,84 @@ mod tests {
         match wr.command {
             Command::Edid {
                 device,
-                action: Some(EdidCommand::Write { file, hold_ms }),
+                action:
+                    Some(EdidCommand::Write {
+                        file,
+                        preset,
+                        hold_ms,
+                    }),
             } => {
                 assert_eq!(device.port.as_deref(), Some("8-1.3"));
-                assert_eq!(file, PathBuf::from("custom.edid"));
+                assert_eq!(file, Some(PathBuf::from("custom.edid")));
+                assert_eq!(preset, None);
                 assert_eq!(hold_ms, 250);
             }
             other => panic!("expected Edid write, got {other:?}"),
         }
+
+        let presets = Cli::try_parse_from(["ms213x", "edid", "presets", "--json"]).unwrap();
+        assert!(presets.json);
+        assert!(matches!(
+            presets.command,
+            Command::Edid {
+                action: Some(EdidCommand::Presets),
+                ..
+            }
+        ));
+
+        let upload_preset = Cli::try_parse_from([
+            "ms213x",
+            "edid",
+            "upload",
+            "--preset",
+            "fosdem-1080p60",
+            "--hold-ms",
+            "200",
+        ])
+        .unwrap();
+        match upload_preset.command {
+            Command::Edid {
+                action:
+                    Some(EdidCommand::Write {
+                        file,
+                        preset,
+                        hold_ms,
+                    }),
+                ..
+            } => {
+                assert_eq!(file, None);
+                assert_eq!(preset.as_deref(), Some("fosdem-1080p60"));
+                assert_eq!(hold_ms, 200);
+            }
+            other => panic!("expected Edid upload preset, got {other:?}"),
+        }
+
+        let upload_file = Cli::try_parse_from(["ms213x", "edid", "upload", "my.edid"]).unwrap();
+        assert!(matches!(
+            upload_file.command,
+            Command::Edid {
+                action: Some(EdidCommand::Write {
+                    file: Some(_),
+                    preset: None,
+                    ..
+                }),
+                ..
+            }
+        ));
+
+        // Mutually exclusive <FILE> and --preset, and at least one is required.
+        assert!(
+            Cli::try_parse_from([
+                "ms213x",
+                "edid",
+                "upload",
+                "my.edid",
+                "--preset",
+                "1080p60-2ch"
+            ])
+            .is_err()
+        );
+        assert!(Cli::try_parse_from(["ms213x", "edid", "upload"]).is_err());
 
         let rst = Cli::try_parse_from(["ms213x", "edid", "restore", "--hold-ms", "100"]).unwrap();
         assert!(matches!(
@@ -1238,8 +1371,122 @@ mod tests {
             }
         ));
 
+        // Bare --watch and -w default to 100 ms.
+        let bare_watch = Cli::try_parse_from(["ms213x", "status", "--watch"]).unwrap();
+        assert!(matches!(
+            bare_watch.command,
+            Command::Status {
+                watch: Some(100),
+                full: false,
+                force: false,
+                ..
+            }
+        ));
+
+        let bare_short_watch = Cli::try_parse_from(["ms213x", "status", "-w", "--full"]).unwrap();
+        assert!(matches!(
+            bare_short_watch.command,
+            Command::Status {
+                watch: Some(100),
+                full: true,
+                force: false,
+                ..
+            }
+        ));
+
+        let custom_watch = Cli::try_parse_from(["ms213x", "status", "--watch", "250"]).unwrap();
+        assert!(matches!(
+            custom_watch.command,
+            Command::Status {
+                watch: Some(250),
+                ..
+            }
+        ));
+
+        let min_watch = Cli::try_parse_from(["ms213x", "status", "--watch", "20"]).unwrap();
+        assert!(matches!(
+            min_watch.command,
+            Command::Status {
+                watch: Some(20),
+                ..
+            }
+        ));
+
+        let max_watch = Cli::try_parse_from(["ms213x", "status", "--watch", "60000"]).unwrap();
+        assert!(matches!(
+            max_watch.command,
+            Command::Status {
+                watch: Some(60_000),
+                ..
+            }
+        ));
+
+        // Reject out-of-range --watch values with actionable message.
+        for bad in ["0", "19", "60001"] {
+            let err = Cli::try_parse_from(["ms213x", "status", "--watch", bad]).unwrap_err();
+            let rendered = err.to_string();
+            assert!(
+                rendered
+                    .contains("--watch interval must be between 20 and 60000 ms (default: 100 ms)"),
+                "unexpected error for {bad}: {rendered}"
+            );
+        }
+
         // --force requires --full
         assert!(Cli::try_parse_from(["ms213x", "status", "--force"]).is_err());
+    }
+
+    #[test]
+    fn clap_parses_patch_edid_preset_and_rejects_conflict_with_edid_file() {
+        let ok = Cli::try_parse_from([
+            "ms213x",
+            "patch",
+            "in.bin",
+            "-o",
+            "out.bin",
+            "--edid-preset",
+            "1440p60-2ch",
+        ])
+        .unwrap();
+        match ok.command {
+            Command::Patch(args) => {
+                assert_eq!(args.edid, None);
+                assert_eq!(args.edid_preset.as_deref(), Some("1440p60-2ch"));
+            }
+            other => panic!("expected Patch, got {other:?}"),
+        }
+
+        assert!(
+            Cli::try_parse_from([
+                "ms213x",
+                "patch",
+                "in.bin",
+                "-o",
+                "out.bin",
+                "--edid",
+                "a.edid",
+                "--edid-preset",
+                "1080p60-2ch",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn clap_parses_doctor_flags() {
+        let plain = Cli::try_parse_from(["ms213x", "doctor"]).unwrap();
+        assert!(!plain.json);
+        assert!(matches!(plain.command, Command::Doctor { .. }));
+
+        let scoped =
+            Cli::try_parse_from(["ms213x", "doctor", "--port", "8-1.3", "--json"]).unwrap();
+        assert!(scoped.json);
+        match scoped.command {
+            Command::Doctor { device } => {
+                assert_eq!(device.port.as_deref(), Some("8-1.3"));
+            }
+            other => panic!("expected Doctor, got {other:?}"),
+        }
     }
 
     #[test]

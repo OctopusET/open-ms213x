@@ -764,3 +764,78 @@ fn cli_edid_write_validates_file_and_flags_before_usb() {
         .expect("run ms213x edid restore --bad-flag");
     assert_eq!(bad_flag.status.code(), Some(2));
 }
+
+#[test]
+fn cli_edid_presets_patch_preset_and_status_watch_bounds() {
+    // `ms213x edid presets --json` works completely offline and lists all 5 presets.
+    let presets_out = Command::new(bin_path())
+        .args(["edid", "presets", "--json"])
+        .output()
+        .expect("run ms213x edid presets --json");
+    assert_eq!(presets_out.status.code(), Some(0));
+    let presets_json: serde_json::Value =
+        serde_json::from_slice(&presets_out.stdout).expect("valid JSON");
+    let arr = presets_json.as_array().expect("JSON array");
+    assert_eq!(arr.len(), 5);
+    assert_eq!(arr[4]["name"], "fosdem-1080p60");
+    assert_eq!(arr[4]["size_bytes"], 256);
+
+    // `ms213x edid upload --preset bogus` fails locally with exit code 2 before touching USB.
+    let bad_preset = Command::new(bin_path())
+        .args(["edid", "upload", "--preset", "bogus"])
+        .output()
+        .expect("run ms213x edid upload --preset bogus");
+    assert_eq!(bad_preset.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&bad_preset.stderr).contains("unknown EDID preset"),
+        "stderr={}",
+        String::from_utf8_lossy(&bad_preset.stderr)
+    );
+
+    // `ms213x patch --edid-preset fosdem-1080p60` patches an offline image with the exact 256 B preset.
+    let dir = tmp_dir("edid_preset_patch");
+    let input = dir.join("in_v2.bin");
+    let output_path = dir.join("out_fosdem.bin");
+    let orig_edid = ms213x_proto::edid_presets::EDID_1080P60_2CH;
+    let img = build_v2_image(&orig_edid);
+    std::fs::write(&input, &img).unwrap();
+
+    let patch_out = Command::new(bin_path())
+        .args(["patch"])
+        .arg(&input)
+        .args(["-o"])
+        .arg(&output_path)
+        .args(["--edid-preset", "fosdem-1080p60", "--json"])
+        .output()
+        .expect("run ms213x patch --edid-preset fosdem-1080p60");
+    assert_eq!(
+        patch_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&patch_out.stderr)
+    );
+    let patched_bytes = std::fs::read(&output_path).unwrap();
+    let parsed = ms213x_proto::image::parse_image(&patched_bytes).expect("valid patched image");
+    assert!(parsed.header_checksum_ok);
+    assert!(parsed.code_checksum_ok);
+    assert_eq!(parsed.edids.len(), 1);
+    let edid_off = parsed.edids[0].offset;
+    assert_eq!(
+        &patched_bytes[edid_off..edid_off + 256],
+        ms213x_proto::edid_presets::EDID_FOSDEM_1080P60.as_slice()
+    );
+
+    // `ms213x status --watch 0` and `--watch 60001` reject with exit code 2 and exact guidance.
+    for bad in ["0", "19", "60001"] {
+        let out = Command::new(bin_path())
+            .args(["status", "--watch", bad])
+            .output()
+            .expect("run ms213x status --watch <bad>");
+        assert_eq!(out.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--watch interval must be between 20 and 60000 ms (default: 100 ms)"),
+            "bad={bad} stderr={stderr}"
+        );
+    }
+}

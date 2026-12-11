@@ -8,30 +8,41 @@ use ms213x_hid::{DeviceSelector, HidTransport};
 
 use crate::{CliError, output};
 
-const MIN_WATCH_MS: u64 = 100;
-const MIN_FULL_WATCH_MS: u64 = 200;
+pub const WATCH_DEFAULT_MS: u64 = 100;
+pub const WATCH_MIN_MS: u64 = 20;
+pub const WATCH_MAX_MS: u64 = 60_000;
+pub const WATCH_WARN_OPEN_MS: u64 = 50;
+pub const WATCH_WARN_STOCK_MS: u64 = 200;
 
-fn validate_watch_interval(watch_ms: Option<u64>, full: bool) -> Result<(), CliError> {
+pub fn watch_interval_error_message() -> String {
+    format!(
+        "--watch interval must be between {WATCH_MIN_MS} and {WATCH_MAX_MS} ms (default: {WATCH_DEFAULT_MS} ms)"
+    )
+}
+
+pub fn validate_watch_interval(watch_ms: Option<u64>) -> Result<(), CliError> {
     let Some(ms) = watch_ms else {
         return Ok(());
     };
-    let min_ms = if full {
-        MIN_FULL_WATCH_MS
-    } else {
-        MIN_WATCH_MS
-    };
-    if ms < min_ms {
-        return Err(CliError::usage(if full {
-            format!(
-                "--watch interval with --full (or stock firmware) must be at least {min_ms} ms (got {ms} ms) to avoid starving the 8051 main loop"
-            )
-        } else {
-            format!(
-                "--watch interval must be at least {min_ms} ms (got {ms} ms) to avoid starving the 8051 main loop"
-            )
-        }));
+    if !(WATCH_MIN_MS..=WATCH_MAX_MS).contains(&ms) {
+        return Err(CliError::usage(watch_interval_error_message()));
     }
     Ok(())
+}
+
+pub fn watch_interval_warning(watch_ms: Option<u64>, is_stock_fw: bool) -> Option<String> {
+    let ms = watch_ms?;
+    if is_stock_fw && ms < WATCH_WARN_STOCK_MS {
+        Some(format!(
+            "--watch {ms} ms on stock firmware uses heavy 0xB5 register polling that stalls the 8051 and can drop capture frames; recommend >= {WATCH_WARN_STOCK_MS} ms"
+        ))
+    } else if !is_stock_fw && ms < WATCH_WARN_OPEN_MS {
+        Some(format!(
+            "--watch {ms} ms on open firmware creates high USB HID polling load; recommend >= {WATCH_WARN_OPEN_MS} ms (default: {WATCH_DEFAULT_MS} ms)"
+        ))
+    } else {
+        None
+    }
 }
 
 fn check_full_capture_guard(video_running: bool, force: bool) -> Result<bool, CliError> {
@@ -87,10 +98,11 @@ pub fn run(
     force: bool,
     json: bool,
 ) -> Result<(), CliError> {
-    validate_watch_interval(watch_ms, full)?;
+    validate_watch_interval(watch_ms)?;
 
     let transport = HidTransport::open(selector)?;
     let mut dev = Device::probe(transport)?;
+    let is_stock_fw = dev.info().open_cfg.is_none();
 
     if full {
         match dev.read_telemetry_fast() {
@@ -104,32 +116,41 @@ pub fn run(
             Err(ChipError::Unsupported(_)) => {}
             Err(e) => return Err(e.into()),
         }
+        if let Some(msg) = watch_interval_warning(watch_ms, is_stock_fw) {
+            eprintln!("warning: {msg}");
+        }
         return run_full_loop(&mut dev, watch_ms, json);
     }
 
     match dev.read_telemetry_fast() {
-        Ok(mut tm) => loop {
-            if json {
-                let formatted = format_status_json(&tm, watch_ms.is_some())?;
-                println!("{formatted}");
-            } else {
-                output::print_telemetry_fast(&tm);
+        Ok(mut tm) => {
+            if let Some(msg) = watch_interval_warning(watch_ms, false) {
+                eprintln!("warning: {msg}");
             }
+            loop {
+                if json {
+                    let formatted = format_status_json(&tm, watch_ms.is_some())?;
+                    println!("{formatted}");
+                } else {
+                    output::print_telemetry_fast(&tm);
+                }
 
-            let Some(ms) = watch_ms else {
-                break;
-            };
-            if !json {
-                println!("---");
+                let Some(ms) = watch_ms else {
+                    break;
+                };
+                if !json {
+                    println!("---");
+                }
+                thread::sleep(Duration::from_millis(ms));
+                tm = dev.read_telemetry_fast()?;
             }
-            thread::sleep(Duration::from_millis(ms));
-            tm = dev.read_telemetry_fast()?;
-        },
+        }
         Err(ChipError::Unsupported(_)) => {
-            validate_watch_interval(watch_ms, true)?;
-            if watch_ms.is_some() {
+            if let Some(msg) = watch_interval_warning(watch_ms, true) {
+                eprintln!("warning: {msg}");
+            } else if watch_ms.is_some() {
                 eprintln!(
-                    "note: open-firmware 0x1F20 telemetry mirror not present; falling back to full register polling (min {MIN_FULL_WATCH_MS} ms)"
+                    "note: open-firmware 0x1F20 telemetry mirror not present; falling back to full register polling"
                 );
             }
             return run_full_loop(&mut dev, watch_ms, json);
@@ -162,19 +183,37 @@ mod tests {
     }
 
     #[test]
-    fn status_watch_interval_bounds_for_default_and_full() {
-        assert!(validate_watch_interval(None, false).is_ok());
-        assert!(validate_watch_interval(None, true).is_ok());
-        assert!(validate_watch_interval(Some(100), false).is_ok());
-        assert!(validate_watch_interval(Some(200), true).is_ok());
+    fn status_watch_interval_bounds_and_warnings() {
+        assert!(validate_watch_interval(None).is_ok());
+        assert!(validate_watch_interval(Some(20)).is_ok());
+        assert!(validate_watch_interval(Some(100)).is_ok());
+        assert!(validate_watch_interval(Some(60_000)).is_ok());
 
-        let def_err = validate_watch_interval(Some(50), false).unwrap_err();
-        assert_eq!(def_err.code, 2);
-        assert!(def_err.message.contains("100 ms"));
+        for bad in [0, 1, 19, 60_001, 120_000] {
+            let err = validate_watch_interval(Some(bad)).unwrap_err();
+            assert_eq!(err.code, 2);
+            assert_eq!(
+                err.message,
+                "--watch interval must be between 20 and 60000 ms (default: 100 ms)"
+            );
+        }
 
-        let full_err = validate_watch_interval(Some(100), true).unwrap_err();
-        assert_eq!(full_err.code, 2);
-        assert!(full_err.message.contains("200 ms"));
+        // Open firmware warns below 50 ms, silent at >= 50 ms.
+        assert!(watch_interval_warning(None, false).is_none());
+        let open_warn = watch_interval_warning(Some(49), false).expect("open warn");
+        assert!(open_warn.contains("open firmware"));
+        assert!(open_warn.contains("HID polling"));
+        assert!(watch_interval_warning(Some(50), false).is_none());
+        assert!(watch_interval_warning(Some(100), false).is_none());
+
+        // Stock firmware warns below 200 ms, silent at >= 200 ms.
+        assert!(watch_interval_warning(None, true).is_none());
+        let stock_warn = watch_interval_warning(Some(100), true).expect("stock warn");
+        assert!(stock_warn.contains("stock firmware"));
+        assert!(stock_warn.contains("0xB5"));
+        assert!(stock_warn.contains("200 ms"));
+        assert!(watch_interval_warning(Some(199), true).is_some());
+        assert!(watch_interval_warning(Some(200), true).is_none());
     }
 
     #[test]

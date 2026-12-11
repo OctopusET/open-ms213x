@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use ms213x_chip::{Device, EdidReadResult, EdidRuntimeReport};
 use ms213x_hid::{DeviceSelector, HidTransport, Transport};
 use ms213x_proto::cfg::prepare_runtime_edid;
+use ms213x_proto::edid_presets::{find_preset, list_presets, preset_names_csv};
 
 use crate::{CliError, output};
 
@@ -12,9 +13,54 @@ use crate::{CliError, output};
 pub struct EdidCliArgs {
     pub raw_out: Option<PathBuf>,
     pub write_path: Option<PathBuf>,
+    pub write_preset: Option<String>,
     pub restore: bool,
     pub hpd_pulse: bool,
     pub hold_ms: u16,
+}
+
+pub fn format_presets_json() -> Result<String, CliError> {
+    let infos: Vec<_> = list_presets().iter().map(|p| p.info()).collect();
+    serde_json::to_string_pretty(&infos)
+        .map_err(|e| CliError::operational(format!("JSON serialization failed: {e}")))
+}
+
+pub fn run_presets(json: bool) -> Result<(), CliError> {
+    if json {
+        let text = format_presets_json()?;
+        println!("{text}");
+    } else {
+        output::print_edid_presets(list_presets());
+    }
+    Ok(())
+}
+
+pub fn resolve_staged_edid(args: &EdidCliArgs) -> Result<Option<Vec<u8>>, CliError> {
+    if args.write_path.is_some() && args.write_preset.is_some() {
+        return Err(CliError::usage(
+            "<FILE> and --preset cannot be used together",
+        ));
+    }
+    if let Some(ref preset_name) = args.write_preset {
+        let preset = find_preset(preset_name).ok_or_else(|| {
+            CliError::usage(format!(
+                "unknown EDID preset '{preset_name}' (available: {})",
+                preset_names_csv()
+            ))
+        })?;
+        let _ =
+            prepare_runtime_edid(preset.bytes).map_err(|e| CliError::operational(e.to_string()))?;
+        return Ok(Some(preset.bytes.to_vec()));
+    }
+    if let Some(ref path) = args.write_path {
+        let bytes = std::fs::read(path).map_err(|e| {
+            CliError::operational(format!("failed to read EDID {}: {e}", path.display()))
+        })?;
+        // Validate EDID locally before touching USB hardware.
+        let _ = prepare_runtime_edid(&bytes).map_err(|e| CliError::operational(e.to_string()))?;
+        return Ok(Some(bytes));
+    }
+    Ok(None)
 }
 
 fn format_runtime_output(rep: &EdidRuntimeReport, json: bool) -> Result<String, CliError> {
@@ -95,18 +141,7 @@ pub fn run_with_device<T: Transport>(
 }
 
 pub fn run(selector: &DeviceSelector, args: EdidCliArgs, json: bool) -> Result<(), CliError> {
-    let staged_edid = match args.write_path.as_ref() {
-        Some(path) => {
-            let bytes = std::fs::read(path).map_err(|e| {
-                CliError::operational(format!("failed to read EDID {}: {e}", path.display()))
-            })?;
-            // Validate EDID locally before touching USB hardware.
-            let _ =
-                prepare_runtime_edid(&bytes).map_err(|e| CliError::operational(e.to_string()))?;
-            Some(bytes)
-        }
-        None => None,
-    };
+    let staged_edid = resolve_staged_edid(&args)?;
 
     let transport = HidTransport::open(selector)?;
     let mut dev = Device::probe(transport)?;
@@ -169,5 +204,87 @@ mod tests {
         assert_eq!(json_rst["action"], "restore");
         assert_eq!(json_rst["hold_ticks"], 10);
         assert!(json_rst.get("summary").is_none());
+    }
+
+    #[test]
+    fn edid_presets_json_and_human_table_list_all_five() {
+        let json_text = format_presets_json().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+        let arr = parsed.as_array().expect("JSON array");
+        assert_eq!(arr.len(), 5);
+
+        let names: Vec<&str> = arr
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "1080p60-2ch",
+                "1080p60-5.1",
+                "1440p60-2ch",
+                "4k30-2ch",
+                "fosdem-1080p60",
+            ]
+        );
+        for item in arr {
+            assert_eq!(item["size_bytes"], 256);
+            assert!(item["preferred_timing"].as_str().is_some());
+            assert!(item["audio_channels"].as_u64().is_some());
+            assert!(item["description"].as_str().is_some());
+        }
+
+        let human = output::format_edid_presets(list_presets());
+        for name in &names {
+            assert!(human.contains(name), "human table missing {name}");
+        }
+    }
+
+    #[test]
+    fn edid_preset_stage_and_upload_via_mock_device() {
+        let cfg = MockOpenCfg::new(TARGET_MS2131S, 0x23, 0, 5, &MscfBody::default());
+        let mut dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg)).unwrap();
+
+        for preset in list_presets() {
+            let args = EdidCliArgs {
+                raw_out: None,
+                write_path: None,
+                write_preset: Some(preset.name.to_string()),
+                restore: false,
+                hpd_pulse: false,
+                hold_ms: 300,
+            };
+            let staged = resolve_staged_edid(&args).unwrap().expect("staged bytes");
+            assert_eq!(staged.as_slice(), preset.bytes.as_slice());
+            let rep = dev.upload_runtime_edid(&staged, args.hold_ms).unwrap();
+            assert_eq!(rep.action, EdidRuntimeAction::Commit);
+            assert_eq!(rep.bytes_staged, 256);
+        }
+
+        let bad = EdidCliArgs {
+            raw_out: None,
+            write_path: None,
+            write_preset: Some("no-such-preset".to_string()),
+            restore: false,
+            hpd_pulse: false,
+            hold_ms: 300,
+        };
+        let err = resolve_staged_edid(&bad).unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("unknown EDID preset"));
+        assert!(err.message.contains("fosdem-1080p60"));
+
+        let conflict = EdidCliArgs {
+            raw_out: None,
+            write_path: Some(PathBuf::from("a.edid")),
+            write_preset: Some("1080p60-2ch".to_string()),
+            restore: false,
+            hpd_pulse: false,
+            hold_ms: 300,
+        };
+        let err = resolve_staged_edid(&conflict).unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("cannot be used together"));
     }
 }

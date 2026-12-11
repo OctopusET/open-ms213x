@@ -14,6 +14,7 @@ pub mod audio;
 pub mod cfg;
 pub mod chip;
 pub mod edid;
+pub mod edid_presets;
 pub mod hdmi;
 pub mod image;
 pub mod regs;

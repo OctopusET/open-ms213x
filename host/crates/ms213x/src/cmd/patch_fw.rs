@@ -7,6 +7,7 @@ use ms213x_proto::cfg::{
     AspectMode, DeinterlaceMode, EdidMode, MjpegQDefault, MjpegVehcMode, MscfProfile, NosigMode,
     PatchChange, PatchOutput, PatchRequest, patch_firmware_image,
 };
+use ms213x_proto::edid_presets::{find_preset, preset_names_csv};
 use ms213x_proto::image::{
     OSD_LOGO_RAW_LEN, OSD_SLOT0_OFFSET, OsdFit, encode_osd_4bpp_from_rgba, parse_image,
     patch_v3b_osd_slot0, sha256_hex,
@@ -24,6 +25,7 @@ pub struct PatchFwOptions {
     pub force: bool,
     pub profile: Option<PathBuf>,
     pub edid: Option<PathBuf>,
+    pub edid_preset: Option<String>,
     pub vid: Option<u16>,
     pub pid: Option<u16>,
     pub video: Option<String>,
@@ -288,14 +290,25 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
         .validate()
         .map_err(|e| CliError::usage(e.to_string()))?;
 
-    let edid = match opts.edid {
-        Some(ref edid_path) => {
-            let bytes = std::fs::read(edid_path).map_err(|e| {
-                CliError::operational(format!("failed to read EDID {}: {e}", edid_path.display()))
-            })?;
-            Some(bytes)
-        }
-        None => None,
+    let edid = if opts.edid.is_some() && opts.edid_preset.is_some() {
+        return Err(CliError::usage(
+            "--edid and --edid-preset cannot be used together",
+        ));
+    } else if let Some(ref preset_name) = opts.edid_preset {
+        let preset = find_preset(preset_name).ok_or_else(|| {
+            CliError::usage(format!(
+                "unknown EDID preset '{preset_name}' (available: {})",
+                preset_names_csv()
+            ))
+        })?;
+        Some(preset.bytes.to_vec())
+    } else if let Some(ref edid_path) = opts.edid {
+        let bytes = std::fs::read(edid_path).map_err(|e| {
+            CliError::operational(format!("failed to read EDID {}: {e}", edid_path.display()))
+        })?;
+        Some(bytes)
+    } else {
+        None
     };
 
     let input_bytes = std::fs::read(&opts.input).map_err(|e| {

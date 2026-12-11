@@ -210,26 +210,23 @@ fn cli_inspect_v2_full_dump_displays_usb2_reversed_serial_and_clean_json() {
 }
 
 #[test]
-fn cli_status_watch_rejects_below_100ms() {
-    let out = Command::new(bin_path())
-        .args(["status", "--watch", "50"])
-        .output()
-        .expect("run ms213x status --watch 50");
-    assert_eq!(out.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("100 ms"));
+fn cli_status_watch_rejects_out_of_range_intervals() {
+    for bad in ["0", "19", "60001"] {
+        let out = Command::new(bin_path())
+            .args(["status", "--watch", bad])
+            .output()
+            .expect("run ms213x status --watch <bad>");
+        assert_eq!(out.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--watch interval must be between 20 and 60000 ms (default: 100 ms)"),
+            "bad={bad} stderr={stderr}"
+        );
+    }
 }
 
 #[test]
-fn cli_status_full_watch_rejects_below_200ms_and_force_requires_full() {
-    let out = Command::new(bin_path())
-        .args(["status", "--full", "--watch", "100"])
-        .output()
-        .expect("run ms213x status --full --watch 100");
-    assert_eq!(out.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("200 ms"));
-
+fn cli_status_force_requires_full() {
     let bad_force = Command::new(bin_path())
         .args(["status", "--force"])
         .output()

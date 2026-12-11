@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 pub mod config;
+pub mod doctor;
 pub mod dump;
 pub mod edid;
 pub mod flash;

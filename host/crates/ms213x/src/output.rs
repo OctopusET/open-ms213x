@@ -17,6 +17,7 @@ use ms213x_proto::audio::{
 };
 use ms213x_proto::cfg::PatchOutput;
 use ms213x_proto::edid::EdidSummary;
+use ms213x_proto::edid_presets::EdidPreset;
 use ms213x_proto::hdmi::{HdmiColorSpace, HdrEotf};
 use ms213x_proto::image::{ContainerKind, ImageReport};
 use ms213x_proto::regs::{PIN_MUX_SPI_BIT, SPIM_CFG_ENABLE_MASK};
@@ -305,6 +306,27 @@ pub fn format_edid_runtime_report(rep: &EdidRuntimeReport) -> String {
         format_edid_summary(&mut out, "  ", summary);
     }
     out
+}
+
+pub fn format_edid_presets(presets: &[EdidPreset]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{:<16}  {:<15}  {:<28}  Description",
+        "Preset", "Preferred", "Audio"
+    );
+    for p in presets {
+        let _ = writeln!(
+            out,
+            "{:<16}  {:<15}  {:<28}  {}",
+            p.name, p.preferred_timing, p.audio_summary, p.description
+        );
+    }
+    out
+}
+
+pub fn print_edid_presets(presets: &[EdidPreset]) {
+    print!("{}", format_edid_presets(presets));
 }
 
 fn format_min_mastering_nits(raw: u16) -> String {
