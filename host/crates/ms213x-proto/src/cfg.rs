@@ -14,7 +14,7 @@ use crate::image::{
     parse_image, sum16,
 };
 pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
-pub use crate::wire::CFG_SUB_EDID_CMD;
+pub use crate::wire::{CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2};
 
 /// 4-byte ASCII magic identifying the in-`CODE` open-firmware config struct.
 pub const MSCF_MAGIC: [u8; 4] = *b"MSCF";
@@ -70,6 +70,9 @@ pub const CAP_FLASH_SAVE: u8 = 0x10;
 pub const CAP_S_SERIES: u8 = 0x20;
 pub const CAP_OSD: u8 = 0x40;
 pub const CAP_ASPECT_MODE: u8 = 0x80;
+
+// Extended capability bitmask returned by HID `0xA0 0x06` (`GET_INFO2`, byte [2]).
+pub const CAP2_COLD_RESET: u8 = 0x01;
 
 /// Compute CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, no reflect, xorout `0x0000`).
 pub fn crc16_ccitt_false(data: &[u8]) -> u16 {
@@ -208,6 +211,49 @@ impl MscfCaps {
 }
 
 impl fmt::Display for MscfCaps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.active_names();
+        if names.is_empty() {
+            f.write_str("none")
+        } else {
+            f.write_str(&names.join(", "))
+        }
+    }
+}
+
+/// Decoded extended capability bitmask (`cap2_flags` returned by HID `0xA0 0x06` `GET_INFO2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MscfCaps2 {
+    pub raw: u8,
+    pub cold_reset: bool,
+}
+
+impl MscfCaps2 {
+    pub const fn from_bits(bits: u8) -> Self {
+        Self {
+            raw: bits,
+            cold_reset: (bits & CAP2_COLD_RESET) != 0,
+        }
+    }
+
+    pub const fn to_bits(self) -> u8 {
+        self.raw
+    }
+
+    pub fn active_names(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.cold_reset {
+            names.push("cold_reset");
+        }
+        names
+    }
+
+    pub fn labels(self) -> Vec<&'static str> {
+        self.active_names()
+    }
+}
+
+impl fmt::Display for MscfCaps2 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let names = self.active_names();
         if names.is_empty() {
@@ -3373,5 +3419,32 @@ mod tests {
         let mut bad_blk1 = crate::edid::OPEN_OMS_EDID;
         bad_blk1[255] ^= 0x01;
         assert!(prepare_runtime_edid(&bad_blk1).is_err());
+    }
+
+    #[test]
+    fn mscf_caps2_decodes_and_formats_cold_reset_without_touching_cap_flags() {
+        assert_eq!(CAP_ASPECT_MODE, 0x80);
+        assert_eq!(CAP_FLASH_SAVE, 0x10);
+        assert_eq!(CAP2_COLD_RESET, 0x01);
+
+        let none = MscfCaps2::from_bits(0x00);
+        assert_eq!(none.raw, 0x00);
+        assert_eq!(none.to_bits(), 0x00);
+        assert!(!none.cold_reset);
+        assert!(none.active_names().is_empty());
+        assert_eq!(none.to_string(), "none");
+
+        let cr = MscfCaps2::from_bits(CAP2_COLD_RESET);
+        assert_eq!(cr.raw, 0x01);
+        assert_eq!(cr.to_bits(), 0x01);
+        assert!(cr.cold_reset);
+        assert_eq!(cr.labels(), vec!["cold_reset"]);
+        assert_eq!(cr.to_string(), "cold_reset");
+
+        // Unknown higher bits are preserved in raw while known bits still decode.
+        let extra = MscfCaps2::from_bits(0x81);
+        assert_eq!(extra.raw, 0x81);
+        assert!(extra.cold_reset);
+        assert_eq!(extra.labels(), vec!["cold_reset"]);
     }
 }

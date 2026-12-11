@@ -282,6 +282,13 @@ where
     )?;
 
     if json {
+        for w in &report.warnings {
+            if w.starts_with("Warning:") || w.starts_with("WARNING:") {
+                eprintln!("{w}");
+            } else {
+                eprintln!("warning: {w}");
+            }
+        }
         output::print_json(&report)?;
     } else {
         output::print_flash_report(&report);

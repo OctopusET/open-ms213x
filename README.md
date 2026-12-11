@@ -9,7 +9,7 @@ and MS2131S HDMI capture chips. Back up SPI flash before flashing.
 - [x] Video: YUY2, MJPEG, S-series NV12/RGB24, V2 Full-RGB CSC, V2 HW aspect ratio, deinterlace bypass, HDMI TX loop-out (MS2131/MS2131S), raw bypass, V3b OSD splash
 - [x] Audio: HDMI-to-UAC 48/96 kHz 2ch, S-series 48 kHz 6ch (5.1), SPDIF output (MS2131 pin 73 verified)
 - [x] Controls: UVC PU, UVC Extension Unit, live EDID + HPD pulse, HDR10 DRM detection, live telemetry (`ms213x status`, `edid`)
-- [x] Tooling: USB flasher (safe `0xFE` erase), 345f:0001 recovery, volatile `0xA0` config, offline `patch` (`--splash`)
+- [x] Tooling: USB flasher (safe `0xFE` erase), 345f:0001 recovery, S-series automatic Mask ROM cold reboot (`--reboot`), volatile `0xA0` config, offline `patch` (`--splash`)
 - [x] External CJC8988 analog mic/line-out real-hardware verification
 - [ ] HDMI CEC, IR, USB 3.0 LPM (HDCP not planned)
 
@@ -64,6 +64,11 @@ ms213x dump -o backup.bin --recovery
 ms213x flash --dry-run --backup backup.bin --reboot
 ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
 ```
+
+On S-series open firmware advertising `MS_CAP2_COLD_RESET` (`0xA0 0x06`),
+`--reboot` automatically triggers an atomic Mask ROM cold reset after SHA-256
+verification (~1.2 s SPI reload, no USB replug needed). On V2, stock, or older
+open firmware, `--reboot` exits recovery softly and prompts for a USB replug.
 
 ### Firmware images
 

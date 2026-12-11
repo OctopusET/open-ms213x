@@ -225,6 +225,16 @@ pub struct FlashReport {
     pub backup_verified: bool,
     pub backup_sha256: Option<String>,
     pub exited_hid_only: bool,
+    #[serde(default)]
+    pub cold_reboot_attempted: bool,
+    #[serde(default)]
+    pub cold_rebooted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_reboot_device_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_reboot_vid: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_reboot_pid: Option<u16>,
     pub warnings: Vec<String>,
 }
 
@@ -507,6 +517,31 @@ impl<T: Transport> Device<T> {
         // Open firmware may already disconnect on 0xFC 0x00, so ignore disconnect errors.
         let reenum_rep = encode_flash_report(FlashCmd::SoftReenum, self.info.framing)?;
         let _ = self.transport.send_flash_cmd(&reenum_rep);
+        Ok(())
+    }
+
+    /// Send the 4-byte S-series recovery-only atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`).
+    ///
+    /// Strictly gated: refuses unless silicon is `ChipFamily::V3`, `CAP2_COLD_RESET` was
+    /// confirmed via `0xA0 0x06`, and the device is currently in HID-only recovery mode.
+    pub fn send_cold_reset_cmd(&mut self) -> Result<(), ChipError> {
+        if self.info.family != ChipFamily::V3 {
+            return Err(ChipError::Unsupported(
+                "atomic cold reset is only supported on V3 S-series devices",
+            ));
+        }
+        if !self.info.supports_cold_reset() {
+            return Err(ChipError::Unsupported(
+                "running firmware does not advertise CAP2_COLD_RESET via 0xA0 0x06",
+            ));
+        }
+        if !(self.info.usb.is_hid_only || is_hid_only_pid(self.info.usb.vid, self.info.usb.pid)) {
+            return Err(ChipError::Unsupported(
+                "atomic cold reset is only permitted in 345f:0001 recovery mode",
+            ));
+        }
+        let rep = encode_flash_report(FlashCmd::ColdReset, self.info.framing)?;
+        self.transport.send_flash_cmd(&rep)?;
         Ok(())
     }
 
@@ -921,6 +956,255 @@ where
     })
 }
 
+struct ColdResetOutcome {
+    re_enumerated: Option<(String, u16, u16)>,
+    warning: Option<String>,
+}
+
+fn is_expected_v3_normal_pid(
+    vid: u16,
+    pid: u16,
+    vid_override: Option<u16>,
+    pid_override: Option<u16>,
+) -> bool {
+    if is_hid_only_pid(vid, pid) {
+        return false;
+    }
+    if matches!((vid, pid), (0x345F, 0x2132) | (0x345F, 0x2133)) {
+        return true;
+    }
+    if vid_override.is_some() || pid_override.is_some() {
+        let vid_ok = match vid_override {
+            Some(v) => vid == v,
+            None => vid == 0x345F,
+        };
+        let pid_ok = match pid_override {
+            Some(p) => pid == p,
+            None => matches!(pid, 0x2132 | 0x2133),
+        };
+        return vid_ok && pid_ok;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attempt_v3_cold_reset<B, F>(
+    backend: &B,
+    mut dev: Device<B::Transport>,
+    orig_phys_prefix: Option<&str>,
+    orig_usb_port: Option<&str>,
+    vid_override: Option<u16>,
+    pid_override: Option<u16>,
+    reenum_timeout_secs: f64,
+    on_event: &mut F,
+) -> Result<ColdResetOutcome, ChipError>
+where
+    B: DeviceBackend,
+    F: FnMut(FlashEvent),
+{
+    let rec_usb = dev.info().usb.clone();
+    let target_phys_prefix = orig_phys_prefix
+        .filter(|p| !p.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            rec_usb
+                .hid_phys
+                .as_deref()
+                .map(phys_port_prefix)
+                .filter(|p| !p.is_empty())
+                .map(ToOwned::to_owned)
+        });
+    let target_usb_port = orig_usb_port
+        .filter(|p| !p.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            rec_usb
+                .usb_port
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(ToOwned::to_owned)
+        });
+
+    let custom_sel = if vid_override.is_some() || pid_override.is_some() {
+        Some(DeviceSelector {
+            vid: vid_override.or(Some(0x345F)),
+            pid: pid_override,
+            ..Default::default()
+        })
+    } else {
+        None
+    };
+
+    // Snapshot pre-existing normal-mode siblings before triggering cold reset so another
+    // capture card on a different port can never be mistaken for the newly booted device.
+    let mut pre_existing = backend.discover(&DeviceSelector::default(), false)?;
+    if let Some(ref csel) = custom_sel
+        && let Ok(extra) = backend.discover(csel, false)
+    {
+        pre_existing.extend(extra);
+    }
+    let pre_normal: Vec<_> = pre_existing
+        .into_iter()
+        .filter(|n| !n.is_hid_only && !is_hid_only_pid(n.vid, n.pid))
+        .collect();
+    let excluded_paths: HashSet<String> = pre_normal.iter().map(|n| n.path.clone()).collect();
+    let excluded_phys: HashSet<String> = pre_normal
+        .iter()
+        .filter_map(|n| n.hid_phys.as_deref().map(phys_port_prefix))
+        .filter(|p| !p.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let excluded_usb_ports: HashSet<String> = pre_normal
+        .iter()
+        .filter_map(|n| n.usb_port.clone())
+        .filter(|p| !p.is_empty())
+        .collect();
+
+    on_event(FlashEvent::Log(format!(
+        "Sending atomic cold reset (0xFC 0x5A 0xA5 0x3C) to {} ({:04x}:{:04x}) to reload SPI flash via Mask ROM...",
+        rec_usb.path, rec_usb.vid, rec_usb.pid
+    )));
+    let mut last_error: Option<String> = None;
+    match dev.send_cold_reset_cmd() {
+        Ok(()) => {}
+        Err(ChipError::Transport(TransportError::Hid(msg) | TransportError::Usb(msg))) => {
+            // Expected: firmware calls dwc3_disconnect() immediately on atomic cold reset.
+            on_event(FlashEvent::Log(format!(
+                "Atomic cold reset returned expected USB disconnect ({msg}); waiting for normal-mode re-enumeration..."
+            )));
+        }
+        Err(e) => return Err(e),
+    }
+    drop(dev);
+
+    let wait_secs = reenum_timeout_secs.max(5.0);
+    on_event(FlashEvent::Log(format!(
+        "Waiting up to {wait_secs:.1}s for device to leave 345f:0001 and re-enumerate in normal mode (345f:2132 / 345f:2133)..."
+    )));
+    let deadline = backend.monotonic_secs() + wait_secs;
+
+    while backend.monotonic_secs() < deadline {
+        backend.sleep(Duration::from_millis(150));
+        let mut nodes = match backend.discover(&DeviceSelector::default(), false) {
+            Ok(n) => n,
+            Err(e) => {
+                last_error = Some(e.to_string());
+                continue;
+            }
+        };
+        if let Some(ref csel) = custom_sel
+            && let Ok(extra) = backend.discover(csel, false)
+        {
+            for item in extra {
+                if !nodes.iter().any(|existing| existing.path == item.path) {
+                    nodes.push(item);
+                }
+            }
+        }
+
+        let mut candidates = Vec::new();
+        for n in nodes {
+            if !is_expected_v3_normal_pid(n.vid, n.pid, vid_override, pid_override) {
+                continue;
+            }
+            if excluded_paths.contains(&n.path) {
+                continue;
+            }
+            if let Some(p) = n.hid_phys.as_deref().map(phys_port_prefix)
+                && !p.is_empty()
+                && excluded_phys.contains(p)
+            {
+                continue;
+            }
+            if let Some(ref up) = n.usb_port
+                && !up.is_empty()
+                && excluded_usb_ports.contains(up)
+            {
+                continue;
+            }
+
+            if target_phys_prefix.is_some() || target_usb_port.is_some() {
+                let phys_match = match (
+                    target_phys_prefix.as_deref(),
+                    n.hid_phys
+                        .as_deref()
+                        .map(phys_port_prefix)
+                        .filter(|p| !p.is_empty()),
+                ) {
+                    (Some(want), Some(got)) => Some(want == got),
+                    _ => None,
+                };
+                let usb_match = match (
+                    target_usb_port.as_deref(),
+                    n.usb_port.as_deref().filter(|p| !p.is_empty()),
+                ) {
+                    (Some(want), Some(got)) => Some(want == got),
+                    _ => None,
+                };
+                match (phys_match, usb_match) {
+                    (Some(false), _) | (_, Some(false)) => continue,
+                    (None, None) => continue,
+                    _ => {}
+                }
+            }
+
+            candidates.push(n);
+        }
+
+        if candidates.len() == 1 {
+            let node = &candidates[0];
+            let transport = match backend.open_node(node) {
+                Ok(t) => t,
+                Err(e) => {
+                    last_error = Some(e.to_string());
+                    continue;
+                }
+            };
+            let new_dev = match Device::probe(transport) {
+                Ok(d) => d,
+                Err(e) => {
+                    last_error = Some(e.to_string());
+                    continue;
+                }
+            };
+            if new_dev.info().family != ChipFamily::V3 {
+                last_error = Some(format!(
+                    "re-enumerated device family {} != v3",
+                    new_dev.info().family
+                ));
+                continue;
+            }
+            let new_usb = new_dev.info().usb.clone();
+            on_event(FlashEvent::Log(format!(
+                "Cold-booted newly flashed firmware: {} ({:04x}:{:04x}); no USB replug needed.",
+                new_usb.path, new_usb.vid, new_usb.pid
+            )));
+            return Ok(ColdResetOutcome {
+                re_enumerated: Some((new_usb.path, new_usb.vid, new_usb.pid)),
+                warning: None,
+            });
+        }
+    }
+
+    let port_part = target_usb_port
+        .or(target_phys_prefix)
+        .map(|p| format!(" on port {p}"))
+        .unwrap_or_default();
+    let err_part = last_error
+        .as_deref()
+        .filter(|e| !e.is_empty())
+        .map(|e| format!(" (last error: {e})"))
+        .unwrap_or_default();
+    let warn = format!(
+        "Warning: cold reset did not re-enumerate within {wait_secs:.1}s{port_part}{err_part}; flash is 100% verified -- unplug and replug USB to boot the new firmware"
+    );
+    on_event(FlashEvent::Log(warn.clone()));
+    Ok(ColdResetOutcome {
+        re_enumerated: None,
+        warning: Some(warn),
+    })
+}
+
 /// Dump SPI flash after entering HID-only mode and configuring SPI pads/controller.
 ///
 /// Used only when the caller explicitly passes `--enter-hid-only`; default `Device::dump_firmware()`
@@ -1246,6 +1530,22 @@ where
         warnings.push(warn);
     }
 
+    let orig_phys_prefix = dev
+        .info()
+        .usb
+        .hid_phys
+        .as_deref()
+        .map(phys_port_prefix)
+        .filter(|p| !p.is_empty())
+        .map(ToOwned::to_owned);
+    let orig_usb_port = dev
+        .info()
+        .usb
+        .usb_port
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .map(ToOwned::to_owned);
+
     // Step 3: Enter HID-only mode and configure SPI pads/controller.
     let (mut dev, _origin) = enter_hid_only(
         backend,
@@ -1389,22 +1689,75 @@ where
         readback_method.as_str()
     )));
 
+    let rec_device_path = dev.info().usb.path.clone();
+    let rec_vid = dev.info().usb.vid;
+    let rec_pid = dev.info().usb.pid;
+    let rec_family = dev.info().family;
+    let rec_model = dev.info().model;
+    let rec_unshifted_report1 = dev.info().unshifted_report1;
+    let rec_is_hid_only = dev.info().usb.is_hid_only || is_hid_only_pid(rec_vid, rec_pid);
+    let rec_supports_cold_reset = dev.info().supports_cold_reset();
+
     let mut exited_hid_only = false;
-    if opts.reboot || opts.exit_hid_only {
-        on_event(FlashEvent::Log(
-            "Sending soft re-enumeration (0xFC 0x00 + 0xB6 DD FF 5A)...".into(),
-        ));
+    let mut cold_reboot_attempted = false;
+    let mut cold_rebooted = false;
+    let mut cold_reboot_device_path = None;
+    let mut cold_reboot_vid = None;
+    let mut cold_reboot_pid = None;
+
+    if opts.reboot && rec_family == ChipFamily::V3 && rec_supports_cold_reset && rec_is_hid_only {
+        cold_reboot_attempted = true;
+        let outcome = attempt_v3_cold_reset(
+            backend,
+            dev,
+            orig_phys_prefix.as_deref(),
+            orig_usb_port.as_deref(),
+            img_info.vid_override,
+            img_info.pid_override,
+            opts.reenum_timeout_secs,
+            on_event,
+        )?;
+        if let Some((new_path, new_vid, new_pid)) = outcome.re_enumerated {
+            cold_rebooted = true;
+            exited_hid_only = true;
+            cold_reboot_device_path = Some(new_path);
+            cold_reboot_vid = Some(new_vid);
+            cold_reboot_pid = Some(new_pid);
+        }
+        if let Some(warn) = outcome.warning {
+            warnings.push(warn);
+        }
+    } else if opts.reboot || opts.exit_hid_only {
+        if opts.reboot {
+            let reason = if rec_family != ChipFamily::V3 {
+                format!("chip family {rec_family} does not support S-series Mask ROM cold reset")
+            } else if !rec_is_hid_only {
+                "device is not in 345f:0001 recovery mode".to_string()
+            } else {
+                "running firmware does not advertise CAP2_COLD_RESET via 0xA0 0x06".to_string()
+            };
+            on_event(FlashEvent::Log(format!(
+                "Atomic cold reset unavailable ({reason}); sending soft re-enumeration (0xFC 0x00 + 0xB6 DD FF 5A)..."
+            )));
+        } else {
+            on_event(FlashEvent::Log(
+                "Sending soft re-enumeration (0xFC 0x00 + 0xB6 DD FF 5A)...".into(),
+            ));
+        }
         dev.exit_hid_only(None)?;
         exited_hid_only = true;
+        on_event(FlashEvent::Log(
+            "Soft re-enumeration sent; unplug and replug USB to cold-boot the new firmware.".into(),
+        ));
     }
 
     Ok(FlashReport {
-        device_path: dev.info().usb.path.clone(),
-        vid: dev.info().usb.vid,
-        pid: dev.info().usb.pid,
-        family: dev.info().family,
-        model: dev.info().model,
-        unshifted_report1: dev.info().unshifted_report1,
+        device_path: rec_device_path,
+        vid: rec_vid,
+        pid: rec_pid,
+        family: rec_family,
+        model: rec_model,
+        unshifted_report1: rec_unshifted_report1,
         image_size: img_info.size,
         container_kind: img_info.container_kind,
         image_sha256: img_info.sha256,
@@ -1416,6 +1769,11 @@ where
         backup_verified,
         backup_sha256: backup_sha,
         exited_hid_only,
+        cold_reboot_attempted,
+        cold_rebooted,
+        cold_reboot_device_path,
+        cold_reboot_vid,
+        cold_reboot_pid,
         warnings,
     })
 }

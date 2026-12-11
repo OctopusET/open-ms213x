@@ -11,7 +11,7 @@ use crate::EmuError;
 use crate::fixtures::{
     CFG_DESC_RECOVERY, HID_REPORT_VS, gd, hid_get, hid_set, r16, utf16_desc, uvc_get,
 };
-use crate::periph::{HostStep, StepOutcome};
+use crate::periph::{ColdResetEventKind, HostStep, StepOutcome};
 use crate::runner::{ProfileResult, run_flash_profile};
 
 /// CLI arguments for `ms213x-emu flash`.
@@ -919,6 +919,379 @@ fn test3_fc_hid_only_bulk_and_exit(
     Ok(())
 }
 
+/// Locate `MSCF` patch byte (`fw_ver[2]`) in the primary CODE image.
+fn find_fw_patch(code: &[u8], v3: bool) -> Result<u8, EmuError> {
+    let search = if v3 {
+        &code[..code.len().min(0x8000)]
+    } else {
+        code
+    };
+    let pos = search
+        .windows(4)
+        .position(|w| w == b"MSCF")
+        .ok_or_else(|| EmuError::Assertion("MSCF header not found in CODE".into()))?;
+    code.get(pos + 10)
+        .copied()
+        .ok_or_else(|| EmuError::Assertion("MSCF header truncated".into()))
+}
+
+fn unwrap_hid_reply<'a>(rep: &'a [u8], numbered: bool, ctx: &str) -> Result<&'a [u8], EmuError> {
+    if numbered {
+        if rep.len() != 9 || rep[0] != 0x01 {
+            return Err(EmuError::Assertion(format!(
+                "{ctx}: bad numbered reply {}",
+                hex_str(rep)
+            )));
+        }
+        Ok(&rep[1..9])
+    } else {
+        if rep.len() != 8 {
+            return Err(EmuError::Assertion(format!(
+                "{ctx}: bad unnumbered reply {}",
+                hex_str(rep)
+            )));
+        }
+        Ok(rep)
+    }
+}
+
+/// Test 4: `0xA0 0x06` (`GET_INFO2`) and recovery-only S-series atomic cold reset (`0xFC 0x5A 0xA5 0x3C`).
+fn test4_cold_reset_gating_and_sequence(
+    code: &[u8],
+    flash_bytes: &[u8],
+    target: &str,
+    spec: TargetSpec,
+) -> Result<(), EmuError> {
+    let v3 = spec.v3;
+    let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
+    let norm_get_len: u16 = if v3 { 9 } else { 8 };
+    let fw_patch = find_fw_patch(code, v3)?;
+    let exp_cap2: u8 = u8::from(v3);
+    let exp_info2 = [0xA0, 0x86, exp_cap2, fw_patch, 0, 0, 0, 0x00];
+    let exp_f4: [u8; 8] = if v3 {
+        [0xF4, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00]
+    } else {
+        [0xF4, 0xF4, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00]
+    };
+
+    let mut script = vec![
+        // Phase 1: Normal capture mode (recovery_mode == 0)
+        HostStep::control_in("dev_norm", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr_norm",
+            [0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "set_cfg_norm",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        // GET_INFO2 (0xA0 0x06) in normal mode
+        hid_set_step(
+            "s_info2_norm",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xA0, 0x06, 0, 0, 0, 0, 0, 0]),
+        ),
+        HostStep::control_in("g_info2_norm", hid_get(norm_wval, 4, norm_get_len)),
+        HostStep::snapshot("pre_norm_cold"),
+        // (a) Valid cold-reset magic in normal mode MUST be ignored
+        hid_set_step(
+            "cold_in_norm",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xFC, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0]),
+        ),
+        HostStep::wait(120_000),
+        hid_set_step(
+            "s_f4_norm",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xF4, 0, 0, 0, 0, 0, 0, 0]),
+        ),
+        HostStep::control_in("g_f4_norm", hid_get(norm_wval, 4, norm_get_len)),
+        HostStep::snapshot("post_norm_cold"),
+        // Phase 2: Enter 345f:0001 recovery mode (recovery_mode == 1)
+        hid_set_step(
+            "fc_enter",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
+        ),
+        HostStep::wait_reenum(2),
+        HostStep::control_in("dev_rec", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr_rec",
+            [0x00, 0x05, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "set_cfg_rec",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        // GET_INFO2 (0xA0 0x06) in recovery mode (always numbered Report 1 on IF 0)
+        hid_set_step("s_info2_rec", 0x0301, 0, &[1, 0xA0, 0x06, 0, 0, 0, 0, 0, 0]),
+        HostStep::control_in("g_info2_rec", hid_get(0x0301, 0, 9)),
+        HostStep::snapshot("pre_bad_magic"),
+        // (b) Wrong magic bytes in recovery mode MUST be ignored
+        hid_set_step(
+            "cold_bad_magic_00",
+            0x0301,
+            0,
+            &[1, 0xFC, 0x5A, 0xA5, 0x00, 0, 0, 0, 0],
+        ),
+        HostStep::wait(80_000),
+        hid_set_step(
+            "cold_bad_magic_b2",
+            0x0301,
+            0,
+            &[1, 0xFC, 0x5A, 0x00, 0x3C, 0, 0, 0, 0],
+        ),
+        HostStep::wait(80_000),
+        hid_set_step("s_f4_rec", 0x0301, 0, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
+        HostStep::control_in("g_f4_rec", hid_get(0x0301, 0, 9)),
+        HostStep::snapshot("pre_cold_reset"),
+        // (c) Exact 4-byte magic in recovery mode: triggers atomic cold reset on V3, ignored on V2
+        hid_set_step(
+            "cold_reset_trigger",
+            0x0301,
+            0,
+            &[1, 0xFC, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0],
+        ),
+    ];
+
+    if v3 {
+        script.push(HostStep::wait_cold_reset());
+    } else {
+        script.push(HostStep::wait(120_000));
+        script.push(hid_set_step(
+            "s_f4_v2_post",
+            0x0301,
+            0,
+            &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0],
+        ));
+        script.push(HostStep::control_in("g_f4_v2_post", hid_get(0x0301, 0, 9)));
+    }
+
+    let res = run_flash_profile(
+        code,
+        flash_bytes,
+        script,
+        v3,
+        spec.reenum_addr,
+        4,
+        0xFF,
+        40_000_000,
+    )?;
+
+    // Verify GET_INFO2 in both normal and recovery modes.
+    let info2_norm = unwrap_hid_reply(res.first_bytes("g_info2_norm")?, v3, "g_info2_norm")?;
+    if info2_norm != exp_info2 {
+        return Err(EmuError::Assertion(format!(
+            "{target} normal 0xA0 0x06 got {}, want {}",
+            hex_str(info2_norm),
+            hex_str(&exp_info2)
+        )));
+    }
+    let info2_rec = unwrap_hid_reply(res.first_bytes("g_info2_rec")?, true, "g_info2_rec")?;
+    if info2_rec != exp_info2 {
+        return Err(EmuError::Assertion(format!(
+            "{target} recovery 0xA0 0x06 got {}, want {}",
+            hex_str(info2_rec),
+            hex_str(&exp_info2)
+        )));
+    }
+
+    // Verify follow-up 0xF4 replies prove normal-mode and bad-magic commands did not disconnect.
+    if unwrap_hid_reply(res.first_bytes("g_f4_norm")?, v3, "g_f4_norm")? != exp_f4 {
+        return Err(EmuError::Assertion(format!(
+            "{target} normal mode 0xF4 failed after ignored 0xFC 5A A5 3C"
+        )));
+    }
+    if unwrap_hid_reply(res.first_bytes("g_f4_rec")?, true, "g_f4_rec")? != exp_f4 {
+        return Err(EmuError::Assertion(format!(
+            "{target} recovery mode 0xF4 failed after ignored wrong-magic 0xFC"
+        )));
+    }
+
+    let ic_pre_norm = res.snapshot("pre_norm_cold")?.ic;
+    let ic_post_norm = res.snapshot("post_norm_cold")?.ic;
+    let ic_pre_bad = res.snapshot("pre_bad_magic")?.ic;
+    let ic_pre_cold = res.snapshot("pre_cold_reset")?.ic;
+
+    let check_no_reset_window = |lo: u64, hi: u64, label: &str| -> Result<(), EmuError> {
+        for ev in res
+            .model
+            .cold_reset_events
+            .iter()
+            .filter(|e| e.icount >= lo && e.icount <= hi)
+        {
+            match ev.kind {
+                ColdResetEventKind::Dwc3Disconnect => {
+                    return Err(EmuError::Assertion(format!(
+                        "{target} unexpected dwc3_disconnect during {label} at ic={}",
+                        ev.icount
+                    )));
+                }
+                ColdResetEventKind::SfrWrite { addr: 0xFA, val: 0 }
+                | ColdResetEventKind::SfrWrite { addr: 0xFE, .. }
+                | ColdResetEventKind::SfrWrite { addr: 0xFC, val: 0 } => {
+                    return Err(EmuError::Assertion(format!(
+                        "{target} unexpected reset SFR write {:?} during {label} at ic={}",
+                        ev.kind, ev.icount
+                    )));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+
+    // (a) Normal mode window and (b) wrong-magic recovery window must have zero disconnect/reset events.
+    check_no_reset_window(ic_pre_norm, ic_post_norm, "normal-mode 0xFC 5A A5 3C")?;
+    check_no_reset_window(ic_pre_bad, ic_pre_cold, "recovery wrong-magic 0xFC")?;
+
+    if !v3 {
+        if unwrap_hid_reply(res.first_bytes("g_f4_v2_post")?, true, "g_f4_v2_post")? != exp_f4 {
+            return Err(EmuError::Assertion(format!(
+                "{target} V2 recovery 0xF4 failed after 0xFC 5A A5 3C"
+            )));
+        }
+        if res.model.cold_reset_triggered.is_some() || res.model.disconnect_count != 1 {
+            return Err(EmuError::Assertion(format!(
+                "{target} V2 must ignore 0xFC 5A A5 3C (triggered={:?}, disconnects={})",
+                res.model.cold_reset_triggered, res.model.disconnect_count
+            )));
+        }
+        check_no_reset_window(ic_pre_cold, u64::MAX, "V2 recovery 0xFC 5A A5 3C")?;
+        println!(
+            "PASS Flash Test 4 ({target} V2 GET_INFO2=0x00 + cold-reset ignored in normal & recovery): 1x reenum only"
+        );
+        return Ok(());
+    }
+
+    // (c) V3 S-series: verify strict atomic Mask ROM cold-reset sequence after ic_pre_cold.
+    let trig_ic = res.model.cold_reset_triggered.ok_or_else(|| {
+        EmuError::Assertion(format!(
+            "{target} V3 recovery 0xFC 5A A5 3C did not trigger SFR 0xFE=1 cold reset"
+        ))
+    })?;
+    if res.model.disconnect_count != 2 || res.model.reconnect_count != 2 {
+        return Err(EmuError::Assertion(format!(
+            "{target} expected 2 disconnects / 2 reconnects (no reconnect after cold reset), got {}/{}",
+            res.model.disconnect_count, res.model.reconnect_count
+        )));
+    }
+
+    let tail: Vec<_> = res
+        .model
+        .cold_reset_events
+        .iter()
+        .copied()
+        .filter(|e| e.icount >= ic_pre_cold)
+        .collect();
+
+    let idx_disc = tail
+        .iter()
+        .position(|e| e.kind == ColdResetEventKind::Dwc3Disconnect)
+        .ok_or_else(|| {
+            EmuError::Assertion(format!(
+                "{target} missing dwc3_disconnect() in cold-reset sequence"
+            ))
+        })?;
+    let idx_fe = tail
+        .iter()
+        .position(|e| {
+            e.kind
+                == ColdResetEventKind::SfrWrite {
+                    addr: 0xFE,
+                    val: 0x01,
+                }
+        })
+        .ok_or_else(|| {
+            EmuError::Assertion(format!(
+                "{target} missing SFR 0xFE=1 in cold-reset sequence"
+            ))
+        })?;
+    let idx_ea0 = tail[..idx_fe]
+        .iter()
+        .rposition(|e| e.kind == ColdResetEventKind::EaDisabled)
+        .ok_or_else(|| EmuError::Assertion(format!("{target} missing EA=0 before SFR 0xFE=1")))?;
+    if idx_ea0 <= idx_disc {
+        return Err(EmuError::Assertion(format!(
+            "{target} final EA=0 ({idx_ea0}) did not occur after dwc3_disconnect ({idx_disc})"
+        )));
+    }
+    if tail[idx_ea0 + 1..=idx_fe]
+        .iter()
+        .any(|e| e.kind == ColdResetEventKind::EaEnabled || e.ea)
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} EA was re-enabled during atomic cold-reset section: {:?}",
+            &tail[idx_ea0..=idx_fe]
+        )));
+    }
+
+    let idx_pinmux = tail[idx_ea0 + 1..idx_fe]
+        .iter()
+        .position(|e| matches!(e.kind, ColdResetEventKind::PinMux(v) if (v & 0x10) != 0))
+        .map(|i| idx_ea0 + 1 + i)
+        .ok_or_else(|| {
+            EmuError::Assertion(format!(
+                "{target} missing PIN_MUX[4]=1 (spi_init) with EA=0 before SFR 0xFE=1"
+            ))
+        })?;
+    let idx_fc = tail[idx_pinmux + 1..idx_fe]
+        .iter()
+        .position(|e| {
+            e.kind
+                == ColdResetEventKind::SfrWrite {
+                    addr: 0xFC,
+                    val: 0x00,
+                }
+        })
+        .map(|i| idx_pinmux + 1 + i)
+        .ok_or_else(|| {
+            EmuError::Assertion(format!(
+                "{target} missing SFR 0xFC=0 after PIN_MUX[4]=1 in cold-reset sequence"
+            ))
+        })?;
+    let idx_fa = tail[idx_fc + 1..idx_fe]
+        .iter()
+        .position(|e| {
+            e.kind
+                == ColdResetEventKind::SfrWrite {
+                    addr: 0xFA,
+                    val: 0x00,
+                }
+        })
+        .map(|i| idx_fc + 1 + i)
+        .ok_or_else(|| {
+            EmuError::Assertion(format!(
+                "{target} missing SFR 0xFA=0 after SFR 0xFC=0 in cold-reset sequence"
+            ))
+        })?;
+
+    for &idx in &[idx_ea0, idx_pinmux, idx_fc, idx_fa, idx_fe] {
+        let ev = tail[idx];
+        if ev.pc >= 0x8000 {
+            return Err(EmuError::Assertion(format!(
+                "{target} cold-reset event {:?} executed outside Bank 0 (pc=0x{:04X})",
+                ev.kind, ev.pc
+            )));
+        }
+        if idx >= idx_pinmux && (ev.pin_mux & 0x10) == 0 {
+            return Err(EmuError::Assertion(format!(
+                "{target} PIN_MUX[4] cleared during cold-reset event {:?} (pin_mux=0x{:02X})",
+                ev.kind, ev.pin_mux
+            )));
+        }
+    }
+
+    println!(
+        "PASS Flash Test 4 ({target} V3 GET_INFO2=0x01 + recovery-only atomic cold reset): disc->EA=0->PIN_MUX[4]=1->FC=0->FA=0->FE=1 in HOME (ic={trig_ic})"
+    );
+    Ok(())
+}
+
 /// Run the USB re-flashing and recovery-mode verification suite.
 pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
     let spec = target_spec(&args.target)?;
@@ -942,6 +1315,7 @@ pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
     test1_p21_boot_normal(&code, &flash_bytes, &args.target, spec)?;
     test2_ms213x_flash_normal(&code, &flash_bytes, &args.target, spec)?;
     test3_fc_hid_only_bulk_and_exit(&code, &flash_bytes, &args.target, spec)?;
+    test4_cold_reset_gating_and_sequence(&code, &flash_bytes, &args.target, spec)?;
     println!("ALL FLASH CHECKS PASSED ({})", args.target);
     Ok(())
 }

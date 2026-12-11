@@ -50,7 +50,8 @@ and bus bridge architecture.
     when `EDID_GATE` (`0xF062[7]`) is `0`. Open firmware mirrors the active
     256-byte EDID at `XRAM_EDID_SHADOW` (`0x2000..0x20FF`).
   - `0xDF00..0xDF0F`: bus-float `0xFF` on all four chips.
-  - `0xFF10..0xFF13`: reads `02 01 00 00` on V2, undecoded `FF FF FF FF` on V3.
+  - `0xFF10..0xFF13`: reads `02 01 00 00` on V2, undecoded `FF FF FF FF` on V3
+    (replaced by `SFR 0xFD`, `0xFA`, `0xFE`, `0xFC` on V3).
 
 ## 8051 Special Function Registers (`SFR 0x80..0xFF`)
 
@@ -97,10 +98,10 @@ See `READABLE_SFRS` in [wire.rs](../host/crates/ms213x-proto/src/wire.rs).
 | `0xDD..0xDE` | `REGB_ADDR_L/H` | W | None | SFR Window B 16-bit USB DMA RAM address |
 | `0xE0` | `ACC` | R/W | None | 8051 accumulator |
 | `0xF0` | `B` | R/W | None | 8051 B register |
-| `0xFA` | `SFR_FA` | R/W | V3 R/W | S-series vendor SFR (idle `0x01`) |
-| `0xFC` | `CPU_CLK_SFR` | R/W | V3 R/W | S-series CPU clock select (`0x00` = 24 MHz XTAL, `0x01` = 48 MHz PLL0) |
-| `0xFD` | `SFR_FD` | R | V3 R/O | S-series read-only vendor SFR (idle `0x02`) |
-| `0xFE` | `SFR_FE` | R/W | V3 R/W | S-series vendor SFR (idle `0x00`) |
+| `0xFA` | `SFR_FA` | R/W | V3 R/W | S-series boot remap latch (`0x00` = Mask ROM at `0x0000`, `0x01` = CODE SRAM active; idle `0x01`; mirrors V2 `0xFF11`) |
+| `0xFC` | `CPU_CLK_SFR` | R/W | V3 R/W | S-series CPU clock select (`0x00` = 24 MHz XTAL, `0x01` = 48 MHz PLL0; mirrors V2 `0xFF13`) |
+| `0xFD` | `SFR_FD` | R | V3 R/O | S-series read-only boot status (`0x02` after Mask ROM boot; mirrors V2 `0xFF10`) |
+| `0xFE` | `SFR_FE` | R/W | V3 R/W | S-series MCU cold reset trigger (write bit 0 = `0x01` to reset MCU into `SFR 0xFA` mapping; idle `0x00`; mirrors V2 `0xFF12`) |
 | `0xFF` | `CODEBANK` | W | None | S-series upper 32 KiB CODE bank select (`0` or `1`); write-only, CRT only |
 
 ## XDATA MMIO Register Map (`0xD090..0xFFFF`)
@@ -510,7 +511,7 @@ described in the hazards section above.
 | Non-S (V2) | S-Series (V3) | Symbol (`regs.rs`) | Width / Access | Description |
 |---|---|---|---|---|
 | `0xFF00..0xFF02` | `0xFF00..0xFF02` | `REG_CHIP_ID_213X` | 3 B R | Generation ID: `A7`/`B7 13 0A` (V2 non-S) vs `C7 13 0A` (V3 S-series) |
-| `0xFF10..0xFF12` | `-` | `-` | 3 B R | Reads `02 01 00` on V2; undecoded `FF FF FF` on V3 |
+| `0xFF10..0xFF12` | `-` | `-` | 3 B R/W | Reads `02 01 00` on V2 (boot status, remap latch, reset control); undecoded `FF FF FF` on V3 (replaced by `SFR 0xFD`, `0xFA`, `0xFE`) |
 | `0xFF13` | `-` | `CPU_CLK_SEL` | 8 R/W | V2 bit 0 selects integer PLL slot 0 (`0x00` = 24 MHz XTAL); replaced by `SFR 0xFC` on V3 |
 
 ## DWC3 Controller Registers via SFR Window A (`0xC110..0xC89F`)

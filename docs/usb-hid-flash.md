@@ -177,7 +177,7 @@ Why strict descriptor-driven framing is non-negotiable:
 | Opcode | Name | Request Payload (`cmd_buf[0..7]`) | Behavior / Reply |
 |---|---|---|---|
 | `0x34` | `WRITE_FLASH_4` | `34 A2 A1 A0 D0 D1 D2 D3` | Program 4 bytes to 24-bit SPI address |
-| `0xA0` | `OPEN_CFG` | `A0 sub arg0 arg1 ...` | Open-firmware volatile config & live EDID (`0x00..0x05`) |
+| `0xA0` | `OPEN_CFG` | `A0 sub arg0 arg1 ...` | Open-firmware volatile config, extended caps (`0x06`), and live EDID (`0x00..0x06`) |
 | `0xB5` | `READ_DATA` | `B5 aH aL 00 ...` | Read 4 bytes from IDATA (`aH == 0`) or XDATA (`aH != 0`); reply in `[3..6]`. Double-read windows (`0xF800..0xF83F` V2, `0xFE00..0xFE6F` V3, `0xF300..0xF4FF`) return 1 valid byte in `[3]`. `0xE000..0xEFFF` performs word-base pre-read |
 | `0xB6` | `WRITE_ONE_BYTE` | `B6 aH aL val ...` | Write 1 byte to XDATA (`aH != 0`; `0xF202` remaps to `0xD002`). Special escape `B6 DD FF 5A` or writing non-zero to `XRAM_REENUM_FLAG` triggers soft USB re-enumeration |
 | `0xC5` | `READ_SFR_DATA` | `C5 sfr 00 ...` | Read whitelisted 8051 SFR (23 SFRs on V2, 27 on V3; never `0xFF`); reply in `[2]` |
@@ -189,7 +189,7 @@ Why strict descriptor-driven framing is non-negotiable:
 | `0xF7` | `READ_FLASH_BURST` | `F7 01 A2 A1 A0 ...` / `F7 00 ... oH oL` | Set base (`[1] != 0`) or read 8 bytes at `base + offset` (`<= 4088`) |
 | `0xF8` | `WRITE_FLASH_BRST` | `F8 01 A2 A1 A0 lH lL` / `F8 00 D0..D5` | Set base/len (`<= 4096`) then stream up to 6 bytes per packet |
 | `0xFB` | `ERASE_SECTOR` | `FB A2 A1 A0 ...` | Erase 4 KiB sector (`0x20`, fallback `0xD8`/`0x52`) |
-| `0xFC` | `HID_ONLY_SET` | `FC flag ...` | Switch between normal mode (`0`) and 345f:0001 recovery mode (`1`) via soft re-enumeration |
+| `0xFC` | `HID_ONLY_SET` | `FC flag ...` | `0x00` = exit recovery, `0x01` = enter 345f:0001 recovery via soft re-enumeration. On S-series in recovery mode only, exact 4-byte `FC 5A A5 3C` triggers atomic Mask ROM cold reset (ignored in normal mode, on wrong magic, and on V2) |
 | `0xFD` | `ERASE_PENDING` | `FD 00 ...` | Disarms `hid_spi_todo = 0` and reports `erase_pending` in `[2]` |
 | `0xFE` | `ERASE_CHIP` | `FE 00 ...` | Open firmware traps this into safe `spi_erase_fw_region()` (never full chip erase!) |
 | `0xFF` | `ERASE_DEFER` | `FF 00 ...` | Arms deferred `spi_erase_fw_region()` in main loop |
@@ -238,7 +238,7 @@ SDCC. `ms213x-fwtool` stamps `edid_code_addr` and `crc16` at build time.
 | `0x16` | 24 B | `body` | Mutable `struct ms_cfg_body` (mirrored to `cfg_live` in XRAM): `[0]` `nosig_mode`, `[1]` `raw_bypass_mode`, `[2]` `sharpness`, `[3]` `mjpeg_q_default`, `[4]` `mjpeg_vehc_mode`, `[5]` `spdif_out_mode`, `[6]` `edid_mode`, `[7..10]` `pu_def[4]` (B/C/H/S), `[11..18]` `serial_override[8]` (ASCII digits or `0xFF`x8), `[19]` `aspect_mode`, `[20]` `deinterlace`, `[21..23]` `reserved` |
 | `0x2E` | 2 B | `crc16` | LE16 CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`) over bytes `[0..45]` |
 
-### Volatile `0xA0` Subcommands (`0x00..0x05`)
+### Volatile `0xA0` Subcommands (`0x00..0x06`)
 
 All `0xA0` replies echo `0xA0` in byte 0 and `sub | 0x80` in byte 1, and never
 touch SPI flash. Writes happen inside `usb_isr` into `cfg_live` and set dirty
@@ -252,6 +252,13 @@ flags consumed atomically by `cfg_apply_pending()` in the main loop:
 | `0x03` `SET_KEY` | `A0 03 key val` | `key, val_or_0, 0, 0, 0, err` (`0` OK, `1` bad key, `2` range, `3` unsupported, `4` recovery) |
 | `0x04` `RESET_RAM` | `A0 04 ...` | `0, 0, 0, 0, 0, err` (reloads `ms_cfg_default` and resets runtime EDID override) |
 | `0x05` `EDID_CMD` | `A0 05 act hold` | `act, hold, 0, 0, 0, err` (`0`=restore default, `1`=apply `XRAM_EDID_STAGE`, `2`=HPD pulse; `hold` in 10 ms ticks) |
+| `0x06` `GET_INFO2` | `A0 06 ...` | `cap2_flags, fw_patch, 0, 0, 0, err` (`0` OK; works in both normal and recovery modes without bank switches; `cap2_flags` bit 0 = `MS_CAP2_COLD_RESET` `0x01` on V3 S-series, `0x00` on V2) |
+
+`GET_INFO2` (`0xA0 0x06`) leaves the 48-byte `MSCF` schema v1 layout and
+`cap_flags` (`0x01..0x80`, including `MS_CAP_ASPECT_MODE = 0x80`) unchanged.
+Older open firmware (`<= 0.4.x`) replies with `err = 1` (`CFG_ERR_BAD_KEY`) and
+stock firmware does not return `[0xA0, 0x86, ..., 0x00]`, so host tools treat
+any non-matching reply as `cap2_flags = 0`.
 
 ## Live Telemetry Mirror (`XRAM_TELEMETRY_BASE`, `0x1F20..0x1F3F`)
 
@@ -336,6 +343,37 @@ sum over code bytes, BE16):
 - **Software recovery (`345f:0001`)**: Opcode `0xFC 0x01` sets `hid_only = 1`
   and soft-reenumerates as 345f:0001 with numbered Report 1 and bulk Reports
   2/3. Flash with `ms213x flash --in-recovery --no-backup-check --reboot <img.bin>`.
+- **S-series atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`)**: Soft USB
+  re-enumeration (`0xFC 0x00` or `0xB6 DD FF 5A`) restarts USB descriptors
+  without reloading SPI flash into CODE SRAM. On V3 S-series (`MS2130S` /
+  `MS2131S`), open firmware advertises `MS_CAP2_COLD_RESET` (`0x01`) via
+  `GET_INFO2` (`0xA0 0x06`) and accepts the exact 4-byte command
+  `0xFC 0x5A 0xA5 0x3C` **only in recovery mode** (`recovery_mode != 0`).
+  Normal capture mode, wrong magic bytes, and all V2 targets ignore it
+  completely. When triggered, `chip_cold_reset()` runs strictly in Bank 0
+  (`HOME`, `MS_NONBANKED`):
+  1. Wait for EP0 status completion + `spin2(5)`, then `EA = 0; dwc3_disconnect(); EA = 1`.
+  2. Hold USB pull-up off (`spin2(200)`) so host xHCI detects a clean disconnect.
+  3. Execute atomically with interrupts disabled (`EA = 0`):
+     `spi_init()` (`PIN_MUX[4] = 1`) -> `CPU_CLK_SFR = 0x00` (24 MHz XTAL) ->
+     4x `NOP()` -> `SFR_FA = 0x00` (remap `0x0000` to Mask ROM) -> 2x `NOP()` ->
+     `SFR_FE = 0x01` (trigger MCU cold reset) -> `for (;;) NOP()`.
+  Why atomic Bank 0 execution is mandatory: issuing `SFR 0xFC`, `SFR 0xFA`, and
+  `SFR 0xFE` as separate host HID packets hits an ISR and code-bank race once
+  `SFR 0xFA = 0` remaps CODE space to Mask ROM underneath active SRAM code or
+  pending interrupts. Keeping the entire `EA = 0` sequence inside `HOME`
+  eliminates bank switches and ISR preemption; verified 20/20 on live `MS2131S`
+  hardware with ~1.2 s Mask ROM SPI-to-SRAM reload.
+- **`ms213x flash --reboot` behavior**: `ms213x flash` probes `0xA0 0x06`
+  (`GET_INFO2`) to check `MS_CAP2_COLD_RESET`. Only after 100% SHA-256 readback
+  verification succeeds on a V3 S-series device advertising
+  `MS_CAP2_COLD_RESET` does `--reboot` send `0xFC 0x5A 0xA5 0x3C` and wait for
+  normal-mode re-enumeration (`345f:2132` / `345f:2133`) with no USB replug
+  needed (reporting an explicit warning and replug instructions if
+  re-enumeration times out). On V2, stock firmware, or older open firmware
+  without `MS_CAP2_COLD_RESET`, `--reboot` keeps soft `exit_hid_only()` and
+  explicitly tells the user to unplug and replug USB to cold-boot the new
+  firmware. `ms213x dump` always uses soft `exit_hid_only()` only.
 - **Hardware pin-2 SO rescue**: If SPI flash is corrupted or unbootable, hold
   SPI NOR pin 2 (`SO` / `DO`) to GND while plugging USB in. The Mask ROM fails
   header verification and enumerates directly in Mask ROM mode (`534d:2130` or

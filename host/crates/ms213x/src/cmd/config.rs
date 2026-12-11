@@ -8,7 +8,7 @@ use serde::Serialize;
 use ms213x_chip::{ChipError, Device};
 use ms213x_hid::{DeviceSelector, HidTransport, Transport};
 use ms213x_proto::cfg::{CfgDiffEntry, CfgKey, MscfBody, MscfProfile, MscfSource, ProfileFormat};
-use ms213x_proto::wire::OpenCfgInfo;
+use ms213x_proto::wire::{OpenCfgInfo, OpenCfgInfo2};
 
 use crate::{CliError, ConfigCommand, ExportFormat};
 
@@ -128,6 +128,8 @@ fn write_json_to<W: Write, T: Serialize>(w: &mut W, value: &T) -> Result<(), Cli
 #[derive(Debug, Serialize)]
 struct ConfigGetAllJson<'a> {
     info: OpenCfgInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    info2: Option<OpenCfgInfo2>,
     live: &'a MscfBody,
 }
 
@@ -205,23 +207,45 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
             let info = dev
                 .probe_open_cfg()?
                 .ok_or(ChipError::OpenCfgNotSupported)?;
+            let info2 = dev.probe_open_cfg2().ok().flatten();
             let live = dev.read_live_cfg()?;
 
             match resolved {
                 None => {
                     if json {
-                        write_json_to(out, &ConfigGetAllJson { info, live: &live })?;
+                        write_json_to(
+                            out,
+                            &ConfigGetAllJson {
+                                info,
+                                info2,
+                                live: &live,
+                            },
+                        )?;
                     } else {
+                        let fw_ver = match info2 {
+                            Some(i2) => {
+                                format!("{}.{}.{}", info.fw_major, info.fw_minor, i2.fw_patch)
+                            }
+                            None => format!("{}.{}", info.fw_major, info.fw_minor),
+                        };
+                        let mut cap_names = info.caps.active_names();
+                        if let Some(i2) = info2 {
+                            cap_names.extend(i2.caps2.active_names());
+                        }
+                        let caps_str = if cap_names.is_empty() {
+                            "none".to_string()
+                        } else {
+                            cap_names.join(", ")
+                        };
                         writeln!(
                             out,
-                            "Open FW:      target={} (0x{:02X}) fw={}.{} schema=v{} source={} caps={}",
+                            "Open FW:      target={} (0x{:02X}) fw={} schema=v{} source={} caps={}",
                             info.target,
                             info.target_id,
-                            info.fw_major,
-                            info.fw_minor,
+                            fw_ver,
                             info.schema_ver,
                             info.cfg_source,
-                            info.caps
+                            caps_str
                         )?;
                         for k in CfgKey::ALL {
                             let raw = k.get_raw(&live);
@@ -896,5 +920,138 @@ mod tests {
         .unwrap();
         let parsed = MscfProfile::from_toml_str(&String::from_utf8(out).unwrap()).unwrap();
         assert_eq!(parsed.deinterlace, Some(DeinterlaceMode::Bypass));
+    }
+
+    #[test]
+    fn config_get_displays_cold_reset_cap2_in_text_and_json() {
+        use ms213x_hid::{DeviceInfo, TransportError};
+        use ms213x_proto::cfg::CAP2_COLD_RESET;
+        use ms213x_proto::wire::{
+            BULK_REPORT_LEN, CFG_SUB_GET_INFO2, FEATURE_REPORT_LEN, Framing, OP_OPEN_CFG,
+            OPEN_CFG_ACK_MASK, PAYLOAD_LEN,
+        };
+
+        struct Info2Transport {
+            inner: MockTransport,
+            cap2: u8,
+            fw_patch: u8,
+        }
+
+        impl Transport for Info2Transport {
+            fn framing(&self) -> Framing {
+                self.inner.framing()
+            }
+            fn has_bulk_report3(&self) -> bool {
+                self.inner.has_bulk_report3()
+            }
+            fn device_info(&self) -> &DeviceInfo {
+                self.inner.device_info()
+            }
+            fn unshifted_report1(&self) -> bool {
+                self.inner.unshifted_report1()
+            }
+            fn set_unshifted_report1(&mut self, enabled: bool) {
+                self.inner.set_unshifted_report1(enabled);
+            }
+            fn xfer8(
+                &mut self,
+                report: &[u8; FEATURE_REPORT_LEN],
+            ) -> Result<[u8; FEATURE_REPORT_LEN], TransportError> {
+                if report[1] == OP_OPEN_CFG && report[2] == CFG_SUB_GET_INFO2 {
+                    return Ok([
+                        self.inner.framing().report_id(),
+                        OP_OPEN_CFG,
+                        CFG_SUB_GET_INFO2 | OPEN_CFG_ACK_MASK,
+                        self.cap2,
+                        self.fw_patch,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ]);
+                }
+                self.inner.xfer8(report)
+            }
+            fn bulk_read_flash_chunk(
+                &mut self,
+                arm_report: &[u8; FEATURE_REPORT_LEN],
+                buf: &mut [u8; BULK_REPORT_LEN],
+            ) -> Result<usize, TransportError> {
+                self.inner.bulk_read_flash_chunk(arm_report, buf)
+            }
+            fn send_flash_cmd(
+                &mut self,
+                report: &[u8; FEATURE_REPORT_LEN],
+            ) -> Result<(), TransportError> {
+                self.inner.send_flash_cmd(report)
+            }
+            fn bulk_write_flash_chunk(
+                &mut self,
+                arm_report: &[u8; FEATURE_REPORT_LEN],
+                payload_report: &[u8; BULK_REPORT_LEN],
+            ) -> Result<(), TransportError> {
+                self.inner
+                    .bulk_write_flash_chunk(arm_report, payload_report)
+            }
+            fn read_flash_8_unshifted(
+                &mut self,
+                offset: u32,
+            ) -> Result<[u8; PAYLOAD_LEN], TransportError> {
+                self.inner.read_flash_8_unshifted(offset)
+            }
+            fn send_raw_device_feature(
+                &mut self,
+                req_type: u8,
+                w_index: u16,
+                report: &[u8; FEATURE_REPORT_LEN],
+            ) -> Result<(), TransportError> {
+                self.inner
+                    .send_raw_device_feature(req_type, w_index, report)
+            }
+        }
+
+        let open_cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_S_SERIES,
+            0,
+            5,
+            &MscfBody::default(),
+        );
+        let transport = Info2Transport {
+            inner: MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(open_cfg),
+            cap2: CAP2_COLD_RESET,
+            fw_patch: 1,
+        };
+        let mut dev = Device::probe(transport).unwrap();
+        assert!(dev.info().supports_cold_reset());
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Get { key: None },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let txt = String::from_utf8(out.clone()).unwrap();
+        assert!(txt.contains(
+            "Open FW:      target=ms2131s (0x33) fw=0.5.1 schema=v1 source=code_default caps=hdmi_tx, spdif_out, s_series, cold_reset"
+        ));
+
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Get { key: None },
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let json_val: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(json_val["info2"]["caps2"]["raw"], 0x01);
+        assert_eq!(json_val["info2"]["caps2"]["cold_reset"], true);
+        assert_eq!(json_val["info2"]["fw_patch"], 1);
     }
 }

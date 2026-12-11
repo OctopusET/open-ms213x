@@ -5,7 +5,7 @@
 //! Pure protocol, container parser, MSCF config codec, and register decoders for MacroSilicon MS213x devices.
 //!
 //! Default diagnostic paths (`wire::ReadOnlyCmd` / `validate_xfer8_report`) are strictly
-//! read-only plus volatile open-firmware RAM config (`0xA0` subcommands `0x00..=0x05`).
+//! read-only plus volatile open-firmware RAM config (`0xA0` subcommands `0x00..=0x06`).
 //! Flash and setup opcodes are type-isolated under `wire::FlashCmd` / `validate_flash_report`,
 //! which permanently bans chip-erase opcodes (`0xFE`, `0xFF`), Report ID 0 on S-series /
 //! `345f:0001`, IDATA writes (`addr < 0x0100`), non-whitelisted SFR writes, and SDRAM bulk ops.
@@ -53,6 +53,11 @@ pub enum ProtoError {
 
     #[error("opcode 0x{0:02x} is not in the permitted flash/setup HID opcode whitelist")]
     ForbiddenFlashOpcode(u8),
+
+    #[error(
+        "atomic cold reset (0xFC 0x5A 0xA5 0x3C) is only permitted on V3 S-series devices using Report ID 1"
+    )]
+    ForbiddenColdReset,
 
     #[error("0xB6 write to IDATA address 0x{0:04x} (< 0x0100) is forbidden")]
     ForbiddenWriteIdata(u16),
@@ -119,7 +124,7 @@ pub enum ProtoError {
     InvalidEdid(&'static str),
 
     #[error(
-        "open-firmware config subcommand 0x{0:02x} is forbidden (only 0x00..=0x05 volatile RAM subcommands are permitted)"
+        "open-firmware config subcommand 0x{0:02x} is forbidden (only 0x00..=0x06 volatile RAM subcommands are permitted)"
     )]
     ForbiddenOpenCfgSub(u8),
 

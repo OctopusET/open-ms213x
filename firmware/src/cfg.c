@@ -317,6 +317,18 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
         return;
     }
 
+    if (sub == CFG_SUB_GET_INFO2) {
+        buf[0] = 0xA0U;
+        buf[1] = 0x86U;
+        buf[2] = MS_CAP2_FLAGS_VAL;
+        buf[3] = MS_FW_VER_PATCH;
+        buf[4] = 0U;
+        buf[5] = 0U;
+        buf[6] = 0U;
+        buf[7] = CFG_ERR_OK;
+        return;
+    }
+
     if (sub == CFG_SUB_GET_LIVE || sub == CFG_SUB_GET_DEFAULT) {
         ofs = buf[2];
         buf[0] = 0xA0U;

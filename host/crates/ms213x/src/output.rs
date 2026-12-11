@@ -156,18 +156,28 @@ fn format_chip_info(info: &ChipInfo) -> String {
         }
     }
     if let Some(ref cfg) = info.open_cfg {
+        let fw_ver = match info.open_cfg2 {
+            Some(cfg2) => format!("{}.{}.{}", cfg.fw_major, cfg.fw_minor, cfg2.fw_patch),
+            None => format!("{}.{}", cfg.fw_major, cfg.fw_minor),
+        };
         let _ = writeln!(
             out,
-            "Open FW Cfg:  schema=v{} target={} (0x{:02X}) fw={}.{} source={} caps=0x{:02X} ({})",
+            "Open FW Cfg:  schema=v{} target={} (0x{:02X}) fw={} source={} caps=0x{:02X} ({})",
             cfg.schema_ver,
             cfg.target,
             cfg.target_id,
-            cfg.fw_major,
-            cfg.fw_minor,
+            fw_ver,
             cfg.cfg_source,
             cfg.caps.raw,
             cfg.caps
         );
+        if let Some(cfg2) = info.open_cfg2 {
+            let _ = writeln!(
+                out,
+                "Open FW Ext:  caps2=0x{:02X} ({})",
+                cfg2.caps2.raw, cfg2.caps2
+            );
+        }
     }
     out
 }
@@ -1126,7 +1136,36 @@ pub fn format_flash_report(r: &FlashReport) -> String {
         r.readback_sha256,
         r.readback_method.as_str()
     );
-    if r.exited_hid_only {
+    if r.cold_rebooted {
+        if let (Some(path), Some(vid), Some(pid)) = (
+            r.cold_reboot_device_path.as_deref(),
+            r.cold_reboot_vid,
+            r.cold_reboot_pid,
+        ) {
+            let _ = writeln!(
+                out,
+                "Next Step:    Cold-booted newly flashed firmware: {path} ({vid:04x}:{pid:04x}); no USB replug needed"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Next Step:    Cold-booted newly flashed firmware; no USB replug needed"
+            );
+        }
+    } else if r.cold_reboot_attempted {
+        if let Some(warn) = r
+            .warnings
+            .iter()
+            .find(|w| w.contains("cold reset did not re-enumerate"))
+        {
+            let _ = writeln!(out, "Next Step:    {warn}");
+        } else {
+            let _ = writeln!(
+                out,
+                "Next Step:    Warning: cold reset did not re-enumerate; flash is 100% verified -- unplug and replug USB to boot the new firmware"
+            );
+        }
+    } else if r.exited_hid_only {
         let _ = writeln!(
             out,
             "Next Step:    soft re-enum sent; unplug and replug USB to cold-boot the new firmware"
@@ -1143,7 +1182,11 @@ pub fn format_flash_report(r: &FlashReport) -> String {
 pub fn print_flash_report(r: &FlashReport) {
     print!("{}", format_flash_report(r));
     for w in &r.warnings {
-        eprintln!("warning: {w}");
+        if w.starts_with("Warning:") || w.starts_with("WARNING:") {
+            eprintln!("{w}");
+        } else {
+            eprintln!("warning: {w}");
+        }
     }
 }
 
@@ -1890,5 +1933,104 @@ mod tests {
         assert!(nosig_txt.contains("Input:        none\n"));
         assert!(!nosig_txt.contains("HDR:"));
         assert!(nosig_txt.contains("EDID:         fallback(0) runtime_override=false\n"));
+    }
+
+    #[test]
+    fn format_chip_info_displays_open_cfg2_cold_reset_and_flash_report_outcomes() {
+        use ms213x_chip::{FlashReadMethod, FlashWriteMethod};
+        use ms213x_hid::MockOpenCfg;
+        use ms213x_proto::cfg::{
+            CAP_HDMI_TX, CAP_S_SERIES, CAP2_COLD_RESET, MscfBody, MscfCaps2, TARGET_MS2131S,
+        };
+        use ms213x_proto::chip::ChipFamily;
+        use ms213x_proto::wire::OpenCfgInfo2;
+
+        // 1. ChipInfo with GET_INFO2 CAP2_COLD_RESET renders patch version and Open FW Ext line.
+        let open_cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            5,
+            &MscfBody::default(),
+        );
+        let dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(open_cfg))
+                .unwrap();
+        let mut info = dev.info().clone();
+        info.open_cfg2 = Some(OpenCfgInfo2 {
+            caps2: MscfCaps2::from_bits(CAP2_COLD_RESET),
+            fw_patch: 2,
+        });
+        let info_txt = format_chip_info(&info);
+        assert!(info_txt.contains(
+            "Open FW Cfg:  schema=v1 target=ms2131s (0x33) fw=0.5.2 source=code_default caps=0x21 (hdmi_tx, s_series)"
+        ));
+        assert!(info_txt.contains("Open FW Ext:  caps2=0x01 (cold_reset)\n"));
+        let info_json = serde_json::to_value(&info).unwrap();
+        assert_eq!(info_json["open_cfg2"]["caps2"]["raw"], 0x01);
+        assert_eq!(info_json["open_cfg2"]["caps2"]["cold_reset"], true);
+        assert_eq!(info_json["open_cfg2"]["fw_patch"], 2);
+
+        // 2. FlashReport non-quiet formatting: cold-booted success, timeout warning, and soft fallback.
+        let base_report = FlashReport {
+            device_path: "/dev/bus/usb/001/005".into(),
+            vid: 0x345F,
+            pid: 0x0001,
+            family: ChipFamily::V3,
+            model: ChipModel::Ms213xRomV3,
+            unshifted_report1: false,
+            image_size: 98_356,
+            container_kind: ContainerKind::V3Banked,
+            image_sha256: "a".repeat(64),
+            readback_sha256: "a".repeat(64),
+            reported_flash_size: 262_144,
+            sectors_erased: 25,
+            write_method: FlashWriteMethod::BulkReport3,
+            readback_method: FlashReadMethod::BulkReport3,
+            backup_verified: true,
+            backup_sha256: Some("b".repeat(64)),
+            exited_hid_only: true,
+            cold_reboot_attempted: true,
+            cold_rebooted: true,
+            cold_reboot_device_path: Some("/dev/hidraw3".into()),
+            cold_reboot_vid: Some(0x345F),
+            cold_reboot_pid: Some(0x2133),
+            warnings: Vec::new(),
+        };
+        let ok_txt = format_flash_report(&base_report);
+        assert!(ok_txt.contains(
+            "Next Step:    Cold-booted newly flashed firmware: /dev/hidraw3 (345f:2133); no USB replug needed\n"
+        ));
+        let ok_json = serde_json::to_value(&base_report).unwrap();
+        assert_eq!(ok_json["cold_rebooted"], true);
+        assert_eq!(ok_json["cold_reboot_device_path"], "/dev/hidraw3");
+
+        let mut timeout_report = base_report.clone();
+        timeout_report.exited_hid_only = false;
+        timeout_report.cold_rebooted = false;
+        timeout_report.cold_reboot_device_path = None;
+        timeout_report.cold_reboot_vid = None;
+        timeout_report.cold_reboot_pid = None;
+        timeout_report.warnings = vec![
+            "Warning: cold reset did not re-enumerate within 10.0s on port 1-2.1; flash is 100% verified -- unplug and replug USB to boot the new firmware"
+                .into(),
+        ];
+        let to_txt = format_flash_report(&timeout_report);
+        assert!(to_txt.contains(
+            "Next Step:    Warning: cold reset did not re-enumerate within 10.0s on port 1-2.1; flash is 100% verified -- unplug and replug USB to boot the new firmware\n"
+        ));
+        assert!(!to_txt.contains("no USB replug needed"));
+
+        let mut soft_report = base_report;
+        soft_report.cold_reboot_attempted = false;
+        soft_report.cold_rebooted = false;
+        soft_report.exited_hid_only = true;
+        soft_report.cold_reboot_device_path = None;
+        soft_report.cold_reboot_vid = None;
+        soft_report.cold_reboot_pid = None;
+        let soft_txt = format_flash_report(&soft_report);
+        assert!(soft_txt.contains(
+            "Next Step:    soft re-enum sent; unplug and replug USB to cold-boot the new firmware\n"
+        ));
     }
 }

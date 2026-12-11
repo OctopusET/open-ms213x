@@ -1128,3 +1128,812 @@ fn enter_hid_only_tolerates_immediate_disconnect_eproto_and_preserves_timeout_er
         other => panic!("expected ReenumTimeout, got {other:?}"),
     }
 }
+
+mod cold_reset_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use ms213x_hid::{DeviceBackend, DeviceInfo, MockHandle, Transport, TransportError};
+    use ms213x_proto::cfg::CAP2_COLD_RESET;
+    use ms213x_proto::wire::{
+        BULK_REPORT_LEN, CFG_SUB_GET_INFO2, COLD_RESET_MAGIC, FEATURE_REPORT_LEN, OP_OPEN_CFG,
+        OP_WRITE_DATA, OPEN_CFG_ACK_MASK, PAYLOAD_LEN, cold_reset_report, validate_flash_report,
+        validate_xfer8_report,
+    };
+
+    #[derive(Debug, Clone)]
+    enum Info2Mode {
+        /// Respond with `0xA0 0x86 cap2 fw_patch 0 0 0 0` (open FW >= 0.5).
+        Supported { cap2: u8, fw_patch: u8 },
+        /// Respond with `0xA0 0x86 0 0 0 0 0 1` (`CFG_ERR_BAD_KEY`, older open FW <= 0.4.x).
+        OldOpenFwBadKey,
+        /// Echo `[0xA0, 0x06, ...]` unchanged (stock FW / Mask ROM).
+        StockEcho,
+    }
+
+    #[derive(Debug)]
+    struct ColdResetState {
+        info2: Info2Mode,
+        reenum_on_cold_reset: bool,
+        disconnect_err_on_cold_reset: bool,
+        cold_reset_cmds: Vec<[u8; FEATURE_REPORT_LEN]>,
+        soft_reenum_cmds: Vec<[u8; FEATURE_REPORT_LEN]>,
+        /// Simulated ticks after cold reset before normal mode re-appears (when enabled).
+        pending_boot_ticks: Option<u32>,
+    }
+
+    #[derive(Debug, Clone)]
+    struct ColdResetHandle {
+        inner: MockHandle,
+        state: Arc<Mutex<ColdResetState>>,
+        family: ChipFamily,
+    }
+
+    impl Transport for ColdResetHandle {
+        fn framing(&self) -> Framing {
+            self.inner.framing()
+        }
+
+        fn has_bulk_report3(&self) -> bool {
+            self.inner.has_bulk_report3()
+        }
+
+        fn device_info(&self) -> &DeviceInfo {
+            self.inner.device_info()
+        }
+
+        fn unshifted_report1(&self) -> bool {
+            self.inner.unshifted_report1()
+        }
+
+        fn set_unshifted_report1(&mut self, enabled: bool) {
+            self.inner.set_unshifted_report1(enabled);
+        }
+
+        fn xfer8(
+            &mut self,
+            report: &[u8; FEATURE_REPORT_LEN],
+        ) -> Result<[u8; FEATURE_REPORT_LEN], TransportError> {
+            let info = self.inner.device_info().clone();
+            validate_xfer8_report(report, info.vid, info.pid, self.inner.framing())?;
+            if report[1] == OP_OPEN_CFG && report[2] == CFG_SUB_GET_INFO2 {
+                let st = self.state.lock().unwrap();
+                let rid = self.inner.framing().report_id();
+                return match st.info2 {
+                    Info2Mode::Supported { cap2, fw_patch } => Ok([
+                        rid,
+                        OP_OPEN_CFG,
+                        CFG_SUB_GET_INFO2 | OPEN_CFG_ACK_MASK,
+                        cap2,
+                        fw_patch,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ]),
+                    Info2Mode::OldOpenFwBadKey => Ok([
+                        rid,
+                        OP_OPEN_CFG,
+                        CFG_SUB_GET_INFO2 | OPEN_CFG_ACK_MASK,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                    ]),
+                    Info2Mode::StockEcho => Ok(*report),
+                };
+            }
+            self.inner.xfer8(report)
+        }
+
+        fn bulk_read_flash_chunk(
+            &mut self,
+            arm_report: &[u8; FEATURE_REPORT_LEN],
+            buf: &mut [u8; BULK_REPORT_LEN],
+        ) -> Result<usize, TransportError> {
+            self.inner.bulk_read_flash_chunk(arm_report, buf)
+        }
+
+        fn send_flash_cmd(
+            &mut self,
+            report: &[u8; FEATURE_REPORT_LEN],
+        ) -> Result<(), TransportError> {
+            let info = self.inner.device_info().clone();
+            validate_flash_report(
+                report,
+                info.vid,
+                info.pid,
+                self.inner.framing(),
+                Some(self.family),
+            )?;
+            if report[1..5] == COLD_RESET_MAGIC {
+                let mut st = self.state.lock().unwrap();
+                st.cold_reset_cmds.push(*report);
+                let do_reenum = st.reenum_on_cold_reset;
+                let do_err = st.disconnect_err_on_cold_reset;
+                if do_reenum {
+                    // Simulate USB disconnect for 2 poll cycles (~300 ms) before Mask ROM
+                    // finishes loading SPI flash and re-enumerates in normal mode.
+                    st.pending_boot_ticks = Some(2);
+                }
+                drop(st);
+                if do_err {
+                    return Err(TransportError::Hid(
+                        "send_feature_report: EIO (device disconnected on dwc3_disconnect)".into(),
+                    ));
+                }
+                return Ok(());
+            }
+            if report[1] == OP_WRITE_DATA
+                && report[2] == 0xDD
+                && report[3] == 0xFF
+                && report[4] == 0x5A
+            {
+                self.state.lock().unwrap().soft_reenum_cmds.push(*report);
+            }
+            self.inner.send_flash_cmd(report)
+        }
+
+        fn bulk_write_flash_chunk(
+            &mut self,
+            arm_report: &[u8; FEATURE_REPORT_LEN],
+            payload_report: &[u8; BULK_REPORT_LEN],
+        ) -> Result<(), TransportError> {
+            self.inner
+                .bulk_write_flash_chunk(arm_report, payload_report)
+        }
+
+        fn read_flash_8_unshifted(
+            &mut self,
+            offset: u32,
+        ) -> Result<[u8; PAYLOAD_LEN], TransportError> {
+            self.inner.read_flash_8_unshifted(offset)
+        }
+
+        fn send_raw_device_feature(
+            &mut self,
+            req_type: u8,
+            w_index: u16,
+            report: &[u8; FEATURE_REPORT_LEN],
+        ) -> Result<(), TransportError> {
+            self.inner
+                .send_raw_device_feature(req_type, w_index, report)
+        }
+    }
+
+    struct ColdResetBackend {
+        inner: MockBackend,
+        states: Vec<(ChipFamily, Arc<Mutex<ColdResetState>>)>,
+    }
+
+    impl ColdResetBackend {
+        fn new(entries: Vec<(MockTransport, ChipFamily, ColdResetState)>) -> Self {
+            let mut transports = Vec::new();
+            let mut states = Vec::new();
+            for (t, fam, st) in entries {
+                transports.push(t);
+                states.push((fam, Arc::new(Mutex::new(st))));
+            }
+            Self {
+                inner: MockBackend::new(transports),
+                states,
+            }
+        }
+
+        fn state(&self, idx: usize) -> Arc<Mutex<ColdResetState>> {
+            Arc::clone(&self.states[idx].1)
+        }
+
+        fn device(&self, idx: usize) -> Arc<Mutex<MockTransport>> {
+            self.inner.device(idx)
+        }
+
+        fn find_idx(&self, node: &DeviceInfo) -> usize {
+            for idx in 0..self.inner.device_count() {
+                let d = self.inner.device(idx);
+                let guard = d.lock().unwrap();
+                let cur = guard.device_info();
+                if cur.path == node.path && cur.vid == node.vid && cur.pid == node.pid {
+                    return idx;
+                }
+            }
+            0
+        }
+
+        fn advance_boot_timers(&self) {
+            for idx in 0..self.states.len() {
+                let mut st = self.states[idx].1.lock().unwrap();
+                if let Some(rem) = st.pending_boot_ticks {
+                    if rem <= 1 {
+                        st.pending_boot_ticks = None;
+                        drop(st);
+                        // Transition the underlying mock from 345f:0001 to normal mode via
+                        // 0xFC 0x00 + 0xB6 DD FF 5A internally (simulating Mask ROM boot).
+                        let dev_arc = self.inner.device(idx);
+                        let mut dev = dev_arc.lock().unwrap();
+                        let clear = [0x01, OP_HID_ONLY_SET, 0x00, 0, 0, 0, 0, 0, 0];
+                        let reenum = [0x01, OP_WRITE_DATA, 0xDD, 0xFF, 0x5A, 0, 0, 0, 0];
+                        let _ = dev.send_flash_cmd(&clear);
+                        let _ = dev.send_flash_cmd(&reenum);
+                    } else {
+                        st.pending_boot_ticks = Some(rem - 1);
+                    }
+                }
+            }
+        }
+    }
+
+    impl DeviceBackend for ColdResetBackend {
+        type Transport = ColdResetHandle;
+
+        fn discover(
+            &self,
+            selector: &DeviceSelector,
+            hid_only_only: bool,
+        ) -> Result<Vec<DeviceInfo>, TransportError> {
+            let mut nodes = self.inner.discover(selector, hid_only_only)?;
+            // Hide any device currently mid-disconnect (pending Mask ROM boot).
+            nodes.retain(|n| {
+                let idx = self.find_idx(n);
+                self.states[idx]
+                    .1
+                    .lock()
+                    .unwrap()
+                    .pending_boot_ticks
+                    .is_none()
+            });
+            Ok(nodes)
+        }
+
+        fn open_node(&self, node: &DeviceInfo) -> Result<Self::Transport, TransportError> {
+            let idx = self.find_idx(node);
+            let inner = self.inner.open_node(node)?;
+            Ok(ColdResetHandle {
+                inner,
+                state: Arc::clone(&self.states[idx].1),
+                family: self.states[idx].0,
+            })
+        }
+
+        fn open_selector(
+            &self,
+            selector: &DeviceSelector,
+        ) -> Result<Self::Transport, TransportError> {
+            let nodes = self.discover(selector, false)?;
+            if nodes.is_empty() {
+                return Err(TransportError::NoDevice);
+            }
+            if nodes.len() > 1 {
+                return Err(TransportError::AmbiguousDevice {
+                    count: nodes.len(),
+                    candidates: "multiple mock devices".into(),
+                });
+            }
+            self.open_node(&nodes[0])
+        }
+
+        fn sleep(&self, dur: Duration) {
+            self.inner.sleep(dur);
+            self.advance_boot_timers();
+        }
+
+        fn monotonic_secs(&self) -> f64 {
+            self.inner.monotonic_secs()
+        }
+    }
+
+    #[test]
+    fn flash_v3_with_cap2_cold_reset_sends_magic_handles_disconnect_and_confirms_reenum() {
+        let old_v3 = build_v3_image(
+            0x11,
+            false,
+            Some((TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES)),
+        );
+        let new_v3 = build_v3_image(
+            0x77,
+            false,
+            Some((TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES)),
+        );
+        let mut flash = vec![0xFFu8; 0x40000];
+        flash[..old_v3.len()].copy_from_slice(&old_v3);
+
+        let open_cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            5,
+            &MscfBody::default(),
+        );
+        let target = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_topology(1, 4, "1-2.1", "usb-0000:00:14.0-2.1")
+            .with_open_cfg(open_cfg)
+            .with_flash(flash);
+        // Sibling normal-mode MS2131S on another port must never be mistaken for the rebooted target.
+        let sibling = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_topology(1, 9, "1-2.2", "usb-0000:00:14.0-2.2")
+            .with_flash(vec![0xFFu8; 0x40000]);
+
+        let backend = ColdResetBackend::new(vec![
+            (
+                target,
+                ChipFamily::V3,
+                ColdResetState {
+                    info2: Info2Mode::Supported {
+                        cap2: CAP2_COLD_RESET,
+                        fw_patch: 0,
+                    },
+                    reenum_on_cold_reset: true,
+                    disconnect_err_on_cold_reset: true,
+                    cold_reset_cmds: Vec::new(),
+                    soft_reenum_cmds: Vec::new(),
+                    pending_boot_ticks: None,
+                },
+            ),
+            (
+                sibling,
+                ChipFamily::V3,
+                ColdResetState {
+                    info2: Info2Mode::StockEcho,
+                    reenum_on_cold_reset: false,
+                    disconnect_err_on_cold_reset: false,
+                    cold_reset_cmds: Vec::new(),
+                    soft_reenum_cmds: Vec::new(),
+                    pending_boot_ticks: None,
+                },
+            ),
+        ]);
+
+        let mut logs = Vec::new();
+        let report = run_flash(
+            &backend,
+            &FlashOptions {
+                selector: DeviceSelector {
+                    port: Some("1-2.1".into()),
+                    ..Default::default()
+                },
+                image_bytes: new_v3.clone(),
+                image_label: "ms2131s-v0.5.bin".into(),
+                verify_backup_bytes: Some(old_v3),
+                verify_backup_label: Some("backup.bin".into()),
+                force_skip_backup_check: false,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                reboot: true,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |ev| {
+                if let FlashEvent::Log(msg) = ev {
+                    logs.push(msg);
+                }
+            },
+        )
+        .unwrap();
+
+        assert!(report.cold_reboot_attempted);
+        assert!(report.cold_rebooted);
+        assert!(report.exited_hid_only);
+        assert_eq!(report.cold_reboot_vid, Some(0x345F));
+        assert_eq!(report.cold_reboot_pid, Some(0x2133));
+        assert!(
+            report
+                .cold_reboot_device_path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("/dev/mock_hidraw"))
+        );
+        assert!(report.warnings.is_empty());
+
+        let st_arc = backend.state(0);
+        let st = st_arc.lock().unwrap();
+        assert_eq!(st.cold_reset_cmds, vec![cold_reset_report()]);
+        assert!(st.soft_reenum_cmds.is_empty());
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("0xFC 0x5A 0xA5 0x3C") && l.contains("Mask ROM"))
+        );
+        assert!(logs.iter().any(|l| l.contains("expected USB disconnect")));
+        assert!(logs.iter().any(|l| {
+            l.contains("Cold-booted newly flashed firmware:")
+                && l.contains("345f:2133")
+                && l.contains("no USB replug needed")
+        }));
+    }
+
+    #[test]
+    fn flash_v3_already_in_recovery_with_cap2_cold_reset_timeout_emits_explicit_warning() {
+        let new_v3 = build_v3_image(
+            0x66,
+            false,
+            Some((TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES)),
+        );
+        let open_cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            5,
+            &MscfBody::default(),
+        )
+        .with_recovery(true);
+        let rec_dev = MockTransport::new(0x345F, 0x0001, ChipFamily::V3, Framing::NumberedReport1)
+            .with_topology(1, 6, "1-3.1", "usb-0000:00:14.0-3.1")
+            .with_open_cfg(open_cfg)
+            .with_flash(vec![0xFFu8; 0x40000]);
+
+        let backend = ColdResetBackend::new(vec![(
+            rec_dev,
+            ChipFamily::V3,
+            ColdResetState {
+                info2: Info2Mode::Supported {
+                    cap2: CAP2_COLD_RESET,
+                    fw_patch: 0,
+                },
+                // Simulate stuck device that never leaves 345f:0001.
+                reenum_on_cold_reset: false,
+                disconnect_err_on_cold_reset: false,
+                cold_reset_cmds: Vec::new(),
+                soft_reenum_cmds: Vec::new(),
+                pending_boot_ticks: None,
+            },
+        )]);
+
+        let mut logs = Vec::new();
+        let report = run_flash(
+            &backend,
+            &FlashOptions {
+                selector: DeviceSelector::default(),
+                image_bytes: new_v3,
+                image_label: "ms2131s.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: true,
+                reboot: true,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                // Pass 1.0s to verify the wait floor of max(5.0)s is enforced.
+                reenum_timeout_secs: 1.0,
+            },
+            |_| Ok(true),
+            &mut |ev| {
+                if let FlashEvent::Log(msg) = ev {
+                    logs.push(msg);
+                }
+            },
+        )
+        .unwrap();
+
+        assert!(report.cold_reboot_attempted);
+        assert!(!report.cold_rebooted);
+        assert!(!report.exited_hid_only);
+        assert_eq!(report.cold_reboot_device_path, None);
+        assert_eq!(
+            backend.state(0).lock().unwrap().cold_reset_cmds,
+            vec![cold_reset_report()]
+        );
+        assert!(
+            backend.monotonic_secs() >= 5.0,
+            "cold reset wait must enforce at least 5.0s floor"
+        );
+        assert!(report.warnings.iter().any(|w| {
+            w.contains("Warning: cold reset did not re-enumerate within 5.0s")
+                && w.contains(
+                    "flash is 100% verified -- unplug and replug USB to boot the new firmware",
+                )
+        }));
+        assert!(logs.iter().any(|l| {
+            l.contains("Warning: cold reset did not re-enumerate within 5.0s")
+                && l.contains("unplug and replug USB")
+        }));
+    }
+
+    #[test]
+    fn cold_reset_capability_gate_falls_back_on_v2_old_open_fw_stock_and_dump() {
+        let v2_img = build_v2_image(0x4200, 0x22, Some((TARGET_MS2131, CAP_HDMI_TX)));
+        let v3_img = build_v3_image(
+            0x33,
+            false,
+            Some((TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES)),
+        );
+
+        // 1. V2 open FW (even if info2 returned cap2=0x01!) must NEVER send cold reset.
+        let v2_cfg = MockOpenCfg::new(TARGET_MS2131, CAP_HDMI_TX, 0, 5, &MscfBody::default());
+        let v2_dev = MockTransport::for_model(ChipModel::Ms2131)
+            .with_topology(1, 2, "1-1", "usb-0000:00:14.0-1")
+            .with_open_cfg(v2_cfg)
+            .with_flash(vec![0xFFu8; 0x10000]);
+        let v2_backend = ColdResetBackend::new(vec![(
+            v2_dev,
+            ChipFamily::V2,
+            ColdResetState {
+                info2: Info2Mode::Supported {
+                    cap2: CAP2_COLD_RESET,
+                    fw_patch: 0,
+                },
+                reenum_on_cold_reset: true,
+                disconnect_err_on_cold_reset: false,
+                cold_reset_cmds: Vec::new(),
+                soft_reenum_cmds: Vec::new(),
+                pending_boot_ticks: None,
+            },
+        )]);
+        let mut v2_logs = Vec::new();
+        let v2_rep = run_flash(
+            &v2_backend,
+            &FlashOptions {
+                selector: DeviceSelector::default(),
+                image_bytes: v2_img,
+                image_label: "ms2131.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                reboot: true,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |ev| {
+                if let FlashEvent::Log(msg) = ev {
+                    v2_logs.push(msg);
+                }
+            },
+        )
+        .unwrap();
+        assert!(!v2_rep.cold_reboot_attempted);
+        assert!(!v2_rep.cold_rebooted);
+        assert!(v2_rep.exited_hid_only);
+        assert!(
+            v2_backend
+                .state(0)
+                .lock()
+                .unwrap()
+                .cold_reset_cmds
+                .is_empty()
+        );
+        assert_eq!(
+            v2_backend.state(0).lock().unwrap().soft_reenum_cmds.len(),
+            1
+        );
+        assert!(
+            v2_logs
+                .iter()
+                .any(|l| l.contains("Atomic cold reset unavailable") && l.contains("0xFC 0x00"))
+        );
+
+        // 2. V3 older open FW (<= 0.4.x returning CFG_ERR_BAD_KEY on 0xA0 0x06) falls back cleanly.
+        let v3_old_cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            4,
+            &MscfBody::default(),
+        );
+        let v3_old_dev = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_topology(1, 3, "1-2", "usb-0000:00:14.0-2")
+            .with_open_cfg(v3_old_cfg)
+            .with_flash(vec![0xFFu8; 0x40000]);
+        let v3_old_backend = ColdResetBackend::new(vec![(
+            v3_old_dev,
+            ChipFamily::V3,
+            ColdResetState {
+                info2: Info2Mode::OldOpenFwBadKey,
+                reenum_on_cold_reset: true,
+                disconnect_err_on_cold_reset: false,
+                cold_reset_cmds: Vec::new(),
+                soft_reenum_cmds: Vec::new(),
+                pending_boot_ticks: None,
+            },
+        )]);
+        let v3_old_rep = run_flash(
+            &v3_old_backend,
+            &FlashOptions {
+                selector: DeviceSelector::default(),
+                image_bytes: v3_img.clone(),
+                image_label: "ms2131s.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                reboot: true,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(!v3_old_rep.cold_reboot_attempted);
+        assert!(!v3_old_rep.cold_rebooted);
+        assert!(v3_old_rep.exited_hid_only);
+        assert!(
+            v3_old_backend
+                .state(0)
+                .lock()
+                .unwrap()
+                .cold_reset_cmds
+                .is_empty()
+        );
+        assert_eq!(
+            v3_old_backend
+                .state(0)
+                .lock()
+                .unwrap()
+                .soft_reenum_cmds
+                .len(),
+            1
+        );
+
+        // 3. V3 already in unknown 345f:0001 recovery mode (stock/Mask ROM) falls back cleanly.
+        let v3_stock_rec =
+            MockTransport::new(0x345F, 0x0001, ChipFamily::V3, Framing::NumberedReport1)
+                .with_topology(1, 5, "1-3", "usb-0000:00:14.0-3")
+                .with_flash(vec![0xFFu8; 0x40000]);
+        let v3_stock_backend = ColdResetBackend::new(vec![(
+            v3_stock_rec,
+            ChipFamily::V3,
+            ColdResetState {
+                info2: Info2Mode::StockEcho,
+                reenum_on_cold_reset: true,
+                disconnect_err_on_cold_reset: false,
+                cold_reset_cmds: Vec::new(),
+                soft_reenum_cmds: Vec::new(),
+                pending_boot_ticks: None,
+            },
+        )]);
+        let v3_stock_rep = run_flash(
+            &v3_stock_backend,
+            &FlashOptions {
+                selector: DeviceSelector::default(),
+                image_bytes: v3_img.clone(),
+                image_label: "ms2131s.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: true,
+                reboot: true,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(!v3_stock_rep.cold_reboot_attempted);
+        assert!(!v3_stock_rep.cold_rebooted);
+        assert!(v3_stock_rep.exited_hid_only);
+        assert!(
+            v3_stock_backend
+                .state(0)
+                .lock()
+                .unwrap()
+                .cold_reset_cmds
+                .is_empty()
+        );
+
+        // 4. V3 + CAP2_COLD_RESET with SHA-256 readback mismatch NEVER sends cold reset.
+        let v3_bad_cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            5,
+            &MscfBody::default(),
+        );
+        let v3_bad_dev = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_topology(1, 7, "1-4", "usb-0000:00:14.0-4")
+            .with_open_cfg(v3_bad_cfg)
+            .with_flash(vec![0xFFu8; 0x40000])
+            .with_corrupt_write_offset(Some(0x100));
+        let v3_bad_backend = ColdResetBackend::new(vec![(
+            v3_bad_dev,
+            ChipFamily::V3,
+            ColdResetState {
+                info2: Info2Mode::Supported {
+                    cap2: CAP2_COLD_RESET,
+                    fw_patch: 0,
+                },
+                reenum_on_cold_reset: true,
+                disconnect_err_on_cold_reset: false,
+                cold_reset_cmds: Vec::new(),
+                soft_reenum_cmds: Vec::new(),
+                pending_boot_ticks: None,
+            },
+        )]);
+        let mismatch_err = run_flash(
+            &v3_bad_backend,
+            &FlashOptions {
+                selector: DeviceSelector::default(),
+                image_bytes: v3_img.clone(),
+                image_label: "ms2131s.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                reboot: true,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(mismatch_err, ChipError::ReadbackMismatch { .. }));
+        assert!(
+            v3_bad_backend
+                .state(0)
+                .lock()
+                .unwrap()
+                .cold_reset_cmds
+                .is_empty()
+        );
+        assert!(v3_bad_backend.device(0).lock().unwrap().is_hid_only());
+
+        // 5. `ms213x dump --recovery` NEVER cold-resets even on V3 + CAP2_COLD_RESET.
+        let mut dump_flash = vec![0xFFu8; 0x40000];
+        dump_flash[..v3_img.len()].copy_from_slice(&v3_img);
+        let dump_cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            5,
+            &MscfBody::default(),
+        );
+        let dump_dev = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_topology(1, 8, "1-5", "usb-0000:00:14.0-5")
+            .with_open_cfg(dump_cfg)
+            .with_flash(dump_flash);
+        let dump_backend = ColdResetBackend::new(vec![(
+            dump_dev,
+            ChipFamily::V3,
+            ColdResetState {
+                info2: Info2Mode::Supported {
+                    cap2: CAP2_COLD_RESET,
+                    fw_patch: 0,
+                },
+                reenum_on_cold_reset: true,
+                disconnect_err_on_cold_reset: false,
+                cold_reset_cmds: Vec::new(),
+                soft_reenum_cmds: Vec::new(),
+                pending_boot_ticks: None,
+            },
+        )]);
+        let dump_rep = dump_firmware_with_hid_only(
+            &dump_backend,
+            &DeviceSelector::default(),
+            DumpScope::ImageOnly,
+            None,
+            None,
+            false,
+            true,
+            5.0,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(dump_rep.bytes, v3_img);
+        assert!(
+            dump_backend
+                .state(0)
+                .lock()
+                .unwrap()
+                .cold_reset_cmds
+                .is_empty()
+        );
+        assert_eq!(
+            dump_backend.state(0).lock().unwrap().soft_reenum_cmds.len(),
+            1
+        );
+    }
+}

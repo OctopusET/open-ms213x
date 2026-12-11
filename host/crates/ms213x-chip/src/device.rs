@@ -14,8 +14,8 @@ use ms213x_proto::regs::{
     REG_PIN_MUX, SFR_SPIM_CFG,
 };
 use ms213x_proto::wire::{
-    Framing, OpenCfgInfo, ReadOnlyCmd, decode_read_data, decode_read_sfr, encode_feature_report,
-    is_sfr_readable, reply_payload, xdata_read_stride,
+    Framing, OpenCfgInfo, OpenCfgInfo2, ReadOnlyCmd, decode_read_data, decode_read_sfr,
+    encode_feature_report, is_sfr_readable, reply_payload, xdata_read_stride,
 };
 
 use crate::error::ChipError;
@@ -36,6 +36,17 @@ pub struct ChipInfo {
     pub spim_cfg: Option<u8>,
     pub edid_gate: Option<u8>,
     pub open_cfg: Option<OpenCfgInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_cfg2: Option<OpenCfgInfo2>,
+}
+
+impl ChipInfo {
+    /// True iff silicon is V3 (S-series) and the running firmware advertised
+    /// `CAP2_COLD_RESET` via `0xA0 0x06` (`GET_INFO2`).
+    pub const fn supports_cold_reset(&self) -> bool {
+        matches!(self.family, ChipFamily::V3)
+            && matches!(self.open_cfg2, Some(info2) if info2.caps2.cold_reset)
+    }
 }
 
 /// High-level strictly read-only MS213x device handle.
@@ -108,6 +119,7 @@ impl<T: Transport> Device<T> {
             spim_cfg: None,
             edid_gate: None,
             open_cfg: None,
+            open_cfg2: None,
         };
 
         let mut dev = Self {
@@ -141,6 +153,9 @@ impl<T: Transport> Device<T> {
         dev.info.edid_gate = edid_gate;
         if matches!(family, ChipFamily::V2 | ChipFamily::V3) {
             dev.info.open_cfg = dev.probe_open_cfg().ok().flatten();
+            if dev.info.open_cfg.is_some() {
+                dev.info.open_cfg2 = dev.probe_open_cfg2().ok().flatten();
+            }
         }
 
         Ok(dev)

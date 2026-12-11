@@ -808,6 +808,8 @@ fn check_hid_0xa0_and_recovery(
     cap_flags: u8,
 ) -> Result<(), EmuError> {
     let mscf_off = find_mscf(code, v3)?;
+    let fw_patch = code[mscf_off + 10];
+    let exp_cap2: u8 = u8::from(v3);
     let compiled_body: [u8; 24] = code[mscf_off + 22..mscf_off + 46]
         .try_into()
         .expect("24-byte body");
@@ -825,10 +827,16 @@ fn check_hid_0xa0_and_recovery(
         HostStep::wait(60_000),
         HostStep::snapshot("before_a0"),
     ];
-    // 1. GET_INFO + GET_LIVE + GET_DEFAULT + tail padding (ofs=22) + out-of-range (ofs=24)
+    // 1. GET_INFO + GET_INFO2 + GET_LIVE + GET_DEFAULT + tail padding (ofs=22) + out-of-range (ofs=24)
     script.extend(hid_cfg_steps(
         "info0",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        4,
+    ));
+    script.extend(hid_cfg_steps(
+        "info2_0",
+        [0xA0, 0x06, 0, 0, 0, 0, 0, 0],
         numbered,
         4,
     ));
@@ -868,7 +876,7 @@ fn check_hid_0xa0_and_recovery(
     // 2. Invalid subcommands, bad keys, out-of-range values, unsupported SPDIF
     script.extend(hid_cfg_steps(
         "sub_bad",
-        [0xA0, 0x06, 0, 0, 0, 0, 0, 0],
+        [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
         numbered,
         4,
     ));
@@ -1128,6 +1136,7 @@ fn check_hid_0xa0_and_recovery(
     }
 
     if hid_cfg_reply(&res, "info0", numbered)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 0, 0, 4]
+        || hid_cfg_reply(&res, "info2_0", numbered)? != [0xA0, 0x86, exp_cap2, fw_patch, 0, 0, 0, 0]
         || read_24b_body(&res, "live0", numbered)? != compiled_body
         || read_24b_body(&res, "def0", numbered)? != compiled_body
         || hid_cfg_reply(&res, "live_tail", numbered)?
@@ -1143,7 +1152,7 @@ fn check_hid_0xa0_and_recovery(
             ]
         || hid_cfg_reply(&res, "live_oob", numbered)? != [0xA0, 0x81, 24, 0, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "def_oob", numbered)? != [0xA0, 0x82, 24, 0, 0, 0, 0, 2]
-        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x86, 0, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x87, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "edid_bad_act", numbered)? != [0xA0, 0x85, 3, 15, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
@@ -1304,6 +1313,12 @@ fn check_hid_0xa0_and_recovery(
         0,
     ));
     script_rec.extend(hid_cfg_steps(
+        "info2",
+        [0xA0, 0x06, 0, 0, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    script_rec.extend(hid_cfg_steps(
         "live0",
         [0xA0, 0x01, 0, 0, 0, 0, 0, 0],
         true,
@@ -1353,6 +1368,7 @@ fn check_hid_0xa0_and_recovery(
         ));
     }
     if hid_cfg_reply(&res_rec, "info", true)? != [0xA0, 0x80, 1, exp_tid, cap_flags, 3, 0, 4]
+        || hid_cfg_reply(&res_rec, "info2", true)? != [0xA0, 0x86, exp_cap2, fw_patch, 0, 0, 0, 0]
         || hid_cfg_reply(&res_rec, "live0", true)? != [0xA0, 0x81, 0, 0, 0, 0, 0, 0]
         || hid_cfg_reply(&res_rec, "set0", true)? != [0xA0, 0x83, 0, 0, 0, 0, 0, 4]
         || hid_cfg_reply(&res_rec, "rst", true)? != [0xA0, 0x84, 0, 0, 0, 0, 0, 4]

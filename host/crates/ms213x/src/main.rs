@@ -310,7 +310,7 @@ pub struct FlashArgs {
     #[arg(long)]
     pub in_recovery: bool,
 
-    /// Exit recovery mode and soft re-enumerate after verified completion.
+    /// After verified flash, atomic Mask ROM cold-boot on capable S-series open firmware (else soft re-enumerate).
     #[arg(long)]
     pub reboot: bool,
 

@@ -21,6 +21,44 @@
 /* Compile date string recognized by ms213x inspect. */
 const __code char fw_compile_date[] = __DATE__;
 
+#if MS_IS_S_SERIES
+static void chip_cold_reset(void) MS_NONBANKED
+{
+    uint8_t wait = 50U;
+
+    /* Let EP0 status stage complete before dropping off the bus. */
+    while (wait != 0U && dwc.ep0state != EP0_SETUP_PHASE) {
+        spin2(1U);
+        wait--;
+    }
+    spin2(5U);
+
+    EA = 0;
+    cold_reset_pending = 0U;
+    dwc3_disconnect();
+    EA = 1;
+
+    /* Hold pull-up off so host xHCI detects clean disconnect before reset. */
+    spin2(200U);
+
+    /* Atomic Mask ROM cold reset from HOME (Bank 0) with interrupts off. */
+    EA = 0;
+    spi_init();
+    CPU_CLK_SFR = 0x00U;
+    NOP();
+    NOP();
+    NOP();
+    NOP();
+    SFR_FA = 0x00U;
+    NOP();
+    NOP();
+    SFR_FE = 0x01U;
+    for (;;) {
+        NOP();
+    }
+}
+#endif
+
 static void usb_reenumerate(void) MS_NONBANKED
 {
     uint8_t wait = 50U;
@@ -88,6 +126,10 @@ void main(void)
     EA = 1;
 
     for (;;) {
+#if MS_IS_S_SERIES
+        if (cold_reset_pending != 0U)
+            chip_cold_reset();
+#endif
         if (reenum_pending) {
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
             if (hid_only) {

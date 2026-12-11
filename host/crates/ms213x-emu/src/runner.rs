@@ -402,10 +402,19 @@ where
             return Err(EmuError::Assertion(err));
         }
 
+        if model.cold_reset_triggered.is_some()
+            && !model.wait_cold_reset
+            && model.idx >= script_len
+            && model.results.len() == script_len
+        {
+            break;
+        }
+
         let finished = if opts.wait_for_idle_ring {
             model.idx >= script_len
                 && !model.has_active_transfer()
                 && model.wait_reenum_target.is_none()
+                && !model.wait_cold_reset
                 && model.evq.is_empty()
                 && !model.pending_nrdy
                 && (model.rega.get(&0xC40C).copied().unwrap_or(0) & 0xFFFC) == 0

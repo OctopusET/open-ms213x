@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Open-firmware volatile RAM configuration over HID opcode `0xA0` (subcommands `0x00..=0x05`).
+//! Open-firmware volatile RAM configuration over HID opcode `0xA0` (subcommands `0x00..=0x06`).
 //!
 //! Safety invariant: EVERY mutating call (`set_cfg_key`, `reset_ram_cfg`, `apply_cfg_profile`,
 //! `upload_runtime_edid`, `restore_runtime_edid`, `pulse_hpd`) performs a mandatory read-only
@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use ms213x_hid::{Transport, TransportError};
+use ms213x_proto::ProtoError;
 use ms213x_proto::cfg::{
     AspectMode, CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile,
     MscfSource, XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks, prepare_runtime_edid,
@@ -19,10 +20,10 @@ use ms213x_proto::cfg::{
 use ms213x_proto::chip::ChipFamily;
 use ms213x_proto::edid::EdidSummary;
 use ms213x_proto::wire::{
-    OpenCfgInfo, cfg_edid_cmd_req, cfg_get_default_req, cfg_get_info_req, cfg_get_live_req,
-    cfg_reset_ram_req, cfg_set_key_req, decode_cfg_edid_cmd, decode_cfg_get_default,
-    decode_cfg_get_info, decode_cfg_get_live, decode_cfg_reset_ram, decode_cfg_set_key,
-    encode_edid_stage_write_report, reply_payload,
+    OpenCfgInfo, OpenCfgInfo2, cfg_edid_cmd_req, cfg_get_default_req, cfg_get_info_req,
+    cfg_get_info2_req, cfg_get_live_req, cfg_reset_ram_req, cfg_set_key_req, decode_cfg_edid_cmd,
+    decode_cfg_get_default, decode_cfg_get_info, decode_cfg_get_info2, decode_cfg_get_live,
+    decode_cfg_reset_ram, decode_cfg_set_key, encode_edid_stage_write_report, reply_payload,
 };
 
 use crate::device::Device;
@@ -79,6 +80,38 @@ impl<T: Transport> Device<T> {
             Err(TransportError::Hid(_)) | Err(TransportError::ShortTransfer { .. }) => {
                 // Stock firmware may STALL EP0 on an unrecognized vendor opcode; treat as non-open.
                 self.info.open_cfg = None;
+                Ok(None)
+            }
+            Err(other) => Err(ChipError::Transport(other)),
+        }
+    }
+
+    /// Strictly read-only `0xA0 0x06` (`GET_INFO2`) probe for extended open-firmware capabilities.
+    ///
+    /// Works in both normal capture mode and `345f:0001` recovery mode.
+    /// Returns `Ok(None)` cleanly on stock firmware, older open firmware (`<= 0.4.x`, returning
+    /// `CFG_ERR_BAD_KEY`), or transports without subcommand `0x06` support.
+    pub fn probe_open_cfg2(&mut self) -> Result<Option<OpenCfgInfo2>, ChipError> {
+        if self.info.family == ChipFamily::V1 {
+            self.info.open_cfg2 = None;
+            return Ok(None);
+        }
+
+        let req = cfg_get_info2_req(self.info.framing);
+        match self.transport.xfer8(&req) {
+            Ok(rep) => {
+                let payload = reply_payload(&rep);
+                let parsed = decode_cfg_get_info2(&payload);
+                self.info.open_cfg2 = parsed;
+                Ok(parsed)
+            }
+            Err(
+                TransportError::Hid(_)
+                | TransportError::Usb(_)
+                | TransportError::ShortTransfer { .. }
+                | TransportError::Proto(ProtoError::ForbiddenOpenCfgSub(_)),
+            ) => {
+                self.info.open_cfg2 = None;
                 Ok(None)
             }
             Err(other) => Err(ChipError::Transport(other)),

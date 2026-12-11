@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::ProtoError;
 use crate::cfg::{
-    CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MscfCaps, MscfSource, MscfTarget,
+    CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MscfCaps, MscfCaps2, MscfSource, MscfTarget,
     validate_cfg_key_value,
 };
 use crate::chip::{ChipFamily, is_s_series_pid};
@@ -39,7 +39,7 @@ pub const HID_REPORT_DESC_ALT_LEN: usize = 23;
 pub const HID_REPORT_DESC_VS_LEN: usize = 54;
 
 // Allowed read-only HID opcodes (+ open-firmware volatile RAM config opcode 0xA0,
-// subcommands 0x00..=0x05 only).
+// subcommands 0x00..=0x06 only).
 pub const OP_OPEN_CFG: u8 = 0xA0;
 pub const OP_READ_DATA: u8 = 0xB5;
 pub const OP_READ_SFR: u8 = 0xC5;
@@ -57,11 +57,15 @@ pub const OP_WRITE_SFR: u8 = 0xC6;
 pub const OP_WRITE_FLASH_1: u8 = 0xF6;
 pub const OP_ERASE_SECTOR: u8 = 0xFB;
 pub const OP_HID_ONLY_SET: u8 = 0xFC;
+/// 4-byte magic prefix for S-series recovery-only atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`).
+pub const COLD_RESET_MAGIC: [u8; 4] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 0x3C];
+/// Full 8-byte HID payload for S-series recovery-only atomic Mask ROM cold reset.
+pub const COLD_RESET_PAYLOAD: [u8; PAYLOAD_LEN] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0];
 // Permanently banned chip-erase opcodes; always use sector-by-sector 0xFB erase.
 pub const OP_ERASE_CHIP: u8 = 0xFE;
 pub const OP_ERASE_DEFER: u8 = 0xFF;
 
-// Open-firmware 0xA0 subcommands (volatile RAM only; flash-write subcommands >= 0x06 forbidden).
+// Open-firmware 0xA0 subcommands (volatile RAM / read-only info; flash-write subcommands >= 0x07 forbidden).
 pub const OPEN_CFG_SUB_GET_INFO: u8 = 0x00;
 pub const OPEN_CFG_SUB_GET_LIVE: u8 = 0x01;
 pub const OPEN_CFG_SUB_GET_DEFAULT: u8 = 0x02;
@@ -69,6 +73,8 @@ pub const OPEN_CFG_SUB_SET_KEY: u8 = 0x03;
 pub const OPEN_CFG_SUB_RESET_RAM: u8 = 0x04;
 pub const OPEN_CFG_SUB_EDID_CMD: u8 = 0x05;
 pub const CFG_SUB_EDID_CMD: u8 = OPEN_CFG_SUB_EDID_CMD;
+pub const OPEN_CFG_SUB_GET_INFO2: u8 = 0x06;
+pub const CFG_SUB_GET_INFO2: u8 = OPEN_CFG_SUB_GET_INFO2;
 pub const OPEN_CFG_ACK_MASK: u8 = 0x80;
 
 /// Typed enumeration of permitted HID vendor opcodes.
@@ -116,6 +122,13 @@ pub struct OpenCfgInfo {
     pub cfg_source: MscfSource,
     pub fw_major: u8,
     pub fw_minor: u8,
+}
+
+/// Decoded `0xA0 0x06` (`GET_INFO2`) extended capability reply from open firmware.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenCfgInfo2 {
+    pub caps2: MscfCaps2,
+    pub fw_patch: u8,
 }
 
 /// Error code returned in byte `[7]` of `0xA0` `GET_LIVE`/`GET_DEFAULT`/`SET_KEY`/`RESET_RAM` replies.
@@ -378,7 +391,10 @@ pub const fn is_strictly_readonly_report(report: &[u8; FEATURE_REPORT_LEN]) -> b
     if op == OP_OPEN_CFG {
         return matches!(
             report[2],
-            OPEN_CFG_SUB_GET_INFO | OPEN_CFG_SUB_GET_LIVE | OPEN_CFG_SUB_GET_DEFAULT
+            OPEN_CFG_SUB_GET_INFO
+                | OPEN_CFG_SUB_GET_LIVE
+                | OPEN_CFG_SUB_GET_DEFAULT
+                | OPEN_CFG_SUB_GET_INFO2
         );
     }
     true
@@ -408,7 +424,7 @@ pub fn validate_readonly_report(
     if op == OP_OPEN_CFG {
         let sub = report[2];
         match sub {
-            OPEN_CFG_SUB_GET_INFO | OPEN_CFG_SUB_RESET_RAM => {}
+            OPEN_CFG_SUB_GET_INFO | OPEN_CFG_SUB_RESET_RAM | OPEN_CFG_SUB_GET_INFO2 => {}
             OPEN_CFG_SUB_GET_LIVE | OPEN_CFG_SUB_GET_DEFAULT => {
                 if usize::from(report[3]) >= MSCF_BODY_LEN {
                     return Err(ProtoError::InvalidOpenCfgOffset(report[3]));
@@ -561,6 +577,8 @@ pub enum FlashCmd {
     WriteSfr { sfr: u8, value: u8 },
     /// `0xFC`: Switch between HID-only mode (`true`) and normal mode (`false`).
     HidOnlySet { enabled: bool },
+    /// `0xFC 0x5A 0xA5 0x3C`: S-series recovery-only atomic Mask ROM cold reset.
+    ColdReset,
     /// `0xFB`: Erase one 4 KiB SPI NOR sector containing 24-bit `offset`.
     EraseSector4k { offset: u32 },
     /// `0x34`: Program 4 bytes to SPI NOR flash at 24-bit `offset`.
@@ -609,6 +627,12 @@ pub fn encode_flash_report(
         FlashCmd::HidOnlySet { enabled } => {
             out[1] = OP_HID_ONLY_SET;
             out[2] = u8::from(enabled);
+        }
+        FlashCmd::ColdReset => {
+            if framing != Framing::NumberedReport1 {
+                return Err(ProtoError::ForbiddenColdReset);
+            }
+            out[1..9].copy_from_slice(&COLD_RESET_PAYLOAD);
         }
         FlashCmd::EraseSector4k { offset } => {
             if offset > 0x00FF_FFFF {
@@ -716,7 +740,15 @@ pub fn validate_flash_report(
                 return Err(ProtoError::InvalidBulkLength(len));
             }
         }
-        OP_HID_ONLY_SET | OP_ERASE_SECTOR | OP_WRITE_FLASH_4 | OP_WRITE_FLASH_1 => {}
+        OP_HID_ONLY_SET => {
+            if report[1..5] == COLD_RESET_MAGIC
+                && (report[0] != Framing::NumberedReport1.report_id()
+                    || matches!(family, Some(ChipFamily::V1 | ChipFamily::V2)))
+            {
+                return Err(ProtoError::ForbiddenColdReset);
+            }
+        }
+        OP_ERASE_SECTOR | OP_WRITE_FLASH_4 | OP_WRITE_FLASH_1 => {}
         other => return Err(ProtoError::ForbiddenFlashOpcode(other)),
     }
     Ok(())
@@ -969,6 +1001,37 @@ pub const fn cfg_edid_cmd_req(
     ]
 }
 
+/// Build `0xA0 0x06` (`GET_INFO2`) 9-byte HID feature report (strictly read-only probe).
+pub const fn cfg_get_info2_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
+    [
+        framing.report_id(),
+        OP_OPEN_CFG,
+        OPEN_CFG_SUB_GET_INFO2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
+/// Build the 9-byte numbered Report ID 1 feature report for S-series recovery-only atomic
+/// Mask ROM cold reset: `[0x01, 0xFC, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0]`.
+pub const fn cold_reset_report() -> [u8; FEATURE_REPORT_LEN] {
+    [
+        Framing::NumberedReport1.report_id(),
+        COLD_RESET_PAYLOAD[0],
+        COLD_RESET_PAYLOAD[1],
+        COLD_RESET_PAYLOAD[2],
+        COLD_RESET_PAYLOAD[3],
+        COLD_RESET_PAYLOAD[4],
+        COLD_RESET_PAYLOAD[5],
+        COLD_RESET_PAYLOAD[6],
+        COLD_RESET_PAYLOAD[7],
+    ]
+}
+
 /// Guarded encoder for a single `0xB6` write strictly within `XRAM_EDID_STAGE` (`0x2100..=0x21FF`).
 ///
 /// Never accepted by `validate_readonly_report` / `xfer8`; callers must transmit via
@@ -1012,6 +1075,24 @@ pub const fn decode_cfg_get_info(payload: &[u8; PAYLOAD_LEN]) -> Option<OpenCfgI
         cfg_source: MscfSource::from_raw(payload[5]),
         fw_major: payload[6],
         fw_minor: payload[7],
+    })
+}
+
+/// Decode `0xA0 0x06` (`GET_INFO2`) reply `[0xA0, 0x86, cap2_flags, fw_patch, 0, 0, 0, err]`.
+///
+/// Strictly requires `payload[0] == 0xA0`, `payload[1] == 0x86`, and `payload[7] == 0`
+/// (`CFG_ERR_OK`), so both stock echoes (`[0xA0, 0x06, ...]`) and older open firmware
+/// (`<= 0.4.x`, returning `err = CFG_ERR_BAD_KEY = 1`) decode cleanly as `None`.
+pub const fn decode_cfg_get_info2(payload: &[u8; PAYLOAD_LEN]) -> Option<OpenCfgInfo2> {
+    if payload[0] != OP_OPEN_CFG
+        || payload[1] != (OPEN_CFG_SUB_GET_INFO2 | OPEN_CFG_ACK_MASK)
+        || payload[7] != 0
+    {
+        return None;
+    }
+    Some(OpenCfgInfo2 {
+        caps2: MscfCaps2::from_bits(payload[2]),
+        fw_patch: payload[3],
     })
 }
 
@@ -1668,7 +1749,38 @@ mod tests {
         )
         .unwrap();
 
-        for forbidden_sub in [0x06u8, 0x07, 0xFF] {
+        // GET_INFO2 (0xA0 0x06) is strictly read-only and decodes cap2_flags + fw_patch.
+        let info2_req = cfg_get_info2_req(Framing::NumberedReport1);
+        assert_eq!(
+            info2_req,
+            [0x01, OP_OPEN_CFG, CFG_SUB_GET_INFO2, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(is_strictly_readonly_report(&info2_req));
+        validate_xfer8_report(&info2_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+        validate_xfer8_report(&info2_req, 0x345F, 0x0001, Framing::NumberedReport1).unwrap();
+
+        let info2_v3 = decode_cfg_get_info2(&[0xA0, 0x86, 0x01, 0x02, 0, 0, 0, 0]).unwrap();
+        assert_eq!(info2_v3.caps2.raw, 0x01);
+        assert!(info2_v3.caps2.cold_reset);
+        assert_eq!(info2_v3.caps2.to_string(), "cold_reset");
+        assert_eq!(info2_v3.fw_patch, 2);
+
+        let info2_v2 = decode_cfg_get_info2(&[0xA0, 0x86, 0x00, 0x00, 0, 0, 0, 0]).unwrap();
+        assert_eq!(info2_v2.caps2.raw, 0x00);
+        assert!(!info2_v2.caps2.cold_reset);
+        assert_eq!(info2_v2.caps2.to_string(), "none");
+
+        // Older open FW (err=1 CFG_ERR_BAD_KEY) and stock echo ([0xA0, 0x06, ...]) decode as None.
+        assert_eq!(
+            decode_cfg_get_info2(&[0xA0, 0x86, 0x01, 0x00, 0, 0, 0, 1]),
+            None
+        );
+        assert_eq!(
+            decode_cfg_get_info2(&[0xA0, 0x06, 0x01, 0x00, 0, 0, 0, 0]),
+            None
+        );
+
+        for forbidden_sub in [0x07u8, 0x08, 0xFF] {
             let bad = [0x01, OP_OPEN_CFG, forbidden_sub, 0, 0, 0, 0, 0, 0];
             assert_eq!(
                 validate_xfer8_report(&bad, 0x345F, 0x2133, Framing::NumberedReport1),
@@ -1748,6 +1860,7 @@ mod tests {
                 value: 0xD0,
             },
             FlashCmd::HidOnlySet { enabled: true },
+            FlashCmd::ColdReset,
             FlashCmd::EraseSector4k { offset: 0x001000 },
             FlashCmd::WriteFlash4 {
                 offset: 0x000000,
@@ -1865,6 +1978,34 @@ mod tests {
             validate_flash_report(&ro_read, 0x345F, 0x0001, Framing::NumberedReport1, None),
             Err(ProtoError::ForbiddenFlashOpcode(OP_READ_DATA))
         );
+
+        // S-series atomic cold reset encodes exact 4-byte magic [0xFC, 0x5A, 0xA5, 0x3C]
+        // on Report ID 1 only, and is refused on V2/V1 or Report ID 0.
+        let cr_rep = encode_flash_report(FlashCmd::ColdReset, Framing::NumberedReport1).unwrap();
+        assert_eq!(cr_rep, cold_reset_report());
+        assert_eq!(cr_rep, [0x01, 0xFC, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0]);
+        assert_eq!(
+            encode_flash_report(FlashCmd::ColdReset, Framing::UnnumberedReport0),
+            Err(ProtoError::ForbiddenColdReset)
+        );
+        assert_eq!(
+            validate_flash_report(
+                &cr_rep,
+                0x345F,
+                0x0001,
+                Framing::NumberedReport1,
+                Some(ChipFamily::V2)
+            ),
+            Err(ProtoError::ForbiddenColdReset)
+        );
+        validate_flash_report(
+            &cr_rep,
+            0x345F,
+            0x0001,
+            Framing::NumberedReport1,
+            Some(ChipFamily::V3),
+        )
+        .unwrap();
     }
 
     #[test]

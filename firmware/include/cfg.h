@@ -61,6 +61,10 @@
     (MS_ASPECT_CAPABLE                 ? MS_CAP_ASPECT_MODE : 0U)   \
 )
 
+/* Extended capability bitmask reported by HID 0xA0 0x06 GET_INFO2. */
+#define MS_CAP2_COLD_RESET          0x01U
+#define MS_CAP2_FLAGS_VAL           (MS_IS_S_SERIES ? MS_CAP2_COLD_RESET : 0U)
+
 /* Active config source reported by HID 0xA0 0x00 GET_INFO. */
 #define MS_CFG_SRC_CODE_DEFAULT     0U
 #define MS_CFG_SRC_RAM_OVERRIDE     1U
@@ -74,6 +78,7 @@
 #define CFG_SUB_SET_KEY             0x03U
 #define CFG_SUB_RESET_RAM           0x04U
 #define CFG_SUB_EDID_CMD            0x05U
+#define CFG_SUB_GET_INFO2           0x06U
 
 #define CFG_ERR_OK                  0U
 #define CFG_ERR_BAD_KEY             1U

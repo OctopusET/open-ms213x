@@ -182,6 +182,7 @@ pub enum HostAction {
     M4AuditStart,
     M4IrqRand(Option<u64>),
     WaitReenum(usize),
+    WaitColdReset,
     DisableErase(Vec<u8>),
 }
 
@@ -424,12 +425,40 @@ impl HostStep {
         }
     }
 
+    pub fn wait_cold_reset() -> Self {
+        Self {
+            name: "__wait_cold_reset__".into(),
+            action: HostAction::WaitColdReset,
+        }
+    }
+
     pub fn disable_erase(ops: Vec<u8>) -> Self {
         Self {
             name: "__disable_erase__".into(),
             action: HostAction::DisableErase(ops),
         }
     }
+}
+
+/// Observable event along the S-series Mask ROM cold-reset path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColdResetEventKind {
+    Dwc3Disconnect,
+    EaDisabled,
+    EaEnabled,
+    PinMux(u8),
+    SfrWrite { addr: u8, val: u8 },
+}
+
+/// Timestamped cold-reset trace entry with CPU execution context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColdResetEvent {
+    pub icount: u64,
+    pub pc: u16,
+    pub bank: u8,
+    pub ea: bool,
+    pub pin_mux: u8,
+    pub kind: ColdResetEventKind,
 }
 
 /// Recorded DWC3 EP7 (`0xC87C`) command and streamer state.
@@ -1086,6 +1115,10 @@ pub struct ChipModel {
     pub reconnect_count: usize,
     pub ep0_out_trbs: Vec<(u16, u32)>,
     pub wait_reenum_target: Option<usize>,
+    pub wait_cold_reset: bool,
+    pub cold_reset_triggered: Option<u64>,
+    pub cold_reset_events: Vec<ColdResetEvent>,
+    last_ea_state: bool,
     pub f21e_writes: Vec<u8>,
     pub reenum_flag_writes: Vec<u8>,
 
@@ -1138,6 +1171,11 @@ impl ChipModel {
             if cfg.is_s_series {
                 // ModelS power-on 0xF007 bit 3 high.
                 cpu.x[0xF007] = 0x08;
+                // V3 S-series boot/reset SFR defaults after Mask ROM CODE SRAM load.
+                cpu.sfr[0xFA] = 0x01;
+                cpu.sfr[0xFC] = 0x00;
+                cpu.sfr[0xFD] = 0x02;
+                cpu.sfr[0xFE] = 0x00;
             }
         }
 
@@ -1324,6 +1362,10 @@ impl ChipModel {
             reconnect_count: 0,
             ep0_out_trbs: Vec::new(),
             wait_reenum_target: None,
+            wait_cold_reset: false,
+            cold_reset_triggered: None,
+            cold_reset_events: Vec::new(),
+            last_ea_state: false,
             f21e_writes: Vec::new(),
             reenum_flag_writes: Vec::new(),
             codec_slave,
@@ -1337,6 +1379,19 @@ impl ChipModel {
     fn record_error(&mut self, msg: String) {
         if self.error.is_none() {
             self.error = Some(msg);
+        }
+    }
+
+    fn record_cold_reset_event(&mut self, cpu: &C51, kind: ColdResetEventKind) {
+        if self.cfg.writable_flash || self.cfg.track_sfr_writes {
+            self.cold_reset_events.push(ColdResetEvent {
+                icount: cpu.icount,
+                pc: cpu.cur_pc,
+                bank: cpu.bank,
+                ea: (cpu.sfr[0xA8] & 0x80) != 0,
+                pin_mux: cpu.x[0xF01F],
+                kind,
+            });
         }
     }
 
@@ -1702,6 +1757,7 @@ impl ChipModel {
                     let spd = u32::from(self.cfg.speed);
                     if prev_run && !new_run {
                         self.disconnect_count += 1;
+                        self.record_cold_reset_event(cpu, ColdResetEventKind::Dwc3Disconnect);
                         let dsts = (self.rega_read(0xC70C) & !7) | spd | (1 << 22);
                         self.rega.insert(0xC70C, dsts);
                         self.started = false;
@@ -2204,6 +2260,19 @@ impl ChipModel {
                 }
             }
 
+            // FlashModel S-series cold-reset wait barrier.
+            if self.wait_cold_reset {
+                if self.cold_reset_triggered.is_some() {
+                    self.wait_cold_reset = false;
+                } else {
+                    let saved_idx = self.idx;
+                    self.idx = self.script.len();
+                    self.tick_model4(cpu);
+                    self.idx = saved_idx;
+                    return;
+                }
+            }
+
             // Model6Preempt cycle-exact PC preemption barrier.
             if self.preempt_target.is_some() {
                 let cnt = self.rega_read(0xC40C) & 0xFFFC;
@@ -2615,6 +2684,10 @@ impl ChipModel {
                 self.wait_reenum_target = Some(target);
                 push_note(&mut self.results, cpu.icount, format!("REENUM:{target}"));
             }
+            HostAction::WaitColdReset => {
+                self.wait_cold_reset = true;
+                push_note(&mut self.results, cpu.icount, "COLD_RESET".into());
+            }
             HostAction::DisableErase(ops) => {
                 self.disabled_erase_ops = ops.into_iter().collect();
                 push_note(&mut self.results, cpu.icount, "DIS_ERASE".into());
@@ -2631,6 +2704,7 @@ impl ChipModel {
             && self.wait_cond.is_none()
             && self.preempt_target.is_none()
             && self.wait_reenum_target.is_none()
+            && !self.wait_cold_reset
             && self.evq.is_empty()
             && !self.pending_nrdy
             && (self.rega_read(0xC40C) & 0xFFFC) == 0
@@ -2912,6 +2986,7 @@ impl Bus for ChipModel {
                     }
                     if addr == 0xF01F {
                         self.pin_mux_writes.push((cpu.icount, val));
+                        self.record_cold_reset_event(cpu, ColdResetEventKind::PinMux(val));
                     }
                     if (0xD097..=0xD09A).contains(&addr) {
                         self.asp_d097_writes.push((addr, val));
@@ -3301,6 +3376,34 @@ impl Bus for ChipModel {
             }
         }
 
+        if self.cfg.is_s_series && a == 0xFD {
+            // SFR 0xFD is read-only boot status (0x02) on V3 silicon.
+            cpu.sfr[0xFD] = 0x02;
+        }
+        if a == 0xA8 {
+            let ea_now = (v & 0x80) != 0;
+            if ea_now != self.last_ea_state {
+                self.last_ea_state = ea_now;
+                self.record_cold_reset_event(
+                    cpu,
+                    if ea_now {
+                        ColdResetEventKind::EaEnabled
+                    } else {
+                        ColdResetEventKind::EaDisabled
+                    },
+                );
+            }
+        } else if matches!(a, 0xFA | 0xFC | 0xFE) {
+            self.record_cold_reset_event(cpu, ColdResetEventKind::SfrWrite { addr: a, val: v });
+            if self.cfg.is_s_series
+                && a == 0xFE
+                && (v & 0x01) != 0
+                && self.cold_reset_triggered.is_none()
+            {
+                self.cold_reset_triggered = Some(cpu.icount);
+            }
+        }
+
         if a == 0xA0 {
             if self.ea_seen {
                 self.p2_writes_post_ea1.push((cpu.icount, cpu.cur_pc, v));
@@ -3439,5 +3542,63 @@ mod tests {
         spi_frame(&mut m, &mut cpu, &[0x20, 0x00, 0x10, 0x00]);
         assert_eq!(m.se_count, 1);
         assert_eq!(&m.flash[0x1000..0x1002], &[0xFF, 0xFF]);
+    }
+
+    #[test]
+    fn v3_cold_reset_sfrs_and_event_log_record_sequence() {
+        let mut cpu = C51::new(&[0x00]);
+        let mut cfg = ChipModelConfig::v3(4);
+        cfg.writable_flash = true;
+        cfg.track_sfr_writes = true;
+        let mut m = ChipModel::new(&mut cpu, cfg, vec![0xFFu8; 0x100], Vec::new());
+
+        assert_eq!(cpu.sfr[0xFA], 0x01);
+        assert_eq!(cpu.sfr[0xFC], 0x00);
+        assert_eq!(cpu.sfr[0xFD], 0x02);
+        assert_eq!(cpu.sfr[0xFE], 0x00);
+
+        // SFR 0xFD stays read-only 0x02 on V3.
+        cpu.sfr[0xFD] = 0x55;
+        m.sfr_write(&mut cpu, 0xFD, 0x55);
+        assert_eq!(cpu.sfr[0xFD], 0x02);
+
+        // Simulate atomic cold-reset trace: EA=1 -> disconnect -> EA=0 -> PIN_MUX[4]=1 -> FC=0 -> FA=0 -> FE=1.
+        cpu.sfr[0xA8] = 0x80;
+        m.sfr_write(&mut cpu, 0xA8, 0x80);
+        m.rega_write(&mut cpu, 0xC704, 0x8000_0000);
+        m.rega_write(&mut cpu, 0xC704, 0x0000_0000);
+        cpu.sfr[0xA8] = 0x00;
+        m.sfr_write(&mut cpu, 0xA8, 0x00);
+        m.xwrite(&mut cpu, 0xF01F, 0x10);
+        m.sfr_write(&mut cpu, 0xFC, 0x00);
+        m.sfr_write(&mut cpu, 0xFA, 0x00);
+        assert!(m.cold_reset_triggered.is_none());
+        m.sfr_write(&mut cpu, 0xFE, 0x01);
+        assert!(m.cold_reset_triggered.is_some());
+
+        let kinds: Vec<_> = m.cold_reset_events.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ColdResetEventKind::EaEnabled,
+                ColdResetEventKind::Dwc3Disconnect,
+                ColdResetEventKind::EaDisabled,
+                ColdResetEventKind::PinMux(0x10),
+                ColdResetEventKind::SfrWrite {
+                    addr: 0xFC,
+                    val: 0x00
+                },
+                ColdResetEventKind::SfrWrite {
+                    addr: 0xFA,
+                    val: 0x00
+                },
+                ColdResetEventKind::SfrWrite {
+                    addr: 0xFE,
+                    val: 0x01
+                },
+            ]
+        );
+        assert!(!m.cold_reset_events.last().unwrap().ea);
+        assert_eq!(m.cold_reset_events.last().unwrap().pin_mux & 0x10, 0x10);
     }
 }

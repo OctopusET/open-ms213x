@@ -80,7 +80,11 @@ output, an 8-slice MJPEG encoder, and a 6-channel audio ASRC/mixer.
   `A7 13 0A` (or `B7 13 0A`) on non-S V2 silicon and `C7 13 0A` on S-series V3
   silicon. It does not separate QFN-64 (30) from LQFP-100 (31). `0xDF00..0xDF0F`
   floats `0xFF` on all four chips. `0xFF10..0xFF13` reads `02 01 00 00` on V2
-  and `FF FF FF FF` on V3.
+  (boot status, remap latch, reset control, `CPU_CLK_SEL`) and `FF FF FF FF` on
+  V3, where the equivalent boot/reset/clock controls live in SFRs (`SFR 0xFD` =
+  `0x02` R/O boot status, `SFR 0xFA` boot remap latch `0`=Mask ROM / `1`=CODE
+  SRAM, `SFR 0xFC` CPU clock `0`=24 MHz / `1`=48 MHz, `SFR 0xFE` bit 0 MCU cold
+  reset trigger).
 - **RAM-copy boot (no XIP)**: On both generations, the mask boot ROM copies the
   entire firmware code payload from external SPI NOR into internal code SRAM at
   reset (64 KiB flat on V2, 96 KiB banked on V3) before jumping to `CODE 0x0000`.
@@ -379,7 +383,7 @@ Several peripheral blocks relocated or changed register layout between V2
 | VEHC picture controls | `0xF6B0..0xF6EA` | `0xFC80..0xFCBA` | Shifted `+0x5D0` |
 | MJPEG encoder | `0xF800..0xF82B` (1-slice) | `0xFE00..0xFE67` (8-slice) | Shifted `+0x600`; adds slice banks `0xFE30..0xFE67` |
 | SDRAM windows 2 & 3 | Unused | `0xF860..0xF89F`, `0xFE80..0xFEBF` | Direct MJPEG ring (win 2) and NV12 UV plane (win 3) |
-| CPU clock select | `0xFF13` bit 0 | `SFR 0xFC` bit 0 | `0xFF10..0xFF13` undecoded (`0xFF`) on V3 |
+| Boot / reset / CPU clock | `0xFF10..0xFF13` (`0xFF13[0]` clock) | `SFR 0xFD`, `0xFA`, `0xFE`, `0xFC` | `0xFF10..0xFF13` undecoded (`0xFF`) on V3; `SFR 0xFD`=0x02 R/O, `0xFA` remap, `0xFE[0]` cold reset, `0xFC[0]` clock |
 | Window B DMA RAM | Video B `0x7800`, Aud `0xF000` | Video B `0x7400`, Aud `0xE800` | Separate 64 KiB DMA space; open V3 puts EP0 IN at `0xF000` (2 KiB) |
 
 Blocks kept at identical addresses across both families: ASP (`0xD090..0xD0AC`),
@@ -424,6 +428,16 @@ layouts.
   on V2, `0x00000..0x18FFF` on V3), preserving serials (`0x00FC40` on V2,
   `0x018040..0x01804F` on V3), and leaving `>= 0x019000` (including V3b OSD
   slots) untouched.
+- **S-series Mask ROM cold reset requires atomic Bank 0 execution**: Writing
+  `SFR 0xFC = 0`, `SFR 0xFA = 0` (Mask ROM remap), and `SFR 0xFE = 1` (cold
+  reset) via separate host HID packets races with interrupts and upper-bank
+  fetches once `SFR 0xFA` switches code space away from SRAM. Open V3 firmware
+  exposes this only through the recovery-mode 4-byte command
+  `0xFC 0x5A 0xA5 0x3C` (advertised by `GET_INFO2` `0xA0 0x06`
+  `MS_CAP2_COLD_RESET = 0x01`), running `dwc3_disconnect() -> delay -> EA = 0
+  -> spi_init() -> SFR 0xFC = 0 -> NOP -> SFR 0xFA = 0 -> NOP -> SFR 0xFE = 1`
+  atomically inside `HOME` (Bank 0). Confirmed 20/20 on live `MS2131S` hardware
+  with ~1.2 s Mask ROM SPI-to-SRAM reload.
 
 ### Audio and HDMI Errata
 
