@@ -52,9 +52,14 @@ struct hdmi_info {
     uint8_t  audio_ca;
 };
 
+/* HDCP / GCP AVMUTE live status bits (mirrored in telemetry byte +0x11 [7:6]). */
+#define RX_HDCP_ENC_BIT         0x01U
+#define RX_GCP_AVMUTE_BIT       0x02U
+
 /* Exported HDMI RX runtime state */
 extern __xdata uint8_t rx_state;
 extern __xdata uint8_t av_muted;
+extern __xdata uint8_t rx_hdcp_status;
 extern __xdata uint8_t raw_bypass_mode;
 extern __xdata uint16_t locked_tmds;
 extern __xdata struct hdmi_info rx_info;

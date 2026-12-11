@@ -15,6 +15,9 @@
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
 #include "osd.h"
 #endif
+#if MS_IS_S_SERIES && MS_ENABLE_HUD
+#include "hud.h"
+#endif
 
 #if MS_IS_S_SERIES
 #define REG_USB_REENUM_F21E     0xF21EU
@@ -114,6 +117,9 @@ void main(void)
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
     osd_init();
 #endif
+#if MS_IS_S_SERIES && MS_ENABLE_HUD
+    hud_init();
+#endif
     board_init_usb_pll();
     spi_init();
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
@@ -145,6 +151,16 @@ void main(void)
                 }
             }
 #endif
+#if MS_IS_S_SERIES && MS_ENABLE_HUD
+            if (hid_only) {
+                if (video_running != 0U) {
+                    video_running = 0U;
+                    video_path_stop();
+                } else {
+                    hud_exit();
+                }
+            }
+#endif
             usb_reenumerate();
             idle_dropped = 0;
             continue;
@@ -173,6 +189,9 @@ void main(void)
 #endif
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
             osd_logo_task(now_tick);
+#endif
+#if MS_IS_S_SERIES && MS_ENABLE_HUD
+            hud_task(now_tick);
 #endif
         }
         if (!idle_dropped && usb_idle_timeout != 0U) {

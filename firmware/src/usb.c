@@ -226,14 +226,20 @@ void usb_descriptors_init(void) MS_NONBANKED
     }
     if (all_digits != 0U) {
 #if MS_UAC_6CH
-        /* Perturb last digit so Windows creates a fresh device instance vs 2ch builds. */
-        serial_tmp[15] = (serial_tmp[15] == '9') ? '0' : (uint8_t)(serial_tmp[15] + 1U);
+        /* Perturb last digit (+1 for 16-bit 6ch, +2 for 24-bit 6ch) to bust Windows cache. */
+        {
+            uint8_t d = (uint8_t)(serial_tmp[15] + (MS_UAC_6CH_24BIT ? 2U : 1U));
+            serial_tmp[15] = (d > '9') ? (uint8_t)(d - 10U) : d;
+        }
 #endif
         fill_utf16_serial(16U, 0U);
     } else {
         copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
 #if MS_UAC_6CH
-        serial_tmp[7] = (serial_tmp[7] == '9') ? '0' : (uint8_t)(serial_tmp[7] + 1U);
+        {
+            uint8_t d = (uint8_t)(serial_tmp[7] + (MS_UAC_6CH_24BIT ? 2U : 1U));
+            serial_tmp[7] = (d > '9') ? (uint8_t)(d - 10U) : d;
+        }
 #endif
         fill_utf16_serial(8U, 1U);
     }

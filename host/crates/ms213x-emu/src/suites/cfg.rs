@@ -22,7 +22,7 @@ use crate::EmuError;
 use crate::fixtures::{
     CFG_DESC_RECOVERY, HdmiModeSpec, build_dirty_hdmi20_edid_256, expected_qtab_raster_row,
     expected_qtab_row, gd, hdmi_mode, hid_get, hid_set, make_flash_with_serial, make_vs_probe,
-    make_vs_probe_q, parse_tlv, r16, r16_be, utf16_desc, uvc_get, uvc_set,
+    make_vs_probe_q, parse_tlv, r16, r16_be, set_if_req, utf16_desc, uvc_get, uvc_set,
 };
 use crate::periph::{ChipModelConfig, HostStep, StepOutcome, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
@@ -1691,18 +1691,23 @@ fn check_s_rgb24_bypass_regressions(
         )));
     }
 
-    // Verify idle RGB24 keeps clocks/PLLs parked without spurious restart.
+    // Verify idle RGB24 keeps clocks/PLLs gated off without spurious restart or 0xF00D loss.
     let xm2a_pre = &res.snapshot("m2a_idle_before")?.x;
     let xm2a_post = &res.snapshot("m2a_idle_after")?.x;
     if xm2a_pre[vrun_addr] != 0
         || (xm2a_pre[0xF04C] & 0x07) != 0x00
         || (xm2a_pre[0xF050] & 0x01) != 0x01
-        || (xm2a_pre[0xD180] & 0x07) != 0x00
-        || (xm2a_pre[0xD1C0] & 0x07) != 0x00
-        || (xm2a_pre[0xF00E] & 0x08) != 0x08
+        || (xm2a_pre[0xD180] & 0x07) != 0x07
+        || (xm2a_pre[0xD1C0] & 0x07) != 0x07
+        || (xm2a_pre[0xF00E] & 0x0C) != 0x00
+        || (xm2a_pre[0xF00D] & 0x04) != 0x04
         || xm2a_post[vrun_addr] != 0
         || (xm2a_post[0xF04C] & 0x07) != 0x00
         || (xm2a_post[0xF050] & 0x01) != 0x01
+        || (xm2a_post[0xD180] & 0x07) != 0x07
+        || (xm2a_post[0xD1C0] & 0x07) != 0x07
+        || (xm2a_post[0xF00E] & 0x0C) != 0x00
+        || xm2a_post[0xF00D] != xm2a_pre[0xF00D]
         || marks.get("m2a_after") != marks.get("m2a_before")
     {
         return Err(EmuError::Assertion(format!(
@@ -1810,16 +1815,24 @@ fn audit_xu_cfg_descriptor(
     Ok(())
 }
 
-/// Detect V3 6ch-only UAC Alt 1 (composite UVC+UAC+HID) builds (`MS_UAC_6CH=1`)
-/// from IF 3 descriptors: only Alt 0 + Alt 1 are present and Alt 1 advertises 6-channel PCM.
-fn is_v3_uac_6ch_cfg(cfg: &[u8]) -> bool {
-    let Ok(tlvs) = parse_tlv(cfg) else {
-        return false;
-    };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum V3UacMode {
+    Standard3Alt,
+    Uac6ch16,
+    Uac6ch24,
+}
+
+/// Detect V3 UAC descriptor topology (3-alt standard vs 16-bit 6ch vs 24-bit 6ch Alt 1).
+fn detect_v3_uac_mode(cfg: &[u8], is_ss: bool) -> Result<V3UacMode, EmuError> {
+    let tlvs = parse_tlv(cfg)?;
     let mut cur_if: i16 = -1;
     let mut cur_alt: u8 = 0;
     let mut if3_alts: Vec<u8> = Vec::new();
     let mut alt1_ch: Option<u8> = None;
+    let mut alt1_sub: Option<u8> = None;
+    let mut alt1_bits: Option<u8> = None;
+    let mut alt1_mps: Option<u16> = None;
+    let mut alt1_ss_bpi: Option<u16> = None;
     for (_pos, d) in &tlvs {
         if d.len() >= 9 && d[1] == 0x04 {
             cur_if = i16::from(d[2]);
@@ -1827,16 +1840,52 @@ fn is_v3_uac_6ch_cfg(cfg: &[u8]) -> bool {
             if cur_if == 3 {
                 if3_alts.push(cur_alt);
             }
-        } else if cur_if == 3 && cur_alt == 1 && d.len() >= 5 && d[1] == 0x24 && d[2] == 0x02 {
-            alt1_ch = Some(d[4]);
+        } else if cur_if == 3 && cur_alt == 1 {
+            if d.len() >= 7 && d[1] == 0x24 && d[2] == 0x02 {
+                alt1_ch = Some(d[4]);
+                alt1_sub = Some(d[5]);
+                alt1_bits = Some(d[6]);
+            } else if d.len() >= 7 && d[1] == 0x05 && d[2] == 0x82 {
+                alt1_mps = Some(r16(d, 4));
+            } else if d.len() >= 6 && d[1] == 0x30 {
+                alt1_ss_bpi = Some(r16(d, 4));
+            }
         }
     }
-    if3_alts == [0, 1] && alt1_ch == Some(6)
+    if if3_alts == [0, 1] && alt1_ch == Some(6) {
+        if alt1_sub == Some(3) && alt1_bits == Some(24) {
+            if alt1_mps != Some(864) || (is_ss && alt1_ss_bpi != Some(864)) {
+                return Err(EmuError::Assertion(format!(
+                    "24-bit 6ch descriptor MPS mismatch: mps={alt1_mps:?} ss_bpi={alt1_ss_bpi:?}"
+                )));
+            }
+            return Ok(V3UacMode::Uac6ch24);
+        }
+        if alt1_sub == Some(2) && alt1_bits == Some(16) {
+            if alt1_mps != Some(576) || (is_ss && alt1_ss_bpi != Some(576)) {
+                return Err(EmuError::Assertion(format!(
+                    "16-bit 6ch descriptor MPS mismatch: mps={alt1_mps:?} ss_bpi={alt1_ss_bpi:?}"
+                )));
+            }
+            return Ok(V3UacMode::Uac6ch16);
+        }
+        return Err(EmuError::Assertion(format!(
+            "unexpected 6ch format descriptor: sub={alt1_sub:?} bits={alt1_bits:?}"
+        )));
+    }
+    Ok(V3UacMode::Standard3Alt)
 }
 
-/// Verify V3 `bcdDevice` and serial cache-busting behavior for `MS_UAC_6CH=1` vs normal 3-alt builds
-/// across 16-digit SPI flash serials (including `'9' -> '0'` wrap) and blank-flash SS/HS fallbacks.
-fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<bool, EmuError> {
+fn is_v3_uac_6ch_cfg(cfg: &[u8]) -> bool {
+    matches!(
+        detect_v3_uac_mode(cfg, false),
+        Ok(V3UacMode::Uac6ch16 | V3UacMode::Uac6ch24)
+    )
+}
+
+/// Verify V3 `bcdDevice`, serial cache-busting, and hardware audio registers for
+/// normal 3-alt, 16-bit 6ch (`0x3101`/`0x2101`, `+1`), and 24-bit 6ch (`0x3102`/`0x2102`, `+2`).
+fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<V3UacMode, EmuError> {
     let mut flash_5 = vec![0xFFu8; 0x2_0000];
     flash_5[0x018040..0x018050].copy_from_slice(b"2026112400002135");
     let res_ss_5 = run_emu(
@@ -1852,27 +1901,46 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<bool, EmuError
         0xFF,
         6_000_000,
     )?;
-    let uac_6ch = is_v3_uac_6ch_cfg(res_ss_5.first_bytes("cfg")?);
-    let exp_bcd_ss: u16 = if uac_6ch { 0x3101 } else { 0x3100 };
-    let exp_bcd_hs: u16 = if uac_6ch { 0x2101 } else { 0x2100 };
+    let mode = detect_v3_uac_mode(res_ss_5.first_bytes("cfg")?, true)?;
+    let (exp_bcd_ss, exp_bcd_hs, exp_ser_5, exp_ser_9, exp_fb_ss, exp_fb_hs) = match mode {
+        V3UacMode::Standard3Alt => (
+            0x3100u16,
+            0x2100u16,
+            "2026112400002135",
+            "2026112400002139",
+            "20210623",
+            "32601202",
+        ),
+        V3UacMode::Uac6ch16 => (
+            0x3101u16,
+            0x2101u16,
+            "2026112400002136",
+            "2026112400002130",
+            "20210624",
+            "42601202",
+        ),
+        V3UacMode::Uac6ch24 => (
+            0x3102u16,
+            0x2102u16,
+            "2026112400002137",
+            "2026112400002131",
+            "20210625",
+            "52601202",
+        ),
+    };
     let got_bcd_ss = r16(res_ss_5.first_bytes("dev")?, 12);
     if got_bcd_ss != exp_bcd_ss {
         return Err(EmuError::Assertion(format!(
-            "{target}: SS bcdDevice=0x{got_bcd_ss:04X}, want 0x{exp_bcd_ss:04X} (uac_6ch={uac_6ch})"
+            "{target}: SS bcdDevice=0x{got_bcd_ss:04X}, want 0x{exp_bcd_ss:04X} (mode={mode:?})"
         )));
     }
-    let exp_ser_5 = if uac_6ch {
-        "2026112400002136"
-    } else {
-        "2026112400002135"
-    };
     if res_ss_5.first_bytes("str3")? != utf16_desc(exp_ser_5).as_slice() {
         return Err(EmuError::Assertion(format!(
-            "{target}: SS flash serial mismatch (want {exp_ser_5}, uac_6ch={uac_6ch})"
+            "{target}: SS flash serial mismatch (want {exp_ser_5}, mode={mode:?})"
         )));
     }
 
-    // Wraparound check ('9' -> '0') on 16-digit SPI flash serial.
+    // Wraparound check ('9' -> '0' or '1') on 16-digit SPI flash serial.
     let mut flash_9 = vec![0xFFu8; 0x2_0000];
     flash_9[0x018040..0x018050].copy_from_slice(b"2026112400002139");
     let res_ss_9 = run_emu(
@@ -1884,14 +1952,9 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<bool, EmuError
         0xFF,
         6_000_000,
     )?;
-    let exp_ser_9 = if uac_6ch {
-        "2026112400002130"
-    } else {
-        "2026112400002139"
-    };
     if res_ss_9.first_bytes("str3")? != utf16_desc(exp_ser_9).as_slice() {
         return Err(EmuError::Assertion(format!(
-            "{target}: SS flash serial wrap mismatch (want {exp_ser_9}, uac_6ch={uac_6ch})"
+            "{target}: SS flash serial wrap mismatch (want {exp_ser_9}, mode={mode:?})"
         )));
     }
 
@@ -1909,10 +1972,9 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<bool, EmuError
         0xFF,
         6_000_000,
     )?;
-    let exp_fb_ss = if uac_6ch { "20210624" } else { "20210623" };
     if res_ss_blank.first_bytes("str3")? != utf16_desc(exp_fb_ss).as_slice() {
         return Err(EmuError::Assertion(format!(
-            "{target}: SS blank-flash serial mismatch (want {exp_fb_ss}, uac_6ch={uac_6ch})"
+            "{target}: SS blank-flash serial mismatch (want {exp_fb_ss}, mode={mode:?})"
         )));
     }
 
@@ -1929,7 +1991,7 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<bool, EmuError
         0xFF,
         6_000_000,
     )?;
-    if is_v3_uac_6ch_cfg(res_hs_blank.first_bytes("cfg")?) != uac_6ch {
+    if detect_v3_uac_mode(res_hs_blank.first_bytes("cfg")?, false)? != mode {
         return Err(EmuError::Assertion(format!(
             "{target}: HS/SS UAC 6ch config mismatch"
         )));
@@ -1937,16 +1999,56 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<bool, EmuError
     let got_bcd_hs = r16(res_hs_blank.first_bytes("dev")?, 12);
     if got_bcd_hs != exp_bcd_hs {
         return Err(EmuError::Assertion(format!(
-            "{target}: HS bcdDevice=0x{got_bcd_hs:04X}, want 0x{exp_bcd_hs:04X} (uac_6ch={uac_6ch})"
+            "{target}: HS bcdDevice=0x{got_bcd_hs:04X}, want 0x{exp_bcd_hs:04X} (mode={mode:?})"
         )));
     }
-    let exp_fb_hs = if uac_6ch { "42601202" } else { "32601202" };
     if res_hs_blank.first_bytes("str3")? != utf16_desc(exp_fb_hs).as_slice() {
         return Err(EmuError::Assertion(format!(
-            "{target}: HS blank-flash serial mismatch (want {exp_fb_hs}, uac_6ch={uac_6ch})"
+            "{target}: HS blank-flash serial mismatch (want {exp_fb_hs}, mode={mode:?})"
         )));
     }
-    Ok(uac_6ch)
+
+    // Verify 6ch hardware audio registers (REG_AUD_CTRL, 0xF0BA crossbar, 0xF706 MPS).
+    if matches!(mode, V3UacMode::Uac6ch16 | V3UacMode::Uac6ch24) {
+        let res_aud = run_emu(
+            code,
+            &blank_flash,
+            vec![
+                HostStep::control_in("dev", gd(1, 0, 18, 0)),
+                HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+                HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+                HostStep::control_in("alt1", set_if_req(3, 1)),
+                HostStep::wait(120_000),
+                HostStep::ep5_nrdy(0x1000, 0),
+                HostStep::wait(80_000),
+                HostStep::snapshot("aud_alt1"),
+            ],
+            true,
+            4,
+            0xFF,
+            8_000_000,
+        )?;
+        let xa = &res_aud.snapshot("aud_alt1")?.x[..];
+        let exp_aud_ctrl: u8 = if mode == V3UacMode::Uac6ch24 {
+            0x59
+        } else {
+            0x49
+        };
+        let exp_mps: u16 = if mode == V3UacMode::Uac6ch24 {
+            0x0360
+        } else {
+            0x0240
+        };
+        let got_aud_ctrl = xa[0xF0B0] & !0x04;
+        let got_mps = u16::from_le_bytes([xa[0xF706], xa[0xF707]]);
+        if got_aud_ctrl != exp_aud_ctrl || xa[0xF0BA] != 0x23 || got_mps != exp_mps {
+            return Err(EmuError::Assertion(format!(
+                "{target}: 6ch HW mismatch (mode={mode:?}): F0B0&~4=0x{got_aud_ctrl:02X} (want 0x{exp_aud_ctrl:02X}), F0BA=0x{:02X} (want 0x23), F706=0x{got_mps:04X} (want 0x{exp_mps:04X})",
+                xa[0xF0BA]
+            )));
+        }
+    }
+    Ok(mode)
 }
 
 /// Verify optional UVC 1.0 Extension Unit (`bUnitID=4`) when `MS_CAP_UVC_XU` (`0x08`) is set.
@@ -3920,6 +4022,181 @@ fn check_wave4b_dwc3_ep7_hardening(
     Ok(())
 }
 
+/// Verify HDCP (`0xE0FC[9]`) and GCP AVMUTE (`0xE380[1]`) telemetry mirror bits (`0x1F31[7:6]`),
+/// and when compiled with `-Dnosig=hud` (`_hud_active` present), verify V3 diagnostic HUD
+/// SDRAM rendering, HDCP red alert transition, and clean exit on live HDMI signal lock.
+fn check_hdcp_telemetry_and_hud(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+) -> Result<bool, EmuError> {
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let vrun_addr = sym_u16(syms, "_video_running")?;
+    let hud_act_addr = syms.get("_hud_active").map(|&a| (a & 0xFFFF) as usize);
+    let hud_drawn_addr = syms.get("_hud_drawn").map(|&a| (a & 0xFFFF) as usize);
+    let flash = vec![0xFFu8; if v3 { 0x2_0000 } else { 0x1_0000 }];
+    let is_locked = WaitCond::new(move |c, _| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4);
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ];
+
+    if let (Some(ha), Some(hd)) = (hud_act_addr, hud_drawn_addr) {
+        // Start 1080p YUY2 stream with no signal to exercise HUD rendering.
+        script.push(uvc_set_step(
+            "c_hud",
+            2,
+            0,
+            1,
+            &make_vs_probe(1, 1, 166666, 0),
+        ));
+        script.push(HostStep::ep7_in(200_000));
+        script.push(HostStep::hdmi_wait_cond(
+            "wait_hud_nosig",
+            WaitCond::new(move |c, _| {
+                c.x[vrun_addr] == 1 && c.x[ha] == 1 && c.x[hd] == 1 && c.x[0xF058] == 0x00
+            }),
+            6_000_000,
+        ));
+        script.push(HostStep::snapshot("hud_nosig"));
+    }
+
+    // Lock clean 1080p60 RGB signal: HDCP & AVMUTE bits must be 0, HUD must exit.
+    script.push(HostStep::hdmi_mode("1080p60_rgb", false));
+    script.push(HostStep::hdmi_wait_cond("lock_clean", is_locked, 3_000_000));
+    script.push(HostStep::wait(200_000));
+    script.push(HostStep::snapshot("tm_clean"));
+
+    // Assert HDCP encryption status (REG_HDCP_STS 0xE0FC bit 9 = 0x0200).
+    script.push(HostStep::poke_xram(0xE0FD, 0x02));
+    if let (Some(ha), Some(hd)) = (hud_act_addr, hud_drawn_addr) {
+        script.push(HostStep::hdmi_wait_cond(
+            "wait_hud_hdcp",
+            WaitCond::new(move |c, _| {
+                c.x[ha] == 1
+                    && c.x[hd] == 1
+                    && (c.x[usize::from(XRAM_TELEMETRY_BASE) + 0x11] & 0x40) != 0
+            }),
+            6_000_000,
+        ));
+    } else {
+        script.push(HostStep::wait(1_200_000));
+    }
+    script.push(HostStep::snapshot("tm_hdcp"));
+
+    // Clear HDCP and assert GCP AVMUTE (REG_PDEC_GCP_AVMUTE 0xE380 bit 1 = 0x02).
+    script.push(HostStep::poke_xram(0xE0FD, 0x00));
+    script.push(HostStep::poke_xram(0xE380, 0x02));
+    script.push(HostStep::wait(2_000_000));
+    script.push(HostStep::snapshot("tm_avmute"));
+
+    // Clear GCP AVMUTE and verify clean restore.
+    script.push(HostStep::poke_xram(0xE380, 0x00));
+    if let Some(ha) = hud_act_addr {
+        script.push(HostStep::hdmi_wait_cond(
+            "wait_hud_exit",
+            WaitCond::new(move |c, _| {
+                c.x[ha] == 0 && (c.x[usize::from(XRAM_TELEMETRY_BASE) + 0x11] & 0xC0) == 0
+            }),
+            4_000_000,
+        ));
+    } else {
+        script.push(HostStep::wait(1_200_000));
+    }
+    script.push(HostStep::snapshot("tm_restored"));
+
+    let res = run_emu(code, &flash, script, v3, 4, 0xFF, 32_000_000)?;
+
+    let x_clean = &res.snapshot("tm_clean")?.x[..];
+    let tm_clean = decode_tm_from_xram(x_clean, "tm_clean")?;
+    if (tm_clean.avi_q_yq & 0xC0) != 0x00 {
+        return Err(EmuError::Assertion(format!(
+            "{target}: clean signal set HDCP/AVMUTE bits: avi_q_yq=0x{:02X}",
+            tm_clean.avi_q_yq
+        )));
+    }
+
+    let x_hdcp = &res.snapshot("tm_hdcp")?.x[..];
+    let tm_hdcp = decode_tm_from_xram(x_hdcp, "tm_hdcp")?;
+    if (tm_hdcp.avi_q_yq & 0xC0) != 0x40 {
+        return Err(EmuError::Assertion(format!(
+            "{target}: HDCP_STS[9] not reflected in telemetry +0x11[6]: 0x{:02X}",
+            tm_hdcp.avi_q_yq
+        )));
+    }
+
+    let x_avm = &res.snapshot("tm_avmute")?.x[..];
+    let tm_avm = decode_tm_from_xram(x_avm, "tm_avmute")?;
+    if (tm_avm.avi_q_yq & 0xC0) != 0x80 || !tm_avm.av_muted {
+        return Err(EmuError::Assertion(format!(
+            "{target}: GCP AVMUTE not reflected in telemetry +0x11[7]: 0x{:02X} av_muted={}",
+            tm_avm.avi_q_yq, tm_avm.av_muted
+        )));
+    }
+
+    let x_rst = &res.snapshot("tm_restored")?.x[..];
+    let tm_rst = decode_tm_from_xram(x_rst, "tm_restored")?;
+    if (tm_rst.avi_q_yq & 0xC0) != 0x00 {
+        return Err(EmuError::Assertion(format!(
+            "{target}: HDCP/AVMUTE bits did not clear: 0x{:02X}",
+            tm_rst.avi_q_yq
+        )));
+    }
+
+    if let (Some(ha), Some(hd)) = (hud_act_addr, hud_drawn_addr) {
+        let x_hud = &res.snapshot("hud_nosig")?.x[..];
+        let sc2_w = u16::from_le_bytes([x_hud[0xF622], x_hud[0xF623]]);
+        let sc2_h = u16::from_le_bytes([x_hud[0xF626], x_hud[0xF627]]);
+        if x_hud[vrun_addr] != 1
+            || x_hud[ha] != 1
+            || x_hud[hd] != 1
+            || sc2_w != 320
+            || sc2_h != 180
+            || (x_hud[0xFCB9] & 0x01) != 0x00
+            || res.model.sdram_win_closes < 5
+            || !res.model.sdram_win_bad_writes.is_empty()
+            || !res.model.sdram_win_f008_violations.is_empty()
+            || res.model.sdram_words.is_empty()
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: HUD no-signal state mismatch: vrun={} act={} drawn={} sc2={}x{} mute=0x{:02X} closes={} words={}",
+                x_hud[vrun_addr],
+                x_hud[ha],
+                x_hud[hd],
+                sc2_w,
+                sc2_h,
+                x_hud[0xFCB9],
+                res.model.sdram_win_closes,
+                res.model.sdram_words.len()
+            )));
+        }
+        if x_clean[ha] != 0 || x_clean[0xF058] != 0x00 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: HUD did not exit cleanly on 1080p60 lock (hud_active={}, win_hi=0x{:02X})",
+                x_clean[ha], x_clean[0xF058]
+            )));
+        }
+        if x_hdcp[ha] != 1 || x_hdcp[hd] != 1 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: HUD did not activate alert banner on HDCP_STS[9] (act={} drawn={})",
+                x_hdcp[ha], x_hdcp[hd]
+            )));
+        }
+        if x_rst[ha] != 0 || x_rst[0xF058] != 0x00 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: HUD did not exit cleanly after HDCP/AVMUTE cleared (hud_active={}, win_hi=0x{:02X})",
+                x_rst[ha], x_rst[0xF058]
+            )));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Run the MSCF + HID `0xA0` + UVC XU end-to-end suite.
 pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     if crc16_ccitt_false(b"123456789") != 0x29B1 {
@@ -3953,9 +4230,10 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     check_wave3a_edid_telemetry_interlace(&code, &syms, &args.target, args.v3, cap_flags)?;
     check_wave3b_hdr_and_deinterlace(&code, &syms, &args.target, args.v3)?;
     check_wave4b_dwc3_ep7_hardening(&code, &syms, &args.target, args.v3)?;
-    let mut v3_uac_6ch = false;
+    let hud_ok = check_hdcp_telemetry_and_hud(&code, &syms, &args.target, args.v3)?;
+    let mut v3_uac_mode = V3UacMode::Standard3Alt;
     if args.v3 {
-        v3_uac_6ch = check_v3_uac_6ch_identity(&code, &args.target)?;
+        v3_uac_mode = check_v3_uac_6ch_identity(&code, &args.target)?;
         check_s_rgb24_bypass_regressions(&code, &syms, &args.target)?;
     } else {
         check_v2_aspect_ratio(&code, &syms, &args.target)?;
@@ -3971,11 +4249,18 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     )?;
 
     let mut extra = String::from(
-        ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK, wave4b_dwc3(Emu1..4)=OK",
+        ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK, wave4b_dwc3(Emu1..4)=OK, hdcp_avmute_tm=OK",
     );
+    if hud_ok {
+        extra.push_str(", v3_hud(320x180+hdcp_alert+exit)=OK");
+    }
     if args.v3 {
-        if v3_uac_6ch {
-            extra.push_str(", uac_6ch_id(bcd=3101/2101+ser_bump)=OK");
+        match v3_uac_mode {
+            V3UacMode::Uac6ch16 => extra.push_str(", uac_6ch_id(bcd=3101/2101+ser_bump+576B)=OK"),
+            V3UacMode::Uac6ch24 => {
+                extra.push_str(", uac_6ch_24bit(bcd=3102/2102+ser_bump2+864B+0x59)=OK");
+            }
+            V3UacMode::Standard3Alt => {}
         }
         extra.push_str(", s_rgb24(M1/M2/M3)=OK");
     } else {

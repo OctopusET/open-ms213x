@@ -500,6 +500,7 @@ SBIT(SPIM_DONE,  0xC8, 7);
 #define REG_HDMI_VM_CFG_CH_0_1  0xE0B0U
 #define REG_HDMI_VM_CFG_CH_2    0xE0B4U
 #define REG_HDMI_STS            0xE0BCU
+#define REG_HDCP_STS            0xE0FCU
 #define REG_MD_HCTRL2           0xE144U
 #define REG_MD_HT0              0xE148U
 #define REG_MD_VAL              0xE168U

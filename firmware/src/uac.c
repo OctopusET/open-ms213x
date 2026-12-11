@@ -20,7 +20,10 @@ static __xdata uint8_t uac_reply[2];
 uint16_t uac_alt_pkt_len(uint8_t alt) MS_NONBANKED
 {
 #if MS_IS_S_SERIES
-#if MS_UAC_6CH
+#if MS_UAC_6CH_24BIT
+    (void)alt;
+    return 864U;
+#elif MS_UAC_6CH
     (void)alt;
     return 576U;
 #else

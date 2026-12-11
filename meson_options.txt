@@ -85,11 +85,16 @@ option('uac_6ch',
   value: false,
   description: 'Expose 6ch-only UAC Alt 1 (composite UVC+UAC+HID) + 6ch EDID for Windows/macOS/Linux (S-series only, with -Dchip)')
 
+option('uac_6ch_24bit',
+  type: 'boolean',
+  value: false,
+  description: 'Expose 48 kHz / 24-bit / 6ch UAC Alt 1 (implies -Duac_6ch=true, S-series only, with -Dchip)')
+
 option('nosig',
   type: 'combo',
-  choices: ['colorbar', 'hold_stream'],
+  choices: ['colorbar', 'hold_stream', 'hud'],
   value: 'colorbar',
-  description: 'No-signal video policy (with -Dchip)')
+  description: 'No-signal video policy (hud is S-series only, with -Dchip)')
 
 option('raw_bypass',
   type: 'integer',

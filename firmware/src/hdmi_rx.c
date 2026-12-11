@@ -16,6 +16,9 @@
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
 #include "osd.h"
 #endif
+#if MS_IS_S_SERIES && MS_ENABLE_HUD
+#include "hud.h"
+#endif
 
 /* DWC HDMI RX controller reset domains */
 #define HDMI_RX_CTRL_MAIN           0x00001UL
@@ -60,6 +63,8 @@
 
 /* Interrupt status bitmasks */
 #define CLK_CHANGE_ISTS             (1UL << 6)
+#define AKSV_RCV_ISTS               (1UL << 25)
+#define HDCP_STS_ENC_BIT            (1UL << 9)
 #define AVI_RCV_ISTS                (1UL << 18)
 #define ACR_CTS_CHG_ISTS            (1UL << 22)
 #define ACR_N_CHG_ISTS              (1UL << 23)
@@ -104,6 +109,7 @@
 
 __xdata uint8_t rx_state;
 __xdata uint8_t av_muted;
+__xdata uint8_t rx_hdcp_status;
 __xdata uint8_t raw_bypass_mode;
 __xdata uint16_t locked_tmds;
 __xdata struct hdmi_info rx_info;
@@ -130,6 +136,7 @@ static __xdata uint8_t rx_phy_cd;
 static __xdata uint8_t rx_dc_tmp;
 static __xdata uint8_t afifo_wedge_ticks;
 static __xdata uint8_t afifo_recov_cd;
+static __xdata uint8_t rx_hdcp_aksv;
 static __xdata uint8_t tm_seq;
 static __xdata uint32_t rx_scratch32;
 
@@ -365,6 +372,8 @@ void hdmirx_init(uint32_t clk_hz)
 
     rx_state = RX_ST_NO_SIGNAL;
     av_muted = 1U;
+    rx_hdcp_status = 0U;
+    rx_hdcp_aksv = 0U;
     raw_bypass_mode = cfg_live.raw_bypass_mode;
     last_raw_bypass = raw_bypass_mode;
     locked_tmds = 0U;
@@ -963,6 +972,8 @@ static void rx_enter_nosig(void) MS_SAMEBANK
     unmute_ticks = 0U;
     afifo_wedge_ticks = 0U;
     afifo_recov_cd = 0U;
+    rx_hdcp_aksv = 0U;
+    rx_hdcp_status = 0U;
     rx_state = RX_ST_NO_SIGNAL;
 }
 
@@ -994,6 +1005,9 @@ static void rx_commit_lock(void) MS_SAMEBANK
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
     uint8_t was_osd = osd_logo_active;
 #endif
+#if MS_IS_S_SERIES && MS_ENABLE_HUD
+    uint8_t was_hud = hud_active;
+#endif
 
     rx_scratch32 = hdmi_rx_read32(REG_PDEC_ISTS);
     avi_rcv = ((rx_scratch32 & AVI_RCV_ISTS) != 0UL) ? 1U : 0U;
@@ -1023,10 +1037,18 @@ static void rx_commit_lock(void) MS_SAMEBANK
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
     osd_logo_exit();
 #endif
+#if MS_IS_S_SERIES && MS_ENABLE_HUD
+    if (rx_hdcp_status == 0U)
+        hud_exit();
+#endif
     audio_mute_update();
     rx_apply_video_stage();
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
     if (was_osd != 0U && video_running != 0U)
+        frame_rate_apply();
+#endif
+#if MS_IS_S_SERIES && MS_ENABLE_HUD
+    if (was_hud != 0U && hud_active == 0U && video_running != 0U)
         frame_rate_apply();
 #endif
     audio_watchdog_reset();
@@ -1267,6 +1289,28 @@ void hdmi_rx_reapply_raw_bypass(void)
 #endif
 }
 
+/* Poll DWC HDMI RX HDCP encryption (0xE0FC[9], 0xEFE0[25] AKSV) and GCP AVMUTE (0xE380[1]). */
+static void rx_hdcp_avmute_poll(uint8_t src_det) MS_SAMEBANK
+{
+    uint8_t st = 0U;
+
+    if (src_det == 0U) {
+        rx_hdcp_aksv = 0U;
+        rx_hdcp_status = 0U;
+        return;
+    }
+    if ((hdmi_rx_read32(REG_HDMI_ISTS) & AKSV_RCV_ISTS) != 0UL) {
+        hdmi_rx_write32(REG_HDMI_ICLR, AKSV_RCV_ISTS);
+        rx_hdcp_aksv = 1U;
+    }
+    if (rx_hdcp_aksv != 0U || (hdmi_rx_read32(REG_HDCP_STS) & HDCP_STS_ENC_BIT) != 0UL)
+        st |= RX_HDCP_ENC_BIT;
+    if (rx_state != RX_ST_NO_SIGNAL
+        && (hdmi_rx_read32(REG_PDEC_GCP_AVMUTE) & 0x02UL) != 0UL)
+        st |= RX_GCP_AVMUTE_BIT;
+    rx_hdcp_status = st;
+}
+
 /* Compact 32-byte LE telemetry mirror (0x1F20..0x1F3A; +0x1B..0x1F owned by ISRs). */
 static void telemetry_mirror_update(void) MS_SAMEBANK
 {
@@ -1308,12 +1352,12 @@ static void telemetry_mirror_update(void) MS_SAMEBANK
                               | ((rx_info.clk_rpt & 0x0FU) << 4));
         tm[0x0FU] = rx_info.colorimetry;
         tm[0x10U] = rx_info.vic;
-        tm[0x11U] = rx_info.avi_q_yq;
+        tm[0x11U] = (uint8_t)((rx_info.avi_q_yq & 0x33U) | ((rx_hdcp_status & 0x03U) << 6));
     } else {
         tm[0x0EU] = 0U;
         tm[0x0FU] = 0U;
         tm[0x10U] = 0U;
-        tm[0x11U] = 0U;
+        tm[0x11U] = (uint8_t)((rx_hdcp_status & 0x03U) << 6);
     }
     put_le16_x(&tm[0x12U], out_timing.hactive);
     put_le16_x(&tm[0x14U], out_timing.vactive);
@@ -1344,6 +1388,8 @@ void hdmi_rx_poll(void)
 
     src_det = (XBYTE[REG_SRC_DETECT] & 0x01U) ? 1U : 0U;
     if (rx_state == RX_ST_NO_SIGNAL && src_det == 0U) {
+        rx_hdcp_aksv = 0U;
+        rx_hdcp_status = 0U;
         telemetry_mirror_update();
         return;
     }
@@ -1466,6 +1512,7 @@ void hdmi_rx_poll(void)
         }
         if (clk_chg != 0U) {
             hdmi_rx_write32(REG_HDMI_ICLR, CLK_CHANGE_ISTS);
+            rx_hdcp_aksv = 0U;
             rx_drop_lock();
             tmds_sample0 = live_tmds;
             settle_ticks = 0U;
@@ -1479,5 +1526,6 @@ void hdmi_rx_poll(void)
         rx_enter_nosig();
         break;
     }
+    rx_hdcp_avmute_poll(src_det);
     telemetry_mirror_update();
 }

@@ -284,8 +284,14 @@ fn check2_boot_descriptors_and_hid_speeds(
         ),
     )?;
     ensure(
-        (xs[0xF00E] & 0x3F) == 0x3F,
-        format!("CLK_GATE 0xF00E=0x{:02X}", xs[0xF00E]),
+        (xs[0xF00E] & 0x3F) == 0x33
+            && (xs[0xD180] & 0x07) == 0x07
+            && (xs[0xD1C0] & 0x07) == 0x07
+            && (xs[0xF00D] & 0x04) == 0x04,
+        format!(
+            "idle PLL2/3 gate mismatch: F00E=0x{:02X} D180=0x{:02X} D1C0=0x{:02X} F00D=0x{:02X}",
+            xs[0xF00E], xs[0xD180], xs[0xD1C0], xs[0xF00D]
+        ),
     )?;
     ensure(
         (sfr[0xC7] & 0xD0) == 0xD0,
@@ -4199,17 +4205,20 @@ fn check12_s_bringup_regressions(
         "s_nv12_live_1080p regs",
     )?;
 
-    // Stop preserves 0xF007 bit 3 and leaves PLL2/PLL3 enabled
+    // Stop preserves 0xF007 bit 3 and 0xF00D (UAC audio), and powers down PLL2/PLL3
     let xst = &res.snapshot("s_stopped")?.x[..];
     ensure(
         xst[0xF007] == 0x08,
         format!("C5: stop 0xF007=0x{:02X}", xst[0xF007]),
     )?;
     ensure(
-        (xst[0xD180] & 0x07) == 0x00 && (xst[0xD1C0] & 0x07) == 0x00,
+        (xst[0xD180] & 0x07) == 0x07
+            && (xst[0xD1C0] & 0x07) == 0x07
+            && (xst[0xF00E] & 0x0C) == 0x00
+            && xst[0xF00D] == xnl[0xF00D],
         format!(
-            "C6: stop disabled PLL2/3 D180=0x{:02X} D1C0=0x{:02X}",
-            xst[0xD180], xst[0xD1C0]
+            "C6: stop PLL2/3 power-down mismatch D180=0x{:02X} D1C0=0x{:02X} F00E=0x{:02X} F00D=0x{:02X} (want 0x{:02X})",
+            xst[0xD180], xst[0xD1C0], xst[0xF00E], xst[0xF00D], xnl[0xF00D]
         ),
     )?;
     ensure(m.f007_bit3_cleared.is_empty(), "C5: 0xF007 bit 3 cleared")?;
@@ -4268,12 +4277,25 @@ fn check12_s_bringup_regressions(
             xoff[0xF014] == 0x32 && (xoff[0xF015] & 0x01) == 0x01,
             format!("{off_tag}: main-loop video_path_stop() skipped after ISR park"),
         )?;
+        ensure(
+            (xoff[0xD180] & 0x07) == 0x07
+                && (xoff[0xD1C0] & 0x07) == 0x07
+                && (xoff[0xF00E] & 0x0C) == 0x00
+                && xoff[0xF00D] == x4k_on[0xF00D],
+            format!(
+                "{off_tag}: PLL2/3 not gated off or 0xF00D changed D180=0x{:02X} D1C0=0x{:02X} F00E=0x{:02X} F00D=0x{:02X}",
+                xoff[0xD180], xoff[0xD1C0], xoff[0xF00E], xoff[0xF00D]
+            ),
+        )?;
     }
     let x14_on = &res_mj.snapshot("mj_1440p_on")?.x[..];
     ensure(
         x14_on[0x1F00] == 0x48
             && (x14_on[0xF861] & 0x2B) == 0x23
-            && (x14_on[0xF86B] & 0xA0) == 0x80,
+            && (x14_on[0xF86B] & 0xA0) == 0x80
+            && (x14_on[0xD180] & 0x07) == 0x00
+            && (x14_on[0xD1C0] & 0x07) == 0x00
+            && (x14_on[0xF00E] & 0x0C) == 0x0C,
         "mj_1440p_on mismatch",
     )?;
     let xy_on = &res_mj.snapshot("yuy2_post_mj_on")?.x[..];
@@ -4283,7 +4305,10 @@ fn check12_s_bringup_regressions(
             && (xy_on[0xF04C] & 0x07) == 0x01
             && (xy_on[0xF861] & 0x2B) == 0x00
             && (xy_on[0xF86B] & 0xA0) == 0x00
-            && xy_on[0xFE20] == 0x00,
+            && xy_on[0xFE20] == 0x00
+            && (xy_on[0xD180] & 0x07) == 0x00
+            && (xy_on[0xD1C0] & 0x07) == 0x00
+            && (xy_on[0xF00E] & 0x0C) == 0x0C,
         "yuy2_post_mj_on mismatch",
     )?;
 

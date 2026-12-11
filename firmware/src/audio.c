@@ -13,6 +13,9 @@
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
 #include "osd.h"
 #endif
+#if MS_IS_S_SERIES && MS_ENABLE_HUD
+#include "hud.h"
+#endif
 
 #define AUDIO_RATE_MIN          400U
 #define AUDIO_RATE_MAX          34000U
@@ -60,6 +63,8 @@ void audio_mute_update(void)
                      || dwc.dev_asleep != 0U
 #if MS_IS_S_SERIES && MS_ENABLE_OSD
                      || osd_logo_active != 0U
+#elif MS_IS_S_SERIES && MS_ENABLE_HUD
+                     || hud_active != 0U
 #endif
                     ) ? 1U : 0U;
 
@@ -109,9 +114,13 @@ void audio_s_apply_alt(void)
     }
 
 #if MS_UAC_6CH
-    /* 6ch-only build: Alt 1 = 48 kHz / 16-bit / 6 ch (HDMI RX direct). */
+    /* 6ch-only build: Alt 1 = 48 kHz / 16-bit (0x49) or 24-bit (0x59) / 6 ch (HDMI RX direct). */
     audio_s_rate_set(48000UL);
+#if MS_UAC_6CH_24BIT
+    XBYTE[REG_AUD_CTRL] = (XBYTE[REG_AUD_CTRL] & 0x0FU) | 0x50U;
+#else
     XBYTE[REG_AUD_CTRL] = (XBYTE[REG_AUD_CTRL] & 0x0FU) | 0x40U;
+#endif
     XBYTE[REG_AUD_CH_EN_D2A2] = 0x00U;
     XBYTE[REG_AUD_CH_EN_D2A4] = 0x00U;
     XBYTE[REG_AUD_CH_EN_D2A6] = 0x00U;

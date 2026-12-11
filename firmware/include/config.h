@@ -91,9 +91,32 @@
 #error "MS_ENABLE_OSD requires S-series target"
 #endif
 
+/* Optional S-series V3 real-time no-signal diagnostic HUD (requires S-series). */
+#ifndef MS_ENABLE_HUD
+#define MS_ENABLE_HUD           0
+#endif
+#define MS_NOSIG_HUD            MS_ENABLE_HUD
+
+#if MS_ENABLE_HUD && !MS_IS_S_SERIES
+#error "MS_ENABLE_HUD requires S-series target"
+#endif
+#if MS_ENABLE_HUD && MS_ENABLE_OSD
+#error "MS_ENABLE_HUD and MS_ENABLE_OSD are mutually exclusive"
+#endif
+
 /* Optional S-series 6ch-only UAC Alt 1 (composite UVC+UAC+HID) + 6ch EDID. */
 #ifndef MS_UAC_6CH
 #define MS_UAC_6CH              0
+#endif
+
+/* Optional S-series 48 kHz / 24-bit / 6ch UAC Alt 1 (implies MS_UAC_6CH=1). */
+#ifndef MS_UAC_6CH_24BIT
+#define MS_UAC_6CH_24BIT        0
+#endif
+
+#if MS_UAC_6CH_24BIT
+#undef MS_UAC_6CH
+#define MS_UAC_6CH              1
 #endif
 
 #if MS_UAC_6CH && !MS_IS_S_SERIES
