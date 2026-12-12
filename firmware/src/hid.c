@@ -75,6 +75,17 @@ static uint8_t hid_is_bulk_report(void) MS_NONBANKED
             && (setup.wValue_lo == 0x02U || setup.wValue_lo == 0x03U)) ? 1U : 0U;
 }
 
+static uint8_t hid_disconnecting(void) MS_NONBANKED
+{
+    if (reenum_pending)
+        return 1U;
+#if MS_IS_S_SERIES
+    if (cold_reset_pending != 0U)
+        return 1U;
+#endif
+    return 0U;
+}
+
 /* Dedicated 1 ms settle for 0xF300..0xF4FF double-reads so usb_isr never shares
  * spin2()/delay_units() with the main loop. */
 static void hid_delay_1ms(void) MS_NONBANKED
@@ -444,6 +455,8 @@ static void vendor_cmd_exec(void) MS_NONBANKED
 
 static uint8_t hid_bulk_ready(void) MS_NONBANKED
 {
+    if (hid_disconnecting() != 0U)
+        return 0U;
     return (hid_spi_todo != 0U && !erase_pending && setup.wLength >= 2U) ? 1U : 0U;
 }
 
@@ -610,6 +623,10 @@ void hid_class_out_complete(void) MS_NONBANKED
         dwc.ep0_stall = 1U;
         return;
     }
+
+    /* Ignore further vendor/bulk SET_REPORT traffic once re-enum or cold reset is armed. */
+    if (hid_disconnecting() != 0U)
+        return;
 
     if (hid_is_bulk_report() != 0U) {
         hid_bulk_out();

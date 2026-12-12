@@ -33,25 +33,41 @@ const MAX_DESC_BUF: usize = 4096;
 const VENDOR_USAGE_PAGE: u16 = 0xFF00;
 
 #[cfg(target_os = "linux")]
-struct FlockGuard<'a> {
-    file: &'a std::fs::File,
-}
+const HIDRAW_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+#[cfg(target_os = "linux")]
+const HIDRAW_LOCK_POLL: Duration = Duration::from_millis(10);
 
 #[cfg(target_os = "linux")]
-impl<'a> FlockGuard<'a> {
-    fn lock(file: &'a std::fs::File, path: &str) -> Result<Self, TransportError> {
-        file.lock().map_err(|e| TransportError::Lock {
-            path: path.to_string(),
-            reason: e.to_string(),
-        })?;
-        Ok(Self { file })
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for FlockGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
+fn acquire_exclusive_flock(
+    file: &std::fs::File,
+    path: &str,
+    timeout: Duration,
+) -> Result<(), TransportError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(TransportError::Lock {
+                        path: path.to_string(),
+                        reason: format!(
+                            "device busy (another process holds advisory flock for >{} ms)",
+                            timeout.as_millis()
+                        ),
+                    });
+                }
+                let rem = deadline.saturating_duration_since(now);
+                std::thread::sleep(rem.min(HIDRAW_LOCK_POLL));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(TransportError::Lock {
+                    path: path.to_string(),
+                    reason: e.to_string(),
+                });
+            }
+        }
     }
 }
 
@@ -508,6 +524,15 @@ impl fmt::Debug for HidTransport {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Drop for HidTransport {
+    fn drop(&mut self) {
+        if let Some(ref f) = self.lock_file {
+            let _ = f.unlock();
+        }
+    }
+}
+
 fn read_bulk_report3_with<FGet>(
     wire_len: usize,
     armed_len: usize,
@@ -613,7 +638,7 @@ impl HidTransport {
             },
         )?;
 
-        Ok(Self::from_opened(device, info, dinfo))
+        Self::from_opened(device, info, dinfo)
     }
 
     /// Open a specific previously discovered `hidraw` node directly without re-enumerating.
@@ -637,18 +662,30 @@ impl HidTransport {
         info.has_bulk_report3 = Some(dinfo.has_bulk_report3);
         info.descriptor_error = None;
 
-        Ok(Self::from_opened(device, info, dinfo))
+        Self::from_opened(device, info, dinfo)
     }
 
-    fn from_opened(device: HidDevice, info: DeviceInfo, dinfo: DescriptorInfo) -> Self {
+    fn from_opened(
+        device: HidDevice,
+        info: DeviceInfo,
+        dinfo: DescriptorInfo,
+    ) -> Result<Self, TransportError> {
         #[cfg(target_os = "linux")]
         let lock_file = if info.path.starts_with("/dev/hidraw") {
-            std::fs::OpenOptions::new().read(true).open(&info.path).ok()
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .open(&info.path)
+                .map_err(|e| TransportError::Lock {
+                    path: info.path.clone(),
+                    reason: e.to_string(),
+                })?;
+            acquire_exclusive_flock(&f, &info.path, HIDRAW_LOCK_TIMEOUT)?;
+            Some(f)
         } else {
             None
         };
 
-        Self {
+        Ok(Self {
             device,
             info,
             framing: dinfo.framing,
@@ -657,7 +694,7 @@ impl HidTransport {
             unshifted_report1: false,
             #[cfg(target_os = "linux")]
             lock_file,
-        }
+        })
     }
 
     fn send_and_recv_8_unlocked(
@@ -721,12 +758,6 @@ impl Transport for HidTransport {
             ));
         }
 
-        #[cfg(target_os = "linux")]
-        let _guard = match self.lock_file.as_ref() {
-            Some(f) => Some(FlockGuard::lock(f, &self.info.path)?),
-            None => None,
-        };
-
         self.send_and_recv_8_unlocked(report)
     }
 
@@ -748,12 +779,6 @@ impl Transport for HidTransport {
             self.info.pid,
             self.framing,
         )?);
-
-        #[cfg(target_os = "linux")]
-        let _guard = match self.lock_file.as_ref() {
-            Some(f) => Some(FlockGuard::lock(f, &self.info.path)?),
-            None => None,
-        };
 
         // Arm transfer via Report 1 SET_REPORT (NEVER follow with GET_REPORT(1)).
         self.device.send_feature_report(arm_report).map_err(|e| {
@@ -783,12 +808,6 @@ impl Transport for HidTransport {
         if report[1] == OP_BULK_FLASH_ARM {
             return Err(TransportError::Proto(ProtoError::BulkArmDisallowedInXfer8));
         }
-
-        #[cfg(target_os = "linux")]
-        let _guard = match self.lock_file.as_ref() {
-            Some(f) => Some(FlockGuard::lock(f, &self.info.path)?),
-            None => None,
-        };
 
         self.device
             .send_feature_report(report)
@@ -826,12 +845,6 @@ impl Transport for HidTransport {
             }));
         }
 
-        #[cfg(target_os = "linux")]
-        let _guard = match self.lock_file.as_ref() {
-            Some(f) => Some(FlockGuard::lock(f, &self.info.path)?),
-            None => None,
-        };
-
         self.device.send_feature_report(arm_report).map_err(|e| {
             TransportError::Hid(format!("0xE7 write arm send_feature_report failed: {e}"))
         })?;
@@ -863,12 +876,6 @@ impl Transport for HidTransport {
             Framing::NumberedReport1,
         )?;
         let _ = validate_bulk_arm_report(&arm, self.info.vid, self.info.pid, self.framing)?;
-
-        #[cfg(target_os = "linux")]
-        let _guard = match self.lock_file.as_ref() {
-            Some(f) => Some(FlockGuard::lock(f, &self.info.path)?),
-            None => None,
-        };
 
         self.device
             .send_feature_report(&arm)
@@ -1650,5 +1657,71 @@ mod tests {
         assert_eq!(sent_4097.len(), 4097);
         assert_eq!(&sent_4097[..4096], &payload[..]);
         assert_eq!(sent_4097[4096], 0xFF);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exclusive_flock_waits_for_transient_holder_and_times_out_when_busy() {
+        use std::path::PathBuf;
+
+        struct CleanupFile(PathBuf);
+        impl Drop for CleanupFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+                if let Some(dir) = self.0.parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+            }
+        }
+
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(PathBuf::from))
+            })
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let dir = base.join(format!("flock_unit_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create lock test dir");
+        let path = dir.join("hidraw_sim");
+        let _cleanup = CleanupFile(path.clone());
+        let path_str = path.to_string_lossy().into_owned();
+
+        let holder = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("create lock test file");
+        let waiter = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&path)
+            .expect("open second fd");
+
+        // Immediate acquisition succeeds and blocks a concurrent non-blocking lock.
+        acquire_exclusive_flock(&waiter, &path_str, Duration::from_millis(100)).unwrap();
+        assert!(matches!(
+            holder.try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        waiter.unlock().unwrap();
+
+        // Held past timeout returns TransportError::Lock instead of hanging.
+        holder.lock().unwrap();
+        let err =
+            acquire_exclusive_flock(&waiter, &path_str, Duration::from_millis(40)).unwrap_err();
+        assert!(matches!(err, TransportError::Lock { .. }));
+
+        // Transient holder releasing within timeout allows clean acquisition.
+        let rel = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(35));
+            holder.unlock().unwrap();
+        });
+        acquire_exclusive_flock(&waiter, &path_str, Duration::from_millis(400)).unwrap();
+        rel.join().unwrap();
+        waiter.unlock().unwrap();
     }
 }
