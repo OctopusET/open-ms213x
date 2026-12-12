@@ -88,6 +88,10 @@ meson compile -C build-custom && meson test -C build-custom
 meson setup build-6ch -Dchip=ms2131s -Duac_6ch=true
 meson compile -C build-6ch && meson test -C build-6ch
 
+# Firmware-only build (zero Cargo calls when ms213x-fwtool is in PATH or -Dfwtool is set)
+meson setup build-fw -Dhost=disabled -Dfwtool=/path/to/ms213x-fwtool
+meson compile -C build-fw && meson test -C build-fw
+
 # Host Rust workspace only (skip SDCC)
 meson setup build-host -Dfirmware=disabled
 meson compile -C build-host && meson test -C build-host

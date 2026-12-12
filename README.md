@@ -7,8 +7,8 @@ and MS2131S HDMI capture chips. Back up SPI flash before flashing.
 
 - [x] USB 3.0/2.0 capture on MS2130, MS2131, MS2130S, MS2131S (up to 4K60, 1440p144, 1080p240)
 - [x] Video: YUY2, MJPEG, S-series NV12/RGB24, V2 Full-RGB CSC, V2 HW aspect ratio, deinterlace bypass, HDMI TX loop-out (MS2131/MS2131S), raw bypass, V3b OSD splash
-- [x] Audio: HDMI-to-UAC 48/96 kHz 2ch, S-series 48 kHz 6ch (5.1), SPDIF output (MS2131 pin 73 verified)
-- [x] Controls: UVC PU, UVC Extension Unit, live EDID + HPD pulse, HDR10 DRM detection, live telemetry (`ms213x status`, `edid`)
+- [x] Audio: HDMI-to-UAC 48/96 kHz 2ch, S-series 48 kHz 16/24-bit 6ch (5.1), SPDIF output (MS2131 pin 73 verified)
+- [x] Controls: UVC PU, UVC Extension Unit, live EDID + presets + HPD pulse, HDR10 DRM detection, live telemetry (`ms213x status`, `doctor`, `edid`)
 - [x] Tooling: USB flasher (safe `0xFE` erase), 345f:0001 recovery, S-series automatic Mask ROM cold reboot (`--reboot`), volatile `0xA0` config, offline `patch` (`--splash`)
 - [x] External CJC8988 analog mic/line-out real-hardware verification
 - [ ] HDMI CEC, IR, USB 3.0 LPM (HDCP not planned)
@@ -23,6 +23,10 @@ meson setup build && meson compile -C build && meson test -C build
 cargo install --path host/crates/ms213x
 ```
 
+For firmware-only builds without rebuilding Rust host crates, pass
+`-Dhost=disabled` with a prebuilt `ms213x-fwtool` in `PATH` or
+`-Dfwtool=/path/to/ms213x-fwtool` (otherwise only `-p ms213x-fwtool` is built).
+
 ### Custom image
 
 Set `-Dchip` to build a single custom image instead of all presets (see
@@ -36,7 +40,8 @@ Set `-Dchip` to build a single custom image instead of all presets (see
 | `-Dsplash` | `<file>` | PNG/JPEG splash (implies `-Dosd=true`, S-series only) |
 | `-Dspdif` | `true`, `false` | SPDIF/I2S on at boot (MS2131/MS2131S only) |
 | `-Duac_6ch` | `true`, `false` | 6ch-only UAC Alt 1 (composite UVC+UAC+HID) + 6ch EDID (S-series only) |
-| `-Dnosig` | `colorbar`, `hold_stream` | No-signal behavior |
+| `-Duac_6ch_24bit` | `true`, `false` | 48 kHz 24-bit 6ch UAC Alt 1 (implies `-Duac_6ch=true`, S-series only) |
+| `-Dnosig` | `colorbar`, `hold_stream`, `hud` | No-signal behavior (`hud` is S-series only) |
 | `-Draw_bypass` | `0..3` | Raw 4:2:2/RGB24 bypass (`3` for `hsdaoh`) |
 | `-Dname` | `<basename>` | Output filename override |
 
@@ -58,8 +63,9 @@ sudo udevadm control --reload && sudo udevadm trigger
 Run `ms213x <cmd> --help` for full flags:
 
 ```sh
-ms213x list && ms213x info
+ms213x list && ms213x info && ms213x doctor
 ms213x status -w 100 --json
+ms213x edid presets
 ms213x dump -o backup.bin --recovery
 ms213x flash --dry-run --backup backup.bin --reboot
 ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
@@ -77,15 +83,17 @@ open firmware, `--reboot` exits recovery softly and prompts for a USB replug.
 | MS2130 | 345f:2130 | V2 | YUY2, MJPEG | `ms2130`, `-xu`, `-raw3` |
 | MS2131 | 345f:2131 | V2 | YUY2, MJPEG, HDMI TX, SPDIF | `ms2131`, `-xu`, `-xu-hold`, `-raw3` |
 | MS2130S | 345f:2132 | V3 | YUY2, MJPEG, NV12, RGB24 | `ms2130s`, `-xu`, `-xu-osd`, `-xu-hold`, `-6ch` |
-| MS2131S | 345f:2133 | V3 | YUY2, MJPEG, NV12, RGB24, HDMI TX, CJC8988, SPDIF | `ms2131s`, `-xu`, `-xu-osd`, `-xu-osd-spdif-hold`, `-6ch` |
+| MS2131S | 345f:2133 | V3 | YUY2, MJPEG, NV12, RGB24, HDMI TX, CJC8988, SPDIF | `ms2131s`, `-xu`, `-xu-osd`, `-xu-osd-spdif-hold`, `-6ch`, `-6ch24`, `-hud` |
 
 Suffixes:
 
 - `-xu`: UVC Extension Unit (`0xA0` config over UVC)
 - `-osd`: V3b no-signal splash (customizable via `ms213x patch --splash`)
+- `-hud`: S-series no-signal status HUD overlay
 - `-spdif`: SPDIF/I2S on at boot (MS2131/MS2131S images always support runtime toggle)
 - `-hold`: hold stream on signal loss instead of colorbars
 - `-6ch`: 6ch-only UAC Alt 1 (composite UVC+UAC+HID) + 6ch EDID
+- `-6ch24`: 48 kHz 24-bit 6ch UAC Alt 1 + 6ch EDID
 - `-raw3`: `raw_bypass=3` (raw 4:2:2/RGB24 for `hsdaoh`)
 
 ### Recovery
