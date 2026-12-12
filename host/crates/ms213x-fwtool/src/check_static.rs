@@ -95,6 +95,8 @@ const EXPECTED_VECTORS: &[(usize, &str)] = &[
 ];
 
 const XU_GUID: &[u8] = b"MS213XCFGXU00001";
+const MAX_BSEG_BITS: u32 = 0x10;
+const MAX_BSEG_BYTES: u32 = 2;
 
 #[derive(Debug, Clone, Copy)]
 struct MscfSummary {
@@ -107,6 +109,31 @@ struct MscfSummary {
 
 fn check_err(msg: impl Into<String>) -> FwtoolError {
     FwtoolError::Check(msg.into())
+}
+
+fn check_bseg(
+    syms: &BTreeMap<String, u32>,
+    areas: &BTreeMap<String, (u32, u32)>,
+) -> Result<(u32, u32), FwtoolError> {
+    let l_bseg = syms
+        .get("l_BSEG")
+        .copied()
+        .unwrap_or_else(|| areas.get("BSEG").map_or(0, |a| a.1));
+    if l_bseg > MAX_BSEG_BITS {
+        return Err(check_err(format!(
+            "l_BSEG 0x{l_bseg:X} ({l_bseg} bits) exceeds 0x{MAX_BSEG_BITS:X} (16-bit) limit"
+        )));
+    }
+    let l_bseg_bytes = syms
+        .get("l_BSEG_BYTES")
+        .copied()
+        .unwrap_or_else(|| areas.get("BSEG_BYTES").map_or(0, |a| a.1));
+    if l_bseg_bytes > MAX_BSEG_BYTES {
+        return Err(check_err(format!(
+            "l_BSEG_BYTES {l_bseg_bytes} B exceeds {MAX_BSEG_BYTES} B limit"
+        )));
+    }
+    Ok((l_bseg, l_bseg_bytes))
 }
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, FwtoolError> {
@@ -1015,6 +1042,7 @@ fn run_v2(
     if l_pseg != 0 {
         return Err(check_err(format!("l_PSEG must be 0, got {l_pseg}")));
     }
+    let (l_bseg, l_bseg_bytes) = check_bseg(&syms, &areas)?;
 
     let s_xseg = syms
         .get("s_XSEG")
@@ -1117,7 +1145,7 @@ fn run_v2(
 
     println!(
         "PASS static checks: code={code_len}B (0x{code_len:04X}) XSEG={l_xseg}B XISEG={l_xiseg}B \
-         XRAM_end=0x{xram_end:04X} PSEG={l_pseg}B stack_start=0x{stack_start:02X} free_stack={free_stack}B \
+         XRAM_end=0x{xram_end:04X} PSEG={l_pseg}B BSEG={l_bseg}b({l_bseg_bytes}B) stack_start=0x{stack_start:02X} free_stack={free_stack}B \
          movx_ri=0 isr_vecs=4/4 usb_isr_fns={usb_isr_reach}(oseg=0,lib=0) \
          mscf=0x{:04X}(tgt=0x{:02X},cap=0x{:02X},edid=0x{:04X},crc=0x{:04X}) {inspect_note}",
         mscf.offset, mscf.target_id, mscf.cap_flags, mscf.edid_addr, mscf.crc16
@@ -1272,6 +1300,7 @@ fn run_v3(
     if l_pseg != 0 {
         return Err(check_err(format!("l_PSEG must be 0, got {l_pseg}")));
     }
+    let (l_bseg, l_bseg_bytes) = check_bseg(&syms, &areas)?;
 
     let s_xseg = syms
         .get("s_XSEG")
@@ -1439,7 +1468,7 @@ fn run_v3(
          (CSEG={cseg_len}B CONST={const_len}B XINIT={xinit_len}B) \
          BANK0={b0_len}B(end=0x{:05X}) BANK1={b1_len}B(end=0x{:05X}) \
          XRAM_end=0x{xram_end:04X}(XSEG={l_xseg}B,XISEG={l_xiseg}B) PSEG={l_pseg}B \
-         stack_start=0x{stack_start:02X} free_stack={free_stack}B \
+         BSEG={l_bseg}b({l_bseg_bytes}B) stack_start=0x{stack_start:02X} free_stack={free_stack}B \
          movx_ri=0 sfr_ff=(r:0,w:{}) isr_vecs=4/4 \
          usb_isr_fns={usb_isr_reach}(HOME,oseg=0,lib=0) \
          mscf=0x{:04X}(tgt=0x{:02X},cap=0x{:02X},edid=0x{:04X},crc=0x{:04X}) {inspect_note}",
@@ -1518,5 +1547,53 @@ mod tests {
         );
         assert_eq!(parse_call_target("ljmp _cfg_hid_cmd"), Some("_cfg_hid_cmd"));
         assert_eq!(parse_call_target("mov a, r7"), None);
+    }
+
+    #[test]
+    fn enforces_bseg_16_bit_and_2_byte_limits() {
+        let ok_map = "\
+C:   00000000  s_BSEG
+C:   00000002  l_BSEG_BYTES
+C:   0000000E  l_BSEG
+C:   00000020  s_BSEG_BYTES
+BSEG_BYTES                         00000020    00000002 =           2. bytes (REL,CON)
+";
+        assert_eq!(
+            check_bseg(&parse_map_symbols(ok_map), &parse_map_areas(ok_map)).unwrap(),
+            (0x0E, 2)
+        );
+
+        let max_map = "\
+C:   00000002  l_BSEG_BYTES
+C:   00000010  l_BSEG
+BSEG_BYTES                         00000020    00000002 =           2. bytes (REL,CON)
+";
+        assert_eq!(
+            check_bseg(&parse_map_symbols(max_map), &parse_map_areas(max_map)).unwrap(),
+            (0x10, 2)
+        );
+
+        let over_bits_map = "\
+C:   00000003  l_BSEG_BYTES
+C:   00000011  l_BSEG
+BSEG_BYTES                         00000020    00000003 =           3. bytes (REL,CON)
+";
+        let err = check_bseg(
+            &parse_map_symbols(over_bits_map),
+            &parse_map_areas(over_bits_map),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("l_BSEG 0x11"));
+
+        let over_bytes_map = "\
+C:   00000010  l_BSEG
+BSEG_BYTES                         00000020    00000003 =           3. bytes (REL,CON)
+";
+        let err = check_bseg(
+            &parse_map_symbols(over_bytes_map),
+            &parse_map_areas(over_bytes_map),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("l_BSEG_BYTES 3 B"));
     }
 }
