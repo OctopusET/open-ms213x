@@ -8,7 +8,7 @@ fw_bin_targets = []
 fw_stage_target = disabler()
 
 fw_opt = get_option('firmware')
-if not fw_opt.disabled() and cargo_found
+if not fw_opt.disabled() and (fwtool_external_found or cargo_found)
   fw_req = fw_opt.enabled()
   sdcc = find_program('sdcc', version: '>= 4.6.0', required: fw_req)
   sdas8051 = find_program('sdas8051', required: fw_req)
@@ -70,35 +70,59 @@ if build_firmware
   fwtool_exe_name = host_machine.system() == 'windows' ? 'ms213x-fwtool.exe' : 'ms213x-fwtool'
   emu_exe_name = host_machine.system() == 'windows' ? 'ms213x-emu.exe' : 'ms213x-emu'
 
-  fwtool_bin = custom_target(
-    'ms213x-fwtool',
-    output: fwtool_exe_name,
-    command: cargo_build_prefix + [
-      fw_tool_profile,
-      cargo_offline_arg,
+  if fwtool_external_found
+    fwtool_bin = fwtool_external
+    fwtool_test_arg = fwtool_external.full_path()
+    fwtool_deps = []
+  else
+    fwtool_bin = custom_target(
       'ms213x-fwtool',
-      '@OUTPUT@',
-    ],
-    build_by_default: true,
-    build_always_stale: true,
-    console: true,
-    install: false,
-  )
+      output: fwtool_exe_name,
+      command: cargo_build_prefix + [
+        fw_tool_profile,
+        cargo_offline_arg,
+        'ms213x-fwtool',
+        '@OUTPUT@',
+      ],
+      build_by_default: true,
+      build_always_stale: true,
+      console: true,
+      install: false,
+    )
+    fwtool_test_arg = fwtool_bin
+    fwtool_deps = [fwtool_bin]
+  endif
 
-  emu_bin = custom_target(
-    'ms213x-emu',
-    output: emu_exe_name,
-    command: cargo_build_prefix + [
-      fw_tool_profile,
-      cargo_offline_arg,
+  has_emu = false
+  emu_bin = disabler()
+  emu_test_arg = ''
+  emu_deps = []
+  if cargo_found
+    emu_bin = custom_target(
       'ms213x-emu',
-      '@OUTPUT@',
-    ],
-    build_by_default: false,
-    build_always_stale: true,
-    console: true,
-    install: false,
-  )
+      output: emu_exe_name,
+      command: cargo_build_prefix + [
+        fw_tool_profile,
+        cargo_offline_arg,
+        'ms213x-emu',
+        '@OUTPUT@',
+      ],
+      build_by_default: false,
+      build_always_stale: true,
+      console: true,
+      install: false,
+    )
+    emu_test_arg = emu_bin
+    emu_deps = [emu_bin]
+    has_emu = true
+  else
+    sys_emu = find_program('ms213x-emu', required: false)
+    if sys_emu.found()
+      emu_bin = sys_emu
+      emu_test_arg = sys_emu.full_path()
+      has_emu = true
+    endif
+  endif
 
   fw_headers = files(
     'include/audio.h',
@@ -603,80 +627,82 @@ if build_firmware
       test(
         'fw-static-' + vname,
         py3,
-        args: fw_exec_py + [fwtool_bin, 'check-static', '--asm-prefix', v_prefix, v_raw, v_map, v_mem, v_bin],
-        depends: [v_link_target, fw_target, v_bin_dep, fwtool_bin],
+        args: fw_exec_py + [fwtool_test_arg, 'check-static', '--asm-prefix', v_prefix, v_raw, v_map, v_mem, v_bin],
+        depends: [v_link_target, fw_target, v_bin_dep] + fwtool_deps,
         suite: 'firmware',
         timeout: 60,
       )
 
-      if spec['default_policy'] and spec['base_desc']
-        if v_target == 'ms2131'
+      if has_emu
+        if spec['default_policy'] and spec['base_desc']
+          if v_target == 'ms2131'
+            test(
+              'fw-m1-' + vname,
+              py3,
+              args: fw_exec_py + [emu_test_arg, 'm1', v_raw, v_ihx, v_map],
+              depends: [v_link_target, fw_target] + emu_deps,
+              suite: 'firmware',
+              timeout: 300,
+            )
+            test(
+              'fw-m2-' + vname,
+              py3,
+              args: fw_exec_py + [emu_test_arg, 'm2', '--fw-dir', fw_src_dir] + ms213x_test_flags + [v_raw, v_ihx, v_map, v_bin],
+              env: ms213x_test_env,
+              depends: [v_link_target, fw_target, v_bin_dep] + emu_deps + ms213x_test_deps,
+              suite: 'firmware',
+              timeout: 300,
+            )
+            test(
+              'fw-m3-' + vname,
+              py3,
+              args: fw_exec_py + [emu_test_arg, 'm3', '--target', 'ms2131', '--fw-dir', fw_src_dir, v_raw, v_ihx, v_map, v_bin],
+              depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
+              suite: 'firmware',
+              timeout: 300,
+            )
+          else
+            test(
+              'fw-m3-' + vname,
+              py3,
+              args: fw_exec_py + [emu_test_arg, 'm3', '--target', 'ms2130', '--fw-dir', fw_src_dir, v_raw, v_ihx, v_map, v_bin],
+              depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
+              suite: 'firmware',
+              timeout: 300,
+            )
+          endif
+        endif
+
+        if spec['default_policy']
           test(
-            'fw-m1-' + vname,
+            'fw-m4-' + vname,
             py3,
-            args: fw_exec_py + [emu_bin, 'm1', v_raw, v_ihx, v_map],
-            depends: [v_link_target, fw_target, emu_bin],
+            args: fw_exec_py + [emu_test_arg, 'm4', '--target', v_target, '--fw-dir', fw_src_dir, v_raw, v_map, v_bin],
+            depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
             suite: 'firmware',
-            timeout: 300,
+            timeout: 600,
           )
+        endif
+
+        test(
+          'fw-cfg-' + vname,
+          py3,
+          args: fw_exec_py + [emu_test_arg, 'cfg', '--target', v_target, v_raw, v_map, v_bin],
+          depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
+          suite: 'firmware',
+          timeout: 300,
+        )
+
+        if vname in ['ms2130', 'ms2131']
           test(
-            'fw-m2-' + vname,
+            'fw-flash-' + vname,
             py3,
-            args: fw_exec_py + [emu_bin, 'm2', '--fw-dir', fw_src_dir] + ms213x_test_flags + [v_raw, v_ihx, v_map, v_bin],
-            env: ms213x_test_env,
-            depends: [v_link_target, fw_target, v_bin_dep, emu_bin] + ms213x_test_deps,
-            suite: 'firmware',
-            timeout: 300,
-          )
-          test(
-            'fw-m3-' + vname,
-            py3,
-            args: fw_exec_py + [emu_bin, 'm3', '--target', 'ms2131', '--fw-dir', fw_src_dir, v_raw, v_ihx, v_map, v_bin],
-            depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
-            suite: 'firmware',
-            timeout: 300,
-          )
-        else
-          test(
-            'fw-m3-' + vname,
-            py3,
-            args: fw_exec_py + [emu_bin, 'm3', '--target', 'ms2130', '--fw-dir', fw_src_dir, v_raw, v_ihx, v_map, v_bin],
-            depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
+            args: fw_exec_py + [emu_test_arg, 'flash', '--target', v_target, v_raw, v_map, v_bin],
+            depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
             suite: 'firmware',
             timeout: 300,
           )
         endif
-      endif
-
-      if spec['default_policy']
-        test(
-          'fw-m4-' + vname,
-          py3,
-          args: fw_exec_py + [emu_bin, 'm4', '--target', v_target, '--fw-dir', fw_src_dir, v_raw, v_map, v_bin],
-          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
-          suite: 'firmware',
-          timeout: 600,
-        )
-      endif
-
-      test(
-        'fw-cfg-' + vname,
-        py3,
-        args: fw_exec_py + [emu_bin, 'cfg', '--target', v_target, v_raw, v_map, v_bin],
-        depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
-        suite: 'firmware',
-        timeout: 300,
-      )
-
-      if vname in ['ms2130', 'ms2131']
-        test(
-          'fw-flash-' + vname,
-          py3,
-          args: fw_exec_py + [emu_bin, 'flash', '--target', v_target, v_raw, v_map, v_bin],
-          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
-          suite: 'firmware',
-          timeout: 300,
-        )
       endif
     else
       v_code = fw_build_dir / (vname + '.code')
@@ -684,64 +710,66 @@ if build_firmware
       test(
         'fw-static-' + vname,
         py3,
-        args: fw_exec_py + [fwtool_bin, 'check-static', '--v3', '--asm-prefix', v_prefix, v_code, v_map, v_bin],
-        depends: [v_link_target, fw_target, v_bin_dep, fwtool_bin],
+        args: fw_exec_py + [fwtool_test_arg, 'check-static', '--v3', '--asm-prefix', v_prefix, v_code, v_map, v_bin],
+        depends: [v_link_target, fw_target, v_bin_dep] + fwtool_deps,
         suite: 'firmware',
         timeout: 60,
       )
 
-      if spec['default_policy'] and spec['base_desc']
-        test(
-          'fw-m5-' + vname,
-          py3,
-          args: fw_exec_py + [emu_bin, 'm5', '--target', v_target, '--fw-dir', fw_src_dir] + ms213x_test_flags + [v_code, v_ihx, v_map, v_bin],
-          env: ms213x_test_env,
-          depends: [v_link_target, fw_target, v_bin_dep, emu_bin] + ms213x_test_deps,
-          suite: 'firmware',
-          timeout: 600,
-        )
-      endif
+      if has_emu
+        if spec['default_policy'] and spec['base_desc']
+          test(
+            'fw-m5-' + vname,
+            py3,
+            args: fw_exec_py + [emu_test_arg, 'm5', '--target', v_target, '--fw-dir', fw_src_dir] + ms213x_test_flags + [v_code, v_ihx, v_map, v_bin],
+            env: ms213x_test_env,
+            depends: [v_link_target, fw_target, v_bin_dep] + emu_deps + ms213x_test_deps,
+            suite: 'firmware',
+            timeout: 600,
+          )
+        endif
 
-      if spec['default_policy']
-        test(
-          'fw-m4-' + vname,
-          py3,
-          args: fw_exec_py + [emu_bin, 'm4', '--v3', '--target', v_target, '--fw-dir', fw_src_dir, v_code, v_map, v_bin],
-          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
-          suite: 'firmware',
-          timeout: 600,
-        )
-      endif
+        if spec['default_policy']
+          test(
+            'fw-m4-' + vname,
+            py3,
+            args: fw_exec_py + [emu_test_arg, 'm4', '--v3', '--target', v_target, '--fw-dir', fw_src_dir, v_code, v_map, v_bin],
+            depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
+            suite: 'firmware',
+            timeout: 600,
+          )
+        endif
 
-      test(
-        'fw-cfg-' + vname,
-        py3,
-        args: fw_exec_py + [emu_bin, 'cfg', '--v3', '--target', v_target, v_code, v_map, v_bin],
-        depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
-        suite: 'firmware',
-        timeout: 300,
-      )
-
-      if vname == 'ms2131s'
         test(
-          'fw-codec-' + vname,
+          'fw-cfg-' + vname,
           py3,
-          args: fw_exec_py + [emu_bin, 'codec', v_code, v_map, v_bin],
-          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
-          suite: 'firmware',
-          timeout: 120,
-        )
-      endif
-
-      if vname in ['ms2130s', 'ms2131s']
-        test(
-          'fw-flash-' + vname,
-          py3,
-          args: fw_exec_py + [emu_bin, 'flash', '--v3', '--target', v_target, v_code, v_map, v_bin],
-          depends: [v_link_target, fw_target, v_bin_dep, emu_bin],
+          args: fw_exec_py + [emu_test_arg, 'cfg', '--v3', '--target', v_target, v_code, v_map, v_bin],
+          depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
           suite: 'firmware',
           timeout: 300,
         )
+
+        if vname == 'ms2131s'
+          test(
+            'fw-codec-' + vname,
+            py3,
+            args: fw_exec_py + [emu_test_arg, 'codec', v_code, v_map, v_bin],
+            depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
+            suite: 'firmware',
+            timeout: 120,
+          )
+        endif
+
+        if vname in ['ms2130s', 'ms2131s']
+          test(
+            'fw-flash-' + vname,
+            py3,
+            args: fw_exec_py + [emu_test_arg, 'flash', '--v3', '--target', v_target, v_code, v_map, v_bin],
+            depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
+            suite: 'firmware',
+            timeout: 300,
+          )
+        endif
       endif
     endif
   endforeach

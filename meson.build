@@ -20,7 +20,7 @@ if not env.get("CARGO_HOME"):
     if not (env.get("HOME") or env.get("USERPROFILE")):
         env["CARGO_HOME"] = str(tpath / "cargo-home")
 env["CARGO_TARGET_DIR"] = str(tpath)
-cmd = [cargo, "build", "--manifest-path", manifest, "--target-dir", str(tpath), "--bin", bname]
+cmd = [cargo, "build", "--manifest-path", manifest, "--target-dir", str(tpath), "-p", bname, "--bin", bname]
 cmd += ["--release"] if prof == "release" else ([] if prof == "debug" else ["--profile", prof])
 if offline_arg == "1" or env.get("CARGO_NET_OFFLINE", "").strip().lower() in ("1", "true", "yes"):
     cmd.append("--frozen")
@@ -45,14 +45,30 @@ if not (dst.is_file() and src.stat().st_size == dst.stat().st_size and src.read_
         raise
 '''
 
+fwtool_opt = get_option('fwtool')
+fwtool_external = disabler()
+fwtool_external_found = false
+if not get_option('firmware').disabled()
+  if fwtool_opt != ''
+    fwtool_external = find_program(fwtool_opt, required: true)
+    fwtool_external_found = true
+  elif get_option('host').disabled()
+    sys_fwtool = find_program('ms213x-fwtool', required: false)
+    if sys_fwtool.found()
+      fwtool_external = sys_fwtool
+      fwtool_external_found = true
+    endif
+  endif
+endif
+
 cargo_found = false
 cargo_offline_arg = get_option('cargo_offline') ? '1' : '0'
 cargo_build_prefix = []
 if not get_option('host').disabled() or not get_option('firmware').disabled()
-  cargo = find_program(
-    'cargo',
-    required: get_option('host').enabled() or get_option('firmware').enabled(),
+  cargo_req = get_option('host').enabled() or (
+    get_option('firmware').enabled() and not fwtool_external_found
   )
+  cargo = find_program('cargo', required: cargo_req)
   cargo_found = cargo.found()
   if cargo_found
     cargo_build_prefix = [
@@ -91,9 +107,18 @@ test(
   timeout: 60,
 )
 
+if not build_firmware
+  fwtool_summary = 'disabled'
+elif fwtool_external_found
+  fwtool_summary = fwtool_external.full_path()
+else
+  fwtool_summary = 'cargo (-p ms213x-fwtool)'
+endif
+
 summary({
   'host': build_host,
   'firmware': build_firmware,
+  'fwtool': fwtool_summary,
   'images': build_firmware ? selected_variants : [],
   'udev': install_udev,
 }, section: 'open-ms213x', bool_yn: true)
