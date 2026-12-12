@@ -1427,7 +1427,13 @@ void video_restart_finish(uint8_t saved_st)
         video_mute_set(0U);
     }
 
-    frame_count = 0U;
+    {
+        uint8_t saved_ea = EA ? 1U : 0U;
+        EA = 0;
+        frame_count = 0U;
+        if (saved_ea != 0U)
+            EA = 1;
+    }
 }
 
 void video_path_stop(void)
@@ -1469,11 +1475,11 @@ void video_path_stop(void)
     pll_s_enable(2U, 0U);
     pll_s_enable(3U, 0U);
     pll3_cur_10k = 0U;
-    /* S-series stop masks preserve USB reset bits [2:0] and bit 7. */
+    /* S-series stop masks preserve USB reset bits [2:0], ASP/I2S bit 5, and bit 7. */
     XBYTE[REG_USB_RST_CTL] &= 0x07U;
     XBYTE[REG_SYS_F003]    &= 0x07U;
-    XBYTE[REG_SYS_F00C]    &= 0x80U;
-    XBYTE[REG_SYS_F004]    &= 0x80U;
+    XBYTE[REG_SYS_F00C]    &= 0xA0U;
+    XBYTE[REG_SYS_F004]    &= 0xA0U;
 #else
     pll2_power_off();
     fracpll_enable(0U);
@@ -1663,12 +1669,18 @@ void stream_state_sync(void)
     }
 
 #if MS_IS_S_SERIES
-    /* Apply S-series UAC alt rate/channel/bitwidth updates outside EA=0. */
+    /* Apply S-series UAC alt rate/channel/bitwidth updates outside EA=0, keeping
+     * aud_cfg_dirty set until hardware setup completes so ISO IN never starts early. */
     if (aud_cfg_dirty != 0U) {
+        uint8_t applied_alt;
         EA = 0;
-        aud_cfg_dirty = 0U;
+        applied_alt = alt_aud;
         EA = 1;
         audio_s_apply_alt();
+        EA = 0;
+        if (alt_aud == applied_alt)
+            aud_cfg_dirty = 0U;
+        EA = 1;
     }
 #endif
 
@@ -1762,7 +1774,11 @@ void stream_state_sync(void)
         video_running = 1U;
         /* Keep USB INT0 and timers responsive across the frame settle delay. */
         while (settle_ms != 0U) {
-            if (stream_live == 0U || uvc_want_stream() == 0U || vs_dirty != 0U)
+            if (stream_live == 0U || uvc_want_stream() == 0U || vs_dirty != 0U
+#if MS_IS_S_SERIES
+                || video_stop_pending != 0U
+#endif
+                )
                 break;
             spin2(1U);
             settle_ms--;
@@ -1772,11 +1788,16 @@ void stream_state_sync(void)
         live = stream_live;
         dirty = vs_dirty;
 #if MS_IS_S_SERIES
-        if (live == 0U || want == 0U || dirty != 0U)
+        stop_pend = video_stop_pending;
+        if (live == 0U || want == 0U || dirty != 0U || stop_pend != 0U)
             video_stop_pending = 0U;
 #endif
         EA = 1;
+#if MS_IS_S_SERIES
+        if (live != 0U && want != 0U && dirty == 0U && stop_pend == 0U) {
+#else
         if (live != 0U && want != 0U && dirty == 0U) {
+#endif
             video_restart_finish(saved_st);
         } else {
             video_running = 0U;

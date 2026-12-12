@@ -279,6 +279,7 @@ void dwc3_audio_in_enable(void) MS_NONBANKED
     uint32_t par0;
     uint16_t mps = uac_alt_pkt_len(alt_aud);
 #if MS_IS_S_SERIES
+    uint16_t old_mps;
     uint8_t was_enabled;
 #endif
 
@@ -286,6 +287,7 @@ void dwc3_audio_in_enable(void) MS_NONBANKED
         return;
 #if MS_IS_S_SERIES
     was_enabled = (dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED) ? 1U : 0U;
+    old_mps = dwc.eps[DWC3_EP_AUDIO_IN].maxpacket;
     if (dwc.eps[DWC3_EP_AUDIO_IN].flags
         & (DWC3_EP_TRANSFER_STARTED | DWC3_EP_END_TRANSFER_PENDING)) {
         if (!(dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_END_TRANSFER_PENDING))
@@ -294,6 +296,10 @@ void dwc3_audio_in_enable(void) MS_NONBANKED
         return;
     }
 #else
+    if (dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_END_TRANSFER_PENDING) {
+        dwc.aud_reconfig_pending = 1U;
+        return;
+    }
     if (dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED)
         return;
 #endif
@@ -305,8 +311,11 @@ void dwc3_audio_in_enable(void) MS_NONBANKED
                            par0, 0x0A030400UL, 0UL);
     dwc.eps[DWC3_EP_AUDIO_IN].maxpacket = mps;
 #if MS_IS_S_SERIES
-    if (was_enabled != 0U)
+    if (was_enabled != 0U) {
+        if (mps > old_mps)
+            dwc3_audio_zero_bufs(mps);
         return;
+    }
 #endif
 
     dwc.eps[DWC3_EP_AUDIO_IN].trb_dma = DMA_EP5_TRB;
@@ -344,7 +353,8 @@ void dwc3_audio_in_disable(void) MS_NONBANKED
         return;
     dwc3_audio_in_stop();
     dwc3_dalepena_mask(1U << DWC3_EP_AUDIO_IN, 0U);
-    dwc.eps[DWC3_EP_AUDIO_IN].flags = 0U;
+    /* Preserve DWC3_EP_END_TRANSFER_PENDING until EPCmdCmplt arrives. */
+    dwc.eps[DWC3_EP_AUDIO_IN].flags &= DWC3_EP_END_TRANSFER_PENDING;
 }
 
 void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED
@@ -354,8 +364,12 @@ void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED
     uint8_t i;
     uint8_t st;
 
-    if (recovery_mode || alt_aud == 0U)
+    if (recovery_mode || alt_aud == 0U || usb_disconnecting() != 0U)
         return;
+#if MS_IS_S_SERIES
+    if (aud_cfg_dirty != 0U)
+        return;
+#endif
     if (!(dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED))
         return;
     if (dwc.eps[DWC3_EP_AUDIO_IN].flags
@@ -705,8 +719,10 @@ static void dwc3_handle_depevt(uint32_t evt) MS_NONBANKED
                     (uint8_t)~(DWC3_EP_END_TRANSFER_PENDING | DWC3_EP_TRANSFER_STARTED);
                 if (dwc.aud_reconfig_pending != 0U) {
                     dwc.aud_reconfig_pending = 0U;
-                    if (alt_aud != 0U
-                        && (dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED))
+                    if (dwc.usb_state == USB_STATE_CONFIGURED
+                        && usb_disconnecting() == 0U
+                        && (alt_aud != 0U
+                            || !(dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED)))
                         dwc3_audio_in_enable();
                 }
             }
@@ -714,6 +730,7 @@ static void dwc3_handle_depevt(uint32_t evt) MS_NONBANKED
     } else if (ep == DWC3_EP_VIDEO_IN && !recovery_mode) {
         if (kind == DWC3_DEPEVT_XFERINPROGRESS) {
             if ((status & 0x08U) == 0U
+                && usb_disconnecting() == 0U
                 && (dwc.eps[DWC3_EP_VIDEO_IN].flags
                     & (DWC3_EP_ENABLED | DWC3_EP_TRANSFER_STARTED | DWC3_EP_END_TRANSFER_PENDING))
                    == (DWC3_EP_ENABLED | DWC3_EP_TRANSFER_STARTED)) {

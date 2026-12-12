@@ -641,11 +641,12 @@ static void uvc_s_video_park_isr(void) MS_NONBANKED
     XBYTE[REG_S_IN_OUT]      &= 0xF3U;
     XBYTE[REG_S_SC_F660]     &= (uint8_t)~0x01U;
     XBYTE[REG_USB_RST_CTL]   &= 0x07U;
-    XBYTE[REG_SYS_F00C]      &= 0x80U;
+    XBYTE[REG_SYS_F00C]      &= 0xA0U;
     XBYTE[REG_SYS_F003]      &= 0x07U;
-    XBYTE[REG_SYS_F004]      &= 0x80U;
+    XBYTE[REG_SYS_F004]      &= 0xA0U;
     video_running = 0U;
     video_stop_pending = 1U;
+    vs_dirty = 1U;
 }
 #endif
 
