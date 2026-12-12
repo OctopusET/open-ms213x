@@ -49,7 +49,8 @@ uint8_t dwc3_send_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t par0, uint32_t par1,
     dwc3_write32(base + DWC3_DEPCMDPAR1, par1);
     dwc3_write32(base + DWC3_DEPCMDPAR2, par2);
 
-    if ((cmd & 0x0FUL) == DWC3_DEPCMD_UPDATETRANSFER)
+    if ((cmd & 0x0FUL) == DWC3_DEPCMD_UPDATETRANSFER
+        && dwc.eps[ep].type != 1U)
         cmd &= ~(DWC3_DEPCMD_CMDIOC | DWC3_DEPCMD_CMDACT);
     else
         cmd |= DWC3_DEPCMD_CMDACT;
@@ -285,6 +286,13 @@ void dwc3_audio_in_enable(void) MS_NONBANKED
         return;
 #if MS_IS_S_SERIES
     was_enabled = (dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED) ? 1U : 0U;
+    if (dwc.eps[DWC3_EP_AUDIO_IN].flags
+        & (DWC3_EP_TRANSFER_STARTED | DWC3_EP_END_TRANSFER_PENDING)) {
+        if (!(dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_END_TRANSFER_PENDING))
+            dwc3_audio_in_stop();
+        dwc.aud_reconfig_pending = 1U;
+        return;
+    }
 #else
     if (dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED)
         return;
@@ -318,6 +326,7 @@ void dwc3_audio_in_stop(void) MS_NONBANKED
     if (recovery_mode || dwc.num_eps <= DWC3_EP_AUDIO_IN)
         return;
     dwc.aud_exp_strikes = 0U;
+    dwc.aud_reconfig_pending = 0U;
     /* Park hardware audio streamer before ENDTRANSFER so it stops touching TRBs. */
     XBYTE[REG_AUD_SBLK_CTL] = 0x00U;
     flags = dwc.eps[DWC3_EP_AUDIO_IN].flags;
@@ -694,6 +703,12 @@ static void dwc3_handle_depevt(uint32_t evt) MS_NONBANKED
                 dwc.eps[DWC3_EP_AUDIO_IN].resource_index = 0U;
                 dwc.eps[DWC3_EP_AUDIO_IN].flags &=
                     (uint8_t)~(DWC3_EP_END_TRANSFER_PENDING | DWC3_EP_TRANSFER_STARTED);
+                if (dwc.aud_reconfig_pending != 0U) {
+                    dwc.aud_reconfig_pending = 0U;
+                    if (alt_aud != 0U
+                        && (dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED))
+                        dwc3_audio_in_enable();
+                }
             }
         }
     } else if (ep == DWC3_EP_VIDEO_IN && !recovery_mode) {
