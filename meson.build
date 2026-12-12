@@ -45,29 +45,11 @@ if not (dst.is_file() and src.stat().st_size == dst.stat().st_size and src.read_
         raise
 '''
 
-fwtool_opt = get_option('fwtool')
-fwtool_external = disabler()
-fwtool_external_found = false
-if not get_option('firmware').disabled()
-  if fwtool_opt != ''
-    fwtool_external = find_program(fwtool_opt, required: true)
-    fwtool_external_found = true
-  elif get_option('host').disabled()
-    sys_fwtool = find_program('ms213x-fwtool', required: false)
-    if sys_fwtool.found()
-      fwtool_external = sys_fwtool
-      fwtool_external_found = true
-    endif
-  endif
-endif
-
 cargo_found = false
 cargo_offline_arg = get_option('cargo_offline') ? '1' : '0'
 cargo_build_prefix = []
-if not get_option('host').disabled() or not get_option('firmware').disabled()
-  cargo_req = get_option('host').enabled() or (
-    get_option('firmware').enabled() and not fwtool_external_found
-  )
+if not get_option('host').disabled()
+  cargo_req = get_option('host').enabled()
   cargo = find_program('cargo', required: cargo_req)
   cargo_found = cargo.found()
   if cargo_found
@@ -107,18 +89,18 @@ test(
   timeout: 60,
 )
 
-if not build_firmware
-  fwtool_summary = 'disabled'
-elif fwtool_external_found
-  fwtool_summary = fwtool_external.full_path()
+if get_option('host').disabled()
+  cargo_summary = 'not required'
+elif cargo_found
+  cargo_summary = cargo.full_path()
 else
-  fwtool_summary = 'cargo (-p ms213x-fwtool)'
+  cargo_summary = 'not found'
 endif
 
 summary({
   'host': build_host,
   'firmware': build_firmware,
-  'fwtool': fwtool_summary,
+  'cargo': cargo_summary,
   'images': build_firmware ? selected_variants : [],
   'udev': install_udev,
 }, section: 'open-ms213x', bool_yn: true)

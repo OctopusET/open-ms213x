@@ -113,11 +113,6 @@ option('sdcc_lib_huge',
   value: '',
   description: 'Override SDCC huge model library directory (auto-detected if empty)')
 
-option('fwtool',
-  type: 'string',
-  value: '',
-  description: 'Path to prebuilt ms213x-fwtool binary (skips Cargo build when found)')
-
 option('cargo_offline',
   type: 'boolean',
   value: false,

@@ -15,17 +15,20 @@ and MS2131S HDMI capture chips. Back up SPI flash before flashing.
 
 ## Build
 
-Requires SDCC 4.6.0, Meson >= 1.1, Ninja, Python 3, Cargo, `edid-decode`, and
-Linux `libudev-dev`.
+Requires SDCC 4.6.0, Meson >= 1.1, Ninja, and Python 3 (stdlib only) for
+firmware builds; Cargo and Linux `libudev-dev` for the Rust host CLI and
+emulator tests; optional `edid-decode` for EDID conformity checks.
 
 ```sh
 meson setup build && meson compile -C build && meson test -C build
 cargo install --path host/crates/ms213x
 ```
 
-For firmware-only builds without rebuilding Rust host crates, pass
-`-Dhost=disabled` with a prebuilt `ms213x-fwtool` in `PATH` or
-`-Dfwtool=/path/to/ms213x-fwtool` (otherwise only `-p ms213x-fwtool` is built).
+For firmware-only builds with zero Rust/Cargo dependencies:
+
+```sh
+meson setup build-fw -Dhost=disabled && meson compile -C build-fw && meson test -C build-fw
+```
 
 ### Custom image
 

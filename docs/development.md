@@ -13,10 +13,11 @@ Required build dependencies:
 - SDCC 4.6.0 (`sdcc`, `sdas8051`, `sdld`, `sdobjcopy` with `--model-huge`
   libraries under `lib/huge`)
 - Meson >= 1.1 and Ninja
-- Python 3
-- Rust toolchain (`cargo`, workspace in `host/Cargo.toml`)
-- `edid-decode` (from `v4l-utils`, used by static firmware checks)
-- Linux `libudev-dev` (for `hidapi` / USB device discovery)
+- Python 3 (stdlib only; drives firmware packing and static checks)
+- Rust toolchain (`cargo`, workspace in `host/Cargo.toml`; only required when
+  `-Dhost=enabled`/`auto` for the `ms213x` CLI and `ms213x-emu` tests)
+- `edid-decode` (from `v4l-utils`, optional; used by static firmware checks when present)
+- Linux `libudev-dev` (for `hidapi` / USB device discovery in the host CLI)
 
 Optional hardware verification tools:
 
@@ -35,6 +36,8 @@ open-ms213x/
     include/*.h                Chip registers (ms213x.h, dwc3.h), policy (cfg.h)
     src/*.c                    8051 firmware modules (HOME, BANK0, BANK1)
     assets/no-signal.png       Default V3b OSD splash artwork (260x77 4bpp)
+    tools/mkimage.py           Pure-stdlib 3C C3 V2/V3/V3b container packer
+    tools/check_static.py      Pure-stdlib static binary, map, ISR, and EDID auditor
   host/crates/
     ms213x-proto/              Wire protocol, register constants, MSCF/container/EDID
     ms213x-hid/                hidapi and raw nusb EP0 transport + safety guards
@@ -88,8 +91,8 @@ meson compile -C build-custom && meson test -C build-custom
 meson setup build-6ch -Dchip=ms2131s -Duac_6ch=true
 meson compile -C build-6ch && meson test -C build-6ch
 
-# Firmware-only build (zero Cargo calls when ms213x-fwtool is in PATH or -Dfwtool is set)
-meson setup build-fw -Dhost=disabled -Dfwtool=/path/to/ms213x-fwtool
+# Firmware-only build (zero Rust/Cargo calls; runs all fw-static checks)
+meson setup build-fw -Dhost=disabled
 meson compile -C build-fw && meson test -C build-fw
 
 # Host Rust workspace only (skip SDCC)
@@ -162,10 +165,10 @@ provides these regression subcommands:
 | `BANK0` (V3) / flat (V2) | V3: `--codeseg BANK0 --constseg CONST` | `video.c`, `scaler.c`, `mjpeg.c` |
 | `BANK1` (V3) / flat (V2) | V3: `--codeseg BANK1 --constseg CONST` | `hdmi_rx.c`, `edid.c`, `audio.c`, plus `hdmi_tx.c` & `edid_filter.c` (TX), plus `osd.c` (V3b OSD) |
 
-### Automated Checks in `ms213x-fwtool check-static`
+### Automated Checks in `firmware/tools/check_static.py`
 
-Every build runs `ms213x-fwtool check-static`
-([check_static.rs](../host/crates/ms213x-fwtool/src/check_static.rs)) against
+Every build runs `firmware/tools/check_static.py`
+([check_static.py](../firmware/tools/check_static.py)) against
 the compiled `.raw`/`.code`, `.map`, `.mem`, `.asm`, and packed `.bin` files.
 New firmware code must satisfy all of the following hard invariants:
 

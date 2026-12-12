@@ -91,6 +91,12 @@ jobs:
         run: |
           echo "$HOME/.local/sdcc-4.6.0/bin" >> "$GITHUB_PATH"
 
+      - name: Verify firmware-only build without Rust (-Dhost=disabled)
+        run: |
+          meson setup build-norust -Dhost=disabled -Dfirmware=enabled -Dpresets=ms2131,ms2131s-xu-osd
+          meson compile -C build-norust
+          meson test -C build-norust --suite firmware --print-errorlogs
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 

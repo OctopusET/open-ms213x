@@ -8,7 +8,7 @@ fw_bin_targets = []
 fw_stage_target = disabler()
 
 fw_opt = get_option('firmware')
-if not fw_opt.disabled() and (fwtool_external_found or cargo_found)
+if not fw_opt.disabled()
   fw_req = fw_opt.enabled()
   sdcc = find_program('sdcc', version: '>= 4.6.0', required: fw_req)
   sdas8051 = find_program('sdas8051', required: fw_req)
@@ -67,31 +67,10 @@ endif
 
 if build_firmware
   fw_tool_profile = get_option('cargo_profile') == 'release' ? 'release' : 'emu'
-  fwtool_exe_name = host_machine.system() == 'windows' ? 'ms213x-fwtool.exe' : 'ms213x-fwtool'
   emu_exe_name = host_machine.system() == 'windows' ? 'ms213x-emu.exe' : 'ms213x-emu'
-
-  if fwtool_external_found
-    fwtool_bin = fwtool_external
-    fwtool_test_arg = fwtool_external.full_path()
-    fwtool_deps = []
-  else
-    fwtool_bin = custom_target(
-      'ms213x-fwtool',
-      output: fwtool_exe_name,
-      command: cargo_build_prefix + [
-        fw_tool_profile,
-        cargo_offline_arg,
-        'ms213x-fwtool',
-        '@OUTPUT@',
-      ],
-      build_by_default: true,
-      build_always_stale: true,
-      console: true,
-      install: false,
-    )
-    fwtool_test_arg = fwtool_bin
-    fwtool_deps = [fwtool_bin]
-  endif
+  mkimage_py = files('tools/mkimage.py')
+  mkimage_path = meson.current_source_dir() / 'tools' / 'mkimage.py'
+  check_static_path = meson.current_source_dir() / 'tools' / 'check_static.py'
 
   has_emu = false
   emu_bin = disabler()
@@ -566,8 +545,9 @@ if build_firmware
         'fw-' + vname,
         input: [v_unstamped, v_link_target[1]],
         output: [vname + '.bin', vname + '.raw'],
+        depend_files: mkimage_py,
         command: [
-          fwtool_bin, 'mkimage',
+          py3, '-B', mkimage_path,
           '--map', '@INPUT1@',
           '--code-out', '@OUTPUT1@',
           '@INPUT0@', '@OUTPUT0@',
@@ -592,8 +572,8 @@ if build_firmware
           '@INPUT@',
         ],
       )
-      mk_cmd = [fwtool_bin, 'mkimage', '--v3', '--map', '@INPUT1@', '--code-out', '@OUTPUT1@']
-      mk_dep_files = []
+      mk_cmd = [py3, '-B', mkimage_path, '--v3', '--map', '@INPUT1@', '--code-out', '@OUTPUT1@']
+      mk_dep_files = mkimage_py
       if spec['osd'] == 1
         v_splash = spec.get('splash', '')
         splash_file = v_splash != '' ? v_splash : fw_default_splash
@@ -627,8 +607,8 @@ if build_firmware
       test(
         'fw-static-' + vname,
         py3,
-        args: fw_exec_py + [fwtool_test_arg, 'check-static', '--asm-prefix', v_prefix, v_raw, v_map, v_mem, v_bin],
-        depends: [v_link_target, fw_target, v_bin_dep] + fwtool_deps,
+        args: ['-B', check_static_path, '--asm-prefix', v_prefix, v_raw, v_map, v_mem, v_bin],
+        depends: [v_link_target, fw_target, v_bin_dep],
         suite: 'firmware',
         timeout: 60,
       )
@@ -710,8 +690,8 @@ if build_firmware
       test(
         'fw-static-' + vname,
         py3,
-        args: fw_exec_py + [fwtool_test_arg, 'check-static', '--v3', '--asm-prefix', v_prefix, v_code, v_map, v_bin],
-        depends: [v_link_target, fw_target, v_bin_dep] + fwtool_deps,
+        args: ['-B', check_static_path, '--v3', '--asm-prefix', v_prefix, v_code, v_map, v_bin],
+        depends: [v_link_target, fw_target, v_bin_dep],
         suite: 'firmware',
         timeout: 60,
       )
