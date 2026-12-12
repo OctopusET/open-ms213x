@@ -71,6 +71,32 @@ fn acquire_exclusive_flock(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn acquire_optional_usb_lock(
+    usb_path: &str,
+    timeout: Duration,
+) -> Result<Option<std::fs::File>, TransportError> {
+    let file = match std::fs::OpenOptions::new().read(true).open(usb_path) {
+        Ok(f) => f,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => {
+            return Err(TransportError::Lock {
+                path: usb_path.to_string(),
+                reason: e.to_string(),
+            });
+        }
+    };
+    acquire_exclusive_flock(&file, usb_path, timeout)?;
+    Ok(Some(file))
+}
+
 pub(crate) fn is_vendor_hid_interface(interface_number: i32, usage_page: u16) -> bool {
     if usage_page == VENDOR_USAGE_PAGE {
         return true;
@@ -510,6 +536,8 @@ pub struct HidTransport {
     unshifted_report1: bool,
     #[cfg(target_os = "linux")]
     lock_file: Option<std::fs::File>,
+    #[cfg(target_os = "linux")]
+    usb_lock_file: Option<std::fs::File>,
 }
 
 impl fmt::Debug for HidTransport {
@@ -527,6 +555,9 @@ impl fmt::Debug for HidTransport {
 #[cfg(target_os = "linux")]
 impl Drop for HidTransport {
     fn drop(&mut self) {
+        if let Some(ref f) = self.usb_lock_file {
+            let _ = f.unlock();
+        }
         if let Some(ref f) = self.lock_file {
             let _ = f.unlock();
         }
@@ -671,7 +702,7 @@ impl HidTransport {
         dinfo: DescriptorInfo,
     ) -> Result<Self, TransportError> {
         #[cfg(target_os = "linux")]
-        let lock_file = if info.path.starts_with("/dev/hidraw") {
+        let (lock_file, usb_lock_file) = if info.path.starts_with("/dev/hidraw") {
             let f = std::fs::OpenOptions::new()
                 .read(true)
                 .open(&info.path)
@@ -680,9 +711,23 @@ impl HidTransport {
                     reason: e.to_string(),
                 })?;
             acquire_exclusive_flock(&f, &info.path, HIDRAW_LOCK_TIMEOUT)?;
-            Some(f)
+
+            let (busnum, devnum) = match (info.busnum, info.devnum) {
+                (Some(b), Some(d)) => (Some(b), Some(d)),
+                _ => {
+                    let (b, d, _, _) = enrich_hidraw_from_sysfs(&info.path);
+                    (b, d)
+                }
+            };
+            let usb_lock = if let (Some(bus), Some(dev)) = (busnum, devnum) {
+                let usb_path = format!("/dev/bus/usb/{bus:03}/{dev:03}");
+                acquire_optional_usb_lock(&usb_path, HIDRAW_LOCK_TIMEOUT)?
+            } else {
+                None
+            };
+            (Some(f), usb_lock)
         } else {
-            None
+            (None, None)
         };
 
         Ok(Self {
@@ -694,6 +739,8 @@ impl HidTransport {
             unshifted_report1: false,
             #[cfg(target_os = "linux")]
             lock_file,
+            #[cfg(target_os = "linux")]
+            usb_lock_file,
         })
     }
 
@@ -1723,5 +1770,21 @@ mod tests {
         acquire_exclusive_flock(&waiter, &path_str, Duration::from_millis(400)).unwrap();
         rel.join().unwrap();
         waiter.unlock().unwrap();
+
+        // Optional backing usbfs lock: missing path degrades gracefully; locked path errors.
+        let missing = dir.join("does_not_exist");
+        assert!(
+            acquire_optional_usb_lock(&missing.to_string_lossy(), Duration::from_millis(50))
+                .unwrap()
+                .is_none()
+        );
+        let usb_opt = acquire_optional_usb_lock(&path_str, Duration::from_millis(100))
+            .unwrap()
+            .expect("expected lock handle on readable path");
+        assert!(matches!(
+            acquire_optional_usb_lock(&path_str, Duration::from_millis(30)),
+            Err(TransportError::Lock { .. })
+        ));
+        usb_opt.unlock().unwrap();
     }
 }

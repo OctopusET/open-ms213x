@@ -344,7 +344,8 @@ fn test1_p21_boot_normal(
     Ok(())
 }
 
-/// Test 2: steve-m/ms213x_flash normal-mode flow (IF 4, 0xB6/0xC5/0xC6/0xF7/0xFE/0xF8).
+/// Test 2: Normal mode refuses all SPI flash writes/erases (STALL, 0 mutations), while
+/// `345f:0001` recovery mode executes `0xFE`/`0xF8`/`0xF7` preserving serial & V3b OSD.
 fn test2_ms213x_flash_normal(
     code: &[u8],
     flash_bytes: &[u8],
@@ -352,46 +353,93 @@ fn test2_ms213x_flash_normal(
     spec: TargetSpec,
 ) -> Result<(), EmuError> {
     let v3 = spec.v3;
-    let get_len: u16 = if v3 { 64 } else { 8 };
+    let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
+    let norm_get_len: u16 = if v3 { 64 } else { 8 };
     let page_data = pattern_bytes(512, 0x1234_5678);
 
-    let mxf_set = |name: String, p8: [u8; 8]| -> HostStep {
+    let norm_set = |name: String, p8: [u8; 8]| -> HostStep {
         let pkt = cmd_pkt(v3, p8);
         hid_set_step(name, 0x0301, 4, &pkt)
     };
-    let mxf_get =
-        |name: String| -> HostStep { HostStep::control_in(name, hid_get(0x0301, 4, get_len)) };
+    let norm_get =
+        |name: String| -> HostStep { HostStep::control_in(name, hid_get(0x0301, 4, norm_get_len)) };
+    let rec_set = |name: String, p8: [u8; 8]| -> HostStep {
+        let pkt = cmd_pkt(true, p8);
+        hid_set_step(name, 0x0301, 0, &pkt)
+    };
+    let rec_get = |name: String| -> HostStep { HostStep::control_in(name, hid_get(0x0301, 0, 9)) };
+
+    let mut norm_r3_out = vec![0x03];
+    norm_r3_out.extend(std::iter::repeat_n(0x55, 63));
 
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         // setup_spi() exact sequence from steve-m/ms213x_flash
-        mxf_set("s_pinmux0".into(), [0xB6, 0xF0, 0x1F, 0x00, 0, 0, 0, 0]),
-        mxf_set("s_c5_p3".into(), [0xC5, 0xB0, 0, 0, 0, 0, 0, 0]),
-        mxf_get("g_c5_p3".into()),
-        mxf_set("s_c6_p3".into(), [0xC6, 0xB0, 0xFB, 0, 0, 0, 0, 0]),
-        mxf_set("s_c5_p2".into(), [0xC5, 0xA0, 0, 0, 0, 0, 0, 0]),
-        mxf_get("g_c5_p2".into()),
-        mxf_set("s_c6_p2".into(), [0xC6, 0xA0, 0xFF, 0, 0, 0, 0, 0]),
-        mxf_set("s_pinmux1".into(), [0xB6, 0xF0, 0x1F, 0x10, 0, 0, 0, 0]),
-        // 0xF7 initial read of 16 bytes at 0x020000
-        mxf_set(
+        norm_set("s_pinmux0".into(), [0xB6, 0xF0, 0x1F, 0x00, 0, 0, 0, 0]),
+        norm_set("s_c5_p3".into(), [0xC5, 0xB0, 0, 0, 0, 0, 0, 0]),
+        norm_get("g_c5_p3".into()),
+        norm_set("s_c6_p3".into(), [0xC6, 0xB0, 0xFB, 0, 0, 0, 0, 0]),
+        norm_set("s_c5_p2".into(), [0xC5, 0xA0, 0, 0, 0, 0, 0, 0]),
+        norm_get("g_c5_p2".into()),
+        norm_set("s_c6_p2".into(), [0xC6, 0xA0, 0xFF, 0, 0, 0, 0, 0]),
+        norm_set("s_pinmux1".into(), [0xB6, 0xF0, 0x1F, 0x10, 0, 0, 0, 0]),
+        // 0xF7 initial read of 16 bytes at 0x020000 still works in normal mode
+        norm_set(
             "s_f7_arm0".into(),
             [0xF7, 0x01, 0x02, 0x00, 0x00, 0x01, 0x00, 0],
         ),
-        mxf_set("s_f7_r0".into(), [0xF7, 0x00, 0, 0, 0, 0x00, 0x00, 0]),
-        mxf_get("g_f7_r0".into()),
-        mxf_set("s_f7_r1".into(), [0xF7, 0x00, 0, 0, 0, 0x00, 0x08, 0]),
-        mxf_get("g_f7_r1".into()),
+        norm_set("s_f7_r0".into(), [0xF7, 0x00, 0, 0, 0, 0x00, 0x00, 0]),
+        norm_get("g_f7_r0".into()),
+        norm_set("s_f7_r1".into(), [0xF7, 0x00, 0, 0, 0, 0x00, 0x08, 0]),
+        norm_get("g_f7_r1".into()),
+        // Normal mode MUST refuse all flash writes/erases (enforce 345f:0001 recovery mode)
+        norm_set("norm_fe_stall".into(), [0xFE, 0, 0, 0, 0, 0, 0, 0]),
+        norm_set("norm_fb_stall".into(), [0xFB, 0x00, 0x10, 0x00, 0, 0, 0, 0]),
+        norm_set(
+            "norm_f8_stall".into(),
+            [0xF8, 0x01, 0x00, 0x10, 0x00, 0x01, 0x00, 0],
+        ),
+        norm_set(
+            "norm_34_stall".into(),
+            [0x34, 0x00, 0x10, 0x00, 0x11, 0x22, 0x33, 0x44],
+        ),
+        norm_set(
+            "norm_f6_stall".into(),
+            [0xF6, 0x00, 0x10, 0x00, 0x5A, 0, 0, 0],
+        ),
+        norm_set("norm_ff_stall".into(), [0xFF, 0, 0, 0, 0, 0, 0, 0]),
+        norm_set(
+            "norm_e7_arm".into(),
+            [0xE7, 0x00, 0x00, 0x10, 0x00, 0x00, 0x40, 0],
+        ),
+        hid_set_step("norm_r3_out_stall", 0x0303, 4, &norm_r3_out),
+        // Enter 345f:0001 recovery mode for actual SPI flash erase + write
+        hid_set_step(
+            "fc_enter_t2",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
+        ),
+        HostStep::wait_reenum(2),
+        HostStep::control_in("dev_rec_t2", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr_rec_t2",
+            [0x00, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "set_cfg_rec_t2",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
         // 0xFE non-destructive FW-region erase (preserves serial & >=0x019000 / 0x020000)
-        mxf_set("s_fe".into(), [0xFE, 0, 0, 0, 0, 0, 0, 0]),
+        rec_set("s_fe".into(), [0xFE, 0, 0, 0, 0, 0, 0, 0]),
     ];
 
     // 0xF8 write 2 pages (512 B) at 0x001000 (inside erased FW region) in exact 6-byte chunks
     for pg in 0..2usize {
         let addr = 0x00_1000usize + pg * 256;
-        script.push(mxf_set(
+        script.push(rec_set(
             format!("f8_open_{pg}"),
             [
                 0xF8,
@@ -412,17 +460,17 @@ fn test2_ms213x_flash_normal(
             let end = (off + 6).min(256);
             let len = end - off;
             p8[2..2 + len].copy_from_slice(&chunk_src[off..end]);
-            script.push(mxf_set(format!("f8_d_{pg}_{off}"), p8));
+            script.push(rec_set(format!("f8_d_{pg}_{off}"), p8));
         }
     }
 
     // Verify full 512 B via 0xF7 burst read at 0x001000
-    script.push(mxf_set(
+    script.push(rec_set(
         "s_f7_arm_v".into(),
         [0xF7, 0x01, 0x00, 0x10, 0x00, 0x02, 0x00, 0],
     ));
     for off in (0..512usize).step_by(8) {
-        script.push(mxf_set(
+        script.push(rec_set(
             format!("f7_sv_{off}"),
             [
                 0xF7,
@@ -435,7 +483,7 @@ fn test2_ms213x_flash_normal(
                 0,
             ],
         ));
-        script.push(mxf_get(format!("f7_gv_{off}")));
+        script.push(rec_get(format!("f7_gv_{off}")));
     }
 
     let res = run_flash_profile(
@@ -446,7 +494,7 @@ fn test2_ms213x_flash_normal(
         spec.reenum_addr,
         4,
         0xFF,
-        120_000_000,
+        140_000_000,
     )?;
 
     fn unwrap_reply(rep: &[u8], v3: bool) -> Result<&[u8], EmuError> {
@@ -474,6 +522,23 @@ fn test2_ms213x_flash_normal(
     }
     if unwrap_reply(res.first_bytes("g_f7_r1")?, v3)? != &flash_bytes[0x02_0008..0x02_0010] {
         return Err(EmuError::Assertion("g_f7_r1 mismatch".into()));
+    }
+    for k in [
+        "norm_fe_stall",
+        "norm_fb_stall",
+        "norm_f8_stall",
+        "norm_34_stall",
+        "norm_f6_stall",
+        "norm_ff_stall",
+        "norm_r3_out_stall",
+    ] {
+        assert_stall(&res, k, target)?;
+    }
+    let dev_rec = res.first_bytes("dev_rec_t2")?;
+    if (r16(dev_rec, 8), r16(dev_rec, 10)) != (0x345F, 0x0001) {
+        return Err(EmuError::Assertion(format!(
+            "{target} Test 2 failed to enter 345f:0001 recovery mode"
+        )));
     }
     if res.model.ce_count != 0 {
         return Err(EmuError::Assertion(format!(
@@ -547,7 +612,10 @@ fn test2_ms213x_flash_normal(
 
     let mut readback = Vec::with_capacity(512);
     for off in (0..512usize).step_by(8) {
-        readback.extend_from_slice(unwrap_reply(res.first_bytes(&format!("f7_gv_{off}"))?, v3)?);
+        readback.extend_from_slice(unwrap_reply(
+            res.first_bytes(&format!("f7_gv_{off}"))?,
+            true,
+        )?);
     }
     if readback != page_data {
         return Err(EmuError::Assertion("0xF8->0xF7 readback mismatch!".into()));
@@ -560,7 +628,7 @@ fn test2_ms213x_flash_normal(
         return Err(EmuError::Assertion("SHA-256 mismatch".into()));
     }
     println!(
-        "PASS Flash Test 2 ({target} ms213x_flash normal mode): setup_spi+0xFE(se={exp_se},ce=0,serial+0x20000_preserved)+0xF8(512B@0x1000)+0xF7 SHA-256={} OK",
+        "PASS Flash Test 2 ({target} normal write-refuse + 345f:0001 0xFE/0xF8/0xF7): 7x normal STALL + 0xFE(se={exp_se},ce=0,serial+0x20000_preserved)+0xF8(512B@0x1000)+0xF7 SHA-256={} OK",
         &sha[..12]
     );
     Ok(())
@@ -1359,6 +1427,20 @@ fn test5_active_stream_fc_recovery(
             5_000_000,
         ),
         HostStep::snapshot("streaming_active"),
+        // Verify Report-3 IN STALLs while UVC video is active (DMA_HID_BULK_IN aliases DMA_VIDEO_A).
+        hid_set_step(
+            "e7_live_arm",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xE7, 0x00, 0x02, 0x00, 0x00, 0x0F, 0xFF, 0]),
+        ),
+        HostStep::control_in("r3_live_stall", hid_get(0x0303, 4, 4096)),
+        hid_set_step(
+            "fd_live_disarm",
+            norm_wval,
+            4,
+            &cmd_pkt(v3, [0xFD, 0, 0, 0, 0, 0, 0, 0]),
+        ),
         // Phase 2: Send 0xFC 0x01 while video AND audio are actively streaming.
         hid_set_step(
             "fc_enter_live",
@@ -1398,7 +1480,9 @@ fn test5_active_stream_fc_recovery(
         80_000_000,
     )?;
 
-    // 1. Verify BOTH video (EP7) and audio (EP5) were actively streaming before 0xFC 0x01.
+    // 1. Verify BOTH video (EP7) and audio (EP5) were actively streaming before 0xFC 0x01,
+    //    and that Report-3 IN stalled cleanly while streaming (no DMA_VIDEO_A alias).
+    assert_stall(&res, "r3_live_stall", target)?;
     let snap_live = res.snapshot("streaming_active")?;
     let ic_stream = snap_live.ic;
     if snap_live.x[vrun_addr] != 1

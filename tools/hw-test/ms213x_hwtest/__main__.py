@@ -104,6 +104,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
             test_cold_reset=args.test_cold_reset,
             cold_reset_cycles=args.cold_reset_cycles,
         )
+        if args.test_cold_reset:
+            # Cold reset re-enumerates USB; refresh video_devs/alsa_capture_dev in case
+            # stale minors remained pinned by another consumer (e.g. OBS/PipeWire).
+            profile, cli = discover_dut(
+                port=profile.port or args.port,
+                ms213x_bin=args.ms213x_bin,
+            )
 
     if 1 in tiers_to_run:
         tiers_out["tier1_video"] = run_tier1(

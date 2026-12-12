@@ -570,8 +570,30 @@ fn find_matching_nusb_device(node: &DeviceInfo) -> Result<nusb::DeviceInfo, Tran
     Err(TransportError::NoDevice)
 }
 
+#[cfg(target_os = "linux")]
+fn try_lock_nonblocking(path: &str) -> Result<std::fs::File, String> {
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .open(path)
+        .map_err(|e| format!("open {path} for flock failed: {e}"))?;
+    f.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => {
+            format!("device busy (locked by another process): {path}")
+        }
+        std::fs::TryLockError::Error(io_err) => format!("flock {path} failed: {io_err}"),
+    })?;
+    Ok(f)
+}
+
 /// Probe the HID report descriptor of a discovered usbfs node without issuing any control writes.
 pub fn probe_report_descriptor(node: &DeviceInfo) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "linux")]
+    let _lock_file = if node.path.starts_with("/dev/bus/usb/") {
+        Some(try_lock_nonblocking(&node.path)?)
+    } else {
+        None
+    };
+
     let usb_dev = find_matching_nusb_device(node).map_err(|e| e.to_string())?;
     let iface_num = u8::try_from(node.interface_number).unwrap_or(0);
     let device = usb_dev
@@ -1140,5 +1162,55 @@ mod tests {
             assert!(allow_non_linux_usbfs_device(vid, pid, Some("WinUSB")));
             assert!(allow_non_linux_usbfs_device(vid, pid, Some("winusb")));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nonblocking_usbfs_probe_lock_rejects_busy_node() {
+        use std::path::PathBuf;
+
+        struct CleanupFile(PathBuf);
+        impl Drop for CleanupFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+                if let Some(dir) = self.0.parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+            }
+        }
+
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(PathBuf::from))
+            })
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let dir = base.join(format!("usbfs_probe_lock_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create lock test dir");
+        let path = dir.join("usbfs_sim");
+        let _cleanup = CleanupFile(path.clone());
+        let path_str = path.to_string_lossy().into_owned();
+
+        let holder = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("create usbfs test file");
+
+        let probe_lock = try_lock_nonblocking(&path_str).expect("unlocked node acquires flock");
+        probe_lock.unlock().unwrap();
+
+        holder.lock().unwrap();
+        let err = try_lock_nonblocking(&path_str).unwrap_err();
+        assert!(err.contains("device busy"), "unexpected error: {err}");
+        holder.unlock().unwrap();
+
+        let probe_lock2 = try_lock_nonblocking(&path_str).expect("re-acquires after unlock");
+        probe_lock2.unlock().unwrap();
     }
 }

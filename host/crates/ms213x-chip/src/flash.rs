@@ -243,7 +243,15 @@ impl<T: Transport> Device<T> {
             match self.try_bulk_report3_chunk_unchecked(offset, first_len, &mut bulk_buf) {
                 Ok(n) => {
                     let check8 = self.read_flash_8_unchecked(offset)?;
-                    if n >= 8 && bulk_buf[1..9] == check8 {
+                    let head_ok = n >= 8 && bulk_buf[1..9] == check8;
+                    let tail_ok = if head_ok && n >= 16 {
+                        let tail_ofs = offset + (n as u32) - 8;
+                        let tail8 = self.read_flash_8_unchecked(tail_ofs)?;
+                        bulk_buf[1 + n - 8..1 + n] == tail8
+                    } else {
+                        head_ok
+                    };
+                    if head_ok && tail_ok {
                         out.extend_from_slice(&bulk_buf[1..1 + n]);
                         done += n as u32;
                         progress(done, len);
@@ -261,10 +269,10 @@ impl<T: Transport> Device<T> {
                 }
                 Err(_) => {
                     warnings.push(if self.info.unshifted_report1 {
-                        "Report 3 bulk flash read unavailable on host HID stack; falling back to 0xE7+Report1"
+                        "Report 3 bulk flash read unavailable (active stream or host HID stack); falling back to 0xE7+Report1"
                             .into()
                     } else {
-                        "Report 3 bulk flash read unavailable on host HID stack; falling back to 0xF7/0xF5"
+                        "Report 3 bulk flash read unavailable (active stream or host HID stack); falling back to 0xF7/0xF5"
                             .into()
                     });
                 }
