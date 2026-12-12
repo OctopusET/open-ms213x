@@ -131,7 +131,6 @@ static __xdata uint8_t  hud_up_s;
 static __xdata uint8_t  hud_sec_dirty;
 
 /* Module-private XRAM scratch keeps DSEG slocs at 0 B. */
-static __xdata uint16_t hud_win_page;
 static __xdata uint8_t  hud_wb[4];
 static __xdata uint8_t  hud_str[50];
 static __xdata uint8_t  hud_str_len;
@@ -231,28 +230,35 @@ static void hud_fill_band(uint8_t y0, uint8_t h, uint8_t pal_idx) MS_SAMEBANK
     }
 }
 
-/* Write 1 32-bit SDRAM word via 0xF057/0xF058 window with cached page select. */
+/* Write 1 aligned 32-bit SDRAM word via 0xF057/0xF058 window.
+ * MS2131S silicon law: ZERO XRAM accesses while REG_WIN_PAGE_HI[7] == 1, and
+ * EA = 0 so no ISR can touch XRAM while the SDRAM aperture is open. */
 static void hud_win_write_word(uint8_t addr_hi, uint16_t addr_lo) MS_SAMEBANK
 {
     uint16_t page = (uint16_t)(((uint16_t)addr_hi << 6)
                                | (uint16_t)((uint8_t)(addr_lo >> 8) >> 2));
-    uint16_t ofs  = (uint16_t)((addr_lo & 0x03FFU) << 2);
+    __data uint8_t p_lo = (uint8_t)page;
+    __data uint8_t p_hi = (uint8_t)(0x80U | ((uint8_t)(page >> 8) & 0x7FU));
+    __data uint8_t b0 = hud_wb[0];
+    __data uint8_t b1 = hud_wb[1];
+    __data uint8_t b2 = hud_wb[2];
+    __data uint8_t b3 = hud_wb[3];
+    __data uint8_t saved_ea;
+    __xdata volatile uint8_t * __data dst =
+        (__xdata volatile uint8_t *)(XRAM_SDRAM_WIN_BASE
+                                     + (uint16_t)((addr_lo & 0x03FFU) << 2));
 
-    if (page != hud_win_page) {
-        hud_win_page = page;
-        XBYTE[REG_WIN_PAGE_LO] = (uint8_t)page;
-        XBYTE[REG_WIN_PAGE_HI] = (uint8_t)(0x80U | ((uint8_t)(page >> 8) & 0x7FU));
-    }
-    XBYTE[XRAM_SDRAM_WIN_BASE + ofs]      = hud_wb[0];
-    XBYTE[XRAM_SDRAM_WIN_BASE + ofs + 1U] = hud_wb[1];
-    XBYTE[XRAM_SDRAM_WIN_BASE + ofs + 2U] = hud_wb[2];
-    XBYTE[XRAM_SDRAM_WIN_BASE + ofs + 3U] = hud_wb[3];
-}
-
-static void hud_win_close(void) MS_SAMEBANK
-{
-    hud_win_page = 0xFFFFU;
+    saved_ea = EA ? 1U : 0U;
+    EA = 0;
+    XBYTE[REG_WIN_PAGE_LO] = p_lo;
+    XBYTE[REG_WIN_PAGE_HI] = p_hi;
+    dst[0] = b0;
+    dst[1] = b1;
+    dst[2] = b2;
+    dst[3] = b3;
     XBYTE[REG_WIN_PAGE_HI] = 0x00U;
+    if (saved_ea != 0U)
+        EA = 1;
 }
 
 /* Return 6-bit mask for row r (0..6) of glyph ch: bit5..bit1 = 5 glyph px, bit0 = 0 space. */
@@ -326,8 +332,6 @@ static void hud_render_text(uint8_t row_y, uint16_t start_x,
     hud_bg_cb = hud_pal[bg_pal][1];
     hud_bg_cr = hud_pal[bg_pal][2];
 
-    hud_win_page = 0xFFFFU;
-
     for (hud_row = 0U; hud_row < 7U; hud_row++) {
         uint8_t y = (uint8_t)(hud_ry + (uint8_t)(hud_row << 1));
 
@@ -352,7 +356,6 @@ static void hud_render_text(uint8_t row_y, uint16_t start_x,
                 hud_emit_pair_yuy2();
         }
     }
-    hud_win_close();
 }
 
 static void hud_str_reset(void) MS_SAMEBANK
@@ -532,7 +535,6 @@ void hud_init(void)
     hud_last_spd = 0xFFU;
     hud_last_edid = 0xFFU;
     hud_last_aud = 0xFFU;
-    hud_win_page = 0xFFFFU;
     hud_up_h = 0U;
     hud_up_m = 0U;
     hud_up_s = 0U;
@@ -580,7 +582,7 @@ void hud_exit(void)
         return;
     hud_active = 0U;
     hud_drawn = 0U;
-    hud_win_close();
+    XBYTE[REG_WIN_PAGE_HI]     = 0x00U;
     XBYTE[REG_RX_F582]        &= (uint8_t)~0x08U;
     XBYTE[REG_S_NV12_UV_FE82] &= (uint8_t)~0x08U;
     XBYTE[REG_RX_F510]        |= 0x08U;

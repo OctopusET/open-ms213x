@@ -177,9 +177,15 @@ static __xdata uint8_t  osd_band_uv_ahi[4];
 
 static void osd_spi_step(void) MS_SAMEBANK
 {
+    uint8_t saved_ahi;
+    uint16_t saved_alo;
+
     osd_spi_ex0 = EX0 ? 1U : 0U;
     EX0 = 0;
+    saved_ahi = spi_ahi;
+    saved_alo = spi_alo;
     spi_read(osd_spi_addr, (uint16_t)osd_spi_chunk, &osd_line_buf[osd_spi_ofs]);
+    spi_set_addr24(saved_ahi, saved_alo);
     EX0 = osd_spi_ex0;
 }
 
@@ -226,19 +232,34 @@ static void osd_probe_flash(void) MS_SAMEBANK
     osd_flash_state = OSD_FLASH_BLANK;
 }
 
-/* Explicit byte writes keep 32-bit SDRAM window byte order compiler-independent. */
+/* Explicit byte writes keep 32-bit SDRAM window byte order compiler-independent.
+ * MS2131S silicon law: ZERO XRAM accesses while REG_WIN_PAGE_HI[7] == 1, and
+ * EA = 0 so no ISR can touch XRAM while the SDRAM aperture is open. */
 static void osd_win_write_wb(uint32_t word_addr) MS_SAMEBANK
 {
     uint16_t page = (uint16_t)(word_addr >> 10);
-    uint16_t ofs = (uint16_t)((word_addr & 0x03FFUL) << 2);
+    __data uint8_t p_lo = (uint8_t)page;
+    __data uint8_t p_hi = (uint8_t)(0x80U | ((uint8_t)(page >> 8) & 0x7FU));
+    __data uint8_t b0 = osd_wb[0];
+    __data uint8_t b1 = osd_wb[1];
+    __data uint8_t b2 = osd_wb[2];
+    __data uint8_t b3 = osd_wb[3];
+    __data uint8_t saved_ea;
+    __xdata volatile uint8_t * __data dst =
+        (__xdata volatile uint8_t *)(XRAM_SDRAM_WIN_BASE
+                                     + (uint16_t)((word_addr & 0x03FFUL) << 2));
 
-    XBYTE[REG_WIN_PAGE_LO] = (uint8_t)page;
-    XBYTE[REG_WIN_PAGE_HI] = (uint8_t)(0x80U | ((uint8_t)(page >> 8) & 0x7FU));
-    XBYTE[XRAM_SDRAM_WIN_BASE + ofs]      = osd_wb[0];
-    XBYTE[XRAM_SDRAM_WIN_BASE + ofs + 1U] = osd_wb[1];
-    XBYTE[XRAM_SDRAM_WIN_BASE + ofs + 2U] = osd_wb[2];
-    XBYTE[XRAM_SDRAM_WIN_BASE + ofs + 3U] = osd_wb[3];
+    saved_ea = EA ? 1U : 0U;
+    EA = 0;
+    XBYTE[REG_WIN_PAGE_LO] = p_lo;
+    XBYTE[REG_WIN_PAGE_HI] = p_hi;
+    dst[0] = b0;
+    dst[1] = b1;
+    dst[2] = b2;
+    dst[3] = b3;
     XBYTE[REG_WIN_PAGE_HI] = 0x00U;
+    if (saved_ea != 0U)
+        EA = 1;
 }
 
 static void osd_draw_nv12_row(void) MS_SAMEBANK
