@@ -30,9 +30,6 @@ pub enum FwtoolError {
     #[error("protocol/container error: {0}")]
     Proto(#[from] ProtoError),
 
-    #[error("JSON error: {0}")]
-    Json(#[from] serde_json::Error),
-
     #[error("Intel HEX parse error (line {line}): {msg}")]
     Ihex { line: usize, msg: String },
 

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use ms213x_proto::cfg::{
@@ -9,7 +8,7 @@ use ms213x_proto::cfg::{
 };
 use ms213x_proto::edid_presets::{find_preset, preset_names_csv};
 use ms213x_proto::image::{
-    OSD_LOGO_RAW_LEN, OSD_SLOT0_OFFSET, OsdFit, encode_osd_4bpp_from_rgba, parse_image,
+    OSD_LOGO_RAW_LEN, OSD_SLOT0_OFFSET, OsdFit, encode_osd_4bpp_from_png, parse_image,
     patch_v3b_osd_slot0, sha256_hex,
 };
 use serde::Serialize;
@@ -81,93 +80,6 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn decode_png_to_rgba8(path: &Path) -> Result<(u32, u32, Vec<u8>), CliError> {
-    let file = std::fs::File::open(path).map_err(|e| {
-        CliError::operational(format!("failed to open OSD PNG {}: {e}", path.display()))
-    })?;
-    let mut decoder = png::Decoder::new(BufReader::new(file));
-    decoder.set_transformations(
-        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
-    );
-    let mut reader = decoder.read_info().map_err(|e| {
-        CliError::operational(format!("failed to decode OSD PNG {}: {e}", path.display()))
-    })?;
-    let buf_size = reader.output_buffer_size().ok_or_else(|| {
-        CliError::operational(format!(
-            "OSD PNG {} exceeds supported output buffer size",
-            path.display()
-        ))
-    })?;
-    let mut buf = vec![0u8; buf_size];
-    let info = reader.next_frame(&mut buf).map_err(|e| {
-        CliError::operational(format!("failed to read OSD PNG {}: {e}", path.display()))
-    })?;
-    if info.bit_depth != png::BitDepth::Eight {
-        return Err(CliError::operational(format!(
-            "unexpected decoded bit depth {:?} for OSD PNG {}",
-            info.bit_depth,
-            path.display()
-        )));
-    }
-    let samples = &buf[..info.buffer_size()];
-    let pixel_count = (info.width as usize)
-        .checked_mul(info.height as usize)
-        .ok_or_else(|| CliError::operational("OSD PNG dimensions overflow pixel count"))?;
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => {
-            if samples.len() != pixel_count * 4 {
-                return Err(CliError::operational(
-                    "decoded RGBA PNG buffer size mismatch",
-                ));
-            }
-            samples.to_vec()
-        }
-        png::ColorType::Rgb => {
-            if samples.len() != pixel_count * 3 {
-                return Err(CliError::operational(
-                    "decoded RGB PNG buffer size mismatch",
-                ));
-            }
-            let mut out = Vec::with_capacity(pixel_count * 4);
-            for px in samples.as_chunks::<3>().0 {
-                out.extend_from_slice(&[px[0], px[1], px[2], 0xFF]);
-            }
-            out
-        }
-        png::ColorType::GrayscaleAlpha => {
-            if samples.len() != pixel_count * 2 {
-                return Err(CliError::operational(
-                    "decoded GrayscaleAlpha PNG buffer size mismatch",
-                ));
-            }
-            let mut out = Vec::with_capacity(pixel_count * 4);
-            for px in samples.as_chunks::<2>().0 {
-                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
-            }
-            out
-        }
-        png::ColorType::Grayscale => {
-            if samples.len() != pixel_count {
-                return Err(CliError::operational(
-                    "decoded Grayscale PNG buffer size mismatch",
-                ));
-            }
-            let mut out = Vec::with_capacity(pixel_count * 4);
-            for &y in samples {
-                out.extend_from_slice(&[y, y, y, 0xFF]);
-            }
-            out
-        }
-        png::ColorType::Indexed => {
-            return Err(CliError::operational(format!(
-                "OSD PNG {} remained indexed after EXPAND transformation",
-                path.display()
-            )));
-        }
-    };
-    Ok((info.width, info.height, rgba))
-}
-
 fn load_osd_slot0(
     opts: &PatchFwOptions,
 ) -> Result<Option<([u8; OSD_LOGO_RAW_LEN], String)>, CliError> {
@@ -177,9 +89,16 @@ fn load_osd_slot0(
         ));
     }
     if let Some(ref png_path) = opts.osd_png {
-        let (width, height, rgba) = decode_png_to_rgba8(png_path)?;
-        let slot0 = encode_osd_4bpp_from_rgba(width, height, &rgba, opts.osd_fit, opts.osd_dither)
-            .map_err(|e| CliError::operational(e.to_string()))?;
+        let png_bytes = std::fs::read(png_path).map_err(|e| {
+            CliError::operational(format!(
+                "failed to read OSD PNG {}: {e}",
+                png_path.display()
+            ))
+        })?;
+        let (width, height, slot0) =
+            encode_osd_4bpp_from_png(&png_bytes, opts.osd_fit, opts.osd_dither).map_err(|e| {
+                CliError::operational(format!("OSD PNG {}: {e}", png_path.display()))
+            })?;
         let source = format!(
             "png {}x{}, fit={}, dither={}",
             width, height, opts.osd_fit, opts.osd_dither

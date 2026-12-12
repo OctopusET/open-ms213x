@@ -3,14 +3,13 @@
 //! Pack and roundtrip-verify `3C C3` V2 flat and V3/V3b banked SPI NOR containers.
 
 use std::fs;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use ms213x_proto::cfg::{crc16_ccitt_false, find_mscf_magic_positions, stamp_mscf_in_code};
 use ms213x_proto::image::{
     ContainerKind, HEADER_LEN, OSD_BYTE_LEN, OSD_SLOT0_OFFSET, OsdFit, PackOptions,
-    RoundtripReport, V3_BANKED_CODE_LEN, encode_osd_4bpp_from_rgba, pack_v2, pack_v3,
+    RoundtripReport, V3_BANKED_CODE_LEN, encode_osd_4bpp_from_png, pack_v2, pack_v3,
     roundtrip_verify,
 };
 
@@ -92,45 +91,7 @@ fn load_osd_bytes(path: &Path) -> Result<Vec<u8>, FwtoolError> {
     if !raw.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Ok(raw);
     }
-    let mut decoder = png::Decoder::new(Cursor::new(&raw));
-    decoder.set_transformations(
-        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
-    );
-    let mut reader = decoder
-        .read_info()
-        .map_err(|e| FwtoolError::Check(format!("failed to decode PNG {}: {e}", path.display())))?;
-    let buf_size = reader.output_buffer_size().ok_or_else(|| {
-        FwtoolError::Check(format!("PNG {} buffer size overflow", path.display()))
-    })?;
-    let mut buf = vec![0u8; buf_size];
-    let info = reader
-        .next_frame(&mut buf)
-        .map_err(|e| FwtoolError::Check(format!("failed to read PNG {}: {e}", path.display())))?;
-    let samples = &buf[..info.buffer_size()];
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => samples.to_vec(),
-        png::ColorType::Rgb => samples
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|px| [px[0], px[1], px[2], 0xFF])
-            .collect(),
-        png::ColorType::GrayscaleAlpha => samples
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|px| [px[0], px[0], px[0], px[1]])
-            .collect(),
-        png::ColorType::Grayscale => samples.iter().flat_map(|&y| [y, y, y, 0xFF]).collect(),
-        png::ColorType::Indexed => {
-            return Err(FwtoolError::Check(format!(
-                "PNG {} remained indexed after EXPAND",
-                path.display()
-            )));
-        }
-    };
-    let encoded =
-        encode_osd_4bpp_from_rgba(info.width, info.height, &rgba, OsdFit::Contain, false)?;
+    let (_, _, encoded) = encode_osd_4bpp_from_png(&raw, OsdFit::Contain, false)?;
     Ok(encoded.to_vec())
 }
 

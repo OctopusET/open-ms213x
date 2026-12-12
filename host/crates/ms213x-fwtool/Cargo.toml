@@ -18,9 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-ms213x-proto.workspace = true
-png.workspace = true
-serde_json.workspace = true
+ms213x-proto = { workspace = true, features = ["osd-png"] }
 thiserror.workspace = true
 
 [lints]

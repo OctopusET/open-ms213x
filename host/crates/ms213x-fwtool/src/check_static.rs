@@ -18,7 +18,8 @@ use ms213x_proto::cfg::{
 use ms213x_proto::edid::{EDID_HEADER, block_checksum_valid};
 use ms213x_proto::image::{
     ContainerKind, HEADER_LEN, OSD_BYTE_LEN, OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END,
-    V2_MAX_CODE_LEN, V3_BANKED_CODE_LEN, V3_TRAILER_END, parse_image, roundtrip_verify,
+    V2_MAX_CODE_LEN, V3_BANKED_CODE_LEN, V3_TRAILER_END, extract_image_edids, parse_image,
+    roundtrip_verify,
 };
 
 use crate::FwtoolError;
@@ -52,9 +53,6 @@ pub struct CheckStaticArgs {
     /// Verify a banked V3/V3b build (`CODE MAP BIN` instead of `RAW MAP MEM BIN`).
     #[arg(long)]
     pub v3: bool,
-    /// Skip external `ms213x` CLI cross-check (in-process `ms213x-proto` checks still run).
-    #[arg(long)]
-    pub no_ms213x: bool,
     /// Optional filename prefix filtering `.asm` files in the build directory.
     #[arg(long)]
     pub asm_prefix: Option<String>,
@@ -742,186 +740,27 @@ pub fn run_edid_decode_bytes(edid_bytes: &[u8]) -> Result<(), FwtoolError> {
     Ok(())
 }
 
-/// Locate the built or installed `ms213x` CLI binary (checks `$MS213X`, sibling dir, `PATH`).
-pub fn find_ms213x() -> Result<PathBuf, FwtoolError> {
-    if let Ok(env_bin) = env::var("MS213X") {
-        let p = PathBuf::from(&env_bin);
-        if p.is_file() {
-            return Ok(p);
-        }
-    }
-    let exe_name = if cfg!(windows) {
-        "ms213x.exe"
-    } else {
-        "ms213x"
-    };
-    if let Ok(cur_exe) = env::current_exe()
-        && let Some(dir) = cur_exe.parent()
-    {
-        let sibling = dir.join(exe_name);
-        if sibling.is_file() {
-            return Ok(sibling);
-        }
-    }
-    if let Some(found) = find_in_path("ms213x") {
-        return Ok(found);
-    }
-    Err(check_err(
-        "ms213x binary not found (build host/ or set MS213X)",
-    ))
-}
-
-fn verify_ms213x_cli_inspect(
-    bin_path: &Path,
-    expected_kind_str: &str,
-    expected_code_len: usize,
-    v3_expect: Option<(usize, bool)>,
-) -> Result<(serde_json::Value, Vec<u8>), FwtoolError> {
-    let ms213x = find_ms213x()?;
-    let parent = bin_path.parent().unwrap_or_else(|| Path::new("."));
-    let edid_out = parent.join(format!(".extracted_edid_{}.bin", std::process::id()));
-
-    let output = Command::new(&ms213x)
-        .args([
-            "--json",
-            "inspect",
-            &bin_path.to_string_lossy(),
-            "--extract-edid",
-            &edid_out.to_string_lossy(),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|source| FwtoolError::IoPath {
-            path: ms213x,
-            source,
-        })?;
-
-    let edid_read = fs::read(&edid_out);
-    let _ = fs::remove_file(&edid_out);
-
-    if !output.status.success() {
-        return Err(check_err(format!(
-            "ms213x inspect failed (rc={}): {} {}",
-            output.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&output.stderr).trim(),
-            String::from_utf8_lossy(&output.stdout).trim()
-        )));
-    }
-
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    if report.get("container_kind").and_then(|v| v.as_str()) != Some(expected_kind_str) {
-        return Err(check_err(format!(
-            "unexpected container_kind: {:?} != {expected_kind_str}",
-            report.get("container_kind")
-        )));
-    }
-    if report.get("header_checksum_ok").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(check_err("header_checksum_ok is false"));
-    }
-    if report.get("code_checksum_ok").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(check_err("code_checksum_ok is false"));
-    }
-    if report.get("code_len").and_then(|v| v.as_u64()) != Some(expected_code_len as u64) {
-        return Err(check_err(format!(
-            "container code_len {:?} != expected {expected_code_len}",
-            report.get("code_len")
-        )));
-    }
-    let edids = report
-        .get("edids")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| check_err("missing edids array in ms213x inspect output"))?;
+fn extract_single_edid(bin_bytes: &[u8], expected_edid: &[u8]) -> Result<Vec<u8>, FwtoolError> {
+    let edids = extract_image_edids(bin_bytes)?;
     if edids.len() != 1 {
         return Err(check_err(format!(
-            "expected exactly 1 embedded EDID, found {}",
+            "expected exactly 1 extracted EDID, found {}",
             edids.len()
         )));
     }
-    let edid_sum = edids[0]
-        .get("summary")
-        .ok_or_else(|| check_err("missing edids[0].summary"))?;
-    if edid_sum.get("checksums_valid").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(check_err("embedded EDID checksums_valid is false"));
-    }
-    if edid_sum.get("size_bytes").and_then(|v| v.as_u64()) != Some(256) {
-        return Err(check_err(format!(
-            "unexpected embedded EDID size: {:?}",
-            edid_sum.get("size_bytes")
-        )));
-    }
-    let edid_bytes = edid_read
-        .map_err(|_| check_err(format!("extracted EDID missing at {}", edid_out.display())))?;
+    let (_, edid_bytes) = edids.into_iter().next().unwrap();
     if edid_bytes.len() != 256 {
         return Err(check_err(format!(
             "extracted EDID wrong size ({} B)",
             edid_bytes.len()
         )));
     }
-
-    if let Some((expected_file_size, has_osd)) = v3_expect {
-        if report.get("file_size").and_then(|v| v.as_u64()) != Some(expected_file_size as u64) {
-            return Err(check_err(format!(
-                "unexpected V3 file_size: {:?} != {expected_file_size}",
-                report.get("file_size")
-            )));
-        }
-        if report
-            .get("header")
-            .and_then(|h| h.get("code_len_field"))
-            .and_then(|v| v.as_u64())
-            != Some(0x8000)
-        {
-            return Err(check_err("unexpected V3 code_len_field"));
-        }
-        let rep_osd = report
-            .get("mscf")
-            .and_then(|m| m.get("caps"))
-            .and_then(|c| c.get("osd"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if rep_osd != has_osd {
-            return Err(check_err(format!(
-                "ms213x inspect mscf.caps.osd={rep_osd} != {has_osd}"
-            )));
-        }
-        let osd_slots = report
-            .get("osd_slots")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if has_osd {
-            if osd_slots.len() != 1
-                || osd_slots[0].get("present").and_then(|v| v.as_bool()) != Some(true)
-            {
-                return Err(check_err(format!(
-                    "expected present osd_slots[0] in V3b report: {osd_slots:?}"
-                )));
-            }
-            if osd_slots[0].get("offset").and_then(|v| v.as_u64()) != Some(OSD_SLOT0_OFFSET as u64)
-                || osd_slots[0].get("byte_len").and_then(|v| v.as_u64())
-                    != Some(OSD_BYTE_LEN as u64)
-            {
-                return Err(check_err(format!(
-                    "unexpected V3b osd_slots[0] geometry: {:?}",
-                    osd_slots[0]
-                )));
-            }
-            if osd_slots[0]
-                .get("preceding_pad_clean")
-                .and_then(|v| v.as_bool())
-                != Some(true)
-            {
-                return Err(check_err("V3b osd_slots[0].preceding_pad_clean is false"));
-            }
-        } else if !osd_slots.is_empty() {
-            return Err(check_err(format!(
-                "unexpected osd_slots in V3a report: {osd_slots:?}"
-            )));
-        }
+    if edid_bytes.as_slice() != expected_edid {
+        return Err(check_err(
+            "extracted EDID bytes differ from _fallback_edid in CODE",
+        ));
     }
-
-    Ok((report, edid_bytes))
+    Ok(edid_bytes)
 }
 
 fn check_proto_container(
@@ -1007,7 +846,6 @@ fn run_v2(
     map_path: &Path,
     mem_path: &Path,
     v2_path: &Path,
-    no_ms213x: bool,
     asm_prefix: Option<&str>,
 ) -> Result<(), FwtoolError> {
     let code = read_bytes(raw_path)?;
@@ -1121,27 +959,15 @@ fn run_v2(
     let mscf = check_mscf(&code, &v2_bytes, &syms, false)?;
     let _ = roundtrip_verify(&v2_bytes)?;
     let proto_rep = check_proto_container(&v2_bytes, ContainerKind::V2Flat, code_len, None)?;
-
-    let inspect_note = if no_ms213x {
-        run_edid_decode_bytes(&code[mscf.edid_addr..mscf.edid_addr + 256])?;
-        format!(
-            "v2_inspect=SKIP(--no-ms213x) hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid-decode=PASS",
-            proto_rep.stored_header_sum, proto_rep.stored_code_sum
-        )
-    } else {
-        let (cli_rep, edid_bytes) = verify_ms213x_cli_inspect(v2_path, "v2_flat", code_len, None)?;
-        run_edid_decode_bytes(&edid_bytes)?;
-        let edid_sum = &proto_rep.edids[0].summary;
-        let mon = edid_sum.monitor_name.as_deref().unwrap_or("None");
-        let cdate = cli_rep
-            .get("compile_date")
-            .and_then(|v| v.as_str())
-            .unwrap_or("None");
-        format!(
-            "v2_inspect=OK hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid={}/{}(edid-decode=PASS) compile_date={cdate}",
-            proto_rep.stored_header_sum, proto_rep.stored_code_sum, edid_sum.manufacturer, mon
-        )
-    };
+    let edid_bytes = extract_single_edid(&v2_bytes, &code[mscf.edid_addr..mscf.edid_addr + 256])?;
+    run_edid_decode_bytes(&edid_bytes)?;
+    let edid_sum = &proto_rep.edids[0].summary;
+    let mon = edid_sum.monitor_name.as_deref().unwrap_or("None");
+    let cdate = proto_rep.compile_date.as_deref().unwrap_or("None");
+    let inspect_note = format!(
+        "v2_inspect=OK hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid={}/{}(edid-decode=PASS) compile_date={cdate}",
+        proto_rep.stored_header_sum, proto_rep.stored_code_sum, edid_sum.manufacturer, mon
+    );
 
     println!(
         "PASS static checks: code={code_len}B (0x{code_len:04X}) XSEG={l_xseg}B XISEG={l_xiseg}B \
@@ -1157,7 +983,6 @@ fn run_v3(
     code_path: &Path,
     map_path: &Path,
     v3_path: &Path,
-    no_ms213x: bool,
     asm_prefix: Option<&str>,
 ) -> Result<(), FwtoolError> {
     let code = read_bytes(code_path)?;
@@ -1370,7 +1195,7 @@ fn run_v3(
     let mscf = check_mscf(&code, &v3_bytes, &syms, true)?;
     let has_osd = (mscf.cap_flags & 0x40) != 0;
 
-    let (expected_kind, expected_kind_str, expected_file_size) = if has_osd {
+    let (expected_kind, expected_file_size) = if has_osd {
         if v3_bytes.len() != OSD_SLOT0_PADDED_END {
             return Err(check_err(format!(
                 "MS_CAP_OSD requires {OSD_SLOT0_PADDED_END} B V3b container, got {} B",
@@ -1401,11 +1226,7 @@ fn run_v3(
                 "V3b OSD slot 0 at 0x1A000..0x1C719 is blank 0xFF",
             ));
         }
-        (
-            ContainerKind::V3bBankedOsd,
-            "v3b_banked_osd",
-            OSD_SLOT0_PADDED_END,
-        )
+        (ContainerKind::V3bBankedOsd, OSD_SLOT0_PADDED_END)
     } else {
         if v3_bytes.len() != V3_TRAILER_END {
             return Err(check_err(format!(
@@ -1413,7 +1234,7 @@ fn run_v3(
                 v3_bytes.len()
             )));
         }
-        (ContainerKind::V3Banked, "v3_banked", V3_TRAILER_END)
+        (ContainerKind::V3Banked, V3_TRAILER_END)
     };
 
     let _ = roundtrip_verify(&v3_bytes)?;
@@ -1423,42 +1244,20 @@ fn run_v3(
         V3_BANKED_CODE_LEN,
         Some((expected_file_size, has_osd)),
     )?;
-
-    let inspect_note = if no_ms213x {
-        run_edid_decode_bytes(&code[mscf.edid_addr..mscf.edid_addr + 256])?;
-        let v3_tag = if has_osd {
-            "v3b_inspect=SKIP(--no-ms213x,116736B)"
-        } else {
-            "v3_inspect=SKIP(--no-ms213x)"
-        };
-        format!(
-            "{v3_tag} hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid-decode=PASS",
-            proto_rep.stored_header_sum, proto_rep.stored_code_sum
-        )
+    let edid_bytes = extract_single_edid(&v3_bytes, &code[mscf.edid_addr..mscf.edid_addr + 256])?;
+    run_edid_decode_bytes(&edid_bytes)?;
+    let edid_sum = &proto_rep.edids[0].summary;
+    let mon = edid_sum.monitor_name.as_deref().unwrap_or("None");
+    let cdate = proto_rep.compile_date.as_deref().unwrap_or("None");
+    let v3_tag = if has_osd {
+        "v3b_inspect=OK(116736B,osd_slot0=present)"
     } else {
-        let (cli_rep, edid_bytes) = verify_ms213x_cli_inspect(
-            v3_path,
-            expected_kind_str,
-            V3_BANKED_CODE_LEN,
-            Some((expected_file_size, has_osd)),
-        )?;
-        run_edid_decode_bytes(&edid_bytes)?;
-        let edid_sum = &proto_rep.edids[0].summary;
-        let mon = edid_sum.monitor_name.as_deref().unwrap_or("None");
-        let cdate = cli_rep
-            .get("compile_date")
-            .and_then(|v| v.as_str())
-            .unwrap_or("None");
-        let v3_tag = if has_osd {
-            "v3b_inspect=OK(116736B,osd_slot0=present)"
-        } else {
-            "v3_inspect=OK"
-        };
-        format!(
-            "{v3_tag} hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid={}/{}(edid-decode=PASS) compile_date={cdate}",
-            proto_rep.stored_header_sum, proto_rep.stored_code_sum, edid_sum.manufacturer, mon
-        )
+        "v3_inspect=OK"
     };
+    let inspect_note = format!(
+        "{v3_tag} hsum=0x{:04X} csum=0x{:04X} roundtrip=OK edid={}/{}(edid-decode=PASS) compile_date={cdate}",
+        proto_rep.stored_header_sum, proto_rep.stored_code_sum, edid_sum.manufacturer, mon
+    );
 
     let cseg_len = areas.get("CSEG").map_or(0, |a| a.1);
     let const_len = areas.get("CONST").map_or(0, |a| a.1);
@@ -1488,13 +1287,7 @@ fn run_v3(
 pub fn run_cli(args: CheckStaticArgs) -> Result<(), FwtoolError> {
     let asm_prefix = args.asm_prefix.as_deref();
     if args.v3 && args.paths.len() == 3 {
-        return run_v3(
-            &args.paths[0],
-            &args.paths[1],
-            &args.paths[2],
-            args.no_ms213x,
-            asm_prefix,
-        );
+        return run_v3(&args.paths[0], &args.paths[1], &args.paths[2], asm_prefix);
     }
     if !args.v3 && args.paths.len() == 4 {
         return run_v2(
@@ -1502,12 +1295,11 @@ pub fn run_cli(args: CheckStaticArgs) -> Result<(), FwtoolError> {
             &args.paths[1],
             &args.paths[2],
             &args.paths[3],
-            args.no_ms213x,
             asm_prefix,
         );
     }
     Err(check_err(
-        "usage: ms213x-fwtool check-static [--no-ms213x] [--asm-prefix PFX] RAW MAP MEM V2BIN | --v3 [--no-ms213x] [--asm-prefix PFX] CODE MAP V3BIN",
+        "usage: ms213x-fwtool check-static [--asm-prefix PFX] RAW MAP MEM V2BIN | --v3 [--asm-prefix PFX] CODE MAP V3BIN",
     ))
 }
 

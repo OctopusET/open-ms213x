@@ -1347,6 +1347,101 @@ pub fn encode_osd_4bpp_from_rgba(
     Ok(out)
 }
 
+/// Decode PNG image bytes into tightly packed 8-bit RGBA (`width * height * 4` bytes).
+#[cfg(feature = "osd-png")]
+pub fn decode_png_to_rgba8(png_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ProtoError> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| ProtoError::InvalidOsdInput(format!("failed to decode PNG: {e}")))?;
+    let buf_size = reader.output_buffer_size().ok_or_else(|| {
+        ProtoError::InvalidOsdInput("PNG exceeds supported output buffer size".into())
+    })?;
+    let mut buf = vec![0u8; buf_size];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| ProtoError::InvalidOsdInput(format!("failed to read PNG frame: {e}")))?;
+    if info.bit_depth != png::BitDepth::Eight {
+        return Err(ProtoError::InvalidOsdInput(format!(
+            "unexpected decoded PNG bit depth {:?}",
+            info.bit_depth
+        )));
+    }
+    let samples = &buf[..info.buffer_size()];
+    let pixel_count = (info.width as usize)
+        .checked_mul(info.height as usize)
+        .ok_or_else(|| ProtoError::InvalidOsdInput("PNG dimensions overflow pixel count".into()))?;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => {
+            if samples.len() != pixel_count * 4 {
+                return Err(ProtoError::InvalidOsdInput(
+                    "decoded RGBA PNG buffer size mismatch".into(),
+                ));
+            }
+            samples.to_vec()
+        }
+        png::ColorType::Rgb => {
+            if samples.len() != pixel_count * 3 {
+                return Err(ProtoError::InvalidOsdInput(
+                    "decoded RGB PNG buffer size mismatch".into(),
+                ));
+            }
+            let mut out = Vec::with_capacity(pixel_count * 4);
+            for px in samples.as_chunks::<3>().0 {
+                out.extend_from_slice(&[px[0], px[1], px[2], 0xFF]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            if samples.len() != pixel_count * 2 {
+                return Err(ProtoError::InvalidOsdInput(
+                    "decoded GrayscaleAlpha PNG buffer size mismatch".into(),
+                ));
+            }
+            let mut out = Vec::with_capacity(pixel_count * 4);
+            for px in samples.as_chunks::<2>().0 {
+                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            if samples.len() != pixel_count {
+                return Err(ProtoError::InvalidOsdInput(
+                    "decoded Grayscale PNG buffer size mismatch".into(),
+                ));
+            }
+            let mut out = Vec::with_capacity(pixel_count * 4);
+            for &y in samples {
+                out.extend_from_slice(&[y, y, y, 0xFF]);
+            }
+            out
+        }
+        png::ColorType::Indexed => {
+            return Err(ProtoError::InvalidOsdInput(
+                "PNG remained indexed after EXPAND transformation".into(),
+            ));
+        }
+    };
+    Ok((info.width, info.height, rgba))
+}
+
+/// Decode a PNG image and encode it into the 10,010-byte 260x77 4bpp V3b OSD splash format.
+///
+/// Returns `(source_width, source_height, encoded_4bpp_bytes)`.
+#[cfg(feature = "osd-png")]
+pub fn encode_osd_4bpp_from_png(
+    png_bytes: &[u8],
+    fit: OsdFit,
+    dither: bool,
+) -> Result<(u32, u32, [u8; OSD_LOGO_RAW_LEN]), ProtoError> {
+    let (width, height, rgba) = decode_png_to_rgba8(png_bytes)?;
+    let encoded = encode_osd_4bpp_from_rgba(width, height, &rgba, fit, dither)?;
+    Ok((width, height, encoded))
+}
+
 /// Patch V3b OSD slot 0 (`0x01A000..0x01C71A`, 10,010 bytes) in place after validating
 /// the V3b container with [`validate_flash_image`] before and after mutation.
 pub fn patch_v3b_osd_slot0(
@@ -2117,5 +2212,46 @@ mod tests {
             &corrupt_v3b[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN],
             before_slot0.as_slice()
         );
+    }
+
+    #[cfg(feature = "osd-png")]
+    #[test]
+    fn encode_osd_4bpp_from_png_decodes_rgb_rgba_and_grayscale() {
+        let make_png = |color: png::ColorType, data: &[u8]| -> Vec<u8> {
+            let mut out = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut out, 2, 2);
+                enc.set_color(color);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut writer = enc.write_header().unwrap();
+                writer.write_image_data(data).unwrap();
+            }
+            out
+        };
+
+        let rgb_png = make_png(png::ColorType::Rgb, &[0xFF; 2 * 2 * 3]);
+        let (w, h, slot_rgb) = encode_osd_4bpp_from_png(&rgb_png, OsdFit::Stretch, false).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert!(slot_rgb.iter().all(|&b| b == 0xFF));
+
+        let rgba_png = make_png(png::ColorType::Rgba, &[0xFF, 0xFF, 0xFF, 0x00].repeat(4));
+        let (_, _, slot_rgba) =
+            encode_osd_4bpp_from_png(&rgba_png, OsdFit::Stretch, false).unwrap();
+        assert!(slot_rgba.iter().all(|&b| b == 0x00));
+
+        let gray_png = make_png(png::ColorType::Grayscale, &[0xFF; 4]);
+        let (_, _, slot_gray) =
+            encode_osd_4bpp_from_png(&gray_png, OsdFit::Contain, false).unwrap();
+        assert_eq!(slot_gray.len(), OSD_LOGO_RAW_LEN);
+        assert!(slot_gray.contains(&0xFF));
+
+        let ga_png = make_png(png::ColorType::GrayscaleAlpha, &[0xFF, 0xFF].repeat(4));
+        let (_, _, slot_ga) = encode_osd_4bpp_from_png(&ga_png, OsdFit::Stretch, false).unwrap();
+        assert!(slot_ga.iter().all(|&b| b == 0xFF));
+
+        assert!(matches!(
+            encode_osd_4bpp_from_png(b"not a png", OsdFit::Contain, false),
+            Err(ProtoError::InvalidOsdInput(_))
+        ));
     }
 }

@@ -603,9 +603,8 @@ if build_firmware
       test(
         'fw-static-' + vname,
         py3,
-        args: fw_exec_py + [fwtool_bin, 'check-static', '--asm-prefix', v_prefix] + ms213x_test_flags + [v_raw, v_map, v_mem, v_bin],
-        env: ms213x_test_env,
-        depends: [v_link_target, fw_target, v_bin_dep, fwtool_bin] + ms213x_test_deps,
+        args: fw_exec_py + [fwtool_bin, 'check-static', '--asm-prefix', v_prefix, v_raw, v_map, v_mem, v_bin],
+        depends: [v_link_target, fw_target, v_bin_dep, fwtool_bin],
         suite: 'firmware',
         timeout: 60,
       )
@@ -685,9 +684,8 @@ if build_firmware
       test(
         'fw-static-' + vname,
         py3,
-        args: fw_exec_py + [fwtool_bin, 'check-static', '--v3', '--asm-prefix', v_prefix] + ms213x_test_flags + [v_code, v_map, v_bin],
-        env: ms213x_test_env,
-        depends: [v_link_target, fw_target, v_bin_dep, fwtool_bin] + ms213x_test_deps,
+        args: fw_exec_py + [fwtool_bin, 'check-static', '--v3', '--asm-prefix', v_prefix, v_code, v_map, v_bin],
+        depends: [v_link_target, fw_target, v_bin_dep, fwtool_bin],
         suite: 'firmware',
         timeout: 60,
       )

@@ -474,8 +474,6 @@ version = "0.4.2"
 dependencies = [
  "clap",
  "ms213x-proto",
- "png",
- "serde_json",
  "thiserror",
 ]
 
@@ -494,6 +492,7 @@ dependencies = [
 name = "ms213x-proto"
 version = "0.4.2"
 dependencies = [
+ "png",
  "serde",
  "serde_json",
  "sha2",
