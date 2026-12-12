@@ -288,7 +288,8 @@ Updated every 10 ms by `hdmi_rx_poll()` (`+0x00..+0x1A`) and by ISRs
 | `+0x05` | `0x1F25` | 1 B | `hdmi_rx_poll` | `rx_state` (`0..4`) |
 | `+0x06..0x0D` | `0x1F26..0x1F2D` | 4 x LE16 | `hdmi_rx_poll` | `in_timing`: `hactive`, `vactive`, `vfreq` (x100 Hz), `pixclk` (10 kHz) |
 | `+0x0E` | `0x1F2E` | 1 B | `hdmi_rx_poll` | Packed input format: `[1:0]` `color_space`, `[3:2]` `color_depth`, `[7:4]` `clk_rpt` |
-| `+0x0F..0x11` | `0x1F2F..0x1F31` | 3 B | `hdmi_rx_poll` | `colorimetry`, `vic`, `avi_q_yq` |
+| `+0x0F..0x10` | `0x1F2F..0x1F30` | 2 B | `hdmi_rx_poll` | `colorimetry`, `vic` |
+| `+0x11` | `0x1F31` | 1 B | `hdmi_rx_poll` | `[5:4]` `avi_yq`, `[1:0]` `avi_q` (masked `0x33`), bit 6 `hdcp_encrypted` (`HDCP_STS[9]`), bit 7 `gcp_avmute` |
 | `+0x12..0x15` | `0x1F32..0x1F35` | 2 x LE16 | `hdmi_rx_poll` | `out_timing`: `hactive`, `vactive` |
 | `+0x16..0x17` | `0x1F36..0x1F37` | 2 B | `hdmi_rx_poll` | `stream_fps`, `cur_format` (`1..4`) |
 | `+0x18` | `0x1F38` | 1 B | `hdmi_rx_poll` | `rx_hdr_eotf` (`0..3`, or `0xFF` when `!hdr_valid`) |

@@ -249,6 +249,8 @@ pub struct TelemetryMirror {
     pub colorimetry: u8,
     pub vic: u8,
     pub avi_q_yq: u8,
+    pub hdcp_encrypted: bool,
+    pub gcp_avmute: bool,
     pub out_hactive: u16,
     pub out_vactive: u16,
     pub stream_fps: u8,
@@ -287,6 +289,7 @@ pub const fn decode_telemetry_mirror(buf: &[u8; XRAM_TELEMETRY_LEN]) -> Option<T
 
     let flags_raw = buf[0x04];
     let cs_cd = buf[0x0E];
+    let avi_q_hdcp = buf[0x11];
     let edid_state = buf[0x19];
 
     Some(TelemetryMirror {
@@ -311,7 +314,9 @@ pub const fn decode_telemetry_mirror(buf: &[u8; XRAM_TELEMETRY_LEN]) -> Option<T
         pixel_repetition: (cs_cd >> 4) & 0x0F,
         colorimetry: buf[0x0F],
         vic: buf[0x10],
-        avi_q_yq: buf[0x11],
+        avi_q_yq: avi_q_hdcp & 0x33,
+        hdcp_encrypted: (avi_q_hdcp & 0x40) != 0,
+        gcp_avmute: (avi_q_hdcp & 0x80) != 0,
         out_hactive: u16::from_le_bytes([buf[0x12], buf[0x13]]),
         out_vactive: u16::from_le_bytes([buf[0x14], buf[0x15]]),
         stream_fps: buf[0x16],
@@ -370,7 +375,7 @@ mod tests {
         buf[0x0E] = 2 | (1 << 2) | (1 << 4);
         buf[0x0F] = 6;
         buf[0x10] = 16;
-        buf[0x11] = 0x24;
+        buf[0x11] = 0x21;
         buf[0x12..0x14].copy_from_slice(&1280u16.to_le_bytes());
         buf[0x14..0x16].copy_from_slice(&720u16.to_le_bytes());
         buf[0x16] = 60;
@@ -402,7 +407,9 @@ mod tests {
         assert_eq!(tm.pixel_repetition, 1);
         assert_eq!(tm.colorimetry, 6);
         assert_eq!(tm.vic, 16);
-        assert_eq!(tm.avi_q_yq, 0x24);
+        assert_eq!(tm.avi_q_yq, 0x21);
+        assert!(!tm.hdcp_encrypted);
+        assert!(!tm.gcp_avmute);
         assert_eq!(tm.out_hactive, 1280);
         assert_eq!(tm.out_vactive, 720);
         assert_eq!(tm.stream_fps, 60);
@@ -431,5 +438,33 @@ mod tests {
             decode_telemetry_mirror(&buf).unwrap().hdr_eotf_name(),
             "none"
         );
+    }
+
+    #[test]
+    fn telemetry_mirror_masks_avi_q_yq_and_decodes_hdcp_and_gcp_avmute() {
+        let mut buf = [0u8; XRAM_TELEMETRY_LEN];
+        buf[0x00..0x02].copy_from_slice(&TELEMETRY_MAGIC);
+        buf[0x02] = TELEMETRY_VER;
+
+        // Bit 6 = HDCP encrypted; avi_q_yq preserves only bits [5:4] and [1:0].
+        buf[0x11] = 0x40 | 0x21;
+        let tm_hdcp = decode_telemetry_mirror(&buf).unwrap();
+        assert_eq!(tm_hdcp.avi_q_yq, 0x21);
+        assert!(tm_hdcp.hdcp_encrypted);
+        assert!(!tm_hdcp.gcp_avmute);
+
+        // Bit 7 = GCP AVMUTE; reserved bits [3:2] are masked out of avi_q_yq.
+        buf[0x11] = 0x80 | 0x1E;
+        let tm_avm = decode_telemetry_mirror(&buf).unwrap();
+        assert_eq!(tm_avm.avi_q_yq, 0x12);
+        assert!(!tm_avm.hdcp_encrypted);
+        assert!(tm_avm.gcp_avmute);
+
+        // Both bits set with full byte 0xFF masks avi_q_yq cleanly to 0x33.
+        buf[0x11] = 0xFF;
+        let tm_both = decode_telemetry_mirror(&buf).unwrap();
+        assert_eq!(tm_both.avi_q_yq, 0x33);
+        assert!(tm_both.hdcp_encrypted);
+        assert!(tm_both.gcp_avmute);
     }
 }

@@ -4113,37 +4113,37 @@ fn check_hdcp_telemetry_and_hud(
 
     let x_clean = &res.snapshot("tm_clean")?.x[..];
     let tm_clean = decode_tm_from_xram(x_clean, "tm_clean")?;
-    if (tm_clean.avi_q_yq & 0xC0) != 0x00 {
+    if tm_clean.hdcp_encrypted || tm_clean.gcp_avmute || (tm_clean.avi_q_yq & !0x33) != 0 {
         return Err(EmuError::Assertion(format!(
-            "{target}: clean signal set HDCP/AVMUTE bits: avi_q_yq=0x{:02X}",
-            tm_clean.avi_q_yq
+            "{target}: clean signal set HDCP/AVMUTE bits: hdcp={} gcp_avmute={} avi_q_yq=0x{:02X}",
+            tm_clean.hdcp_encrypted, tm_clean.gcp_avmute, tm_clean.avi_q_yq
         )));
     }
 
     let x_hdcp = &res.snapshot("tm_hdcp")?.x[..];
     let tm_hdcp = decode_tm_from_xram(x_hdcp, "tm_hdcp")?;
-    if (tm_hdcp.avi_q_yq & 0xC0) != 0x40 {
+    if !tm_hdcp.hdcp_encrypted || tm_hdcp.gcp_avmute || (tm_hdcp.avi_q_yq & !0x33) != 0 {
         return Err(EmuError::Assertion(format!(
-            "{target}: HDCP_STS[9] not reflected in telemetry +0x11[6]: 0x{:02X}",
-            tm_hdcp.avi_q_yq
+            "{target}: HDCP_STS[9] not reflected in telemetry +0x11[6]: hdcp={} gcp_avmute={} avi_q_yq=0x{:02X}",
+            tm_hdcp.hdcp_encrypted, tm_hdcp.gcp_avmute, tm_hdcp.avi_q_yq
         )));
     }
 
     let x_avm = &res.snapshot("tm_avmute")?.x[..];
     let tm_avm = decode_tm_from_xram(x_avm, "tm_avmute")?;
-    if (tm_avm.avi_q_yq & 0xC0) != 0x80 || !tm_avm.av_muted {
+    if tm_avm.hdcp_encrypted || !tm_avm.gcp_avmute || !tm_avm.av_muted {
         return Err(EmuError::Assertion(format!(
-            "{target}: GCP AVMUTE not reflected in telemetry +0x11[7]: 0x{:02X} av_muted={}",
-            tm_avm.avi_q_yq, tm_avm.av_muted
+            "{target}: GCP AVMUTE not reflected in telemetry +0x11[7]: hdcp={} gcp_avmute={} av_muted={}",
+            tm_avm.hdcp_encrypted, tm_avm.gcp_avmute, tm_avm.av_muted
         )));
     }
 
     let x_rst = &res.snapshot("tm_restored")?.x[..];
     let tm_rst = decode_tm_from_xram(x_rst, "tm_restored")?;
-    if (tm_rst.avi_q_yq & 0xC0) != 0x00 {
+    if tm_rst.hdcp_encrypted || tm_rst.gcp_avmute {
         return Err(EmuError::Assertion(format!(
-            "{target}: HDCP/AVMUTE bits did not clear: 0x{:02X}",
-            tm_rst.avi_q_yq
+            "{target}: HDCP/AVMUTE bits did not clear: hdcp={} gcp_avmute={}",
+            tm_rst.hdcp_encrypted, tm_rst.gcp_avmute
         )));
     }
 

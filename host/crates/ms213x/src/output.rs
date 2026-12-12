@@ -700,11 +700,13 @@ pub fn format_telemetry_fast(tm: &TelemetryMirror) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "State:        {} (rx_state={}, video_running={}, av_muted={})",
+        "State:        {} (rx_state={}, video_running={}, av_muted={}, hdcp={}, gcp_avmute={})",
         rx_state_name(tm.rx_state),
         tm.rx_state,
         tm.video_running,
-        tm.av_muted
+        tm.av_muted,
+        tm.hdcp_encrypted,
+        tm.gcp_avmute
     );
     if tm.signal_present {
         let mode = if tm.hdmi_flag { "HDMI" } else { "DVI" };
@@ -1908,11 +1910,9 @@ mod tests {
 
         let locked = decode_telemetry_mirror(&buf).unwrap();
         let locked_txt = format_telemetry_fast(&locked);
-        assert!(
-            locked_txt.contains(
-                "State:        locked (rx_state=4, video_running=true, av_muted=false)\n"
-            )
-        );
+        assert!(locked_txt.contains(
+            "State:        locked (rx_state=4, video_running=true, av_muted=false, hdcp=false, gcp_avmute=false)\n"
+        ));
         assert!(locked_txt.contains("Signal:       present (mode=HDMI, sync=+H+V)\n"));
         assert!(locked_txt.contains(
             "Input:        1920x1080p @ 59.94 Hz (pixclk=148.50 MHz, YCbCr 4:4:4, 10bpc, PR=0, colorimetry=BT.2020(9), VIC=16, interlaced=false)\n"
@@ -1949,12 +1949,24 @@ mod tests {
         buf[0x19] = 0x00;
         let nosig_txt = format_telemetry_fast(&decode_telemetry_mirror(&buf).unwrap());
         assert!(nosig_txt.contains(
-            "State:        no_signal (rx_state=0, video_running=false, av_muted=false)\n"
+            "State:        no_signal (rx_state=0, video_running=false, av_muted=false, hdcp=false, gcp_avmute=false)\n"
         ));
         assert!(nosig_txt.contains("Signal:       none (mode=none)\n"));
         assert!(nosig_txt.contains("Input:        none\n"));
         assert!(!nosig_txt.contains("HDR:"));
         assert!(nosig_txt.contains("EDID:         fallback(0) runtime_override=false\n"));
+
+        // 4. HDCP encrypted and GCP AVMUTE bits in +0x11[7:6] render in text and JSON.
+        buf[0x11] = 0xC0 | 0x21;
+        let hdcp_tm = decode_telemetry_mirror(&buf).unwrap();
+        let hdcp_txt = format_telemetry_fast(&hdcp_tm);
+        assert!(hdcp_txt.contains(
+            "State:        no_signal (rx_state=0, video_running=false, av_muted=false, hdcp=true, gcp_avmute=true)\n"
+        ));
+        let hdcp_json = serde_json::to_value(hdcp_tm).unwrap();
+        assert_eq!(hdcp_json["avi_q_yq"], 0x21);
+        assert_eq!(hdcp_json["hdcp_encrypted"], true);
+        assert_eq!(hdcp_json["gcp_avmute"], true);
     }
 
     #[test]
