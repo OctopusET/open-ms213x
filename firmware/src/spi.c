@@ -30,8 +30,8 @@
 #define SPIM_CTRL_BURST         0xC0U
 #define SPI_POLL_LIMIT          4096U
 
-static __xdata uint8_t  spi_ahi;
-static __xdata uint16_t spi_alo;
+__xdata uint8_t  spi_ahi;
+__xdata uint16_t spi_alo;
 static __xdata uint8_t  spi_probe;
 static __xdata uint8_t  spi_serial_save[SPI_SERIAL_SAVE_LEN];
 
@@ -154,29 +154,40 @@ void spi_read(uint32_t addr, uint16_t len, __xdata uint8_t *dst) MS_NONBANKED
 void spi_read_to_dma(uint16_t len, uint8_t report_id) MS_NONBANKED
 {
     uint8_t saved_ea;
+    uint8_t b0;
+    uint8_t chunk;
+    uint8_t i;
     uint16_t words;
+    uint16_t dma_ofs = DMA_HID_BULK_IN;
 
     if (len == 0U)
         return;
     spi_cmd_addr(SPI_CMD_READ);
     spi_addr_add(len);
 
-    /* Stream [report_id, payload...] into 32-bit Window B; D3 commits each word. */
+    /* Stream [report_id, payload...] into 32-bit Window B in 64-byte bursts;
+     * releasing EA between bursts bounds IRQ latency while preserving b0. */
     words = (len >> 2) + 1U;
+    b0 = report_id;
     saved_ea = EA ? 1U : 0U;
-    EA = 0;
-    REGB_ADDR_L = (uint8_t)DMA_HID_BULK_IN;
-    REGB_ADDR_H = (uint8_t)(DMA_HID_BULK_IN >> 8);
-    REGB_D0 = report_id;
     while (words > 0U) {
-        REGB_D1 = spi_xfer_byte(0xFFU);
-        REGB_D2 = spi_xfer_byte(0xFFU);
-        REGB_D3 = spi_xfer_byte(0xFFU);
-        REGB_D0 = spi_xfer_byte(0xFFU);
-        words--;
+        chunk = (words > 16U) ? 16U : (uint8_t)words;
+        EA = 0;
+        REGB_ADDR_L = (uint8_t)dma_ofs;
+        REGB_ADDR_H = (uint8_t)(dma_ofs >> 8);
+        REGB_D0 = b0;
+        for (i = chunk; i > 0U; i--) {
+            REGB_D1 = spi_xfer_byte(0xFFU);
+            REGB_D2 = spi_xfer_byte(0xFFU);
+            REGB_D3 = spi_xfer_byte(0xFFU);
+            b0 = spi_xfer_byte(0xFFU);
+            REGB_D0 = b0;
+        }
+        if (saved_ea != 0U)
+            EA = 1;
+        dma_ofs += (uint16_t)chunk << 2;
+        words -= (uint16_t)chunk;
     }
-    if (saved_ea != 0U)
-        EA = 1;
     P2_2 = 1;
 }
 

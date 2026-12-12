@@ -50,6 +50,7 @@ static __xdata uint32_t aud_acr_n;
 static __xdata uint16_t aud_fs_100hz;
 static __xdata uint8_t aupll_unlock_cnt;
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+volatile __xdata uint8_t codec_i2c_busy;
 static __xdata uint8_t mic_low_cnt;
 static __xdata uint8_t mic_plugged;
 static __xdata uint8_t codec_inited;
@@ -251,6 +252,7 @@ static const __code struct asp_rate_entry asp_rates[7] = {
 void audio_spdif_i2s_apply(uint8_t iec_fs)
 {
     uint8_t i;
+    uint8_t saved_ea;
     uint8_t ratio_reg = 0x20U;
     uint16_t cnt = 0x3C00U;
 
@@ -275,7 +277,10 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     XBYTE[REG_ASP_D0A9]   = 0x20U;
     XBYTE[REG_ASP_D0A7]   = (XBYTE[REG_ASP_D0A7] & 0x0FU) | 0xB0U;
 
-    /* Reset pulse on 0xF00C[5] around 0xF004[5] and ASP_CTRL (reset 0x01 -> active 0x02). */
+    /* Reset pulse on 0xF00C[5] around 0xF004[5] and ASP_CTRL (reset 0x01 -> active 0x02).
+     * Bracket REG_SYS_F00C/F004 RMWs with EA=0 so usb_isr uvc_s_video_park_isr() never races. */
+    saved_ea = EA ? 1U : 0U;
+    EA = 0;
     XBYTE[REG_SYS_F00C]  &= (uint8_t)~0x20U;
     XBYTE[REG_SYS_F004]  |= 0x20U;
     XBYTE[REG_SYS_GATE]  |= 0x10U;
@@ -293,6 +298,8 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
 #endif
     XBYTE[REG_SYS_F00C]            |= 0x20U;
     XBYTE[REG_ASP_D09C]            |= 0x08U;
+    if (saved_ea != 0U)
+        EA = 1;
 
     XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] & (uint8_t)~MS_SPDIF_PINMUX_CLR_MASK) | 0x10U;
 #if MS_SPDIF_PAD_MASK != 0
@@ -527,6 +534,7 @@ static uint8_t i2c_read_reg(uint8_t dev, uint8_t reg) MS_SAMEBANK
 void audio_codec_init(void)
 {
     uint8_t saved_mux;
+    uint8_t saved_ea;
     uint8_t i;
     uint8_t acks = 0U;
     uint8_t vol;
@@ -534,9 +542,15 @@ void audio_codec_init(void)
     XBYTE[REG_AUD_MCLK_D2A1] &= (uint8_t)~0x04U;
 
     /* Release SPI/ALT mux (PIN_MUX bits 4 and 7) for GPIO I2C on P2.3/P2.4.
-     * Caller must have run spi_init() first so SPI CS# (P2.2) is driven high. */
+     * Caller must have run spi_init() first so SPI CS# (P2.2) is driven high.
+     * Publish codec_i2c_busy atomically so usb_isr HID SPI ops never clobber PIN_MUX. */
+    saved_ea = EA ? 1U : 0U;
+    EA = 0;
+    codec_i2c_busy = 1U;
     saved_mux = XBYTE[REG_PIN_MUX];
     XBYTE[REG_PIN_MUX] = saved_mux & (uint8_t)~0x90U;
+    if (saved_ea != 0U)
+        EA = 1;
 
     i2c_sda_high();
     i2c_scl_high();
@@ -570,7 +584,12 @@ void audio_codec_init(void)
         }
     }
 
+    saved_ea = EA ? 1U : 0U;
+    EA = 0;
     XBYTE[REG_PIN_MUX] = saved_mux;
+    codec_i2c_busy = 0U;
+    if (saved_ea != 0U)
+        EA = 1;
 }
 
 static void audio_s_in_route(uint8_t sel) MS_SAMEBANK
@@ -684,6 +703,7 @@ void audio_init(void)
     XBYTE[REG_AUD_MIX_D28E]   = 0x21U;
     XBYTE[REG_RX_SYS_F065]   |= 0x08U;
     audio_s_in_route(6U);
+    codec_i2c_busy = 0U;
     mic_low_cnt = 0U;
     mic_plugged = 0U;
     codec_inited = 0U;

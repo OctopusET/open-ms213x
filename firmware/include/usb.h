@@ -25,5 +25,6 @@ void usb_setup_dispatch(void) MS_NONBANKED;
 void usb_ep0_out_complete(void) MS_NONBANKED;
 uint8_t usb_active_hid_if(void) MS_NONBANKED;
 uint8_t usb_active_num_if(void) MS_NONBANKED;
+uint8_t usb_disconnecting(void) MS_NONBANKED;
 
 #endif /* USB_H */

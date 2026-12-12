@@ -63,6 +63,17 @@ uint8_t usb_active_num_if(void) MS_NONBANKED
     return recovery_mode ? 1U : 5U;
 }
 
+uint8_t usb_disconnecting(void) MS_NONBANKED
+{
+    if (reenum_pending)
+        return 1U;
+#if MS_IS_S_SERIES
+    if (cold_reset_pending != 0U)
+        return 1U;
+#endif
+    return 0U;
+}
+
 static uint8_t usb_ep_to_slot(uint8_t ep_addr) MS_NONBANKED
 {
     uint8_t num = ep_addr & 0x0FU;
@@ -337,10 +348,15 @@ static void handle_feature(uint8_t set) MS_NONBANKED
         }
         if (slot < dwc.num_eps && (dwc.eps[slot].flags & DWC3_EP_ENABLED)
             && dwc.eps[slot].type != 1U) {
-            if (set == 0U && slot == DWC3_EP_VIDEO_IN && !recovery_mode)
+            if (set == 0U && slot == DWC3_EP_VIDEO_IN && !recovery_mode) {
+                if (usb_disconnecting() != 0U) {
+                    dwc.ep0_stall = 1U;
+                    return;
+                }
                 uvc_on_ep7_clear_halt();
-            else
+            } else {
                 dwc3_ep_set_halt(slot, set);
+            }
             return;
         }
     }
@@ -535,6 +551,10 @@ static void handle_set_configuration(void) MS_NONBANKED
         }
         dwc.usb_state = USB_STATE_ADDRESS;
     } else {
+        if (usb_disconnecting() != 0U) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
         reg = dwc3_read32(DWC3_DCTL);
         reg &= ~((1UL << 9) | (1UL << 10) | (1UL << 11) | (1UL << 12));
         dwc3_dctl_write_safe(reg);
@@ -595,7 +615,7 @@ void usb_setup_dispatch(void) MS_NONBANKED
                 || setup.wLength != 0U)
                 goto stall;
             if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS) {
-                if (setup.wValue_hi != 0U)
+                if (setup.wValue_hi != 0U || usb_disconnecting() != 0U)
                     goto stall;
                 uac_on_set_interface(setup.wValue_lo);
                 return;

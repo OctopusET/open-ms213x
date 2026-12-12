@@ -5,6 +5,8 @@
 #include "spi.h"
 #include "dwc3.h"
 #include "usb.h"
+#include "uvc.h"
+#include "audio.h"
 #include "hid.h"
 
 #define HID_REQ_GET_REPORT      0x01U
@@ -77,10 +79,15 @@ static uint8_t hid_is_bulk_report(void) MS_NONBANKED
 
 static uint8_t hid_disconnecting(void) MS_NONBANKED
 {
-    if (reenum_pending)
+    return usb_disconnecting();
+}
+
+static uint8_t hid_spi_busy(void) MS_NONBANKED
+{
+    if (erase_pending)
         return 1U;
-#if MS_IS_S_SERIES
-    if (cold_reset_pending != 0U)
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+    if (codec_i2c_busy != 0U)
         return 1U;
 #endif
     return 0U;
@@ -189,6 +196,10 @@ static void vendor_write_data(void) MS_NONBANKED
     addr = cmd_be16(1U);
     if (addr == 0xF202U)
         addr = 0xD002U;
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+    if (codec_i2c_busy != 0U && addr == REG_PIN_MUX)
+        return;
+#endif
     XBYTE[addr] = cmd_buf[3];
     if (addr == XRAM_REENUM_FLAG && cmd_buf[3] != 0U)
         reenum_pending = 1;
@@ -236,6 +247,11 @@ static uint8_t vendor_read_sfr_val(uint8_t idx) MS_NONBANKED
 static void vendor_write_sfr(void) MS_NONBANKED
 {
     uint8_t v = cmd_buf[2];
+
+    if (hid_spi_busy() != 0U
+        && (cmd_buf[1] == 0xA0U
+            || (cmd_buf[1] >= 0xC7U && cmd_buf[1] <= 0xCAU)))
+        return;
 
     /* Stock SFR write whitelist (23 V2 / 26 V3 S; 0xFD is read-only, never 0xFF). */
     switch (cmd_buf[1]) {
@@ -325,7 +341,7 @@ static void vendor_flash_size(void) MS_NONBANKED
     uint32_t sz;
 
     hid_spi_todo = 0U;
-    if (erase_pending) {
+    if (hid_spi_busy() != 0U) {
         sz = 0UL;
     } else {
         spi_ensure_ready();
@@ -378,7 +394,7 @@ static void vendor_cmd_exec(void) MS_NONBANKED
 #endif
             return;
         }
-        if (cmd_buf[1] != 0U)
+        if (cmd_buf[1] != 0U && hid_spi_busy() == 0U)
             spi_init();
         if ((cmd_buf[1] != 0U) != (hid_only ? 1 : 0)) {
             hid_only = (cmd_buf[1] != 0U) ? 1 : 0;
@@ -392,10 +408,14 @@ static void vendor_cmd_exec(void) MS_NONBANKED
         hid_spi_todo = 0U;
         return;
     case HID_OP_ERASE_DEFER:
+        if (!recovery_mode) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
         erase_pending = 1;
         return;
     case HID_OP_BULK_ARM:
-        if (erase_pending) {
+        if (hid_spi_busy() != 0U) {
             hid_spi_todo = 0U;
             return;
         }
@@ -408,39 +428,66 @@ static void vendor_cmd_exec(void) MS_NONBANKED
 #endif
         return;
     case HID_OP_READ_FLASH_8:
-        if (erase_pending)
+        if (hid_spi_busy() != 0U) {
+            if (!erase_pending)
+                dwc.ep0_stall = 1U;
             return;
+        }
         spi_prep_cmd_addr();
         spi_read_cur(8U, cmd_buf);
         return;
     case HID_OP_WRITE_FLASH_1:
-        if (erase_pending)
+        if (!recovery_mode) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        if (hid_spi_busy() != 0U)
             return;
         spi_prep_cmd_addr();
         spi_write_cur(1U, &cmd_buf[4]);
         return;
     case HID_OP_WRITE_FLASH_4:
-        if (erase_pending)
+        if (!recovery_mode) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        if (hid_spi_busy() != 0U)
             return;
         spi_prep_cmd_addr();
         spi_write_cur(4U, &cmd_buf[4]);
         return;
     case HID_OP_READ_FLASH_BURST:
-        if (!erase_pending)
-            vendor_flash_read_burst();
+        if (hid_spi_busy() != 0U) {
+            if (!erase_pending)
+                dwc.ep0_stall = 1U;
+            return;
+        }
+        vendor_flash_read_burst();
         return;
     case HID_OP_WRITE_FLASH_BRST:
-        if (!erase_pending)
+        if (!recovery_mode) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        if (hid_spi_busy() == 0U)
             vendor_flash_write_burst();
         return;
     case HID_OP_ERASE_SECTOR:
-        if (erase_pending)
+        if (!recovery_mode) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        if (hid_spi_busy() != 0U)
             return;
         spi_prep_cmd_addr();
         (void)spi_erase_sector_cur();
         return;
     case HID_OP_ERASE_CHIP:
-        if (erase_pending)
+        if (!recovery_mode) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        if (hid_spi_busy() != 0U)
             return;
         spi_ensure_ready();
         (void)spi_erase_fw_region();
@@ -457,7 +504,10 @@ static uint8_t hid_bulk_ready(void) MS_NONBANKED
 {
     if (hid_disconnecting() != 0U)
         return 0U;
-    return (hid_spi_todo != 0U && !erase_pending && setup.wLength >= 2U) ? 1U : 0U;
+    /* DMA_HID_BULK_OUT(0x0000)/IN(0x4000) alias active UVC DMA_VIDEO_A(0x0000..0x7FFF). */
+    if (!recovery_mode && (stream_live != 0U || video_running != 0U))
+        return 0U;
+    return (hid_spi_todo != 0U && hid_spi_busy() == 0U && setup.wLength >= 2U) ? 1U : 0U;
 }
 
 static uint16_t hid_bulk_clamp(void) MS_NONBANKED
@@ -496,7 +546,7 @@ static void hid_bulk_out(void) MS_NONBANKED
     uint16_t dma_ofs = DMA_HID_BULK_OUT;
     uint8_t skip = 1U;
 
-    if (!hid_bulk_ready()) {
+    if (!recovery_mode || !hid_bulk_ready()) {
         dwc.ep0_stall = 1U;
         return;
     }
@@ -574,7 +624,7 @@ void hid_class_setup(void) MS_NONBANKED
             goto stall;
         if (hid_is_bulk_report() != 0U) {
             max_rep = (setup.wValue_lo == 0x02U) ? 64U : 4096U;
-            if (!hid_bulk_ready() || setup.wLength > max_rep)
+            if (!recovery_mode || !hid_bulk_ready() || setup.wLength > max_rep)
                 goto stall;
             dwc.ep0_bulk = 1U;
             return;

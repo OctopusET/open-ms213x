@@ -37,6 +37,7 @@ void audio_spdif_i2s_sync(void);
 #endif
 
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+extern volatile __xdata uint8_t codec_i2c_busy;
 void audio_codec_init(void);
 void audio_codec_poll(void);
 #endif

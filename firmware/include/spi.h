@@ -5,6 +5,9 @@
 #include <stdint.h>
 #include "config.h"
 
+extern __xdata uint8_t  spi_ahi;
+extern __xdata uint16_t spi_alo;
+
 void spi_init(void) MS_NONBANKED;
 void spi_ensure_ready(void) MS_NONBANKED;
 uint8_t spi_xfer_byte(uint8_t tx) MS_NONBANKED;
