@@ -4794,7 +4794,17 @@ fn check_audio_mixer_and_uac_out(
         {
             return Err(EmuError::Assertion(format!(
                 "{target}: UAC OUT active HW mismatch: D090=0x{:02X} D093=0x{:02X} D095=0x{:02X} D096=0x{:02X} D09C=0x{:02X} D09D=0x{:02X} F0B0=0x{:02X} D288=0x{:02X} D28E=0x{:02X} F740=0x{:02X} F74B=0x{:02X}",
-                x_on[0xD090], x_on[0xD093], x_on[0xD095], x_on[0xD096], x_on[0xD09C], x_on[0xD09D], x_on[0xF0B0], x_on[0xD288], x_on[0xD28E], x_on[0xF740], x_on[0xF74B]
+                x_on[0xD090],
+                x_on[0xD093],
+                x_on[0xD095],
+                x_on[0xD096],
+                x_on[0xD09C],
+                x_on[0xD09D],
+                x_on[0xF0B0],
+                x_on[0xD288],
+                x_on[0xD28E],
+                x_on[0xF740],
+                x_on[0xF74B]
             )));
         }
         if x_mut[0xD288] != 0x08 || x_mut[0xD09D] != 0x01 || x_off[0xF740] != 0x00 {
@@ -4803,11 +4813,10 @@ fn check_audio_mixer_and_uac_out(
                 x_mut[0xD288], x_mut[0xD09D], x_off[0xF740]
             )));
         }
-        let ep4_cfg = res
-            .model
-            .depcmd
-            .iter()
-            .any(|&(_, ep, cmd, _, par1, _)| ep == 4 && (cmd & 0x0F) == 1 && par1 == 0x0803_0600);
+        let ep4_cfg =
+            res.model.depcmd.iter().any(|&(_, ep, cmd, _, par1, _)| {
+                ep == 4 && (cmd & 0x0F) == 1 && par1 == 0x0803_0600
+            });
         let ep4_start = res
             .model
             .depcmd

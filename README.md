@@ -45,6 +45,9 @@ sudo udevadm control --reload && sudo udevadm trigger
 | | `ms213x inspect <fw.bin>` | Inspect an offline `.bin` image (target, checksums, defaults, EDID, splash) |
 | Temporary (RAM) | `ms213x config <get\|set\|preset\|diff\|export\|import\|reset>` | Change open-firmware settings live in RAM (resets on unplug) |
 | | `ms213x edid [read\|presets\|write\|restore\|pulse]` | Read, test, or restore HDMI EDID and pulse HPD in RAM |
+| | `ms213x mixer [get\|set\|reset]` | Control MS2131S audio mixer and CJC8988 mic/headphone codec in RAM |
+| | `ms213x testgen [status\|off\|smpte\|checker\|ramp\|avsync]` | Run S-series hardware AV test patterns or flash+beep A/V sync |
+| | `ms213x osd [status\|upload\|clear]` | Swap live SDRAM no-signal OSD banner without SPI flash wear |
 | Permanent / Flash | `ms213x patch <in.bin> -o <out.bin> ...` | Bake permanent defaults, EDID, splash logo, or USB names offline |
 | | `ms213x dump -o <backup.bin> --recovery` | Back up SPI flash to a `.bin` file (read-only) |
 | | `ms213x flash --backup <bak.bin> --reboot <fw.bin>` | Flash `.bin` to SPI flash with backup check and SHA-256 verify |
@@ -71,6 +74,9 @@ ms213x config set nosig_mode hold_stream
 ms213x config preset hsdaoh
 ms213x edid presets
 ms213x edid write --preset 1080p60-2ch
+ms213x mixer set capture mix
+ms213x testgen smpte
+ms213x osd upload brb.png --dither
 ms213x config reset
 ```
 
@@ -86,10 +92,12 @@ ms213x flash --backup backup.bin --reboot custom.bin
 ### Recovery
 
 From recovery mode (`345f:0001` or Mask ROM; hold SPI NOR pin 2 to GND while
-plugging in if unbootable, then release):
+plugging in if unbootable, then release, or pass `--wait-replug` to catch a
+replugged device automatically):
 
 ```sh
 ms213x flash --in-recovery --no-backup-check --reboot backup.bin
+ms213x flash --wait-replug --no-backup-check --reboot backup.bin
 ```
 
 With an external 3.3 V SPI programmer (USB disconnected):

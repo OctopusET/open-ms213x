@@ -3630,7 +3630,13 @@ mod tests {
         assert!(full.live_osd);
         assert_eq!(
             full.labels(),
-            vec!["cold_reset", "audio_mixer", "uac_out", "testgen", "live_osd"]
+            vec![
+                "cold_reset",
+                "audio_mixer",
+                "uac_out",
+                "testgen",
+                "live_osd"
+            ]
         );
         assert_eq!(
             full.to_string(),
