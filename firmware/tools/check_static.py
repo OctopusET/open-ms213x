@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import struct
 import subprocess
@@ -99,7 +100,22 @@ VALID_TARGETS = frozenset((TARGET_MS2130, TARGET_MS2131, TARGET_MS2130S, TARGET_
 XU_GUID = b"MS213XCFGXU00001"
 MAX_BSEG_BITS = 0x10
 MAX_BSEG_BYTES = 2
+MIN_FREE_STACK_BYTES = 80
 EDID_BLOCK_SIZE = 128
+
+REENTRANT_OPTS: tuple[str, ...] = (
+    "--stack-auto",
+    "--int-long-reent",
+    "--float-reent",
+    "--xstack",
+)
+REENTRANT_MAP_SYMS: tuple[str, ...] = ("_bp", "_spx")
+RE_BP_REL = re.compile(r"\[\s*_bp\.rel\s*\]")
+RE_IDENT_BP = re.compile(r"(?<![A-Za-z0-9_])_bp(?![A-Za-z0-9_])")
+RE_SP_FRAME_OP = re.compile(
+    r"(?<![A-Za-z0-9_])(?:(?:inc|dec)\s+sp|mov\s+a\s*,\s*sp|mov\s+sp\s*,\s*a|add\s+a\s*,\s*sp|xch\s+a\s*,\s*sp)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
 
 MONTHS = (
     b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun",
@@ -785,6 +801,91 @@ def check_isr_oseg_and_calls(
     return len(visited)
 
 
+def check_free_stack(
+    syms: dict[str, int],
+    mem_text: str | None = None,
+    min_free_stack: int = MIN_FREE_STACK_BYTES,
+) -> tuple[int, int]:
+    if "__start__stack" not in syms:
+        raise FwtoolError("__start__stack missing from .map")
+    stack_start = syms["__start__stack"]
+    free_stack = max(0, 0x100 - stack_start)
+    if free_stack < min_free_stack:
+        raise FwtoolError(
+            f"free stack {free_stack} B (< {min_free_stack} B), __start__stack=0x{stack_start:02X}"
+        )
+    if mem_text is not None:
+        mem_avail = parse_mem_free_stack(mem_text)
+        if mem_avail is not None and mem_avail < min_free_stack:
+            raise FwtoolError(
+                f".mem reports only {mem_avail} B stack available (< {min_free_stack} B)"
+            )
+    return stack_start, free_stack
+
+
+def check_no_reentrant(
+    build_dir: Path,
+    map_path: Path,
+    map_text: str,
+    syms: dict[str, int],
+    asm_prefix: str | None,
+) -> None:
+    for sym in REENTRANT_MAP_SYMS:
+        if sym in syms:
+            raise FwtoolError(
+                f"forbidden __reentrant software-stack symbol '{sym}' present in {map_path} "
+                "(pass --allow-reentrant to override)"
+            )
+    if RE_BP_REL.search(map_text):
+        raise FwtoolError(
+            f"forbidden __reentrant runtime module '_bp.rel' linked in {map_path} "
+            "(pass --allow-reentrant to override)"
+        )
+
+    listing_files = sorted(
+        p for p in build_dir.iterdir()
+        if p.suffix in (".asm", ".rst")
+        and (asm_prefix is None or p.name.startswith(asm_prefix))
+    )
+    for path in listing_files:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        cur_fn: str | None = None
+        for lineno, raw_line in enumerate(text.splitlines(), start=1):
+            if "Allocated to stack - _bp" in raw_line:
+                raise FwtoolError(
+                    f"forbidden __reentrant stack frame in {path.name}:{lineno} "
+                    f"({cur_fn or 'module'}): {raw_line.strip()} "
+                    "(pass --allow-reentrant to override)"
+                )
+            code_part = raw_line.split(";", 1)[0].strip()
+            if not code_part:
+                continue
+            if ".optsdcc" in code_part:
+                for opt in REENTRANT_OPTS:
+                    if opt in code_part:
+                        raise FwtoolError(
+                            f"forbidden reentrant compiler option '{opt}' in {path.name}:{lineno} "
+                            "(pass --allow-reentrant to override)"
+                        )
+            # In .rst files, the label/instruction follows the line number column after whitespace.
+            lbl_tok = code_part.split()[-1] if path.suffix == ".rst" else code_part
+            lbl = _parse_label_symbol(lbl_tok)
+            if lbl is not None:
+                cur_fn = lbl
+            if RE_IDENT_BP.search(code_part):
+                raise FwtoolError(
+                    f"forbidden __reentrant / _bp frame reference in {path.name}:{lineno} "
+                    f"({cur_fn or 'module'}): {code_part} "
+                    "(pass --allow-reentrant to override)"
+                )
+            if RE_SP_FRAME_OP.search(code_part):
+                raise FwtoolError(
+                    f"forbidden __reentrant SP frame adjustment in {path.name}:{lineno} "
+                    f"({cur_fn or 'module'}): {code_part} "
+                    "(pass --allow-reentrant to override)"
+                )
+
+
 def run_edid_decode_bytes(edid_bytes: bytes, require_edid_decode: bool) -> str:
     edid_decode = shutil.which("edid-decode")
     if edid_decode is None:
@@ -873,6 +974,8 @@ def run_v2(
     v2_path: Path,
     asm_prefix: str | None,
     require_edid_decode: bool,
+    allow_reentrant: bool = False,
+    min_free_stack: int = MIN_FREE_STACK_BYTES,
 ) -> None:
     code = raw_path.read_bytes()
     v2_bytes = v2_path.read_bytes()
@@ -901,15 +1004,7 @@ def run_v2(
     if xram_end > 0x1F00:
         raise FwtoolError(f"XSEG+XISEG end 0x{xram_end:04X} exceeds 0x1F00 limit")
 
-    if "__start__stack" not in syms:
-        raise FwtoolError("__start__stack missing from .map")
-    stack_start = syms["__start__stack"]
-    free_stack = max(0, 0x100 - stack_start)
-    if free_stack < 48:
-        raise FwtoolError(f"free stack {free_stack} B (< 48 B), __start__stack=0x{stack_start:02X}")
-    mem_avail = parse_mem_free_stack(mem_text)
-    if mem_avail is not None and mem_avail < 48:
-        raise FwtoolError(f".mem reports only {mem_avail} B stack available (< 48 B)")
+    stack_start, free_stack = check_free_stack(syms, mem_text, min_free_stack)
 
     code_len = len(code)
     if code_len == 0 or code_len > V2_MAX_CODE_LEN or code_len == 0x8000:
@@ -932,6 +1027,8 @@ def run_v2(
         raise FwtoolError(f"MOVX @Ri instructions found in executable code: {fmt}")
 
     build_dir = raw_path.parent if str(raw_path.parent) else Path(".")
+    if not allow_reentrant:
+        check_no_reentrant(build_dir, map_path, map_text, syms, asm_prefix)
     usb_isr_reach = check_isr_oseg_and_calls(build_dir, False, syms, asm_prefix)
     mscf = check_mscf(code, v2_bytes, syms, False)
     roundtrip_verify(v2_bytes)
@@ -963,6 +1060,8 @@ def run_v3(
     v3_path: Path,
     asm_prefix: str | None,
     require_edid_decode: bool,
+    allow_reentrant: bool = False,
+    min_free_stack: int = MIN_FREE_STACK_BYTES,
 ) -> None:
     code = code_path.read_bytes()
     v3_bytes = v3_path.read_bytes()
@@ -1075,12 +1174,7 @@ def run_v3(
     if xram_end > 0x1F00:
         raise FwtoolError(f"XSEG+XISEG end 0x{xram_end:04X} exceeds 0x1F00 limit")
 
-    if "__start__stack" not in syms:
-        raise FwtoolError("__start__stack missing from .map")
-    stack_start = syms["__start__stack"]
-    free_stack = max(0, 0x100 - stack_start)
-    if free_stack < 48:
-        raise FwtoolError(f"free stack {free_stack} B (< 48 B), __start__stack=0x{stack_start:02X}")
+    stack_start, free_stack = check_free_stack(syms, None, min_free_stack)
 
     movx_sites, sfr_ff_w, sfr_ff_r = scan_instructions(code, areas, True)
     if movx_sites:
@@ -1094,6 +1188,8 @@ def run_v3(
         raise FwtoolError(f"expected exactly 4 SFR 0xFF write sites (CRT), got {len(sfr_ff_w)}: {fmt}")
 
     build_dir = code_path.parent if str(code_path.parent) else Path(".")
+    if not allow_reentrant:
+        check_no_reentrant(build_dir, map_path, map_text, syms, asm_prefix)
     usb_isr_reach = check_isr_oseg_and_calls(build_dir, True, syms, asm_prefix)
     mscf = check_mscf(code, v3_bytes, syms, True)
     has_osd = (mscf.cap_flags & 0x40) != 0
@@ -1163,6 +1259,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail if edid-decode is not found in PATH",
     )
+    parser.add_argument(
+        "--allow-reentrant",
+        action="store_true",
+        help="Allow __reentrant / _bp software-stack frames (forbidden by default)",
+    )
+    parser.add_argument(
+        "--min-free-stack",
+        type=int,
+        default=MIN_FREE_STACK_BYTES,
+        help=f"Minimum required free IDATA stack bytes (default: {MIN_FREE_STACK_BYTES})",
+    )
     parser.add_argument("paths", nargs="+", type=Path, help="V2 [RAW MAP MEM BIN] or V3 [CODE MAP BIN]")
     return parser
 
@@ -1170,6 +1277,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.min_free_stack < 0 or args.min_free_stack > 256:
+            raise FwtoolError(f"invalid --min-free-stack {args.min_free_stack} (expected 0..256)")
         if args.v3 and len(args.paths) == 3:
             run_v3(
                 args.paths[0],
@@ -1177,6 +1286,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.paths[2],
                 args.asm_prefix,
                 args.require_edid_decode,
+                args.allow_reentrant,
+                args.min_free_stack,
             )
             return 0
         if not args.v3 and len(args.paths) == 4:
@@ -1187,6 +1298,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.paths[3],
                 args.asm_prefix,
                 args.require_edid_decode,
+                args.allow_reentrant,
+                args.min_free_stack,
             )
             return 0
         raise FwtoolError(

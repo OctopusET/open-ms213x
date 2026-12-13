@@ -182,10 +182,10 @@ struct dwc3_state {
 extern __xdata struct dwc3_state dwc;
 
 /* Window A / Window B 32-bit LE bus helpers */
-uint32_t dwc3_read32(uint16_t addr) __reentrant MS_NONBANKED;
-void dwc3_write32(uint16_t addr, uint32_t val) __reentrant MS_NONBANKED;
-uint32_t dma_read32(uint16_t dma_addr) __reentrant MS_NONBANKED;
-void dma_write32(uint16_t dma_addr, uint32_t val) __reentrant MS_NONBANKED;
+uint32_t dwc3_read32(uint16_t addr) MS_NONBANKED;
+void dwc3_write32(uint16_t addr, uint32_t val) MS_NONBANKED;
+uint32_t dma_read32(uint16_t dma_addr) MS_NONBANKED;
+void dma_write32(uint16_t dma_addr, uint32_t val) MS_NONBANKED;
 void dma_write_trb(uint16_t trb_dma, uint32_t bpl, uint32_t size, uint32_t ctrl) MS_NONBANKED;
 void dma_write_xdata(uint16_t dma_addr, const __xdata uint8_t *src, uint16_t len) MS_NONBANKED;
 void dma_write_code(uint16_t dma_addr, const __code uint8_t *src, uint16_t len) MS_NONBANKED;

@@ -71,8 +71,18 @@ if build_firmware
   mkimage_py = files('tools/mkimage.py')
   mkimage_path = meson.current_source_dir() / 'tools' / 'mkimage.py'
   check_static_path = meson.current_source_dir() / 'tools' / 'check_static.py'
+  test_check_static_path = meson.current_source_dir() / 'tools' / 'test_check_static.py'
   gen_fw_data_py = files('tools/gen_fw_data.py')
   gen_fw_data_path = meson.current_source_dir() / 'tools' / 'gen_fw_data.py'
+
+  test(
+    'fw-check-static-selftest',
+    py3,
+    args: ['-B', test_check_static_path, '-v'],
+    env: {'MESON_BUILD_ROOT': meson.project_build_root()},
+    suite: 'firmware',
+    timeout: 60,
+  )
 
   fw_gen_usb = custom_target(
     'fw-gen-usb-desc',

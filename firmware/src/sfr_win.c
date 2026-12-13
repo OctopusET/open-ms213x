@@ -5,9 +5,9 @@
 /* Window A/B SFR address latches are global state; bracket all accesses with EA=0
  * and always access D0..D3 in ascending order for silicon and emulator parity. */
 
-uint32_t dwc3_read32(uint16_t addr) __reentrant MS_NONBANKED
+uint32_t dwc3_read32(uint16_t addr) MS_NONBANKED
 {
-    __bit saved_ea = EA;
+    uint8_t saved_ea = EA;
     uint8_t d0, d1, d2, d3;
 
     EA = 0;
@@ -17,7 +17,8 @@ uint32_t dwc3_read32(uint16_t addr) __reentrant MS_NONBANKED
     d1 = REGA_D1;
     d2 = REGA_D2;
     d3 = REGA_D3;
-    EA = saved_ea;
+    if (saved_ea)
+        EA = 1;
 
     return (uint32_t)d0
         | ((uint32_t)d1 << 8)
@@ -25,9 +26,9 @@ uint32_t dwc3_read32(uint16_t addr) __reentrant MS_NONBANKED
         | ((uint32_t)d3 << 24);
 }
 
-void dwc3_write32(uint16_t addr, uint32_t val) __reentrant MS_NONBANKED
+void dwc3_write32(uint16_t addr, uint32_t val) MS_NONBANKED
 {
-    __bit saved_ea = EA;
+    uint8_t saved_ea = EA;
 
     EA = 0;
     REGA_ADDR_L = (uint8_t)addr;
@@ -36,12 +37,13 @@ void dwc3_write32(uint16_t addr, uint32_t val) __reentrant MS_NONBANKED
     REGA_D1 = (uint8_t)(val >> 8);
     REGA_D2 = (uint8_t)(val >> 16);
     REGA_D3 = (uint8_t)(val >> 24);
-    EA = saved_ea;
+    if (saved_ea)
+        EA = 1;
 }
 
-uint32_t dma_read32(uint16_t dma_addr) __reentrant MS_NONBANKED
+uint32_t dma_read32(uint16_t dma_addr) MS_NONBANKED
 {
-    __bit saved_ea = EA;
+    uint8_t saved_ea = EA;
     uint8_t d0, d1, d2, d3;
 
     EA = 0;
@@ -51,7 +53,8 @@ uint32_t dma_read32(uint16_t dma_addr) __reentrant MS_NONBANKED
     d1 = REGB_D1;
     d2 = REGB_D2;
     d3 = REGB_D3;
-    EA = saved_ea;
+    if (saved_ea)
+        EA = 1;
 
     return (uint32_t)d0
         | ((uint32_t)d1 << 8)
@@ -59,9 +62,9 @@ uint32_t dma_read32(uint16_t dma_addr) __reentrant MS_NONBANKED
         | ((uint32_t)d3 << 24);
 }
 
-void dma_write32(uint16_t dma_addr, uint32_t val) __reentrant MS_NONBANKED
+void dma_write32(uint16_t dma_addr, uint32_t val) MS_NONBANKED
 {
-    __bit saved_ea = EA;
+    uint8_t saved_ea = EA;
 
     EA = 0;
     REGB_ADDR_L = (uint8_t)dma_addr;
@@ -70,7 +73,8 @@ void dma_write32(uint16_t dma_addr, uint32_t val) __reentrant MS_NONBANKED
     REGB_D1 = (uint8_t)(val >> 8);
     REGB_D2 = (uint8_t)(val >> 16);
     REGB_D3 = (uint8_t)(val >> 24);
-    EA = saved_ea;
+    if (saved_ea)
+        EA = 1;
 }
 
 void dma_write_trb(uint16_t trb_dma, uint32_t bpl, uint32_t size, uint32_t ctrl) MS_NONBANKED

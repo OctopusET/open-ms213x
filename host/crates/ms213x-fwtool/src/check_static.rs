@@ -53,9 +53,15 @@ pub struct CheckStaticArgs {
     /// Verify a banked V3/V3b build (`CODE MAP BIN` instead of `RAW MAP MEM BIN`).
     #[arg(long)]
     pub v3: bool,
-    /// Optional filename prefix filtering `.asm` files in the build directory.
+    /// Optional filename prefix filtering `.asm`/`.rst` files in the build directory.
     #[arg(long)]
     pub asm_prefix: Option<String>,
+    /// Allow `__reentrant` / `_bp` software-stack frames (forbidden by default).
+    #[arg(long)]
+    pub allow_reentrant: bool,
+    /// Minimum required free IDATA stack bytes (default: 80).
+    #[arg(long, default_value_t = MIN_FREE_STACK_BYTES)]
+    pub min_free_stack: usize,
     /// Positional artifact paths: V2 `[RAW, MAP, MEM, BIN]` or V3 `[CODE, MAP, BIN]`.
     pub paths: Vec<PathBuf>,
 }
@@ -95,6 +101,14 @@ const EXPECTED_VECTORS: &[(usize, &str)] = &[
 const XU_GUID: &[u8] = b"MS213XCFGXU00001";
 const MAX_BSEG_BITS: u32 = 0x10;
 const MAX_BSEG_BYTES: u32 = 2;
+const MIN_FREE_STACK_BYTES: usize = 80;
+const REENTRANT_OPTS: &[&str] = &[
+    "--stack-auto",
+    "--int-long-reent",
+    "--float-reent",
+    "--xstack",
+];
+const REENTRANT_MAP_SYMS: &[&str] = &["_bp", "_spx"];
 
 #[derive(Debug, Clone, Copy)]
 struct MscfSummary {
@@ -703,6 +717,194 @@ fn check_isr_oseg_and_calls(
     Ok(visited.len())
 }
 
+fn check_free_stack(
+    syms: &BTreeMap<String, u32>,
+    mem_text: Option<&str>,
+    min_free_stack: usize,
+) -> Result<(u32, usize), FwtoolError> {
+    let stack_start = syms
+        .get("__start__stack")
+        .copied()
+        .ok_or_else(|| check_err("__start__stack missing from .map"))?;
+    let free_stack = 0x100usize.saturating_sub(stack_start as usize);
+    if free_stack < min_free_stack {
+        return Err(check_err(format!(
+            "free stack {free_stack} B (< {min_free_stack} B), __start__stack=0x{stack_start:02X}"
+        )));
+    }
+    if let Some(mem) = mem_text
+        && let Some(mem_avail) = parse_mem_free_stack(mem)
+        && mem_avail < min_free_stack
+    {
+        return Err(check_err(format!(
+            ".mem reports only {mem_avail} B stack available (< {min_free_stack} B)"
+        )));
+    }
+    Ok((stack_start, free_stack))
+}
+
+fn contains_ident_token(line: &str, needle: &str) -> bool {
+    let bytes = line.as_bytes();
+    let nbytes = needle.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if is_ident_char(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && is_ident_char(bytes[i]) {
+                i += 1;
+            }
+            if &bytes[start..i] == nbytes {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn has_sp_frame_op(code_part: &str) -> bool {
+    let lower = code_part.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    for (idx, &tok) in tokens.iter().enumerate() {
+        if matches!(tok, "inc" | "dec") && tokens.get(idx + 1).copied() == Some("sp") {
+            return true;
+        }
+        if matches!(tok, "mov" | "add" | "xch")
+            && let Some(rest) = tokens.get(idx + 1..)
+        {
+            let joined: String = rest
+                .iter()
+                .copied()
+                .collect::<Vec<_>>()
+                .join("")
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            if joined.starts_with("a,sp")
+                && joined
+                    .as_bytes()
+                    .get(4)
+                    .is_none_or(|&b| !is_ident_char(b))
+            {
+                return true;
+            }
+            if tok == "mov"
+                && joined.starts_with("sp,a")
+                && joined
+                    .as_bytes()
+                    .get(4)
+                    .is_none_or(|&b| !is_ident_char(b))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn check_no_reentrant(
+    build_dir: &Path,
+    map_path: &Path,
+    map_text: &str,
+    syms: &BTreeMap<String, u32>,
+    asm_prefix: Option<&str>,
+) -> Result<(), FwtoolError> {
+    for &sym in REENTRANT_MAP_SYMS {
+        if syms.contains_key(sym) {
+            return Err(check_err(format!(
+                "forbidden __reentrant software-stack symbol '{sym}' present in {} (pass --allow-reentrant to override)",
+                map_path.display()
+            )));
+        }
+    }
+    if map_text.contains("_bp.rel") {
+        return Err(check_err(format!(
+            "forbidden __reentrant runtime module '_bp.rel' linked in {} (pass --allow-reentrant to override)",
+            map_path.display()
+        )));
+    }
+
+    let mut listing_files: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(build_dir).map_err(|source| FwtoolError::IoPath {
+        path: build_dir.to_path_buf(),
+        source,
+    })? {
+        let entry = entry?;
+        let path = entry.path();
+        if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("asm" | "rst")
+        ) {
+            if let Some(pfx) = asm_prefix {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !name.starts_with(pfx) {
+                    continue;
+                }
+            }
+            listing_files.push(path);
+        }
+    }
+    listing_files.sort();
+
+    for path in &listing_files {
+        let text = read_text(path)?;
+        let is_rst = path.extension().and_then(|e| e.to_str()) == Some("rst");
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("listing");
+        let mut cur_fn: Option<String> = None;
+        for (idx, raw_line) in text.lines().enumerate() {
+            let lineno = idx + 1;
+            if raw_line.contains("Allocated to stack - _bp") {
+                return Err(check_err(format!(
+                    "forbidden __reentrant stack frame in {file_name}:{lineno} ({}): {} (pass --allow-reentrant to override)",
+                    cur_fn.as_deref().unwrap_or("module"),
+                    raw_line.trim()
+                )));
+            }
+            let code_part = raw_line.split(';').next().unwrap_or("").trim();
+            if code_part.is_empty() {
+                continue;
+            }
+            if code_part.contains(".optsdcc") {
+                for opt in REENTRANT_OPTS {
+                    if code_part.contains(opt) {
+                        return Err(check_err(format!(
+                            "forbidden reentrant compiler option '{opt}' in {file_name}:{lineno} (pass --allow-reentrant to override)"
+                        )));
+                    }
+                }
+            }
+            let lbl_tok = if is_rst {
+                code_part.split_whitespace().last().unwrap_or(code_part)
+            } else {
+                code_part
+            };
+            if let Some(lbl) = parse_label_symbol(lbl_tok) {
+                cur_fn = Some(lbl.to_string());
+            }
+            if contains_ident_token(code_part, "_bp") {
+                return Err(check_err(format!(
+                    "forbidden __reentrant / _bp frame reference in {file_name}:{lineno} ({}): {code_part} (pass --allow-reentrant to override)",
+                    cur_fn.as_deref().unwrap_or("module")
+                )));
+            }
+            if has_sp_frame_op(code_part) {
+                return Err(check_err(format!(
+                    "forbidden __reentrant SP frame adjustment in {file_name}:{lineno} ({}): {code_part} (pass --allow-reentrant to override)",
+                    cur_fn.as_deref().unwrap_or("module")
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Pipe an EDID block to `edid-decode --check` and enforce PASS with 0 Warnings / 0 Failures.
 pub fn run_edid_decode_bytes(edid_bytes: &[u8]) -> Result<(), FwtoolError> {
     let edid_decode = find_in_path("edid-decode")
@@ -847,6 +1049,8 @@ fn run_v2(
     mem_path: &Path,
     v2_path: &Path,
     asm_prefix: Option<&str>,
+    allow_reentrant: bool,
+    min_free_stack: usize,
 ) -> Result<(), FwtoolError> {
     let code = read_bytes(raw_path)?;
     let v2_bytes = read_bytes(v2_path)?;
@@ -901,23 +1105,7 @@ fn run_v2(
         )));
     }
 
-    let stack_start = syms
-        .get("__start__stack")
-        .copied()
-        .ok_or_else(|| check_err("__start__stack missing from .map"))?;
-    let free_stack = 0x100usize.saturating_sub(stack_start as usize);
-    if free_stack < 48 {
-        return Err(check_err(format!(
-            "free stack {free_stack} B (< 48 B), __start__stack=0x{stack_start:02X}"
-        )));
-    }
-    if let Some(mem_avail) = parse_mem_free_stack(&mem_text)
-        && mem_avail < 48
-    {
-        return Err(check_err(format!(
-            ".mem reports only {mem_avail} B stack available (< 48 B)"
-        )));
-    }
+    let (stack_start, free_stack) = check_free_stack(&syms, Some(&mem_text), min_free_stack)?;
 
     let code_len = code.len();
     if code_len == 0 || code_len > V2_MAX_CODE_LEN || code_len == 0x8000 {
@@ -955,6 +1143,9 @@ fn run_v2(
     }
 
     let build_dir = raw_path.parent().unwrap_or_else(|| Path::new("."));
+    if !allow_reentrant {
+        check_no_reentrant(build_dir, map_path, &map_text, &syms, asm_prefix)?;
+    }
     let usb_isr_reach = check_isr_oseg_and_calls(build_dir, false, &syms, asm_prefix)?;
     let mscf = check_mscf(&code, &v2_bytes, &syms, false)?;
     let _ = roundtrip_verify(&v2_bytes)?;
@@ -984,6 +1175,8 @@ fn run_v3(
     map_path: &Path,
     v3_path: &Path,
     asm_prefix: Option<&str>,
+    allow_reentrant: bool,
+    min_free_stack: usize,
 ) -> Result<(), FwtoolError> {
     let code = read_bytes(code_path)?;
     let v3_bytes = read_bytes(v3_path)?;
@@ -1146,16 +1339,7 @@ fn run_v3(
         )));
     }
 
-    let stack_start = syms
-        .get("__start__stack")
-        .copied()
-        .ok_or_else(|| check_err("__start__stack missing from .map"))?;
-    let free_stack = 0x100usize.saturating_sub(stack_start as usize);
-    if free_stack < 48 {
-        return Err(check_err(format!(
-            "free stack {free_stack} B (< 48 B), __start__stack=0x{stack_start:02X}"
-        )));
-    }
+    let (stack_start, free_stack) = check_free_stack(&syms, None, min_free_stack)?;
 
     let (movx_sites, sfr_ff_w, sfr_ff_r) = scan_instructions(&code, &areas, true)?;
     if !movx_sites.is_empty() {
@@ -1191,6 +1375,9 @@ fn run_v3(
     }
 
     let build_dir = code_path.parent().unwrap_or_else(|| Path::new("."));
+    if !allow_reentrant {
+        check_no_reentrant(build_dir, map_path, &map_text, &syms, asm_prefix)?;
+    }
     let usb_isr_reach = check_isr_oseg_and_calls(build_dir, true, &syms, asm_prefix)?;
     let mscf = check_mscf(&code, &v3_bytes, &syms, true)?;
     let has_osd = (mscf.cap_flags & 0x40) != 0;
@@ -1284,9 +1471,22 @@ fn run_v3(
 }
 
 pub fn run_cli(args: CheckStaticArgs) -> Result<(), FwtoolError> {
+    if args.min_free_stack > 256 {
+        return Err(check_err(format!(
+            "invalid --min-free-stack {} (expected 0..=256)",
+            args.min_free_stack
+        )));
+    }
     let asm_prefix = args.asm_prefix.as_deref();
     if args.v3 && args.paths.len() == 3 {
-        return run_v3(&args.paths[0], &args.paths[1], &args.paths[2], asm_prefix);
+        return run_v3(
+            &args.paths[0],
+            &args.paths[1],
+            &args.paths[2],
+            asm_prefix,
+            args.allow_reentrant,
+            args.min_free_stack,
+        );
     }
     if !args.v3 && args.paths.len() == 4 {
         return run_v2(
@@ -1295,6 +1495,8 @@ pub fn run_cli(args: CheckStaticArgs) -> Result<(), FwtoolError> {
             &args.paths[2],
             &args.paths[3],
             asm_prefix,
+            args.allow_reentrant,
+            args.min_free_stack,
         );
     }
     Err(check_err(
@@ -1386,5 +1588,80 @@ BSEG_BYTES                         00000020    00000003 =           3. bytes (RE
         )
         .unwrap_err();
         assert!(err.to_string().contains("l_BSEG_BYTES 3 B"));
+    }
+
+    #[test]
+    fn enforces_min_free_stack_80_bytes() {
+        let ok_map = "     000000B0  __start__stack                     main\n";
+        assert_eq!(
+            check_free_stack(&parse_map_symbols(ok_map), None, MIN_FREE_STACK_BYTES).unwrap(),
+            (0xB0, 80)
+        );
+
+        let low_map = "     000000B1  __start__stack                     main\n";
+        let err =
+            check_free_stack(&parse_map_symbols(low_map), None, MIN_FREE_STACK_BYTES).unwrap_err();
+        assert!(err.to_string().contains("< 80 B"));
+
+        let mem_low = "Stack starts at: 0xB0 (sp set to 0xAF) with 79 bytes available.\n";
+        let err_mem = check_free_stack(
+            &parse_map_symbols(ok_map),
+            Some(mem_low),
+            MIN_FREE_STACK_BYTES,
+        )
+        .unwrap_err();
+        assert!(err_mem.to_string().contains("< 80 B"));
+    }
+
+    #[test]
+    fn rejects_reentrant_bp_in_map_and_listings() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test_tmp")
+            .join(format!("check_static_reent_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let map_path = base.join("fw.map");
+        let clean_asm = base.join("pfx__main.asm");
+        fs::write(&clean_asm, "\t.area CSEG (CODE)\n_main:\n\tmov a, r7\n\tret\n").unwrap();
+
+        let clean_map = "     00000070  __start__stack                     main\n";
+        check_no_reentrant(
+            &base,
+            &map_path,
+            clean_map,
+            &parse_map_symbols(clean_map),
+            Some("pfx__"),
+        )
+        .unwrap();
+
+        let bp_map = "     00000008  _bp                                _bp\n";
+        let err_map = check_no_reentrant(
+            &base,
+            &map_path,
+            bp_map,
+            &parse_map_symbols(bp_map),
+            Some("pfx__"),
+        )
+        .unwrap_err();
+        assert!(err_map.to_string().contains("_bp"));
+
+        let bad_rst = base.join("pfx__bad.rst");
+        fs::write(
+            &bad_rst,
+            "      0000AA C0 08            [24]  197 \tpush\t_bp\n",
+        )
+        .unwrap();
+        let err_rst = check_no_reentrant(
+            &base,
+            &map_path,
+            clean_map,
+            &parse_map_symbols(clean_map),
+            Some("pfx__"),
+        )
+        .unwrap_err();
+        assert!(err_rst.to_string().contains("_bp"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
