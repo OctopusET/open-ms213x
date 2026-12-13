@@ -122,17 +122,17 @@ pub fn run(
         return run_full_loop(&mut dev, watch_ms, json);
     }
 
-    match dev.read_telemetry_fast() {
-        Ok(mut tm) => {
+    match dev.read_telemetry_snapshot() {
+        Ok(mut snap) => {
             if let Some(msg) = watch_interval_warning(watch_ms, false) {
                 eprintln!("warning: {msg}");
             }
             loop {
                 if json {
-                    let formatted = format_status_json(&tm, watch_ms.is_some())?;
+                    let formatted = format_status_json(&snap, watch_ms.is_some())?;
                     println!("{formatted}");
                 } else {
-                    output::print_telemetry_fast(&tm);
+                    output::print_telemetry_snapshot(&snap);
                 }
 
                 let Some(ms) = watch_ms else {
@@ -142,7 +142,7 @@ pub fn run(
                     println!("---");
                 }
                 thread::sleep(Duration::from_millis(ms));
-                tm = dev.read_telemetry_fast()?;
+                snap = dev.read_telemetry_snapshot()?;
             }
         }
         Err(ChipError::Unsupported(_)) => {

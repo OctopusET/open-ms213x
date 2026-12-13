@@ -551,6 +551,27 @@ Updated every 10 ms by `hdmi_rx_poll()` (`+0x00..+0x1A`), `fps_lock_irq()` (`+0x
 | `+0x1B` | `0x1F3B` | `u8` | `vsync_fps_last` | Measured OTG VSYNC fps (1 s latch, `fps_lock_irq()`) |
 | `+0x1C..0x1F` | `0x1F3C..0x1F3F` | `LE32` | `vsync_cnt` | Monotonic OTG VSYNC counter (`int1_isr()`) |
 
+### Extended Live Telemetry Mirror (`0x1F40..0x1F5F`)
+
+Updated alongside `0x1F20..0x1F3F` every 10 ms by `hdmi_rx_poll()`. Decoded by `decode_telemetry_ext()` in [regs.rs](../host/crates/ms213x-proto/src/regs.rs). Safe to read during active capture without touching `0xE000..0xEFFF`.
+
+| Offset | XDATA Addr | Type | Field | Notes |
+|---|---|---|---|---|
+| `+0x00..0x01` | `0x1F40..0x1F41` | `[u8; 2]` | `magic` | `"T2"` (`0x54, 0x32`); absent on stock or older open firmware |
+| `+0x02` | `0x1F42` | `u8` | `ver` | Schema version (`1`) |
+| `+0x03` | `0x1F43` | `u8` | `vsi_raw` | `[1:0]` `raw_bypass_mode`, `[3:2]` VSI `video_format` (`1`=4K, `2`=3D), `[7:4]` VSI `structure_3d` |
+| `+0x04` | `0x1F44` | `u8` | `vsi_hdmi_vic` | VSI HDMI 1.4b 4K VIC (`1..4`) |
+| `+0x05` | `0x1F45` | `u8` | `avi_ext` | `[1:0]` AVI `scan_info`, `[3:2]` `aspect_ratio`, `[6:4]` `it_content`, b7 `cable_present` (`0xF024[0]`) |
+| `+0x06..0x07` | `0x1F46..0x1F47` | `LE16` | `tmds_clk_10k` | Raw TMDS clock in 10 kHz (`locked_tmds` when locked, else `live_tmds`) |
+| `+0x08..0x09` | `0x1F48..0x1F49` | `LE16` | `lock_acq_cnt` | Monotonic HDMI RX lock acquisitions (`rx_commit_lock()`) |
+| `+0x0A..0x0B` | `0x1F4A..0x1F4B` | `LE16` | `lock_loss_cnt` | Monotonic HDMI RX lock losses from `RX_ST_LOCKED` |
+| `+0x0C..0x0D` | `0x1F4C..0x1F4D` | `LE16` | `sig_loss_cnt` | Monotonic transitions into `RX_ST_NO_SIGNAL` |
+| `+0x0E..0x15` | `0x1F4E..0x1F55` | 4 x `LE16` | `hdr_lum` | `max_display_mastering_lum`, `min_display_mastering_lum`, `max_cll`, `max_fall` (`0` when `!hdr_valid`) |
+| `+0x16` | `0x1F56` | `u8` | `hdr_aif` | `[2:0]` DRM `metadata_id`, `[6:4]` AIF `CC` (`+1` ch when non-zero), b7 `acr_active` |
+| `+0x17` | `0x1F57` | `u8` | `cfg_bits` | b0 `nosig_hold`, b1 `sharpness`, b2 `edid_fallback`, b3 `deinterlace_bypass` |
+| `+0x18..0x1D` | `0x1F58..0x1F5D` | 2 x `LE24` | `acr_n`, `acr_cts` | 20-bit HDMI ACR `N` and `CTS` (`0` when `!acr_active`) |
+| `+0x1E..0x1F` | `0x1F5E..0x1F5F` | `LE16` | `clk_chg_cnt` | Monotonic TMDS `CLK_CHANGE_ISTS` events while locked |
+
 ### Boot Info Block (`0x1FC0..0x1FFF`)
 
 | XDATA Range | Symbol (`ms213x.h`) | Purpose |

@@ -177,6 +177,135 @@ impl HdmiColorSpace {
     }
 }
 
+/// Canonical CTA-861 AVI InfoFrame colorimetry name (`C[1:0]` + `EC[2:0]` encoded `0..=10`).
+pub const fn avi_colorimetry_name(code: u8) -> &'static str {
+    match code {
+        0 => "none",
+        1 => "BT.601",
+        2 => "BT.709",
+        3 => "xvYCC601",
+        4 => "xvYCC709",
+        5 => "sYCC601",
+        6 => "opYCC601",
+        7 => "opRGB",
+        8 => "BT.2020cYCC",
+        9 => "BT.2020",
+        10 => "extended",
+        _ => "unknown",
+    }
+}
+
+/// CTA-861 AVI InfoFrame RGB quantization range (`PB3[3:2]`, `Q`).
+pub const fn avi_rgb_quantization_name(q: u8) -> &'static str {
+    match q & 0x03 {
+        0 => "Default",
+        1 => "Limited",
+        2 => "Full",
+        _ => "Reserved",
+    }
+}
+
+/// CTA-861 AVI InfoFrame YCbCr quantization range (`PB5[7:6]`, `YQ`).
+pub const fn avi_ycc_quantization_name(yq: u8) -> &'static str {
+    match yq & 0x03 {
+        0 => "Limited",
+        1 => "Full",
+        _ => "Reserved",
+    }
+}
+
+/// Effective AVI InfoFrame quantization range for the active color space.
+pub const fn avi_quantization_name(cs: HdmiColorSpace, q: u8, yq: u8) -> &'static str {
+    match cs {
+        HdmiColorSpace::Rgb => avi_rgb_quantization_name(q),
+        HdmiColorSpace::YCbCr422 | HdmiColorSpace::YCbCr444 | HdmiColorSpace::YCbCr420 => {
+            avi_ycc_quantization_name(yq)
+        }
+    }
+}
+
+/// CTA-861 AVI InfoFrame coded frame aspect ratio (`PB2[5:4]`, `M`).
+pub const fn avi_aspect_ratio_name(ar: u8) -> &'static str {
+    match ar & 0x03 {
+        0 => "No Data",
+        1 => "4:3",
+        2 => "16:9",
+        _ => "Future",
+    }
+}
+
+/// CTA-861 AVI InfoFrame scan info (`PB1[1:0]`, `S`).
+pub const fn avi_scan_info_name(scan: u8) -> &'static str {
+    match scan & 0x03 {
+        0 => "No Data",
+        1 => "Overscan",
+        2 => "Underscan",
+        _ => "Reserved",
+    }
+}
+
+/// CTA-861 AVI InfoFrame IT content type (`ITC=1` -> `CN[1:0] + 1`).
+pub const fn avi_it_content_name(itc: u8) -> Option<&'static str> {
+    match itc {
+        1 => Some("Graphics"),
+        2 => Some("Photo"),
+        3 => Some("Cinema"),
+        4 => Some("Game"),
+        _ => None,
+    }
+}
+
+/// HDMI 1.4b Vendor-Specific InfoFrame extended 4K VIC name.
+pub const fn vsi_hdmi_vic_name(hdmi_vic: u8) -> Option<&'static str> {
+    match hdmi_vic {
+        1 => Some("3840x2160@30Hz"),
+        2 => Some("3840x2160@25Hz"),
+        3 => Some("3840x2160@24Hz"),
+        4 => Some("4096x2160@24Hz"),
+        _ => None,
+    }
+}
+
+/// HDMI 1.4b Vendor-Specific InfoFrame 3D structure name.
+pub const fn vsi_structure_3d_name(structure_3d: u8) -> Option<&'static str> {
+    match structure_3d {
+        0 => Some("Frame Packing"),
+        1 => Some("Field Alternative"),
+        2 => Some("Line Alternative"),
+        3 => Some("Side-by-Side (Full)"),
+        4 => Some("L+Depth"),
+        5 => Some("L+Depth+GFX"),
+        6 => Some("Top-and-Bottom"),
+        8 => Some("Side-by-Side (Half)"),
+        _ => None,
+    }
+}
+
+/// Compute effective HDMI pixel clock in Hz from raw TMDS character clock, deep-color depth,
+/// YCbCr 4:2:0 half-clocking, and AVI pixel repetition.
+pub const fn compute_pixel_clock_hz(
+    tmds_clock_hz: u32,
+    color_depth_bpc: u8,
+    yuv420: bool,
+    pixel_repetition: u8,
+) -> u32 {
+    if tmds_clock_hz == 0 {
+        return 0;
+    }
+    let bpc = if color_depth_bpc >= 8 {
+        color_depth_bpc as u64
+    } else {
+        8
+    };
+    let mut pclk = (tmds_clock_hz as u64) * 8 / bpc;
+    if yuv420 {
+        pclk *= 2;
+    } else if pixel_repetition > 0 {
+        pclk /= (pixel_repetition as u64) + 1;
+    }
+    pclk as u32
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AviInfoFrame {
     pub vic: u8,
@@ -188,6 +317,40 @@ pub struct AviInfoFrame {
     pub rgb_quantization: u8,
     pub ycc_quantization: u8,
     pub it_content: u8,
+}
+
+impl AviInfoFrame {
+    pub const fn colorimetry_name(&self) -> &'static str {
+        avi_colorimetry_name(self.colorimetry)
+    }
+
+    pub const fn rgb_quantization_name(&self) -> &'static str {
+        avi_rgb_quantization_name(self.rgb_quantization)
+    }
+
+    pub const fn ycc_quantization_name(&self) -> &'static str {
+        avi_ycc_quantization_name(self.ycc_quantization)
+    }
+
+    pub const fn quantization_name(&self) -> &'static str {
+        avi_quantization_name(
+            self.color_space,
+            self.rgb_quantization,
+            self.ycc_quantization,
+        )
+    }
+
+    pub const fn aspect_ratio_name(&self) -> &'static str {
+        avi_aspect_ratio_name(self.aspect_ratio)
+    }
+
+    pub const fn scan_info_name(&self) -> &'static str {
+        avi_scan_info_name(self.scan_info)
+    }
+
+    pub const fn it_content_name(&self) -> Option<&'static str> {
+        avi_it_content_name(self.it_content)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +367,22 @@ pub struct VsiInfo {
     pub video_format: VsiVideoFormat,
     pub hdmi_vic: Option<u8>,
     pub structure_3d: Option<u8>,
+}
+
+impl VsiInfo {
+    pub const fn hdmi_vic_name(&self) -> Option<&'static str> {
+        match self.hdmi_vic {
+            Some(v) => vsi_hdmi_vic_name(v),
+            None => None,
+        }
+    }
+
+    pub const fn structure_3d_name(&self) -> Option<&'static str> {
+        match self.structure_3d {
+            Some(s) => vsi_structure_3d_name(s),
+            None => None,
+        }
+    }
 }
 
 /// CTA-861-G Dynamic Range and Mastering (DRM) InfoFrame (`0x87`) EOTF (`PB1[2:0]`).
@@ -353,6 +532,8 @@ pub struct HdmiRxStatus {
     pub tmds_clock_stable: bool,
     pub tmds_clock_hz: u32,
     pub tmds_clock_10khz: u16,
+    #[serde(default)]
+    pub pixel_clock_hz: u32,
     pub timing_locked: bool,
     pub dvi_mode: bool,
     pub hdcp_active: bool,
@@ -494,11 +675,19 @@ pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
         None
     };
 
+    let pixel_clock_hz = compute_pixel_clock_hz(
+        tmds_clock_hz,
+        color_depth_bpc,
+        yuv420_doubled,
+        avi.pixel_repetition,
+    );
+
     HdmiRxStatus {
         source_detected,
         tmds_clock_stable,
         tmds_clock_hz,
         tmds_clock_10khz,
+        pixel_clock_hz,
         timing_locked,
         dvi_mode,
         hdcp_active,
@@ -959,5 +1148,79 @@ mod tests {
         assert_eq!(t_legacy.h_front_porch, 88);
         assert_eq!(t_legacy.h_sync, 44);
         assert_eq!(t_legacy.h_back_porch, 148);
+    }
+
+    #[test]
+    fn decode_full_avi_vsi_and_pixel_clock_variants() {
+        assert_eq!(compute_pixel_clock_hz(0, 8, false, 0), 0);
+        assert_eq!(
+            compute_pixel_clock_hz(148_500_000, 8, false, 0),
+            148_500_000
+        );
+        assert_eq!(
+            compute_pixel_clock_hz(185_625_000, 10, false, 0),
+            148_500_000
+        );
+        assert_eq!(
+            compute_pixel_clock_hz(222_750_000, 12, false, 0),
+            148_500_000
+        );
+        assert_eq!(
+            compute_pixel_clock_hz(297_000_000, 16, false, 0),
+            148_500_000
+        );
+        assert_eq!(compute_pixel_clock_hz(297_000_000, 8, true, 0), 594_000_000);
+        assert_eq!(compute_pixel_clock_hz(27_000_000, 8, false, 1), 13_500_000);
+
+        // AVI: YCbCr 4:4:4 (Y=2), BT.2020 (C=3, EC=6 -> 9), YQ=1 (Full), M=2 (16:9),
+        // S=2 (Underscan), ITC=1, CN=3 (Game -> 4), VIC=97, PR=0.
+        let avi_pb = 2u32
+            | (2u32 << 5)
+            | (2u32 << 12)
+            | (3u32 << 14)
+            | (2u32 << 18)
+            | (6u32 << 20)
+            | (1u32 << 23)
+            | (97u32 << 24);
+        let avi_hb = (3u32 << 28) | (1u32 << 30);
+        let regs = HdmiRxRegs {
+            ckm_result: 0x0003_C5FF, // ~297 MHz
+            hdmi_sts: 0x5200_0752,   // 10bpc
+            pdec_gcp_avmute: 0x0000_0050,
+            pdec_avi_hb: avi_hb,
+            pdec_avi_pb: avi_pb,
+            pdec_vsi_payload0: (1u32 << 5) | (1u32 << 8), // 4K@30Hz HDMI VIC 1
+            ..HdmiRxRegs::default()
+        };
+        let st = decode_hdmi_rx(&regs);
+        assert_eq!(st.avi.color_space, HdmiColorSpace::YCbCr444);
+        assert_eq!(st.avi.colorimetry, 9);
+        assert_eq!(st.avi.colorimetry_name(), "BT.2020");
+        assert_eq!(st.avi.rgb_quantization_name(), "Full");
+        assert_eq!(st.avi.ycc_quantization_name(), "Full");
+        assert_eq!(st.avi.quantization_name(), "Full");
+        assert_eq!(st.avi.aspect_ratio_name(), "16:9");
+        assert_eq!(st.avi.scan_info_name(), "Underscan");
+        assert_eq!(st.avi.it_content_name(), Some("Game"));
+        assert_eq!(st.avi.vic, 97);
+        assert_eq!(st.vsi.video_format, VsiVideoFormat::Extended4k);
+        assert_eq!(st.vsi.hdmi_vic, Some(1));
+        assert_eq!(st.vsi.hdmi_vic_name(), Some("3840x2160@30Hz"));
+        assert_eq!(st.color_depth_bpc, 10);
+        assert!((237_000_000..=238_000_000).contains(&st.pixel_clock_hz));
+
+        // VSI 3D Frame Packing and RGB Limited quantization
+        let mut regs_3d = regs;
+        regs_3d.pdec_avi_pb = (1u32 << 14) | (1u32 << 18) | (16u32 << 24); // RGB, BT.601, Q=Limited
+        regs_3d.pdec_avi_hb = 0;
+        regs_3d.pdec_vsi_payload0 = (2u32 << 5) | (6u32 << 20); // 3D Top-and-Bottom
+        let st_3d = decode_hdmi_rx(&regs_3d);
+        assert_eq!(st_3d.avi.color_space, HdmiColorSpace::Rgb);
+        assert_eq!(st_3d.avi.colorimetry_name(), "BT.601");
+        assert_eq!(st_3d.avi.quantization_name(), "Limited");
+        assert_eq!(st_3d.avi.it_content_name(), None);
+        assert_eq!(st_3d.vsi.video_format, VsiVideoFormat::Stereo3d);
+        assert_eq!(st_3d.vsi.structure_3d, Some(6));
+        assert_eq!(st_3d.vsi.structure_3d_name(), Some("Top-and-Bottom"));
     }
 }

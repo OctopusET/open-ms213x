@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use ms213x_chip::{
     ChipInfo, DryRunReport, EdidReadResult, EdidRuntimeReport, FirmwareDump, FlashReport,
-    LiveStatus, TelemetryMirror,
+    LiveStatus, TelemetryMirror, TelemetrySnapshot,
 };
 use ms213x_hid::DeviceInfo;
 use ms213x_proto::audio::{
@@ -18,7 +18,10 @@ use ms213x_proto::audio::{
 use ms213x_proto::cfg::PatchOutput;
 use ms213x_proto::edid::EdidSummary;
 use ms213x_proto::edid_presets::EdidPreset;
-use ms213x_proto::hdmi::{HdmiColorSpace, HdrEotf};
+use ms213x_proto::hdmi::{
+    HdmiColorSpace, HdrEotf, VsiVideoFormat, avi_aspect_ratio_name, avi_colorimetry_name,
+    avi_it_content_name, avi_scan_info_name,
+};
 use ms213x_proto::image::{ContainerKind, ImageReport};
 use ms213x_proto::regs::{PIN_MUX_SPI_BIT, SPIM_CFG_ENABLE_MASK};
 
@@ -357,12 +360,13 @@ fn format_live_status(st: &LiveStatus) -> String {
     };
     let _ = writeln!(
         out,
-        "HDMI RX:      cable={} lock={} mode={rx_mode} tmds={:.2} MHz (stable={}) hdcp={} av_mute={} depth={}bpc",
+        "HDMI RX:      cable={} lock={} mode={rx_mode} tmds={:.2} MHz (stable={}) pixclk={:.2} MHz hdcp={} av_mute={} depth={}bpc",
         rx.source_detected
             .map_or("unknown", |b| if b { "connected" } else { "none" }),
         rx.timing_locked,
         rx.tmds_clock_hz as f64 / 1_000_000.0,
         rx.tmds_clock_stable,
+        rx.pixel_clock_hz as f64 / 1_000_000.0,
         rx.hdcp_active,
         rx.av_mute,
         rx.color_depth_bpc
@@ -387,15 +391,40 @@ fn format_live_status(st: &LiveStatus) -> String {
             t.v_back_porch,
             t.coherent
         );
+        let _ = write!(
+            out,
+            "  AVI/Sync:   {} colorimetry={}({}) range={} VIC={} aspect={} rep={} scan={}",
+            rx.avi.color_space.as_str(),
+            rx.avi.colorimetry_name(),
+            rx.avi.colorimetry,
+            rx.avi.quantization_name(),
+            rx.avi.vic,
+            rx.avi.aspect_ratio_name(),
+            rx.avi.pixel_repetition,
+            rx.avi.scan_info_name()
+        );
+        if let Some(itc) = rx.avi.it_content_name() {
+            let _ = write!(out, " itc={itc}");
+        }
         let _ = writeln!(
             out,
-            "  AVI/Sync:   {} VIC={} rep={} sync={}{}",
-            rx.avi.color_space.as_str(),
-            rx.avi.vic,
-            rx.avi.pixel_repetition,
+            " sync={}{}",
             if rx.hsync_positive { "+H" } else { "-H" },
             if rx.vsync_positive { "+V" } else { "-V" }
         );
+        match rx.vsi.video_format {
+            VsiVideoFormat::Extended4k => {
+                let vic = rx.vsi.hdmi_vic.unwrap_or(0);
+                let label = rx.vsi.hdmi_vic_name().unwrap_or("unknown");
+                let _ = writeln!(out, "  VSI:        4K Extended HDMI_VIC={vic} ({label})");
+            }
+            VsiVideoFormat::Stereo3d => {
+                let s3d = rx.vsi.structure_3d.unwrap_or(0);
+                let label = rx.vsi.structure_3d_name().unwrap_or("unknown");
+                let _ = writeln!(out, "  VSI:        3D structure={s3d} ({label})");
+            }
+            VsiVideoFormat::None => {}
+        }
     }
 
     if let Some(hdr) = st.hdr {
@@ -416,6 +445,26 @@ fn format_live_status(st: &LiveStatus) -> String {
                 "Mastering={}/{} nits",
                 hdr.max_display_mastering_lum,
                 format_min_mastering_nits(hdr.min_display_mastering_lum)
+            ));
+        }
+        let has_primaries = hdr.display_primaries.iter().any(|&(x, y)| x > 0 || y > 0);
+        if has_primaries {
+            let [(gx, gy), (bx, by), (rx_p, ry_p)] = hdr.display_primaries;
+            parts.push(format!(
+                "Primaries=(G:{:.3},{:.3} B:{:.3},{:.3} R:{:.3},{:.3})",
+                f64::from(gx) / 50_000.0,
+                f64::from(gy) / 50_000.0,
+                f64::from(bx) / 50_000.0,
+                f64::from(by) / 50_000.0,
+                f64::from(rx_p) / 50_000.0,
+                f64::from(ry_p) / 50_000.0
+            ));
+        }
+        if hdr.white_point.0 > 0 || hdr.white_point.1 > 0 {
+            parts.push(format!(
+                "WP=({:.4},{:.4})",
+                f64::from(hdr.white_point.0) / 50_000.0,
+                f64::from(hdr.white_point.1) / 50_000.0
             ));
         }
         let _ = writeln!(out, "HDR:          {} ({})", hdr.eotf, parts.join(", "));
@@ -612,6 +661,22 @@ fn format_live_status(st: &LiveStatus) -> String {
             "Telemetry:    VSYNC: {} ({} fps), edid_override={}, hdr_eotf={}, rx_state={}, seq={}",
             tm.vsync_cnt, tm.vsync_fps_last, tm.edid_override, hdr_str, tm.rx_state, tm.seq
         );
+        if let Some(ext) = st.telemetry_ext {
+            let _ = writeln!(
+                out,
+                "  Stream:     locks={} lock_loss={} sig_loss={} clk_chg={} raw_bypass={} nosig={}",
+                ext.lock_acq_cnt,
+                ext.lock_loss_cnt,
+                ext.sig_loss_cnt,
+                ext.clk_chg_cnt,
+                ext.raw_bypass_mode,
+                if ext.cfg_nosig_hold {
+                    "hold_stream"
+                } else {
+                    "colorbar"
+                }
+            );
+        }
     }
 
     for note in &st.notes {
@@ -647,20 +712,7 @@ const fn color_depth_bpc(code: u8) -> u8 {
 }
 
 const fn colorimetry_name(code: u8) -> &'static str {
-    match code {
-        0 => "none",
-        1 => "BT.601",
-        2 => "BT.709",
-        3 => "xvYCC601",
-        4 => "xvYCC709",
-        5 => "sYCC601",
-        6 => "opYCC601",
-        7 => "opRGB",
-        8 => "BT.2020cYCC",
-        9 => "BT.2020",
-        10 => "extended",
-        _ => "unknown",
-    }
+    avi_colorimetry_name(code)
 }
 
 fn uvc_format_label(fmt: u8) -> String {
@@ -784,8 +836,184 @@ pub fn format_telemetry_fast(tm: &TelemetryMirror) -> String {
     out
 }
 
-pub fn print_telemetry_fast(tm: &TelemetryMirror) {
-    print!("{}", format_telemetry_fast(tm));
+pub fn format_telemetry_snapshot(snap: &TelemetrySnapshot) -> String {
+    let tm = &snap.mirror;
+    let Some(ext) = snap.ext else {
+        return format_telemetry_fast(tm);
+    };
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "State:        {} (rx_state={}, video_running={}, av_muted={}, hdcp={}, gcp_avmute={}, raw_bypass={})",
+        rx_state_name(tm.rx_state),
+        tm.rx_state,
+        tm.video_running,
+        tm.av_muted,
+        tm.hdcp_encrypted,
+        tm.gcp_avmute,
+        ext.raw_bypass_mode
+    );
+    let cable = if ext.cable_present {
+        "connected"
+    } else {
+        "none"
+    };
+    if tm.signal_present {
+        let mode = if tm.hdmi_flag { "HDMI" } else { "DVI" };
+        let _ = writeln!(
+            out,
+            "Signal:       present (cable={cable}, mode={mode}, sync={}{})",
+            if tm.hsync_pos { "+H" } else { "-H" },
+            if tm.vsync_pos { "+V" } else { "-V" }
+        );
+        let _ = write!(
+            out,
+            "Input:        {}x{}{} @ {:.2} Hz (pixclk={:.2} MHz, tmds={:.2} MHz, {}, {}bpc, colorimetry={}({}), range={}, VIC={}, PR={}, aspect={}, scan={}",
+            tm.in_hactive,
+            tm.in_vactive,
+            if tm.interlaced { "i" } else { "p" },
+            f64::from(tm.in_vfreq_x100) / 100.0,
+            f64::from(tm.in_pixclk_10k) / 100.0,
+            f64::from(ext.tmds_clk_10k) / 100.0,
+            tm.color_space_enum().as_str(),
+            tm.color_depth_bpc(),
+            tm.colorimetry_name(),
+            tm.colorimetry,
+            tm.quantization_name(),
+            tm.vic,
+            tm.pixel_repetition,
+            avi_aspect_ratio_name(ext.avi_aspect_ratio),
+            avi_scan_info_name(ext.avi_scan_info)
+        );
+        if let Some(itc) = avi_it_content_name(ext.avi_it_content) {
+            let _ = write!(out, ", itc={itc}");
+        }
+        let _ = writeln!(out, ", interlaced={})", tm.interlaced);
+        let vsi = ext.vsi_info();
+        match vsi.video_format {
+            VsiVideoFormat::Extended4k => {
+                let vic = vsi.hdmi_vic.unwrap_or(0);
+                let label = vsi.hdmi_vic_name().unwrap_or("unknown");
+                let _ = writeln!(out, "VSI:          4K Extended HDMI_VIC={vic} ({label})");
+            }
+            VsiVideoFormat::Stereo3d => {
+                let s3d = vsi.structure_3d.unwrap_or(0);
+                let label = vsi.structure_3d_name().unwrap_or("unknown");
+                let _ = writeln!(out, "VSI:          3D structure={s3d} ({label})");
+            }
+            VsiVideoFormat::None => {}
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "Signal:       none (cable={cable}, mode=none, tmds={:.2} MHz)",
+            f64::from(ext.tmds_clk_10k) / 100.0
+        );
+        let _ = writeln!(out, "Input:        none");
+    }
+    let _ = writeln!(
+        out,
+        "Output:       {}x{} @ {} fps ({})",
+        tm.out_hactive,
+        tm.out_vactive,
+        tm.stream_fps,
+        uvc_format_label(tm.cur_format)
+    );
+    if tm.hdr_valid && tm.hdr_eotf != 0xFF {
+        let eotf = HdrEotf::from_raw(tm.hdr_eotf);
+        let meta = if ext.hdr_metadata_id == 0 {
+            "Type1".to_string()
+        } else {
+            ext.hdr_metadata_id.to_string()
+        };
+        let mut parts = vec![
+            format!("eotf={}({})", tm.hdr_eotf_name(), tm.hdr_eotf),
+            format!("metadata={meta}"),
+        ];
+        if ext.hdr_max_cll > 0 {
+            parts.push(format!("MaxCLL={} nits", ext.hdr_max_cll));
+        }
+        if ext.hdr_max_fall > 0 {
+            parts.push(format!("MaxFALL={} nits", ext.hdr_max_fall));
+        }
+        if ext.hdr_max_display_mastering_lum > 0 || ext.hdr_min_display_mastering_lum > 0 {
+            parts.push(format!(
+                "Mastering={}/{} nits",
+                ext.hdr_max_display_mastering_lum,
+                format_min_mastering_nits(ext.hdr_min_display_mastering_lum)
+            ));
+        }
+        let _ = writeln!(out, "HDR:          {eotf} ({})", parts.join(", "));
+    }
+    let _ = writeln!(
+        out,
+        "EDID:         {}({}) runtime_override={}",
+        edid_fsm_name(tm.edid_fsm),
+        tm.edid_fsm,
+        tm.edid_override
+    );
+    let _ = match iec958_fs_hz(tm.iec958_fs_code) {
+        Some(hz) => write!(
+            out,
+            "Audio:        {hz} Hz (IEC958=0x{:02X})",
+            tm.iec958_fs_code
+        ),
+        None => write!(
+            out,
+            "Audio:        unknown (IEC958=0x{:02X})",
+            tm.iec958_fs_code
+        ),
+    };
+    if ext.acr_active {
+        if let Some(meas) = ext.measured_acr_rate_hz() {
+            let _ = write!(
+                out,
+                " ACR(N={}, CTS={}, measured={} Hz)",
+                ext.acr_n, ext.acr_cts, meas
+            );
+        } else {
+            let _ = write!(out, " ACR(N={}, CTS={})", ext.acr_n, ext.acr_cts);
+        }
+    }
+    if let Some(ch) = ext.aif_channels {
+        let _ = write!(out, " aif_ch={ch}");
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "VSYNC:        {} ({} fps, seq={})",
+        tm.vsync_cnt, tm.vsync_fps_last, tm.seq
+    );
+    let _ = writeln!(
+        out,
+        "Stream:       locks={} lock_loss={} sig_loss={} clk_chg={} nosig={} sharpness={} edid={} deinterlace={}",
+        ext.lock_acq_cnt,
+        ext.lock_loss_cnt,
+        ext.sig_loss_cnt,
+        ext.clk_chg_cnt,
+        if ext.cfg_nosig_hold {
+            "hold_stream"
+        } else {
+            "colorbar"
+        },
+        if ext.cfg_sharpness { "on" } else { "off" },
+        if ext.cfg_edid_fallback {
+            "fallback"
+        } else {
+            "auto"
+        },
+        if ext.cfg_deinterlace_bypass {
+            "bypass"
+        } else {
+            "auto"
+        }
+    );
+    out
+}
+
+pub fn print_telemetry_snapshot(snap: &TelemetrySnapshot) {
+    print!("{}", format_telemetry_snapshot(snap));
 }
 
 fn format_image_report(path: &str, r: &ImageReport) -> String {
@@ -2045,6 +2273,132 @@ mod tests {
         let soft_txt = format_flash_report(&soft_report);
         assert!(soft_txt.contains(
             "Next Step:    soft re-enum sent; unplug and replug USB to cold-boot the new firmware\n"
+        ));
+    }
+
+    #[test]
+    fn format_telemetry_snapshot_and_live_status_render_rich_hdmi_diag_and_stream_counters() {
+        use ms213x_proto::hdmi::MD_STS_SYNC_VALID;
+        use ms213x_proto::regs::{
+            REG_AUD_FIFO_STS, REG_HDMI_CKM_RESULT, REG_HDMI_STS, REG_MD_HT1, REG_MD_HTIMING1,
+            REG_MD_HTIMING1_LL, REG_MD_HTIMING2, REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL,
+            REG_MD_VTIMING1, REG_MD_VTL, REG_PDEC_ACR_CTS, REG_PDEC_ACR_N, REG_PDEC_AUD_STS,
+            REG_PDEC_AVI_HB, REG_PDEC_AVI_PB, REG_PDEC_GCP_AVMUTE, REG_PDEC_VSI_PAYLOAD0,
+            TELEMETRY_EXT_MAGIC, TELEMETRY_EXT_VER, TELEMETRY_MAGIC, TELEMETRY_VER,
+            XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_EXT_BASE,
+        };
+
+        let mut mock = MockTransport::for_model(ChipModel::Ms2131s);
+        let put_u32 = |x: &mut [u8], addr: u16, val: u32| {
+            let off = usize::from(addr);
+            x[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        {
+            let x = mock.xdata_mut();
+            // Locked 1080p60 10-bit Deep Color YCbCr 4:4:4 BT.2020 Full Range, 16:9, Game ITC, VSI 4K VIC 1
+            put_u32(x, REG_HDMI_CKM_RESULT, 0x0002_7BC1); // ~185.68 MHz TMDS
+            put_u32(x, REG_HDMI_STS, 0x5200_0752); // 10bpc +H+V
+            put_u32(x, REG_MD_STS, MD_STS_SYNC_VALID);
+            put_u32(x, REG_MD_HT1, 2750u32 << 16);
+            put_u32(x, REG_MD_HTIMING1, (350u32 << 16) | 2400);
+            put_u32(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
+            put_u32(x, REG_MD_HTIMING2, (55u32 << 16) | 110);
+            put_u32(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
+            put_u32(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
+            put_u32(x, REG_MD_VAL, 1080);
+            put_u32(x, REG_MD_VTL, 1125);
+            put_u32(x, REG_PDEC_GCP_AVMUTE, 0x0000_0050);
+            put_u32(
+                x,
+                REG_PDEC_AVI_PB,
+                2u32 | (2u32 << 5)
+                    | (2u32 << 12)
+                    | (3u32 << 14)
+                    | (6u32 << 20)
+                    | (1u32 << 23)
+                    | (16u32 << 24),
+            );
+            put_u32(x, REG_PDEC_AVI_HB, (3u32 << 28) | (1u32 << 30));
+            put_u32(x, REG_PDEC_VSI_PAYLOAD0, (1u32 << 5) | (1u32 << 8));
+            put_u32(x, REG_AUD_FIFO_STS, 0x06);
+            put_u32(x, REG_PDEC_AUD_STS, 0x81);
+            put_u32(x, REG_PDEC_ACR_N, 6144);
+            put_u32(x, REG_PDEC_ACR_CTS, 185_625);
+
+            // TM mirror (0x1F20..0x1F3F)
+            let tm = usize::from(XRAM_TELEMETRY_BASE);
+            x[tm..tm + 2].copy_from_slice(&TELEMETRY_MAGIC);
+            x[tm + 2] = TELEMETRY_VER;
+            x[tm + 3] = 17;
+            x[tm + 4] = 0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80; // locked, HDMI, running, +H+V, hdr_valid
+            x[tm + 5] = 4;
+            x[tm + 6..tm + 8].copy_from_slice(&1920u16.to_le_bytes());
+            x[tm + 8..tm + 10].copy_from_slice(&1080u16.to_le_bytes());
+            x[tm + 10..tm + 12].copy_from_slice(&6000u16.to_le_bytes());
+            x[tm + 12..tm + 14].copy_from_slice(&14850u16.to_le_bytes());
+            x[tm + 0x0E] = 2 | (1 << 2); // YCbCr 4:4:4, 10bpc, PR=0
+            x[tm + 0x0F] = 9; // BT.2020
+            x[tm + 0x10] = 16;
+            x[tm + 0x11] = 0x10; // YQ=1 (Full)
+            x[tm + 0x12..tm + 0x14].copy_from_slice(&1920u16.to_le_bytes());
+            x[tm + 0x14..tm + 0x16].copy_from_slice(&1080u16.to_le_bytes());
+            x[tm + 0x16] = 60;
+            x[tm + 0x17] = 1; // YUY2
+            x[tm + 0x18] = 2; // PQ/HDR10
+            x[tm + 0x1A] = 0x02; // 48 kHz
+            x[tm + 0x1B] = 60;
+            x[tm + 0x1C..tm + 0x20].copy_from_slice(&77_777u32.to_le_bytes());
+
+            // T2 extended mirror (0x1F40..0x1F5F)
+            let t2 = usize::from(XRAM_TELEMETRY_EXT_BASE);
+            x[t2..t2 + 2].copy_from_slice(&TELEMETRY_EXT_MAGIC);
+            x[t2 + 2] = TELEMETRY_EXT_VER;
+            x[t2 + 3] = 3 | (1 << 2); // raw_bypass=3, VSI 4K
+            x[t2 + 4] = 1; // HDMI VIC 1
+            x[t2 + 5] = 2 | (2 << 2) | (4 << 4) | 0x80; // Underscan, 16:9, Game, cable=true
+            x[t2 + 6..t2 + 8].copy_from_slice(&18562u16.to_le_bytes()); // 185.62 MHz TMDS
+            x[t2 + 8..t2 + 10].copy_from_slice(&4u16.to_le_bytes()); // locks
+            x[t2 + 10..t2 + 12].copy_from_slice(&1u16.to_le_bytes()); // lock_loss
+            x[t2 + 12..t2 + 14].copy_from_slice(&1u16.to_le_bytes()); // sig_loss
+            x[t2 + 14..t2 + 16].copy_from_slice(&1000u16.to_le_bytes());
+            x[t2 + 16..t2 + 18].copy_from_slice(&50u16.to_le_bytes());
+            x[t2 + 18..t2 + 20].copy_from_slice(&1000u16.to_le_bytes());
+            x[t2 + 20..t2 + 22].copy_from_slice(&400u16.to_le_bytes());
+            x[t2 + 22] = 0x80 | (1 << 4); // acr_active, 2ch
+            x[t2 + 23] = 0x01 | 0x04 | 0x08; // hold_stream, fallback, deint bypass
+            x[t2 + 24..t2 + 27].copy_from_slice(&6144u32.to_le_bytes()[..3]);
+            x[t2 + 27..t2 + 30].copy_from_slice(&185_625u32.to_le_bytes()[..3]);
+            x[t2 + 30..t2 + 32].copy_from_slice(&2u16.to_le_bytes()); // clk_chg
+        }
+
+        let mut dev = Device::probe(mock).unwrap();
+        let snap = dev.read_telemetry_snapshot().unwrap();
+        assert!(snap.ext.is_some());
+        let snap_txt = format_telemetry_snapshot(&snap);
+        assert!(snap_txt.contains("raw_bypass=3"));
+        assert!(snap_txt.contains("cable=connected"));
+        assert!(snap_txt.contains("pixclk=148.50 MHz, tmds=185.62 MHz"));
+        assert!(snap_txt.contains("YCbCr 4:4:4, 10bpc, colorimetry=BT.2020(9), range=Full"));
+        assert!(snap_txt.contains("aspect=16:9, scan=Underscan, itc=Game"));
+        assert!(snap_txt.contains("VSI:          4K Extended HDMI_VIC=1 (3840x2160@30Hz)"));
+        assert!(snap_txt.contains("MaxCLL=1000 nits, MaxFALL=400 nits, Mastering=1000/0.005 nits"));
+        assert!(snap_txt.contains("ACR(N=6144, CTS=185625, measured=47998 Hz) aif_ch=2"));
+        assert!(snap_txt.contains("Stream:       locks=4 lock_loss=1 sig_loss=1 clk_chg=2 nosig=hold_stream sharpness=off edid=fallback deinterlace=bypass"));
+
+        let snap_json = serde_json::to_value(snap).unwrap();
+        assert_eq!(snap_json["vsync_cnt"], 77_777);
+        assert_eq!(snap_json["ext"]["raw_bypass_mode"], 3);
+        assert_eq!(snap_json["ext"]["lock_loss_cnt"], 1);
+        assert_eq!(snap_json["ext"]["sig_loss_cnt"], 1);
+
+        let full_st = dev.read_status().unwrap();
+        let full_txt = format_live_status(&full_st);
+        assert!(full_txt.contains("pixclk=148.5"));
+        assert!(full_txt.contains("colorimetry=BT.2020(9) range=Full VIC=16 aspect=16:9"));
+        assert!(full_txt.contains("itc=Game sync=+H+V"));
+        assert!(full_txt.contains("VSI:        4K Extended HDMI_VIC=1 (3840x2160@30Hz)"));
+        assert!(full_txt.contains(
+            "Stream:     locks=4 lock_loss=1 sig_loss=1 clk_chg=2 raw_bypass=3 nosig=hold_stream"
         ));
     }
 }

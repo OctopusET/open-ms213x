@@ -811,3 +811,91 @@ fn cli_edid_presets_patch_preset_and_status_watch_bounds() {
         );
     }
 }
+
+#[test]
+fn cli_config_preset_offline_and_patch_preset_hsdaoh() {
+    let list_out = Command::new(bin_path())
+        .args(["--json", "config", "preset"])
+        .output()
+        .expect("run ms213x --json config preset");
+    assert_eq!(
+        list_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let presets: serde_json::Value = serde_json::from_slice(&list_out.stdout).expect("valid JSON");
+    let arr = presets.as_array().expect("preset array");
+    assert!(arr.iter().any(|p| p["name"] == "hsdaoh"));
+
+    let show_out = Command::new(bin_path())
+        .args(["config", "preset", "--show", "hsdaoh"])
+        .output()
+        .expect("run ms213x config preset --show hsdaoh");
+    assert_eq!(show_out.status.code(), Some(0));
+    let show_txt = String::from_utf8(show_out.stdout).unwrap();
+    assert!(show_txt.contains("raw_bypass_mode = 3"));
+    assert!(show_txt.contains("nosig_mode = \"hold_stream\""));
+
+    let bad_out = Command::new(bin_path())
+        .args(["config", "preset", "--show", "does-not-exist"])
+        .output()
+        .expect("run unknown preset");
+    assert_eq!(bad_out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_out.stderr).contains("unknown config preset"));
+
+    let dir = tmp_dir("patch_preset_hsdaoh");
+    let input = dir.join("in_v2.bin");
+    let out_hsdaoh = dir.join("out_hsdaoh.bin");
+    let out_override = dir.join("out_override.bin");
+    let orig_edid = ms213x_proto::edid_presets::EDID_1080P60_2CH;
+    std::fs::write(&input, build_v2_image(&orig_edid)).unwrap();
+
+    let patch_ok = Command::new(bin_path())
+        .args(["--json", "patch"])
+        .arg(&input)
+        .args(["-o"])
+        .arg(&out_hsdaoh)
+        .args(["--preset", "hsdaoh"])
+        .output()
+        .expect("run ms213x patch --preset hsdaoh");
+    assert_eq!(
+        patch_ok.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&patch_ok.stderr)
+    );
+    let rep = parse_image(&std::fs::read(&out_hsdaoh).unwrap()).unwrap();
+    let mscf = rep.mscf.expect("MSCF present");
+    assert!(mscf.crc_ok);
+    assert_eq!(mscf.body.raw_bypass_mode, 3);
+    assert!(!mscf.body.sharpness);
+    assert_eq!(mscf.body.pu_def, [50, 50, 50, 50]);
+    assert_eq!(
+        mscf.body.nosig_mode,
+        ms213x_proto::cfg::NosigMode::HoldStream
+    );
+    assert_eq!(mscf.body.edid_mode, ms213x_proto::cfg::EdidMode::Fallback);
+    assert_eq!(
+        mscf.body.deinterlace,
+        ms213x_proto::cfg::DeinterlaceMode::Bypass
+    );
+
+    // Explicit CLI flag overrides --preset base.
+    let patch_ovr = Command::new(bin_path())
+        .args(["patch"])
+        .arg(&input)
+        .args(["-o"])
+        .arg(&out_override)
+        .args(["--preset", "hsdaoh", "--nosig", "colorbar"])
+        .output()
+        .expect("run ms213x patch --preset hsdaoh --nosig colorbar");
+    assert_eq!(patch_ovr.status.code(), Some(0));
+    let rep2 = parse_image(&std::fs::read(&out_override).unwrap()).unwrap();
+    let mscf2 = rep2.mscf.expect("MSCF present");
+    assert_eq!(mscf2.body.raw_bypass_mode, 3);
+    assert_eq!(
+        mscf2.body.nosig_mode,
+        ms213x_proto::cfg::NosigMode::Colorbar
+    );
+}

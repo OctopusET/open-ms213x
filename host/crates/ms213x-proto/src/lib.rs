@@ -21,10 +21,11 @@ pub mod regs;
 pub mod video;
 pub mod wire;
 
-pub use hdmi::{HdrEotf, HdrStaticMetadata, decode_drm_infoframe};
+pub use hdmi::{HdrEotf, HdrStaticMetadata, compute_pixel_clock_hz, decode_drm_infoframe};
 pub use regs::{
-    PDEC_DRM_LEN, REG_PDEC_DRM_HB, TelemetryMirror, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN,
-    decode_telemetry_mirror,
+    PDEC_DRM_LEN, REG_PDEC_DRM_HB, TELEMETRY_EXT_MAGIC, TELEMETRY_EXT_VER, TelemetryExt,
+    TelemetryMirror, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_EXT_BASE, XRAM_TELEMETRY_EXT_LEN,
+    XRAM_TELEMETRY_LEN, decode_telemetry_ext, decode_telemetry_mirror,
 };
 
 use thiserror::Error;

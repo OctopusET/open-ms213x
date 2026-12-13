@@ -24,9 +24,10 @@
 
 __xdata uint8_t iec958_fs_code;
 __xdata uint32_t cur_audio_rate_hz;
+__xdata uint32_t aud_acr_cts;
+__xdata uint32_t aud_acr_n;
+__xdata uint8_t aud_acr_valid;
 static __xdata uint16_t locked_audio_fs_100hz;
-static __xdata uint32_t aud_acr_cts;
-static __xdata uint32_t aud_acr_n;
 static __xdata uint16_t aud_fs_100hz;
 static __xdata uint8_t aupll_unlock_cnt;
 
@@ -201,6 +202,9 @@ void audio_init(void)
     audio_clk_div_config(AUDIO_RATE_FALLBACK, 1U);
     iec958_fs_code = IEC958_FS_48000;
     cur_audio_rate_hz = 48000UL;
+    aud_acr_cts = 0UL;
+    aud_acr_n = 0UL;
+    aud_acr_valid = 0U;
     locked_audio_fs_100hz = 0U;
     aupll_unlock_cnt = 0U;
     audio_mute_update();
@@ -234,6 +238,7 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
                  || (hdmi_rx_read32(REG_AUD_FIFO_STS) & 0x1FUL) != 0UL) ? 1U : 0U;
     aud_acr_cts = hdmi_rx_read32(REG_PDEC_ACR_CTS) & 0x000FFFFFUL;
     aud_acr_n   = hdmi_rx_read32(REG_PDEC_ACR_N)   & 0x000FFFFFUL;
+    aud_acr_valid = (acr_valid != 0U && aud_acr_cts != 0UL && aud_acr_n != 0UL) ? 1U : 0U;
 
     if (acr_valid == 0U || aud_acr_cts == 0UL || aud_acr_n == 0UL || tmds_10khz == 0U) {
         aud_fs_100hz = 0U;
@@ -300,6 +305,9 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
 
 void audio_watchdog_reset(void)
 {
+    aud_acr_cts = 0UL;
+    aud_acr_n = 0UL;
+    aud_acr_valid = 0U;
     locked_audio_fs_100hz = 0U;
     aupll_unlock_cnt = 0U;
 }

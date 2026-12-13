@@ -100,6 +100,10 @@ SBIT(SPIM_DONE,  0xC8, 7);
 #define XRAM_TELEMETRY_BASE     0x1F20U
 #define XRAM_TELEMETRY_LEN      32U
 
+/* Extended 32-byte LE live telemetry mirror (0x1F40..0x1F5F, 0 B XSEG) */
+#define XRAM_TELEMETRY_EXT_BASE 0x1F40U
+#define XRAM_TELEMETRY_EXT_LEN  32U
+
 #define XRAM_FW_DATE_MARK       0x1FC0U
 #define XRAM_FW_DATE_YY         0x1FC1U
 #define XRAM_FW_DATE_MM         0x1FC2U

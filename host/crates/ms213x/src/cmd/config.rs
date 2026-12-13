@@ -7,7 +7,10 @@ use serde::Serialize;
 
 use ms213x_chip::{ChipError, Device};
 use ms213x_hid::{DeviceSelector, HidTransport, Transport};
-use ms213x_proto::cfg::{CfgDiffEntry, CfgKey, MscfBody, MscfProfile, MscfSource, ProfileFormat};
+use ms213x_proto::cfg::{
+    CONFIG_PRESETS, CfgDiffEntry, CfgKey, ConfigPreset, ConfigPresetInfo, MscfBody, MscfProfile,
+    MscfSource, ProfileFormat, config_preset_names_csv, find_config_preset,
+};
 use ms213x_proto::wire::{OpenCfgInfo, OpenCfgInfo2};
 
 use crate::{CliError, ConfigCommand, ExportFormat};
@@ -169,7 +172,93 @@ struct ConfigResetJson {
     volatile: bool,
 }
 
+fn resolve_preset(name: &str) -> Result<&'static ConfigPreset, CliError> {
+    find_config_preset(name).ok_or_else(|| {
+        CliError::usage(format!(
+            "unknown config preset '{name}' (available: {})",
+            config_preset_names_csv()
+        ))
+    })
+}
+
+fn format_config_presets_table() -> String {
+    let mut out = String::new();
+    let _ = std::fmt::Write::write_fmt(
+        &mut out,
+        format_args!("{:<12}  {}\n", "Preset", "Description"),
+    );
+    for p in CONFIG_PRESETS {
+        let _ = std::fmt::Write::write_fmt(
+            &mut out,
+            format_args!(
+                "{:<12}  {}\n              ({})\n",
+                p.name, p.description, p.summary
+            ),
+        );
+    }
+    out
+}
+
+fn write_preset_list<W: Write>(w: &mut W, json: bool) -> Result<(), CliError> {
+    if json {
+        let infos: Vec<ConfigPresetInfo> = CONFIG_PRESETS.iter().map(ConfigPreset::info).collect();
+        write_json_to(w, &infos)
+    } else {
+        write!(w, "{}", format_config_presets_table())?;
+        Ok(())
+    }
+}
+
+fn write_preset_show<W: Write>(
+    w: &mut W,
+    preset: &'static ConfigPreset,
+    json: bool,
+) -> Result<(), CliError> {
+    if json {
+        write_json_to(w, &preset.info())
+    } else {
+        let toml = preset
+            .profile()
+            .to_toml_string()
+            .map_err(|e| CliError::operational(e.to_string()))?;
+        writeln!(w, "# Preset: {} - {}", preset.name, preset.description)?;
+        write!(w, "{toml}")?;
+        if !toml.ends_with('\n') {
+            writeln!(w)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigPresetApplyJson<'a> {
+    preset: &'static str,
+    description: &'static str,
+    volatile: bool,
+    #[serde(flatten)]
+    report: &'a ms213x_chip::ApplyProfileReport,
+}
+
 pub fn run(selector: &DeviceSelector, action: ConfigCommand, json: bool) -> Result<(), CliError> {
+    // Handle strictly offline preset list/show without opening USB hardware.
+    if let ConfigCommand::Preset {
+        name: None,
+        show: _,
+    } = &action
+    {
+        let mut stdout = io::stdout().lock();
+        return write_preset_list(&mut stdout, json);
+    }
+    if let ConfigCommand::Preset {
+        name: Some(name),
+        show: true,
+    } = &action
+    {
+        let preset = resolve_preset(name)?;
+        let mut stdout = io::stdout().lock();
+        return write_preset_show(&mut stdout, preset, json);
+    }
+
     // Fail fast on local argument/file validation before opening USB hardware.
     match &action {
         ConfigCommand::Get { key: Some(k) } => {
@@ -178,12 +267,31 @@ pub fn run(selector: &DeviceSelector, action: ConfigCommand, json: bool) -> Resu
         ConfigCommand::Set { key, value } => {
             let _ = resolve_set_op(key, value)?;
         }
-        ConfigCommand::Import { file } => {
+        ConfigCommand::Import {
+            file: Some(file),
+            preset: None,
+        } => {
             let _ = load_and_validate_profile(file)?;
+        }
+        ConfigCommand::Import {
+            file: None,
+            preset: Some(name),
+        }
+        | ConfigCommand::Preset {
+            name: Some(name),
+            show: false,
+        } => {
+            let _ = resolve_preset(name)?;
+        }
+        ConfigCommand::Import { .. } => {
+            return Err(CliError::usage(
+                "specify either a profile <FILE> or --preset <NAME>",
+            ));
         }
         ConfigCommand::Get { key: None }
         | ConfigCommand::Diff
         | ConfigCommand::Export { .. }
+        | ConfigCommand::Preset { .. }
         | ConfigCommand::Reset => {}
     }
 
@@ -441,8 +549,23 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
             }
         }
 
-        ConfigCommand::Import { file } => {
-            let profile = load_and_validate_profile(&file)?;
+        ConfigCommand::Import { file, preset } => {
+            let (profile, source_label, preset_meta) = match (file, preset) {
+                (Some(path), None) => (
+                    load_and_validate_profile(&path)?,
+                    path.display().to_string(),
+                    None,
+                ),
+                (None, Some(name)) => {
+                    let p = resolve_preset(&name)?;
+                    (p.profile(), format!("preset '{}'", p.name), Some(p))
+                }
+                _ => {
+                    return Err(CliError::usage(
+                        "specify either a profile <FILE> or --preset <NAME>",
+                    ));
+                }
+            };
             let report = dev.apply_cfg_profile(&profile)?;
             if !report.skipped_header_fields.is_empty() {
                 writeln!(
@@ -452,25 +575,73 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
                 )?;
             }
             if json {
-                write_json_to(out, &report)?;
+                if let Some(p) = preset_meta {
+                    write_json_to(
+                        out,
+                        &ConfigPresetApplyJson {
+                            preset: p.name,
+                            description: p.description,
+                            volatile: true,
+                            report: &report,
+                        },
+                    )?;
+                } else {
+                    write_json_to(out, &report)?;
+                }
             } else if report.applied.is_empty() {
                 writeln!(
                     out,
-                    "No volatile RAM policy keys in {} to apply.",
-                    file.display()
+                    "No volatile RAM policy keys in {source_label} to apply."
                 )?;
             } else {
                 writeln!(
                     out,
-                    "Applied {} key(s) from {} to volatile RAM (reverts on replug):",
+                    "Applied {} key(s) from {source_label} to volatile RAM (reverts on replug):",
                     report.applied.len(),
-                    file.display()
                 )?;
                 for item in &report.applied {
                     writeln!(out, "  {} = {}", item.key, item.value)?;
                 }
             }
         }
+
+        ConfigCommand::Preset { name, show } => match name {
+            None => write_preset_list(out, json)?,
+            Some(name) => {
+                let preset = resolve_preset(&name)?;
+                if show {
+                    write_preset_show(out, preset, json)?;
+                } else {
+                    let profile = preset.profile();
+                    let report = dev.apply_cfg_profile(&profile)?;
+                    if json {
+                        write_json_to(
+                            out,
+                            &ConfigPresetApplyJson {
+                                preset: preset.name,
+                                description: preset.description,
+                                volatile: true,
+                                report: &report,
+                            },
+                        )?;
+                    } else {
+                        writeln!(
+                            out,
+                            "Applied preset '{}' ({}) to volatile RAM (reverts on replug):",
+                            preset.name, preset.description
+                        )?;
+                        for item in &report.applied {
+                            writeln!(out, "  {} = {}", item.key, item.value)?;
+                        }
+                        writeln!(
+                            out,
+                            "Tip: run `ms213x patch <fw.bin> -o custom.bin --preset {}` to make permanent.",
+                            preset.name
+                        )?;
+                    }
+                }
+            }
+        },
 
         ConfigCommand::Reset => {
             dev.reset_ram_cfg()?;
@@ -676,7 +847,8 @@ mod tests {
         run_with_device(
             &mut dev,
             ConfigCommand::Import {
-                file: prof_path.clone(),
+                file: Some(prof_path.clone()),
+                preset: None,
             },
             false,
             &mut out,
@@ -1042,5 +1214,89 @@ mod tests {
         assert_eq!(json_val["info2"]["caps2"]["raw"], 0x01);
         assert_eq!(json_val["info2"]["caps2"]["cold_reset"], true);
         assert_eq!(json_val["info2"]["fw_patch"], 1);
+    }
+
+    #[test]
+    fn config_preset_hsdaoh_applies_in_one_command_and_lists_offline() {
+        let mut dev = open_fw_device(CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_S_SERIES, false);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Preset {
+                name: None,
+                show: false,
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let list_txt = String::from_utf8(out.clone()).unwrap();
+        assert!(list_txt.contains("hsdaoh"));
+        assert!(list_txt.contains("raw_bypass=3"));
+
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Preset {
+                name: Some("hsdaoh".into()),
+                show: true,
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let show_txt = String::from_utf8(out.clone()).unwrap();
+        assert!(show_txt.contains("raw_bypass_mode = 3"));
+        assert!(show_txt.contains("nosig_mode = \"hold_stream\""));
+
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Preset {
+                name: Some("hsdaoh".into()),
+                show: false,
+            },
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let apply_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(apply_json["preset"], "hsdaoh");
+        assert_eq!(apply_json["volatile"], true);
+
+        let live = dev.read_live_cfg().unwrap();
+        assert_eq!(live.raw_bypass_mode, 3);
+        assert!(!live.sharpness);
+        assert_eq!(live.pu_def, [50, 50, 50, 50]);
+        assert_eq!(live.nosig_mode, ms213x_proto::cfg::NosigMode::HoldStream);
+        assert_eq!(live.edid_mode, ms213x_proto::cfg::EdidMode::Fallback);
+        assert_eq!(live.deinterlace, ms213x_proto::cfg::DeinterlaceMode::Bypass);
+
+        // Also test `config import --preset default` round-trip back to defaults.
+        out.clear();
+        run_with_device(
+            &mut dev,
+            ConfigCommand::Import {
+                file: None,
+                preset: Some("default".into()),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let live_def = dev.read_live_cfg().unwrap();
+        assert_eq!(live_def.raw_bypass_mode, 0);
+        assert_eq!(live_def.nosig_mode, ms213x_proto::cfg::NosigMode::Colorbar);
+        assert_eq!(live_def.edid_mode, ms213x_proto::cfg::EdidMode::Auto);
+        assert_eq!(
+            live_def.deinterlace,
+            ms213x_proto::cfg::DeinterlaceMode::Auto
+        );
     }
 }

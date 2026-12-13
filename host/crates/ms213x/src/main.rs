@@ -45,13 +45,26 @@ For permanent defaults across replugs, use 'ms213x patch' and 'ms213x flash'.
 Examples:
   ms213x config get                           Show all live settings
   ms213x config set nosig_mode hold_stream    Hold last frame on signal loss (RAM only)
+  ms213x config preset                        List built-in configuration presets (offline)
+  ms213x config preset hsdaoh                 Apply bit-exact raw hsdaoh profile in 1 command
   ms213x config diff                          Show settings changed from firmware defaults
   ms213x config export -o profile.toml        Save current changes to a profile file
   ms213x config reset                         Revert live RAM settings to firmware defaults
 
 Permanent workflow:
+  ms213x patch fw.bin -o hsdaoh.bin --preset hsdaoh
   ms213x patch fw.bin -o custom.bin --profile profile.toml
   ms213x flash --backup backup.bin --reboot custom.bin";
+
+const CONFIG_PRESET_AFTER_HELP: &str = "\
+Omit <NAME> to list built-in presets offline, or pass --show <NAME> to print a preset profile.
+Applying a preset writes volatile RAM settings immediately (resets on unplug); use
+'ms213x patch --preset <NAME>' to bake it permanently into a .bin image.
+
+Examples:
+  ms213x config preset                 List built-in presets (offline)
+  ms213x config preset --show hsdaoh   Show hsdaoh preset profile (offline)
+  ms213x config preset hsdaoh          Apply hsdaoh raw bit-exact profile to live RAM";
 
 const CONFIG_SET_AFTER_HELP: &str = "\
 Changes take effect immediately in RAM and reset on unplug (open firmware only).
@@ -125,6 +138,7 @@ const PATCH_AFTER_HELP: &str = "\
 Strictly offline (no USB access). Updates all firmware checksums automatically.
 
 Examples:
+  ms213x patch ms2131s.bin -o hsdaoh.bin --preset hsdaoh
   ms213x patch ms2131s.bin -o custom.bin --nosig hold_stream --edid-preset 1080p60-2ch
   ms213x patch ms2131s-osd.bin -o branded.bin --splash logo.png --splash-dither
   ms213x flash --backup backup.bin --reboot custom.bin";
@@ -514,6 +528,10 @@ pub struct PatchArgs {
     #[arg(short = 'f', long)]
     pub force: bool,
 
+    /// Apply a built-in configuration preset as base (e.g. hsdaoh; overridden by --profile and CLI flags).
+    #[arg(long, value_name = "NAME")]
+    pub preset: Option<String>,
+
     /// Load base settings from a JSON or TOML profile (CLI flags override profile values).
     #[arg(long, value_name = "FILE")]
     pub profile: Option<PathBuf>,
@@ -639,10 +657,35 @@ pub enum ConfigCommand {
         all: bool,
     },
 
-    /// Load and apply settings from a JSON or TOML profile into RAM.
+    /// Load and apply settings from a JSON/TOML profile or built-in preset into RAM.
     Import {
-        /// Path to JSON or TOML profile file.
-        file: PathBuf,
+        /// Path to JSON or TOML profile file (conflicts with --preset).
+        #[arg(
+            value_name = "FILE",
+            required_unless_present = "preset",
+            conflicts_with = "preset"
+        )]
+        file: Option<PathBuf>,
+
+        /// Built-in config preset name (e.g. hsdaoh; conflicts with <FILE>).
+        #[arg(
+            long,
+            value_name = "NAME",
+            required_unless_present = "file",
+            conflicts_with = "file"
+        )]
+        preset: Option<String>,
+    },
+
+    /// List, inspect, or apply a built-in configuration preset (e.g. hsdaoh).
+    #[command(alias = "presets", after_help = CONFIG_PRESET_AFTER_HELP)]
+    Preset {
+        /// Preset name to apply (omit to list built-in presets offline).
+        name: Option<String>,
+
+        /// Print the preset profile offline (TOML or --json) without touching USB.
+        #[arg(long, requires = "name")]
+        show: bool,
     },
 
     /// Reset live RAM settings back to firmware defaults.
@@ -1050,6 +1093,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 input,
                 out,
                 force,
+                preset,
                 profile,
                 edid,
                 edid_preset,
@@ -1077,6 +1121,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 input,
                 out,
                 force,
+                preset,
                 profile,
                 edid,
                 edid_preset,

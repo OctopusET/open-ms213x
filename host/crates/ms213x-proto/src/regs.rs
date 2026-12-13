@@ -4,6 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::hdmi::{
+    HdmiColorSpace, VsiInfo, VsiVideoFormat, avi_colorimetry_name, avi_quantization_name,
+};
 use crate::image::{HeaderInfo, parse_header};
 
 // Chip identity
@@ -19,6 +22,12 @@ pub const XRAM_TELEMETRY_BASE: u16 = 0x1F20;
 pub const XRAM_TELEMETRY_LEN: usize = 32;
 pub const TELEMETRY_MAGIC: [u8; 2] = *b"TM";
 pub const TELEMETRY_VER: u8 = 1;
+
+// Open-firmware extended XRAM telemetry mirror (32 bytes, 0x1F40..0x1F5F)
+pub const XRAM_TELEMETRY_EXT_BASE: u16 = 0x1F40;
+pub const XRAM_TELEMETRY_EXT_LEN: usize = 32;
+pub const TELEMETRY_EXT_MAGIC: [u8; 2] = *b"T2";
+pub const TELEMETRY_EXT_VER: u8 = 1;
 
 // Open-firmware EDID shadow (0x2000..0x20FF) and runtime staging buffer (0x2100..0x21FF)
 pub const XRAM_EDID_SHADOW: u16 = 0x2000;
@@ -273,6 +282,162 @@ impl TelemetryMirror {
             _ => "unknown",
         }
     }
+
+    pub const fn color_space_enum(&self) -> HdmiColorSpace {
+        HdmiColorSpace::from_avi_y(self.color_space)
+    }
+
+    pub const fn color_depth_bpc(&self) -> u8 {
+        match self.color_depth_code {
+            0 => 8,
+            1 => 10,
+            2 => 12,
+            3 => 16,
+            _ => 8,
+        }
+    }
+
+    pub const fn colorimetry_name(&self) -> &'static str {
+        avi_colorimetry_name(self.colorimetry)
+    }
+
+    pub const fn rgb_quantization(&self) -> u8 {
+        self.avi_q_yq & 0x03
+    }
+
+    pub const fn ycc_quantization(&self) -> u8 {
+        (self.avi_q_yq >> 4) & 0x03
+    }
+
+    pub const fn quantization_name(&self) -> &'static str {
+        avi_quantization_name(
+            self.color_space_enum(),
+            self.rgb_quantization(),
+            self.ycc_quantization(),
+        )
+    }
+}
+
+/// Extended 32-byte open-firmware XRAM telemetry mirror (`0x1F40..0x1F5F`, magic `"T2"` v1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryExt {
+    pub ver: u8,
+    pub raw_bypass_mode: u8,
+    pub vsi_video_format: u8,
+    pub vsi_hdmi_vic: u8,
+    pub vsi_structure_3d: u8,
+    pub avi_scan_info: u8,
+    pub avi_aspect_ratio: u8,
+    pub avi_it_content: u8,
+    pub cable_present: bool,
+    pub tmds_clk_10k: u16,
+    pub lock_acq_cnt: u16,
+    pub lock_loss_cnt: u16,
+    pub sig_loss_cnt: u16,
+    pub clk_chg_cnt: u16,
+    pub hdr_metadata_id: u8,
+    pub hdr_max_display_mastering_lum: u16,
+    pub hdr_min_display_mastering_lum: u16,
+    pub hdr_max_cll: u16,
+    pub hdr_max_fall: u16,
+    pub aif_channels: Option<u8>,
+    pub acr_active: bool,
+    pub acr_n: u32,
+    pub acr_cts: u32,
+    pub cfg_nosig_hold: bool,
+    pub cfg_sharpness: bool,
+    pub cfg_edid_fallback: bool,
+    pub cfg_deinterlace_bypass: bool,
+}
+
+impl TelemetryExt {
+    pub const fn vsi_info(&self) -> VsiInfo {
+        match self.vsi_video_format {
+            1 => VsiInfo {
+                video_format: VsiVideoFormat::Extended4k,
+                hdmi_vic: Some(self.vsi_hdmi_vic),
+                structure_3d: None,
+            },
+            2 => VsiInfo {
+                video_format: VsiVideoFormat::Stereo3d,
+                hdmi_vic: None,
+                structure_3d: Some(self.vsi_structure_3d),
+            },
+            _ => VsiInfo {
+                video_format: VsiVideoFormat::None,
+                hdmi_vic: None,
+                structure_3d: None,
+            },
+        }
+    }
+
+    pub const fn tmds_clock_hz(&self) -> u32 {
+        (self.tmds_clk_10k as u32) * 10_000
+    }
+
+    pub const fn measured_acr_rate_hz(&self) -> Option<u32> {
+        if !self.acr_active || self.tmds_clk_10k == 0 || self.acr_n == 0 || self.acr_cts == 0 {
+            return None;
+        }
+        let hz = ((self.tmds_clk_10k as u64) * 10_000 * (self.acr_n as u64))
+            / (128u64 * (self.acr_cts as u64));
+        if hz >= 28_000 && hz <= 210_000 {
+            Some(hz as u32)
+        } else {
+            None
+        }
+    }
+}
+
+/// Decode the extended 32-byte open-firmware XRAM telemetry mirror (`0x1F40..0x1F5F`).
+///
+/// Returns `None` if magic (`"T2"`) or version (`1`) does not match (e.g. stock or older firmware).
+pub const fn decode_telemetry_ext(buf: &[u8; XRAM_TELEMETRY_EXT_LEN]) -> Option<TelemetryExt> {
+    if buf[0] != TELEMETRY_EXT_MAGIC[0]
+        || buf[1] != TELEMETRY_EXT_MAGIC[1]
+        || buf[2] != TELEMETRY_EXT_VER
+    {
+        return None;
+    }
+
+    let vsi_raw = buf[0x03];
+    let avi_ext = buf[0x05];
+    let hdr_aif = buf[0x16];
+    let cfg_bits = buf[0x17];
+    let cc = (hdr_aif >> 4) & 0x07;
+    let aif_channels = if cc == 0 { None } else { Some(cc + 1) };
+    let acr_n = (buf[0x18] as u32) | ((buf[0x19] as u32) << 8) | ((buf[0x1A] as u32) << 16);
+    let acr_cts = (buf[0x1B] as u32) | ((buf[0x1C] as u32) << 8) | ((buf[0x1D] as u32) << 16);
+
+    Some(TelemetryExt {
+        ver: buf[0x02],
+        raw_bypass_mode: vsi_raw & 0x03,
+        vsi_video_format: (vsi_raw >> 2) & 0x03,
+        vsi_hdmi_vic: buf[0x04],
+        vsi_structure_3d: (vsi_raw >> 4) & 0x0F,
+        avi_scan_info: avi_ext & 0x03,
+        avi_aspect_ratio: (avi_ext >> 2) & 0x03,
+        avi_it_content: (avi_ext >> 4) & 0x07,
+        cable_present: (avi_ext & 0x80) != 0,
+        tmds_clk_10k: u16::from_le_bytes([buf[0x06], buf[0x07]]),
+        lock_acq_cnt: u16::from_le_bytes([buf[0x08], buf[0x09]]),
+        lock_loss_cnt: u16::from_le_bytes([buf[0x0A], buf[0x0B]]),
+        sig_loss_cnt: u16::from_le_bytes([buf[0x0C], buf[0x0D]]),
+        hdr_max_display_mastering_lum: u16::from_le_bytes([buf[0x0E], buf[0x0F]]),
+        hdr_min_display_mastering_lum: u16::from_le_bytes([buf[0x10], buf[0x11]]),
+        hdr_max_cll: u16::from_le_bytes([buf[0x12], buf[0x13]]),
+        hdr_max_fall: u16::from_le_bytes([buf[0x14], buf[0x15]]),
+        hdr_metadata_id: hdr_aif & 0x07,
+        aif_channels,
+        acr_active: (hdr_aif & 0x80) != 0,
+        acr_n: acr_n & 0x000F_FFFF,
+        acr_cts: acr_cts & 0x000F_FFFF,
+        cfg_nosig_hold: (cfg_bits & 0x01) != 0,
+        cfg_sharpness: (cfg_bits & 0x02) != 0,
+        cfg_edid_fallback: (cfg_bits & 0x04) != 0,
+        cfg_deinterlace_bypass: (cfg_bits & 0x08) != 0,
+        clk_chg_cnt: u16::from_le_bytes([buf[0x1E], buf[0x1F]]),
+    })
 }
 
 /// Decode the 32-byte open-firmware XRAM telemetry mirror read from `0x1F20..0x1F3F`.
@@ -458,5 +623,67 @@ mod tests {
         assert_eq!(tm_both.avi_q_yq, 0x33);
         assert!(tm_both.hdcp_encrypted);
         assert!(tm_both.gcp_avmute);
+    }
+
+    #[test]
+    fn telemetry_ext_decodes_vsi_hdr_acr_and_stability_counters() {
+        assert_eq!(decode_telemetry_ext(&[0u8; XRAM_TELEMETRY_EXT_LEN]), None);
+
+        let mut bad_ver = [0u8; XRAM_TELEMETRY_EXT_LEN];
+        bad_ver[0..2].copy_from_slice(&TELEMETRY_EXT_MAGIC);
+        bad_ver[2] = 2;
+        assert_eq!(decode_telemetry_ext(&bad_ver), None);
+
+        let mut buf = [0u8; XRAM_TELEMETRY_EXT_LEN];
+        buf[0..2].copy_from_slice(&TELEMETRY_EXT_MAGIC);
+        buf[2] = TELEMETRY_EXT_VER;
+        // raw_bypass=3, vsi_video_format=1 (4K), structure_3d=0
+        buf[0x03] = 3 | (1 << 2);
+        buf[0x04] = 1; // 3840x2160@30Hz
+        // scan=2 (Underscan), aspect=2 (16:9), itc=4 (Game), cable_present=true
+        buf[0x05] = 2 | (2 << 2) | (4 << 4) | 0x80;
+        buf[0x06..0x08].copy_from_slice(&14850u16.to_le_bytes()); // 148.50 MHz TMDS
+        buf[0x08..0x0A].copy_from_slice(&5u16.to_le_bytes()); // lock_acq_cnt
+        buf[0x0A..0x0C].copy_from_slice(&2u16.to_le_bytes()); // lock_loss_cnt
+        buf[0x0C..0x0E].copy_from_slice(&1u16.to_le_bytes()); // sig_loss_cnt
+        buf[0x0E..0x10].copy_from_slice(&1000u16.to_le_bytes()); // max mastering
+        buf[0x10..0x12].copy_from_slice(&50u16.to_le_bytes()); // min mastering
+        buf[0x12..0x14].copy_from_slice(&1000u16.to_le_bytes()); // MaxCLL
+        buf[0x14..0x16].copy_from_slice(&400u16.to_le_bytes()); // MaxFALL
+        buf[0x16] = 0x80 | (5 << 4); // acr_active=1, cc=5 -> 6ch, metadata_id=0
+        buf[0x17] = 0x01 | 0x04 | 0x08; // nosig_hold, edid_fallback, deint_bypass
+        let acr_n: u32 = 6144;
+        let acr_cts: u32 = 148_500;
+        buf[0x18..0x1B].copy_from_slice(&acr_n.to_le_bytes()[..3]);
+        buf[0x1B..0x1E].copy_from_slice(&acr_cts.to_le_bytes()[..3]);
+        buf[0x1E..0x20].copy_from_slice(&3u16.to_le_bytes()); // clk_chg_cnt
+
+        let ext = decode_telemetry_ext(&buf).expect("valid T2 mirror");
+        assert_eq!(ext.raw_bypass_mode, 3);
+        assert_eq!(ext.vsi_info().video_format, VsiVideoFormat::Extended4k);
+        assert_eq!(ext.vsi_info().hdmi_vic_name(), Some("3840x2160@30Hz"));
+        assert_eq!(ext.avi_scan_info, 2);
+        assert_eq!(ext.avi_aspect_ratio, 2);
+        assert_eq!(ext.avi_it_content, 4);
+        assert!(ext.cable_present);
+        assert_eq!(ext.tmds_clk_10k, 14850);
+        assert_eq!(ext.tmds_clock_hz(), 148_500_000);
+        assert_eq!(ext.lock_acq_cnt, 5);
+        assert_eq!(ext.lock_loss_cnt, 2);
+        assert_eq!(ext.sig_loss_cnt, 1);
+        assert_eq!(ext.clk_chg_cnt, 3);
+        assert_eq!(ext.hdr_max_display_mastering_lum, 1000);
+        assert_eq!(ext.hdr_min_display_mastering_lum, 50);
+        assert_eq!(ext.hdr_max_cll, 1000);
+        assert_eq!(ext.hdr_max_fall, 400);
+        assert_eq!(ext.aif_channels, Some(6));
+        assert!(ext.acr_active);
+        assert_eq!(ext.acr_n, 6144);
+        assert_eq!(ext.acr_cts, 148_500);
+        assert_eq!(ext.measured_acr_rate_hz(), Some(48_000));
+        assert!(ext.cfg_nosig_hold);
+        assert!(!ext.cfg_sharpness);
+        assert!(ext.cfg_edid_fallback);
+        assert!(ext.cfg_deinterlace_bypass);
     }
 }
