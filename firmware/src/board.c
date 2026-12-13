@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
 #include "board.h"
 
 __data uint8_t cpu_mhz = 24U;
@@ -139,28 +140,28 @@ void board_init_usb_pll(void) MS_NONBANKED
     delay_units(10U);
     XBYTE[REG_SLOT_PWR2] |= 0x01U;
     XBYTE[REG_SLOT_HOLD] &= (uint8_t)~0x01U;
-    XBYTE[REG_PLL1_CTL]  |= 0x10U;
-    XBYTE[REG_PLL1_SEED7] = 0x2CU;
-    XBYTE[REG_PLL1_SEED8] = 0x90U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_CTL]  |= 0x10U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_SEED7] = 0x2CU;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_SEED8] = 0x90U;
 
     /* Gate off slot 1 before programming dividers (CLK_GATE bit 2 = slot 1). */
-    XBYTE[REG_PLL1_CTL] &= (uint8_t)~0x01U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_CTL] &= (uint8_t)~0x01U;
     XBYTE[REG_CLK_GATE] &= (uint8_t)~0x04U;
 
-    XBYTE[REG_PLL1_PREDIV]  = 0x02U;
-    XBYTE[REG_PLL1_FB_LSB]  = 0x01U;
-    XBYTE[REG_PLL1_FB_HI]   = 0x2EU;
-    XBYTE[REG_PLL1_POSTDIV] = (XBYTE[REG_PLL1_POSTDIV] & 0x0FU) | 0xF0U;
-    XBYTE[REG_PLL1_PROF9]   = 0x10U;
-    XBYTE[REG_PLL1_PROF10]  = 0x04U;
-    XBYTE[REG_PLL1_POSTDIV] = (XBYTE[REG_PLL1_POSTDIV] & 0xF8U) | 0x02U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_PREDIV]  = 0x02U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_FB_LSB]  = 0x01U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_FB_HI]   = 0x2EU;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_POSTDIV] = (XBYTE[REG_PLL1_BASE + PLL_OFF_POSTDIV] & 0x0FU) | 0xF0U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_PROF9]   = 0x10U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_PROF10]  = 0x04U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_POSTDIV] = (XBYTE[REG_PLL1_BASE + PLL_OFF_POSTDIV] & 0xF8U) | 0x02U;
 
     /* Release and poll lock (bounded so emulator without PLL model never hangs). */
-    XBYTE[REG_PLL1_CTL] |= 0x01U;
+    XBYTE[REG_PLL1_BASE + PLL_OFF_CTL] |= 0x01U;
     delay_units(10U);
     XBYTE[REG_CLK_GATE] |= 0x04U;
     for (retries = 0U; retries < 100U; retries++) {
-        if (XBYTE[REG_PLL1_LOCK] & 0x01U)
+        if (XBYTE[REG_PLL1_BASE + PLL_OFF_LOCK] & 0x01U)
             break;
         delay_units(10U);
     }

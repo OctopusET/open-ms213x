@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
+#include "reg_video.h"
+#include "reg_audio.h"
+#include "reg_hdmi_rx.h"
 #include "config.h"
 #include "cfg.h"
 #include "board.h"
@@ -13,12 +17,7 @@
 #include "hdmi_tx.h"
 #include "edid_filter.h"
 #endif
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-#include "osd.h"
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-#include "hud.h"
-#endif
+#include "nosig_overlay.h"
 
 #define HDMI_RX_CTRL_MAIN           0x00001UL
 #define HDMI_RX_CTRL_MODET          0x00002UL
@@ -30,33 +29,6 @@
 #define IREG_CMD_WRITE              1UL
 #define IREG_CMD_READ               2UL
 #define IREG_ISTS_MASK              0x70000000UL
-#define IREG_DONE                   1U
-#define IREG_TIMEOUT                5000U
-
-#define PHY_CMU_CONFIG              0x02U
-#define PHY_SYSTEM_CONFIG           0x03U
-#define PHY_MAIN_FSM_OVERRIDE2      0x08U
-#define PHY_OVL_PROT_CTRL           0x0DU
-#define PHY_MPLL_PARAMETERS2        0x27U
-#define PHY_MPLL_PARAMETERS3        0x28U
-#define PHY_MPLL_PARAMETERS4        0x29U
-#define PHY_MPLL_PARAMETERS5        0x2AU
-#define PHY_MPLL_PARAMETERS6        0x2BU
-#define PHY_MPLL_PARAMETERS7        0x2CU
-#define PHY_MPLL_PARAMETERS8        0x2DU
-#define PHY_EQ_CH0                  0x31U
-#define PHY_EQCTRL1_CH0             0x32U
-#define PHY_EQ_CH1                  0x51U
-#define PHY_EQCTRL1_CH1             0x52U
-#define PHY_EQ_CH2                  0x71U
-#define PHY_EQCTRL1_CH2             0x72U
-#define PHY_SYSCFG_COLOR_DEPTH      0x0060U
-#define PHY_SYSCFG_CD_SHIFT         5U
-
-/* Equalizer presets for PHY channel regs 0x31/0x51/0x71 */
-#define PHY_EQ_WORD_DEFAULT         0x111FU
-#define PHY_EQ_WORD_P1              0x011FU
-#define PHY_EQ_WORD_P2              0x211FU
 
 #define CLK_CHANGE_ISTS             (1UL << 6)
 #define AKSV_RCV_ISTS               (1UL << 25)
@@ -70,29 +42,34 @@
 #define AFIFO_ERR_MASK              0x18UL
 #define AUD_FIFO_STS_MASK           0x1FUL
 #define AUD_FIFO_STS_WEDGED         0x1DUL
-#define AFIFO_WEDGE_TICKS           5U
-#define AFIFO_RECOV_COOLDOWN        100U
 #define MDT_CHANGE_MASK             0x2045UL
 #define MDT_VALID_ISTS              0xFE6FUL
 
 #define MD_STS_SYNC_VALID           0x1107UL
-#define MDT_MIN                     50U
-#define MDT_MAX_HACTIVE             4096U
-#define MDT_MAX_VACTIVE             2160U
-#define MDT_MAX_HTOTAL              8192U
-#define MDT_MAX_VTOTAL              4096U
-#define MDT_MAX_ILACE_VACTIVE       1080U
-#define MDT_MAX_ILACE_VTOTAL        2048U
 #define MDT_MAX_HFREQ_HZ            400000UL
-#define VFREQ_MIN_X100              500U
-#define VFREQ_MAX_X100              24000U
-#define VTOTAL_1080I50              625U
 #define MDT_HT_CLK_HZ               (16UL * 24000000UL)
-#define TMDS_CLK_MIN                500U
-#define TMDS_HIGH_THRESH            20000U
-#define RX_EQ_TAPS                  32U
-#define RX_READY_WAIT               60U
 #define AVMUTE_CHROMA_MID           0x8000U
+
+enum hdmi_rx_limits {
+    IREG_DONE             = 1,
+    IREG_TIMEOUT          = 5000,
+    AFIFO_WEDGE_TICKS     = 5,
+    AFIFO_RECOV_COOLDOWN  = 100,
+    MDT_MIN               = 50,
+    MDT_MAX_HACTIVE       = 4096,
+    MDT_MAX_VACTIVE       = 2160,
+    MDT_MAX_HTOTAL        = 8192,
+    MDT_MAX_VTOTAL        = 4096,
+    MDT_MAX_ILACE_VACTIVE = 1080,
+    MDT_MAX_ILACE_VTOTAL  = 2048,
+    VFREQ_MIN_X100        = 500,
+    VFREQ_MAX_X100        = 24000,
+    VTOTAL_1080I50        = 625,
+    TMDS_CLK_MIN          = 500,
+    TMDS_HIGH_THRESH      = 20000,
+    RX_EQ_TAPS            = 32,
+    RX_READY_WAIT         = 60,
+};
 
 #define SYNC_DATA_MASK              0x30000000UL
 #define SYNC_DATA_ON                0x10000000UL
@@ -997,11 +974,8 @@ static void rx_commit_lock(void) MS_SAMEBANK
 {
     uint8_t avi_rcv;
     uint8_t drm_rcv;
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-    uint8_t was_osd = osd_logo_active;
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-    uint8_t was_hud = hud_active;
+#if MS_HAS_OVERLAY
+    uint8_t was_overlay = overlay_active();
 #endif
 
     rx_scratch32 = hdmi_rx_read32(REG_PDEC_ISTS);
@@ -1029,21 +1003,11 @@ static void rx_commit_lock(void) MS_SAMEBANK
     av_muted = 1U;
     unmute_ticks = 0U;
     video_mute_set(1U);
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-    osd_logo_exit();
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-    if (rx_hdcp_status == 0U)
-        hud_exit();
-#endif
+    overlay_on_signal_lock(rx_hdcp_status);
     audio_mute_update();
     rx_apply_video_stage();
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-    if (was_osd != 0U && video_running != 0U)
-        frame_rate_apply();
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-    if (was_hud != 0U && hud_active == 0U && video_running != 0U)
+#if MS_HAS_OVERLAY
+    if (was_overlay != 0U && overlay_active() == 0U && video_running != 0U)
         frame_rate_apply();
 #endif
     audio_watchdog_reset();

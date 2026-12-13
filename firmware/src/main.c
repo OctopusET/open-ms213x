@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
+#include "reg_video.h"
 #include "irq.h"
 #include "board.h"
 #include "cfg.h"
@@ -12,12 +14,7 @@
 #include "audio.h"
 #include "video.h"
 #include "hdmi_rx.h"
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-#include "osd.h"
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-#include "hud.h"
-#endif
+#include "nosig_overlay.h"
 
 #if MS_IS_S_SERIES
 #define REG_USB_REENUM_F21E     0xF21EU
@@ -126,16 +123,9 @@ static void usb_reenumerate(void) MS_NONBANKED
 #endif
         if (need_video_stop != 0U) {
             video_path_stop();
+        } else {
+            overlay_exit();
         }
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-        else {
-            osd_logo_exit();
-        }
-#elif MS_IS_S_SERIES && MS_ENABLE_HUD
-        else {
-            hud_exit();
-        }
-#endif
     }
 
     EA = 0;
@@ -177,12 +167,7 @@ void main(void)
     cfg_init();
     uac_init();
     video_init();
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-    osd_init();
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-    hud_init();
-#endif
+    overlay_init();
     board_init_usb_pll();
     spi_init();
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
@@ -230,12 +215,7 @@ void main(void)
 #if !MS_IS_S_SERIES
             video_housekeeping_poll();
 #endif
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-            osd_logo_task(now_tick);
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-            hud_task(now_tick);
-#endif
+            overlay_task(now_tick);
         }
         if (!idle_dropped && usb_idle_timeout != 0U) {
             EA = 0;

@@ -1,17 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
+#include "reg_video.h"
 #include "board.h"
 #include "cfg.h"
 #include "uvc.h"
 #include "video.h"
 #include "mjpeg.h"
 #include "scaler.h"
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-#include "osd.h"
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-#include "hud.h"
-#endif
+#include "nosig_overlay.h"
 
 #define PIXEL_BUDGET            248832000UL
 #define PIXEL_BUDGET_210M       360000000UL
@@ -22,8 +19,6 @@
 #define SC_SHRINK_MAX_W         2048U
 #define IN_WIN_CUSTOM           0x80U
 #define S_OTG_STROBE_POLLS      50U
-#define OSD_PIXCLK_CAP_10K      20000UL
-#define HUD_NV12_PIXCLK_CAP_10K 25000UL
 
 #if MS_IS_S_SERIES
 /* UVC bFrameIndex 1..8 -> video_modes[] index:
@@ -193,12 +188,8 @@ static void scaler_apply_state(void) MS_SAMEBANK
                && pu_val[2] == 50U && pu_val[3] == 50U) ? 1U : 0U;
 
     /* Select S-series SDRAM window topology in XBYTE[0x1F00] (never __at()). */
-#if MS_ENABLE_OSD
-    if (osd_logo_active != 0U) {
-        sc_path_mode = (cur_format == UVC_FMT_NV12) ? 0x10U : 0x01U;
-    } else
-#elif MS_ENABLE_HUD
-    if (hud_active != 0U) {
+#if MS_HAS_OVERLAY
+    if (overlay_active() != 0U) {
         sc_path_mode = (cur_format == UVC_FMT_NV12) ? 0x10U : 0x01U;
     } else
 #endif
@@ -261,13 +252,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
             sc_win_w = OTG_WIN_MAX_W;
         if (sc_win_h > OTG_WIN_MAX_H)
             sc_win_h = OTG_WIN_MAX_H;
-    } else if (cur_format == UVC_FMT_RGB24 && sc_path_mode != 0x20U
-#if MS_ENABLE_OSD
-               && osd_logo_active == 0U
-#elif MS_ENABLE_HUD
-               && hud_active == 0U
-#endif
-              ) {
+    } else if (OVERLAY_AND_INACTIVE(cur_format == UVC_FMT_RGB24 && sc_path_mode != 0x20U)) {
         /* 3 B/px RGB24 fits 1M-word (4 MB) SDRAM window up to 1280x720. */
         if (sc_win_w > 1280U)
             sc_win_w = 1280U;
@@ -277,30 +262,16 @@ static void scaler_apply_state(void) MS_SAMEBANK
         if (sc_win_w > OTG_WIN_MAX_W)
             sc_win_w = OTG_WIN_MAX_W;
     }
-#if MS_ENABLE_OSD
-    if (osd_logo_active != 0U) {
-        /* OSD has no live HDMI source: size SDRAM canvas directly from output (sc2_out_w <= 1920). */
-        sc_win_w = (sc2_out_w < OSD_MAX_CANVAS_W) ? sc2_out_w : OSD_MAX_CANVAS_W;
-        sc_win_h = (sc_dst_h < OSD_MAX_CANVAS_H) ? sc_dst_h : OSD_MAX_CANVAS_H;
-    }
-#elif MS_ENABLE_HUD
-    if (hud_active != 0U) {
-        /* Diagnostic HUD renders onto a fixed 320x180 SDRAM canvas HW-upscaled by Stage-2. */
-        sc_win_w = HUD_CANVAS_W;
-        sc_win_h = HUD_CANVAS_H;
+#if MS_HAS_OVERLAY
+    if (overlay_active() != 0U) {
+        overlay_set_canvas(sc_win_w, sc_win_h, sc2_out_w, sc_dst_h);
     }
 #endif
 
     if (cur_format == UVC_FMT_NV12) {
         sc_win_w = (sc_win_w >= 4U) ? (uint16_t)(sc_win_w & (uint16_t)~3U) : 4U;
         sc_stride = sc_win_w >> 2;
-    } else if (cur_format == UVC_FMT_RGB24
-#if MS_ENABLE_OSD
-               && osd_logo_active == 0U
-#elif MS_ENABLE_HUD
-               && hud_active == 0U
-#endif
-              ) {
+    } else if (OVERLAY_AND_INACTIVE(cur_format == UVC_FMT_RGB24)) {
         sc_win_w = (sc_win_w >= 2U) ? (uint16_t)(sc_win_w & (uint16_t)~1U) : 2U;
         sc_stride = (uint16_t)((((sc_win_w >> 1) * 3U) + 1U) >> 1);
     } else {
@@ -315,13 +286,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
     if ((sc_path_mode & 0x10U) != 0U) {
         /* Dual-buffer NV12 handshake (0xF5BF=0x07, 0x2B/0xA0) deadlocks OTG readout on S silicon
          * when no HDMI frames are written; run single-buffer free-running on no-signal / OSD. */
-        uint8_t nv12_dual = (signal_present != 0U
-#if MS_ENABLE_OSD
-                             && osd_logo_active == 0U
-#elif MS_ENABLE_HUD
-                             && hud_active == 0U
-#endif
-                            ) ? 1U : 0U;
+        uint8_t nv12_dual = OVERLAY_AND_INACTIVE(signal_present != 0U) ? 1U : 0U;
         uint8_t en1 = (nv12_dual != 0U) ? 0x2BU : 0x23U;
         uint8_t enb = (nv12_dual != 0U) ? 0xA0U : 0x80U;
         s_sdram_win_disable(REG_S_MJPEG_SDRAM_BASE);
@@ -387,13 +352,8 @@ static void scaler_apply_state(void) MS_SAMEBANK
         s_sdram_win_disable(REG_S_MJPEG_SDRAM_BASE);
         s_sdram_win_disable(REG_S_NV12_UV_SDRAM);
     }
-#if MS_ENABLE_OSD
-    if (osd_logo_active != 0U) {
-        XBYTE[REG_RX_F581] &= (uint8_t)~0x08U;
-        XBYTE[REG_RX_F58B] &= (uint8_t)~0x20U;
-    }
-#elif MS_ENABLE_HUD
-    if (hud_active != 0U) {
+#if MS_HAS_OVERLAY
+    if (overlay_active() != 0U) {
         XBYTE[REG_RX_F581] &= (uint8_t)~0x08U;
         XBYTE[REG_RX_F58B] &= (uint8_t)~0x20U;
     }
@@ -478,17 +438,8 @@ static void scaler_apply_state(void) MS_SAMEBANK
         XBYTE[REG_S_IN_OUT]    = 0x00U;
         WRITE_LE16(REG_S_SC_F664, 0x0001U);
     } else if (cur_format == UVC_FMT_RGB24) {
-#if MS_ENABLE_OSD
-        if (osd_logo_active != 0U) {
-            /* Match V3b OSD layout: blit YUY2 in SDRAM and convert to RGB24 at output. */
-            XBYTE[REG_S_SC1_FMT]   = 0x01U;
-            XBYTE[REG_S_SC2_PACK0] = 0x12U;
-            XBYTE[REG_S_SC2_PACK1] = 0x01U;
-            XBYTE[REG_S_CAP_F11B] |= 0x01U;
-            WRITE_LE16(REG_S_SC_F664, 0x0001U);
-        } else
-#elif MS_ENABLE_HUD
-        if (hud_active != 0U) {
+#if MS_HAS_OVERLAY
+        if (overlay_active() != 0U) {
             /* Blit YUY2 in SDRAM and convert to RGB24 at output. */
             XBYTE[REG_S_SC1_FMT]   = 0x01U;
             XBYTE[REG_S_SC2_PACK0] = 0x12U;
@@ -508,14 +459,9 @@ static void scaler_apply_state(void) MS_SAMEBANK
         XBYTE[REG_S_PATH_F06E] = (XBYTE[REG_S_PATH_F06E] & (uint8_t)~0x07U) | 0x02U;
         XBYTE[REG_S_PATH_F06F] &= 0xF8U;
 
-        rgb_bypass = (
-#if MS_ENABLE_OSD
-                      osd_logo_active == 0U &&
-#elif MS_ENABLE_HUD
-                      hud_active == 0U &&
-#endif
-                      (raw_bypass_mode != 0U
-                       || (sc_path_mode == 0x20U && rx_info.color_space == HDMI_RGB && pu_neutral != 0U)))
+        rgb_bypass = OVERLAY_AND_INACTIVE(raw_bypass_mode != 0U
+                                          || (sc_path_mode == 0x20U && rx_info.color_space == HDMI_RGB
+                                              && pu_neutral != 0U))
                    ? 1U : 0U;
         if (rgb_bypass != 0U) {
             /* Transparent bit-exact RGB24 bypass (zero CSC / zero sharpening / zero VEHC). */
@@ -545,13 +491,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
         }
         XBYTE[REG_S_IN_OUT]    = 0x00U;
     } else {
-        if (raw_bypass_mode == 3U
-#if MS_ENABLE_OSD
-            && osd_logo_active == 0U
-#elif MS_ENABLE_HUD
-            && hud_active == 0U
-#endif
-           ) {
+        if (OVERLAY_AND_INACTIVE(raw_bypass_mode == 3U)) {
             /* Transparent YUY2 4:2:2 raw bypass (hsdaoh): disable chroma interp and VEHC. */
             XBYTE[REG_S_IN_FMT]    = 0x12U;
             XBYTE[REG_S_IN_CSC]    = 0x0AU;
@@ -573,14 +513,11 @@ static void scaler_apply_state(void) MS_SAMEBANK
     }
 
     s_otg_commit_strobe();
-#if MS_ENABLE_OSD
-    if (osd_logo_active != 0U) {
-        osd_on_mode_change(sc_win_w, sc_win_h,
-                           (sc_half_out != 0U && sc_dst_h < 2160U) ? 1U : 0U);
+#if MS_HAS_OVERLAY
+    if (overlay_active() != 0U) {
+        overlay_on_mode_change(sc_win_w, sc_win_h,
+                               (sc_half_out != 0U && sc_dst_h < 2160U) ? 1U : 0U);
     }
-#elif MS_ENABLE_HUD
-    if (hud_active != 0U)
-        hud_on_mode_change();
 #endif
 }
 
@@ -913,18 +850,9 @@ void frame_rate_apply(void)
     sc_num32 = (uint32_t)out_timing.htotal * (uint32_t)otg_vt;
     sc_num32 *= (uint32_t)pll_fps;
     sc_den32 = sc_num32 / 10000UL;
-#if MS_ENABLE_OSD
-    /* Cap PATH_MODE=0x01 non-NV12 OSD PLL3 to 200 MHz so Stage-2 -> MJPEG
-     * stays centered and REG_SYS_F008[2] stays clear. */
-    if (osd_logo_active != 0U && cur_format != UVC_FMT_NV12
-        && sc_den32 > OSD_PIXCLK_CAP_10K)
-        sc_den32 = OSD_PIXCLK_CAP_10K;
-#elif MS_ENABLE_HUD
-    /* Keep HUD PLL3 <= 200 MHz (non-NV12) / <= 250 MHz (NV12) so 0xF008[2] stays clear. */
-    if (hud_active != 0U) {
-        uint32_t cap = (cur_format == UVC_FMT_NV12) ? HUD_NV12_PIXCLK_CAP_10K : OSD_PIXCLK_CAP_10K;
-        if (sc_den32 > cap)
-            sc_den32 = cap;
+#if MS_HAS_OVERLAY
+    if (overlay_active() != 0U) {
+        OVERLAY_CAP_PIXCLK_10K(sc_den32, cur_format);
     }
 #endif
     /* 40 MHz MJPEG floor: widen htotal so low-res/low-fps streams keep exact fps. */
@@ -948,9 +876,9 @@ void frame_rate_apply(void)
         sc_den32 = 400UL;
     if (sc_den32 > 60000UL)
         sc_den32 = 60000UL;
-#if MS_ENABLE_OSD
-    if (active != 0U && osd_logo_active != 0U) {
-        /* Draw complete OSD splash while capture/Stage-2/MJPEG are stopped,
+#if MS_HAS_OVERLAY
+    if (active != 0U && overlay_active() != 0U) {
+        /* Draw complete overlay frame while capture/Stage-2/MJPEG are stopped,
          * REG_SYS_F008[2]==0, and PLL3 < 300 MHz so CPU paged writes land cleanly. */
         XBYTE[REG_SYS_F008] &= (uint8_t)~0x04U;
         mjpeg_encoder_disable();
@@ -960,21 +888,7 @@ void frame_rate_apply(void)
         XBYTE[REG_SYS_F00C]       = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x01U;
         pixclk_set_s_10k((sc_den32 >= 30000UL) ? 16000U : (uint16_t)sc_den32);
         XBYTE[REG_RX_F510] &= (uint8_t)~0x08U;
-        osd_draw_frame_now();
-    }
-#elif MS_ENABLE_HUD
-    if (active != 0U && hud_active != 0U) {
-        /* Draw complete HUD frame while capture/Stage-2/MJPEG are stopped,
-         * REG_SYS_F008[2]==0, and PLL3 < 300 MHz so CPU paged writes land cleanly. */
-        XBYTE[REG_SYS_F008] &= (uint8_t)~0x04U;
-        mjpeg_encoder_disable();
-        XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
-        XBYTE[REG_USB_RST_CTL]   |= 0x80U;
-        XBYTE[REG_SYS_F004]      &= (uint8_t)~0x10U;
-        XBYTE[REG_SYS_F00C]       = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x01U;
-        pixclk_set_s_10k((sc_den32 >= 30000UL) ? 16000U : (uint16_t)sc_den32);
-        XBYTE[REG_RX_F510] &= (uint8_t)~0x08U;
-        hud_draw_frame_now();
+        overlay_draw_now();
     }
 #endif
     pixclk_set_s_10k((uint16_t)sc_den32);

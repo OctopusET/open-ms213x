@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_video.h"
 #include "config.h"
 #include "cfg.h"
 #include "mjpeg.h"

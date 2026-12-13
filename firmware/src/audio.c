@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
+#include "reg_audio.h"
+#include "reg_hdmi_rx.h"
 #include "board.h"
 #include "config.h"
 #include "cfg.h"
@@ -10,12 +13,7 @@
 #if MS_HAS_HDMI_TX
 #include "hdmi_tx.h"
 #endif
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-#include "osd.h"
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-#include "hud.h"
-#endif
+#include "nosig_overlay.h"
 
 #define AUDIO_RATE_MIN          400U
 #define AUDIO_RATE_MAX          34000U
@@ -60,14 +58,8 @@ static __xdata uint8_t codec_retry_left;
 
 void audio_mute_update(void)
 {
-    uint8_t muted = (host_aud_mute != 0U || alt_aud == 0U || av_muted != 0U
-                     || dwc.dev_asleep != 0U
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-                     || osd_logo_active != 0U
-#elif MS_IS_S_SERIES && MS_ENABLE_HUD
-                     || hud_active != 0U
-#endif
-                    ) ? 1U : 0U;
+    uint8_t muted = OVERLAY_OR_ACTIVE(host_aud_mute != 0U || alt_aud == 0U
+                                      || av_muted != 0U || dwc.dev_asleep != 0U) ? 1U : 0U;
 
     if (muted != 0U)
         XBYTE[REG_AUD_CTRL] |= 0x04U;

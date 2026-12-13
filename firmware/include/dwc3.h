@@ -23,10 +23,12 @@
 #define DWC3_DSTS                       0xC70CU
 #define DWC3_DALEPENA                   0xC720U
 #define DWC3_DEP_BASE(ep)               ((uint16_t)(0xC800U + ((uint16_t)(ep) << 4)))
-#define DWC3_DEPCMDPAR2                 0x00U
-#define DWC3_DEPCMDPAR1                 0x04U
-#define DWC3_DEPCMDPAR0                 0x08U
-#define DWC3_DEPCMD                     0x0CU
+enum dwc3_depcmd_off {
+    DWC3_DEPCMDPAR2 = 0x00,
+    DWC3_DEPCMDPAR1 = 0x04,
+    DWC3_DEPCMDPAR0 = 0x08,
+    DWC3_DEPCMD     = 0x0C,
+};
 
 /* Controller Window B private DMA RAM layout (16-bit offsets, never C pointers) */
 #define DMA_VIDEO_A                     0x0000U
@@ -64,28 +66,38 @@
 #define DMA_HID_BULK_IN                 0x4000U
 
 /* DWC3 speeds (Linux enum values) */
-#define USB_SPEED_UNKNOWN               0U
-#define USB_SPEED_FULL                  2U
-#define USB_SPEED_HIGH                  3U
-#define USB_SPEED_SUPER                 5U
+enum usb_speed {
+    USB_SPEED_UNKNOWN = 0,
+    USB_SPEED_FULL    = 2,
+    USB_SPEED_HIGH    = 3,
+    USB_SPEED_SUPER   = 5,
+};
 
-#define USB_STATE_DEFAULT               0U
-#define USB_STATE_ADDRESS               1U
-#define USB_STATE_CONFIGURED            2U
+enum usb_dev_state {
+    USB_STATE_DEFAULT    = 0,
+    USB_STATE_ADDRESS    = 1,
+    USB_STATE_CONFIGURED = 2,
+};
 
-#define EP0_SETUP_PHASE                 1U
-#define EP0_DATA_PHASE                  2U
-#define EP0_STATUS_PHASE                3U
+enum dwc3_ep0_phase {
+    EP0_SETUP_PHASE  = 1,
+    EP0_DATA_PHASE   = 2,
+    EP0_STATUS_PHASE = 3,
+};
 
-#define DWC3_MAX_EPS                    10U
-#define DWC3_EP_AUDIO_IN                5U
-#define DWC3_EP_VIDEO_IN                7U
-#define DWC3_EP_HID_IN                  9U
+enum dwc3_ep_slot {
+    DWC3_MAX_EPS     = 10,
+    DWC3_EP_AUDIO_IN = 5,
+    DWC3_EP_VIDEO_IN = 7,
+    DWC3_EP_HID_IN   = 9,
+};
 
-#define DWC3_EP_ENABLED                 0x01U
-#define DWC3_EP_STALL                   0x02U
-#define DWC3_EP_TRANSFER_STARTED        0x04U
-#define DWC3_EP_END_TRANSFER_PENDING    0x08U
+enum dwc3_ep_flag {
+    DWC3_EP_ENABLED              = 0x01,
+    DWC3_EP_STALL                = 0x02,
+    DWC3_EP_TRANSFER_STARTED     = 0x04,
+    DWC3_EP_END_TRANSFER_PENDING = 0x08,
+};
 
 #define DWC3_DEPCMD_SETEPCONFIG         0x01UL
 #define DWC3_DEPCMD_SETTRANSFRESOURCE   0x02UL
@@ -113,20 +125,27 @@
 #define DWC3_TRB_CTRL_STATUS3           0x00000C43UL
 #define DWC3_TRB_CTRL_DATA              0x00000C53UL
 
-#define DWC3_DEPEVT_XFERCOMPLETE        1U
-#define DWC3_DEPEVT_XFERINPROGRESS      2U
-#define DWC3_DEPEVT_XFERNOTREADY        3U
-#define DWC3_DEPEVT_EPCMDCMPLT          7U
-#define DEPEVT_STATUS_CONTROL_DATA      1U
-#define DEPEVT_STATUS_CONTROL_STATUS    2U
+enum dwc3_depevt {
+    DWC3_DEPEVT_XFERCOMPLETE   = 1,
+    DWC3_DEPEVT_XFERINPROGRESS = 2,
+    DWC3_DEPEVT_XFERNOTREADY   = 3,
+    DWC3_DEPEVT_EPCMDCMPLT     = 7,
+};
 
-#define DWC3_DEVT_DISCONN               0U
-#define DWC3_DEVT_USBRST                1U
-#define DWC3_DEVT_CONNECTDONE           2U
-#define DWC3_DEVT_ULSTCHNG              3U
-#define DWC3_DEVT_WKUP                  4U
-#define DWC3_DEVT_EOPF                  6U
-#define DWC3_DEVT_OVERFLOW              11U
+enum dwc3_depevt_status {
+    DEPEVT_STATUS_CONTROL_DATA   = 1,
+    DEPEVT_STATUS_CONTROL_STATUS = 2,
+};
+
+enum dwc3_devt {
+    DWC3_DEVT_DISCONN     = 0,
+    DWC3_DEVT_USBRST      = 1,
+    DWC3_DEVT_CONNECTDONE = 2,
+    DWC3_DEVT_ULSTCHNG    = 3,
+    DWC3_DEVT_WKUP        = 4,
+    DWC3_DEVT_EOPF        = 6,
+    DWC3_DEVT_OVERFLOW    = 11,
+};
 
 struct dwc3_ep {
     uint16_t maxpacket;

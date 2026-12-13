@@ -9,16 +9,21 @@
 #define MS_CFG_MAGIC_1          'S'
 #define MS_CFG_MAGIC_2          'C'
 #define MS_CFG_MAGIC_3          'F'
-#define MS_CFG_SCHEMA_VER       1U
-#define MS_CFG_BLOB_LEN         48U
-#define MS_CFG_POLICY_OFS       22U
-#define MS_CFG_BODY_LEN         24U
+
+enum ms_cfg_layout {
+    MS_CFG_SCHEMA_VER = 1,
+    MS_CFG_BLOB_LEN   = 48,
+    MS_CFG_POLICY_OFS = 22,
+    MS_CFG_BODY_LEN   = 24,
+};
 
 /* Target IDs (match USB PID low byte). */
-#define MS_TARGET_MS2130        0x30U
-#define MS_TARGET_MS2131        0x31U
-#define MS_TARGET_MS2130S       0x32U
-#define MS_TARGET_MS2131S       0x33U
+enum ms_target_id {
+    MS_TARGET_MS2130  = 0x30,
+    MS_TARGET_MS2131  = 0x31,
+    MS_TARGET_MS2130S = 0x32,
+    MS_TARGET_MS2131S = 0x33,
+};
 
 #if MS_IS_S_SERIES
 #if MS_HAS_HDMI_TX
@@ -40,14 +45,16 @@
 /* Compile-time hardware aspect-ratio (pillarbox/letterbox) capability gate. */
 #define MS_ASPECT_CAPABLE       (!MS_IS_S_SERIES)
 
-#define MS_CAP_HDMI_TX          0x01U
-#define MS_CAP_SPDIF_OUT        0x02U
-#define MS_CAP_EXT_CODEC        0x04U
-#define MS_CAP_UVC_XU           0x08U
-#define MS_CAP_FLASH_SAVE       0x10U
-#define MS_CAP_S_SERIES         0x20U
-#define MS_CAP_OSD              0x40U
-#define MS_CAP_ASPECT_MODE      0x80U
+enum ms_cap_flag {
+    MS_CAP_HDMI_TX     = 0x01,
+    MS_CAP_SPDIF_OUT   = 0x02,
+    MS_CAP_EXT_CODEC   = 0x04,
+    MS_CAP_UVC_XU      = 0x08,
+    MS_CAP_FLASH_SAVE  = 0x10,
+    MS_CAP_S_SERIES    = 0x20,
+    MS_CAP_OSD         = 0x40,
+    MS_CAP_ASPECT_MODE = 0x80,
+};
 
 #define MS_CAP_FLAGS_VAL ( \
     (MS_HAS_HDMI_TX                    ? MS_CAP_HDMI_TX     : 0U) | \
@@ -60,55 +67,71 @@
 )
 
 /* Extended capability bitmask reported by HID 0xA0 0x06 GET_INFO2. */
-#define MS_CAP2_COLD_RESET          0x01U
-#define MS_CAP2_FLAGS_VAL           (MS_IS_S_SERIES ? MS_CAP2_COLD_RESET : 0U)
+enum ms_cap2_flag {
+    MS_CAP2_COLD_RESET = 0x01,
+};
 
-#define MS_CFG_SRC_CODE_DEFAULT     0U
-#define MS_CFG_SRC_RAM_OVERRIDE     1U
-#define MS_CFG_SRC_HARD_FALLBACK    2U
-#define MS_CFG_SRC_RECOVERY         3U
+#define MS_CAP2_FLAGS_VAL       (MS_IS_S_SERIES ? MS_CAP2_COLD_RESET : 0U)
 
-#define CFG_SUB_GET_INFO            0x00U
-#define CFG_SUB_GET_LIVE            0x01U
-#define CFG_SUB_GET_DEFAULT         0x02U
-#define CFG_SUB_SET_KEY             0x03U
-#define CFG_SUB_RESET_RAM           0x04U
-#define CFG_SUB_EDID_CMD            0x05U
-#define CFG_SUB_GET_INFO2           0x06U
+enum ms_cfg_source {
+    MS_CFG_SRC_CODE_DEFAULT  = 0,
+    MS_CFG_SRC_RAM_OVERRIDE  = 1,
+    MS_CFG_SRC_HARD_FALLBACK = 2,
+    MS_CFG_SRC_RECOVERY      = 3,
+};
 
-#define CFG_ERR_OK                  0U
-#define CFG_ERR_BAD_KEY             1U
-#define CFG_ERR_RANGE               2U
-#define CFG_ERR_UNSUPPORTED         3U
-#define CFG_ERR_RECOVERY            4U
+enum cfg_subcmd {
+    CFG_SUB_GET_INFO    = 0x00,
+    CFG_SUB_GET_LIVE    = 0x01,
+    CFG_SUB_GET_DEFAULT = 0x02,
+    CFG_SUB_SET_KEY     = 0x03,
+    CFG_SUB_RESET_RAM   = 0x04,
+    CFG_SUB_EDID_CMD    = 0x05,
+    CFG_SUB_GET_INFO2   = 0x06,
+};
+
+enum cfg_err {
+    CFG_ERR_OK          = 0,
+    CFG_ERR_BAD_KEY     = 1,
+    CFG_ERR_RANGE       = 2,
+    CFG_ERR_UNSUPPORTED = 3,
+    CFG_ERR_RECOVERY    = 4,
+};
 
 /* Policy key IDs (matching byte offsets 0..10 and 19..20 in struct ms_cfg_body). */
-#define CFG_KEY_NOSIG_MODE          0U
-#define CFG_KEY_RAW_BYPASS          1U
-#define CFG_KEY_SHARPNESS           2U
-#define CFG_KEY_MJPEG_Q             3U
-#define CFG_KEY_MJPEG_VEHC          4U
-#define CFG_KEY_SPDIF_OUT           5U
-#define CFG_KEY_EDID_MODE           6U
-#define CFG_KEY_PU_BRIGHTNESS       7U
-#define CFG_KEY_PU_CONTRAST         8U
-#define CFG_KEY_PU_HUE              9U
-#define CFG_KEY_PU_SATURATION       10U
-#define CFG_KEY_ASPECT_MODE         19U
-#define CFG_KEY_DEINTERLACE         20U
+enum cfg_key {
+    CFG_KEY_NOSIG_MODE    = 0,
+    CFG_KEY_RAW_BYPASS    = 1,
+    CFG_KEY_SHARPNESS     = 2,
+    CFG_KEY_MJPEG_Q       = 3,
+    CFG_KEY_MJPEG_VEHC    = 4,
+    CFG_KEY_SPDIF_OUT     = 5,
+    CFG_KEY_EDID_MODE     = 6,
+    CFG_KEY_PU_BRIGHTNESS = 7,
+    CFG_KEY_PU_CONTRAST   = 8,
+    CFG_KEY_PU_HUE        = 9,
+    CFG_KEY_PU_SATURATION = 10,
+    CFG_KEY_ASPECT_MODE   = 19,
+    CFG_KEY_DEINTERLACE   = 20,
+};
 
 /* Dirty handoff bits (set in usb_isr, consumed in main loop). */
-#define CFG_DIRTY_NOSIG             0x01U
-#define CFG_DIRTY_RAW_BYPASS        0x02U
-#define CFG_DIRTY_SHARPNESS         0x04U
-#define CFG_DIRTY_MJPEG_Q           0x08U
-#define CFG_DIRTY_MJPEG_VEHC        0x10U
-#define CFG_DIRTY_SPDIF             0x20U
-#define CFG_DIRTY_EDID              0x40U
-#define CFG_DIRTY_PU                0x80U
-#define CFG_DIRTY2_ASPECT           0x01U
-#define CFG_DIRTY2_DEINT            0x02U
-#define CFG_DIRTY2_EDID_CMD         0x04U
+enum cfg_dirty_flag {
+    CFG_DIRTY_NOSIG       = 0x01,
+    CFG_DIRTY_RAW_BYPASS  = 0x02,
+    CFG_DIRTY_SHARPNESS   = 0x04,
+    CFG_DIRTY_MJPEG_Q     = 0x08,
+    CFG_DIRTY_MJPEG_VEHC  = 0x10,
+    CFG_DIRTY_SPDIF       = 0x20,
+    CFG_DIRTY_EDID        = 0x40,
+    CFG_DIRTY_PU          = 0x80,
+};
+
+enum cfg_dirty2_flag {
+    CFG_DIRTY2_ASPECT   = 0x01,
+    CFG_DIRTY2_DEINT    = 0x02,
+    CFG_DIRTY2_EDID_CMD = 0x04,
+};
 
 /* Mutable 24-byte policy body (mirrored in __xdata cfg_live). */
 struct ms_cfg_body {

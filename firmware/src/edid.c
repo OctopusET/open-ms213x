@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
+#include "reg_hdmi_rx.h"
 #include "board.h"
 #include "hdmi_rx.h"
 #if MS_HAS_HDMI_TX

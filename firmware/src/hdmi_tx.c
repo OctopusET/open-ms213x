@@ -4,6 +4,9 @@
 #if MS_HAS_HDMI_TX
 
 #include "ms213x.h"
+#include "reg_sys.h"
+#include "reg_video.h"
+#include "reg_hdmi_tx.h"
 #include "board.h"
 #include "hdmi_rx.h"
 #include "audio.h"

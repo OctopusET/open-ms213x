@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
+#include "reg_video.h"
 #include "irq.h"
 #include "board.h"
 #include "cfg.h"

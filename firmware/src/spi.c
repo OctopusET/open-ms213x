@@ -1,34 +1,43 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
 #include "dwc3.h"
 #include "spi.h"
 
-#define SPI_CMD_PP              0x02U
-#define SPI_CMD_READ            0x03U
-#define SPI_CMD_RDSR            0x05U
-#define SPI_CMD_WREN            0x06U
-#define SPI_CMD_SE_4K           0x20U
-#define SPI_CMD_BE_32K          0x52U
-#define SPI_CMD_RDID            0x9FU
-#define SPI_CMD_BE_64K          0xD8U
+enum spi_cmd {
+    SPI_CMD_PP     = 0x02,
+    SPI_CMD_READ   = 0x03,
+    SPI_CMD_RDSR   = 0x05,
+    SPI_CMD_WREN   = 0x06,
+    SPI_CMD_SE_4K  = 0x20,
+    SPI_CMD_BE_32K = 0x52,
+    SPI_CMD_RDID   = 0x9F,
+    SPI_CMD_BE_64K = 0xD8,
+};
 
 #if MS_IS_S_SERIES
-#define SPI_FW_SECTORS          25U
-#define SPI_SERIAL_ADDR_HI      0x01U
 #define SPI_SERIAL_ADDR_LO      0x8040U
-#define SPI_SERIAL_SAVE_LEN     16U
+enum spi_layout {
+    SPI_FW_SECTORS      = 25,
+    SPI_SERIAL_ADDR_HI  = 0x01,
+    SPI_SERIAL_SAVE_LEN = 16,
+};
 #else
-#define SPI_FW_SECTORS          16U
-#define SPI_SERIAL_ADDR_HI      0x00U
 #define SPI_SERIAL_ADDR_LO      0xFC40U
-#define SPI_SERIAL_SAVE_LEN     8U
+enum spi_layout {
+    SPI_FW_SECTORS      = 16,
+    SPI_SERIAL_ADDR_HI  = 0x00,
+    SPI_SERIAL_SAVE_LEN = 8,
+};
 #endif
 
-#define SPI_SR_WIP              0x01U
-#define SPIM_CFG_ON             0xD0U
-#define SPIM_CMD_NEXT           0xC0U
-#define SPIM_CTRL_BURST         0xC0U
-#define SPI_POLL_LIMIT          4096U
+enum spi_ctrl_const {
+    SPI_SR_WIP       = 0x01,
+    SPIM_CFG_ON      = 0xD0,
+    SPIM_CMD_NEXT    = 0xC0,
+    SPIM_CTRL_BURST  = 0xC0,
+    SPI_POLL_LIMIT   = 4096,
+};
 
 __xdata uint8_t  spi_ahi;
 __xdata uint16_t spi_alo;

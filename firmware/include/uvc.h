@@ -16,82 +16,112 @@
 #define MS_NOSIG_MODE_DEFAULT   MS_NOSIG_COLORBAR
 #endif
 
-#define UVC_IF_VC               0U
-#define UVC_IF_VS               1U
+enum uvc_iface {
+    UVC_IF_VC = 0,
+    UVC_IF_VS = 1,
+};
 
-#define UVC_VC_ENTITY_IF        0U
-#define UVC_VC_ENTITY_IT        1U
-#define UVC_VC_ENTITY_PU        2U
-#define UVC_VC_ENTITY_OT        3U
+enum uvc_vc_entity {
+    UVC_VC_ENTITY_IF  = 0,
+    UVC_VC_ENTITY_IT  = 1,
+    UVC_VC_ENTITY_PU  = 2,
+    UVC_VC_ENTITY_OT  = 3,
 #if MS_ENABLE_UVC_XU
-#define UVC_VC_ENTITY_XU        4U
-#define UVC_VC_ENTITY_MAX       UVC_VC_ENTITY_XU
-
-/* Optional Extension Unit control selectors (1:1 with 1-byte MSCF keys). */
-#define UVC_XU_CS_NOSIG_MODE        1U
-#define UVC_XU_CS_RAW_BYPASS_MODE   2U
-#define UVC_XU_CS_SHARPNESS         3U
-#define UVC_XU_CS_MJPEG_Q_DEFAULT   4U
-#define UVC_XU_CS_SPDIF_OUT_MODE    5U
-#define UVC_XU_CS_EDID_MODE         6U
-#define UVC_XU_CS_ASPECT_MODE       7U
-#define UVC_XU_CS_DEINTERLACE       8U
-#define UVC_XU_NUM_CONTROLS         8U
+    UVC_VC_ENTITY_XU  = 4,
+    UVC_VC_ENTITY_MAX = UVC_VC_ENTITY_XU,
 #else
-#define UVC_VC_ENTITY_MAX       UVC_VC_ENTITY_OT
+    UVC_VC_ENTITY_MAX = UVC_VC_ENTITY_OT,
+#endif
+};
+
+#if MS_ENABLE_UVC_XU
+/* Optional Extension Unit control selectors (1:1 with 1-byte MSCF keys). */
+enum uvc_xu_cs {
+    UVC_XU_CS_NOSIG_MODE      = 1,
+    UVC_XU_CS_RAW_BYPASS_MODE = 2,
+    UVC_XU_CS_SHARPNESS       = 3,
+    UVC_XU_CS_MJPEG_Q_DEFAULT = 4,
+    UVC_XU_CS_SPDIF_OUT_MODE  = 5,
+    UVC_XU_CS_EDID_MODE       = 6,
+    UVC_XU_CS_ASPECT_MODE     = 7,
+    UVC_XU_CS_DEINTERLACE     = 8,
+    UVC_XU_NUM_CONTROLS       = 8,
+};
 #endif
 
-#define UVC_SET_CUR             0x01U
-#define UVC_GET_CUR             0x81U
-#define UVC_GET_MIN             0x82U
-#define UVC_GET_MAX             0x83U
-#define UVC_GET_RES             0x84U
-#define UVC_GET_LEN             0x85U
-#define UVC_GET_INFO            0x86U
-#define UVC_GET_DEF             0x87U
+enum uvc_req {
+    UVC_SET_CUR  = 0x01,
+    UVC_GET_CUR  = 0x81,
+    UVC_GET_MIN  = 0x82,
+    UVC_GET_MAX  = 0x83,
+    UVC_GET_RES  = 0x84,
+    UVC_GET_LEN  = 0x85,
+    UVC_GET_INFO = 0x86,
+    UVC_GET_DEF  = 0x87,
+};
 
-#define UVC_VC_VIDEO_POWER_MODE_CONTROL     0x01U
-#define UVC_VC_REQUEST_ERROR_CODE_CONTROL   0x02U
+enum uvc_vc_cs {
+    UVC_VC_VIDEO_POWER_MODE_CONTROL   = 0x01,
+    UVC_VC_REQUEST_ERROR_CODE_CONTROL = 0x02,
+};
 
-#define UVC_PU_BRIGHTNESS_CONTROL           0x02U
-#define UVC_PU_CONTRAST_CONTROL             0x03U
-#define UVC_PU_HUE_CONTROL                  0x06U
-#define UVC_PU_SATURATION_CONTROL           0x07U
-#define UVC_PU_SHARPNESS_CONTROL            0x08U
+enum uvc_pu_cs {
+    UVC_PU_BRIGHTNESS_CONTROL = 0x02,
+    UVC_PU_CONTRAST_CONTROL   = 0x03,
+    UVC_PU_HUE_CONTROL        = 0x06,
+    UVC_PU_SATURATION_CONTROL = 0x07,
+    UVC_PU_SHARPNESS_CONTROL  = 0x08,
+};
 
-#define UVC_VS_PROBE_CONTROL                0x01U
-#define UVC_VS_COMMIT_CONTROL               0x02U
-#define UVC_VS_STREAM_ERROR_CODE_CONTROL    0x06U
+enum uvc_vs_cs {
+    UVC_VS_PROBE_CONTROL             = 0x01,
+    UVC_VS_COMMIT_CONTROL            = 0x02,
+    UVC_VS_STREAM_ERROR_CODE_CONTROL = 0x06,
+};
 
 /* UVC 1.0 request error codes (Table 4-4) */
-#define UVC_ERR_NO_ERROR                    0x00U
-#define UVC_ERR_OUT_OF_RANGE                0x04U
-#define UVC_ERR_INVALID_UNIT                0x05U
-#define UVC_ERR_INVALID_CONTROL             0x06U
-#define UVC_ERR_INVALID_REQUEST             0x07U
+enum uvc_err_code {
+    UVC_ERR_NO_ERROR        = 0x00,
+    UVC_ERR_OUT_OF_RANGE    = 0x04,
+    UVC_ERR_INVALID_UNIT    = 0x05,
+    UVC_ERR_INVALID_CONTROL = 0x06,
+    UVC_ERR_INVALID_REQUEST = 0x07,
+};
 
 /* UVC 1.0 format & frame indices (strictly ascending per UVC 1.0 3.9.2.3) */
-#define UVC_FMT_YUY2                        1U
-#define UVC_FMT_MJPEG                       2U
+enum uvc_fmt_idx {
+    UVC_FMT_YUY2 = 1,
+    UVC_FMT_MJPEG = 2,
 #if MS_IS_S_SERIES
-#define UVC_FMT_NV12                        3U
-#define UVC_FMT_RGB24                       4U
-#define UVC_NUM_FORMATS                     4U
-#define UVC_BULK_MAX_PAYLOAD                0x00004000UL
-#define UVC_MAX_FRAMES                      8U
-#define UVC_SS_FRAMES_YUY2                  7U
-#define UVC_SS_FRAMES_MJPEG                 8U
-#define UVC_SS_FRAMES_NV12                  7U
-#define UVC_SS_FRAMES_RGB24                 5U
+    UVC_FMT_NV12 = 3,
+    UVC_FMT_RGB24 = 4,
+    UVC_NUM_FORMATS = 4,
 #else
-#define UVC_NUM_FORMATS                     2U
-#define UVC_BULK_MAX_PAYLOAD                0x00003C00UL
-#define UVC_MAX_FRAMES                      6U
-#define UVC_SS_FRAMES_YUY2                  6U
+    UVC_NUM_FORMATS = 2,
 #endif
-#define UVC_NUM_FRAMES                      5U
-#define UVC_PROBE_LEN                       26U
-#define UVC_PROBE_MAX_LEN                   48U
+};
+
+enum uvc_frame_limits {
+#if MS_IS_S_SERIES
+    UVC_MAX_FRAMES      = 8,
+    UVC_SS_FRAMES_YUY2  = 7,
+    UVC_SS_FRAMES_MJPEG = 8,
+    UVC_SS_FRAMES_NV12  = 7,
+    UVC_SS_FRAMES_RGB24 = 5,
+#else
+    UVC_MAX_FRAMES      = 6,
+    UVC_SS_FRAMES_YUY2  = 6,
+#endif
+    UVC_NUM_FRAMES      = 5,
+    UVC_PROBE_LEN       = 26,
+    UVC_PROBE_MAX_LEN   = 48,
+};
+
+#if MS_IS_S_SERIES
+#define UVC_BULK_MAX_PAYLOAD            0x00004000UL
+#else
+#define UVC_BULK_MAX_PAYLOAD            0x00003C00UL
+#endif
 
 extern volatile __xdata uint8_t nosig_mode;
 extern volatile __xdata uint8_t signal_present;

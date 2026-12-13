@@ -10,26 +10,30 @@
 #include "uvc.h"
 #include "uac.h"
 
-#define USB_REQ_GET_STATUS          0x00U
-#define USB_REQ_CLEAR_FEATURE       0x01U
-#define USB_REQ_SET_FEATURE         0x03U
-#define USB_REQ_SET_ADDRESS         0x05U
-#define USB_REQ_GET_DESCRIPTOR      0x06U
-#define USB_REQ_GET_CONFIGURATION   0x08U
-#define USB_REQ_SET_CONFIGURATION   0x09U
-#define USB_REQ_GET_INTERFACE       0x0AU
-#define USB_REQ_SET_INTERFACE       0x0BU
-#define USB_REQ_SET_SEL             0x30U
-#define USB_REQ_SET_ISOCH_DELAY     0x31U
+enum usb_std_req {
+    USB_REQ_GET_STATUS        = 0x00,
+    USB_REQ_CLEAR_FEATURE     = 0x01,
+    USB_REQ_SET_FEATURE       = 0x03,
+    USB_REQ_SET_ADDRESS       = 0x05,
+    USB_REQ_GET_DESCRIPTOR    = 0x06,
+    USB_REQ_GET_CONFIGURATION = 0x08,
+    USB_REQ_SET_CONFIGURATION = 0x09,
+    USB_REQ_GET_INTERFACE     = 0x0A,
+    USB_REQ_SET_INTERFACE     = 0x0B,
+    USB_REQ_SET_SEL           = 0x30,
+    USB_REQ_SET_ISOCH_DELAY   = 0x31,
+};
 
-#define USB_DT_DEVICE               0x01U
-#define USB_DT_CONFIG               0x02U
-#define USB_DT_STRING               0x03U
-#define USB_DT_DEVICE_QUALIFIER     0x06U
-#define USB_DT_OTHER_SPEED_CONFIG   0x07U
-#define USB_DT_BOS                  0x0FU
-#define HID_DT_HID                  0x21U
-#define HID_DT_REPORT               0x22U
+enum usb_desc_type {
+    USB_DT_DEVICE             = 0x01,
+    USB_DT_CONFIG             = 0x02,
+    USB_DT_STRING             = 0x03,
+    USB_DT_DEVICE_QUALIFIER   = 0x06,
+    USB_DT_OTHER_SPEED_CONFIG = 0x07,
+    USB_DT_BOS                = 0x0F,
+    HID_DT_HID                = 0x21,
+    HID_DT_REPORT             = 0x22,
+};
 
 #if MS_IS_S_SERIES
 #define FLASH_SERIAL_ADDR           0x018040UL

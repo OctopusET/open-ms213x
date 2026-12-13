@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
+#include "reg_video.h"
 #include "config.h"
 #include "cfg.h"
 #include "irq.h"
@@ -15,12 +17,7 @@
 #include "hdmi_tx.h"
 #include "edid_filter.h"
 #endif
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-#include "osd.h"
-#endif
-#if MS_IS_S_SERIES && MS_ENABLE_HUD
-#include "hud.h"
-#endif
+#include "nosig_overlay.h"
 
 #define PLL_LOCK_POLLS          100U
 #define OTG_STROBE_POLLS        50U
@@ -322,28 +319,28 @@ static void pll2_enable(uint8_t hi_210m) MS_SAMEBANK
     delay_units(10U);
     XBYTE[REG_SLOT_PWR2] |= 0x02U;
     XBYTE[REG_SLOT_HOLD] &= (uint8_t)~0x02U;
-    XBYTE[REG_PLL2_CTL]  |= 0x10U;
-    XBYTE[REG_PLL2_SEED7] = 0x2CU;
-    XBYTE[REG_PLL2_SEED8] = 0x90U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_CTL]  |= 0x10U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_SEED7] = 0x2CU;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_SEED8] = 0x90U;
 
-    XBYTE[REG_PLL2_CTL] &= (uint8_t)~0x01U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_CTL] &= (uint8_t)~0x01U;
     XBYTE[REG_CLK_GATE] &= (uint8_t)~0x02U;
 
-    XBYTE[REG_PLL2_PREDIV]  = 0x03U;
-    XBYTE[REG_PLL2_FB_LSB]  = 0x01U;
-    XBYTE[REG_PLL2_FB_HI]   = (hi_210m != 0U) ? 69U : 0x4AU;
-    XBYTE[REG_PLL2_POSTDIV] = (XBYTE[REG_PLL2_POSTDIV] & 0x0FU) | 0xF0U;
-    XBYTE[REG_PLL2_PROF9]   = 0x10U;
-    XBYTE[REG_PLL2_PROF10]  = 0x04U;
-    XBYTE[REG_PLL2_POSTDIV] = (XBYTE[REG_PLL2_POSTDIV] & 0xF8U)
-                            | ((hi_210m != 0U) ? 0x03U : 0x04U);
+    XBYTE[REG_PLL2_BASE + PLL_OFF_PREDIV]  = 0x03U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_FB_LSB]  = 0x01U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_FB_HI]   = (hi_210m != 0U) ? 69U : 0x4AU;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_POSTDIV] = (XBYTE[REG_PLL2_BASE + PLL_OFF_POSTDIV] & 0x0FU) | 0xF0U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_PROF9]   = 0x10U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_PROF10]  = 0x04U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_POSTDIV] = (XBYTE[REG_PLL2_BASE + PLL_OFF_POSTDIV] & 0xF8U)
+                                           | ((hi_210m != 0U) ? 0x03U : 0x04U);
 
-    XBYTE[REG_PLL2_CTL] |= 0x01U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_CTL] |= 0x01U;
     delay_units(10U);
     XBYTE[REG_CLK_GATE] |= 0x02U;
 
     for (retries = 0U; retries < PLL_LOCK_POLLS; retries++) {
-        if ((XBYTE[REG_PLL2_LOCK] & 0x01U) != 0U)
+        if ((XBYTE[REG_PLL2_BASE + PLL_OFF_LOCK] & 0x01U) != 0U)
             break;
         delay_units(10U);
     }
@@ -393,12 +390,12 @@ void video_frc_win_apply(uint8_t single_buf, uint16_t pitch)
 
 static void pll2_power_off(void) MS_SAMEBANK
 {
-    XBYTE[REG_PLL2_CTL]  &= (uint8_t)~0x01U;
-    XBYTE[REG_CLK_GATE]  &= (uint8_t)~0x02U;
-    XBYTE[REG_SLOT_HOLD] |= 0x02U;
-    XBYTE[REG_SLOT_PWR1] &= (uint8_t)~0x02U;
-    XBYTE[REG_SLOT_PWR2] &= (uint8_t)~0x02U;
-    XBYTE[REG_PLL2_CTL]  &= (uint8_t)~0x10U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_CTL]  &= (uint8_t)~0x01U;
+    XBYTE[REG_CLK_GATE]                 &= (uint8_t)~0x02U;
+    XBYTE[REG_SLOT_HOLD]                |= 0x02U;
+    XBYTE[REG_SLOT_PWR1]                &= (uint8_t)~0x02U;
+    XBYTE[REG_SLOT_PWR2]                &= (uint8_t)~0x02U;
+    XBYTE[REG_PLL2_BASE + PLL_OFF_CTL]  &= (uint8_t)~0x10U;
 }
 #endif
 
@@ -865,12 +862,8 @@ static uint8_t s_rgb24_bypass_active(void) MS_SAMEBANK
 {
     uint8_t pu_neutral;
 
-#if MS_ENABLE_OSD
-    if (osd_logo_active != 0U)
-        return 0U;
-#endif
-#if MS_ENABLE_HUD
-    if (hud_active != 0U)
+#if MS_HAS_OVERLAY
+    if (overlay_active() != 0U)
         return 0U;
 #endif
     if (cur_format != UVC_FMT_RGB24)
@@ -1174,12 +1167,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     uint16_t in_fps;
 #if MS_IS_S_SERIES
     uint8_t p;
-#if MS_ENABLE_OSD
-    uint8_t osd_pre;
-    uint8_t saved_f008;
-    uint16_t saved_pclk;
-#elif MS_ENABLE_HUD
-    uint8_t hud_pre;
+#if MS_HAS_OVERLAY
+    uint8_t ovl_pre;
     uint8_t saved_f008;
     uint16_t saved_pclk;
 #endif
@@ -1192,23 +1181,11 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
 
 #if MS_IS_S_SERIES
-#if MS_ENABLE_OSD
-    osd_pre = osd_logo_active;
+#if MS_HAS_OVERLAY
+    ovl_pre = overlay_active();
     saved_f008 = XBYTE[REG_SYS_F008] & 0x04U;
     saved_pclk = (pixel_clk_rate != 0U) ? pixel_clk_rate : 16000U;
-    if (osd_pre != 0U) {
-        uint16_t draw_pclk = (saved_pclk >= 30000U) ? 16000U : saved_pclk;
-        XBYTE[REG_SYS_F008] &= (uint8_t)~0x04U;
-        if (pll3_cur_10k != draw_pclk) {
-            pll_s_program(3U, draw_pclk);
-            pll3_cur_10k = draw_pclk;
-        }
-    } else
-#elif MS_ENABLE_HUD
-    hud_pre = hud_active;
-    saved_f008 = XBYTE[REG_SYS_F008] & 0x04U;
-    saved_pclk = (pixel_clk_rate != 0U) ? pixel_clk_rate : 16000U;
-    if (hud_pre != 0U) {
+    if (ovl_pre != 0U) {
         uint16_t draw_pclk = (saved_pclk >= 30000U) ? 16000U : saved_pclk;
         XBYTE[REG_SYS_F008] &= (uint8_t)~0x04U;
         if (pll3_cur_10k != draw_pclk) {
@@ -1266,9 +1243,9 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
         XBYTE[REG_SYS_F00C] |= 0x04U;
     }
     out_timing_apply(&out_timing);
-#if MS_ENABLE_OSD
-    if (osd_pre != 0U) {
-        /* Draw complete OSD splash before unparking capture/Stage-2/MJPEG or
+#if MS_HAS_OVERLAY
+    if (ovl_pre != 0U) {
+        /* Draw complete overlay frame before unparking capture/Stage-2/MJPEG or
          * engaging high-rate 0xF008[2] / >=300 MHz PLL3. */
         XBYTE[REG_CAP_PATH_F04C] &= (uint8_t)~0x07U;
         XBYTE[REG_CAP_WIN_F04D]  &= 0x9FU;
@@ -1276,24 +1253,7 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
         mjpeg_encoder_disable();
         s_win_pll2_rearm();
         XBYTE[REG_RX_F510] &= (uint8_t)~0x08U;
-        osd_draw_frame_now();
-        if (pll3_cur_10k != saved_pclk) {
-            pll_s_program(3U, saved_pclk);
-            pll3_cur_10k = saved_pclk;
-        }
-        if (saved_f008 != 0U)
-            XBYTE[REG_SYS_F008] |= 0x04U;
-    }
-#elif MS_ENABLE_HUD
-    if (hud_pre != 0U) {
-        /* Draw complete HUD frame before unparking capture/Stage-2/MJPEG. */
-        XBYTE[REG_CAP_PATH_F04C] &= (uint8_t)~0x07U;
-        XBYTE[REG_CAP_WIN_F04D]  &= 0x9FU;
-        XBYTE[REG_CAPTURE_CTL]   &= (uint8_t)~0x83U;
-        mjpeg_encoder_disable();
-        s_win_pll2_rearm();
-        XBYTE[REG_RX_F510] &= (uint8_t)~0x08U;
-        hud_draw_frame_now();
+        overlay_draw_now();
         if (pll3_cur_10k != saved_pclk) {
             pll_s_program(3U, saved_pclk);
             pll3_cur_10k = saved_pclk;
@@ -1338,8 +1298,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
             break;
         delay_units(1U);
     }
-#if MS_ENABLE_OSD
-    if (osd_pre != 0U) {
+#if MS_HAS_OVERLAY
+    if (ovl_pre != 0U) {
         if (cur_format == UVC_FMT_MJPEG) {
             XBYTE[REG_CAP_PATH_F04C] &= 0xF8U;
             saved_ea = EA ? 1U : 0U;
@@ -1351,25 +1311,7 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
         } else {
             XBYTE[REG_CAP_PATH_F04C] |= 0x01U;
         }
-        if (osd_logo_active != 0U && osd_row_idx == OSD_ROW_DONE) {
-            *settle_ms = 0U;
-            return st;
-        }
-    } else
-#elif MS_ENABLE_HUD
-    if (hud_pre != 0U) {
-        if (cur_format == UVC_FMT_MJPEG) {
-            XBYTE[REG_CAP_PATH_F04C] &= 0xF8U;
-            saved_ea = EA ? 1U : 0U;
-            EA = 0;
-            mjpeg_encoder_setup(out_timing.hactive, out_timing.vactive, uvc_qtab_req);
-            XBYTE[REG_CAP_PATH_F04C] |= 0x03U;
-            if (saved_ea != 0U)
-                EA = 1;
-        } else {
-            XBYTE[REG_CAP_PATH_F04C] |= 0x01U;
-        }
-        if (hud_active != 0U && hud_drawn != 0U) {
+        if (overlay_ready() != 0U) {
             *settle_ms = 0U;
             return st;
         }
@@ -1405,12 +1347,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
 void video_restart_finish(uint8_t saved_st)
 {
     (void)saved_st;
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-    if (osd_logo_active != 0U && osd_row_idx == OSD_ROW_DONE) {
-        video_mute_set(0U);
-    } else
-#elif MS_IS_S_SERIES && MS_ENABLE_HUD
-    if (hud_active != 0U && hud_drawn != 0U) {
+#if MS_HAS_OVERLAY
+    if (overlay_ready() != 0U) {
         video_mute_set(0U);
     } else
 #endif
@@ -1432,11 +1370,7 @@ void video_restart_finish(uint8_t saved_st)
 
 void video_path_stop(void)
 {
-#if MS_IS_S_SERIES && MS_ENABLE_OSD
-    osd_logo_exit();
-#elif MS_IS_S_SERIES && MS_ENABLE_HUD
-    hud_exit();
-#endif
+    overlay_exit();
     XBYTE[REG_VIDEO_MUTE]    |= 0x01U;
     XBYTE[REG_CAP_WIN_F04D]  &= 0x9FU;
 #if MS_IS_S_SERIES
@@ -1741,18 +1675,9 @@ void stream_state_sync(void)
     if (vrun == 0U && live != 0U && want != 0U) {
         if (stop_pend != 0U)
             video_path_stop();
-#if MS_ENABLE_OSD
-        osd_stream_prepare();
-        if (dirty != 0U || stop_pend != 0U || osd_logo_active != 0U)
+        overlay_prepare();
+        if (OVERLAY_OR_ACTIVE(dirty != 0U || stop_pend != 0U))
             frame_rate_apply();
-#elif MS_ENABLE_HUD
-        hud_stream_prepare();
-        if (dirty != 0U || stop_pend != 0U || hud_active != 0U)
-            frame_rate_apply();
-#else
-        if (dirty != 0U || stop_pend != 0U)
-            frame_rate_apply();
-#endif
 #else
     if (video_running != 0U && (live == 0U || want == 0U)) {
         video_running = 0U;

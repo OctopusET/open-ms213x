@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
+#include "reg_sys.h"
 #include "board.h"
 #include "cfg.h"
 #include "spi.h"
@@ -9,31 +10,37 @@
 #include "audio.h"
 #include "hid.h"
 
-#define HID_REQ_GET_REPORT      0x01U
-#define HID_REQ_GET_IDLE        0x02U
-#define HID_REQ_SET_REPORT      0x09U
-#define HID_REQ_SET_IDLE        0x0AU
+enum hid_class_req {
+    HID_REQ_GET_REPORT = 0x01,
+    HID_REQ_GET_IDLE   = 0x02,
+    HID_REQ_SET_REPORT = 0x09,
+    HID_REQ_SET_IDLE   = 0x0A,
+};
 
-#define HID_REPORT_FEATURE_0    0x0300U
-#define HID_REPORT_FEATURE_1    0x0301U
+enum hid_report_id {
+    HID_REPORT_FEATURE_0 = 0x0300,
+    HID_REPORT_FEATURE_1 = 0x0301,
+};
 
-#define HID_OP_WRITE_FLASH_4    0x34U
-#define HID_OP_OPEN_CFG         0xA0U
-#define HID_OP_READ_DATA        0xB5U
-#define HID_OP_WRITE_ONE_BYTE   0xB6U
-#define HID_OP_READ_SFR_DATA    0xC5U
-#define HID_OP_WRITE_SFR_DATA   0xC6U
-#define HID_OP_BULK_ARM         0xE7U
-#define HID_OP_FLASH_SIZE       0xF4U
-#define HID_OP_READ_FLASH_8     0xF5U
-#define HID_OP_WRITE_FLASH_1    0xF6U
-#define HID_OP_READ_FLASH_BURST 0xF7U
-#define HID_OP_WRITE_FLASH_BRST 0xF8U
-#define HID_OP_ERASE_SECTOR     0xFBU
-#define HID_OP_HID_ONLY_SET     0xFCU
-#define HID_OP_ERASE_PENDING    0xFDU
-#define HID_OP_ERASE_CHIP       0xFEU
-#define HID_OP_ERASE_DEFER      0xFFU
+enum hid_opcode {
+    HID_OP_WRITE_FLASH_4    = 0x34,
+    HID_OP_OPEN_CFG         = 0xA0,
+    HID_OP_READ_DATA        = 0xB5,
+    HID_OP_WRITE_ONE_BYTE   = 0xB6,
+    HID_OP_READ_SFR_DATA    = 0xC5,
+    HID_OP_WRITE_SFR_DATA   = 0xC6,
+    HID_OP_BULK_ARM         = 0xE7,
+    HID_OP_FLASH_SIZE       = 0xF4,
+    HID_OP_READ_FLASH_8     = 0xF5,
+    HID_OP_WRITE_FLASH_1    = 0xF6,
+    HID_OP_READ_FLASH_BURST = 0xF7,
+    HID_OP_WRITE_FLASH_BRST = 0xF8,
+    HID_OP_ERASE_SECTOR     = 0xFB,
+    HID_OP_HID_ONLY_SET     = 0xFC,
+    HID_OP_ERASE_PENDING    = 0xFD,
+    HID_OP_ERASE_CHIP       = 0xFE,
+    HID_OP_ERASE_DEFER      = 0xFF,
+};
 
 __bit erase_pending = 0;
 
