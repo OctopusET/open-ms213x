@@ -1085,9 +1085,9 @@ def run_v3(
     if sfr_ff_r:
         fmt = ", ".join(f"0x{pc:05X}:0x{op:02X}" for pc, op in sfr_ff_r)
         raise FwtoolError(f"reads of write-only SFR 0xFF found: {fmt}")
-    if len(sfr_ff_w) != 3:
+    if len(sfr_ff_w) != 4:
         fmt = ", ".join(f"0x{pc:05X}:0x{op:02X}" for pc, op in sfr_ff_w)
-        raise FwtoolError(f"expected exactly 3 SFR 0xFF write sites (CRT), got {len(sfr_ff_w)}: {fmt}")
+        raise FwtoolError(f"expected exactly 4 SFR 0xFF write sites (CRT), got {len(sfr_ff_w)}: {fmt}")
 
     build_dir = code_path.parent if str(code_path.parent) else Path(".")
     usb_isr_reach = check_isr_oseg_and_calls(build_dir, True, syms, asm_prefix)

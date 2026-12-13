@@ -1156,10 +1156,11 @@ mod cold_reset_tests {
     struct ColdResetState {
         info2: Info2Mode,
         reenum_on_cold_reset: bool,
+        reappear_in_recovery: bool,
         disconnect_err_on_cold_reset: bool,
         cold_reset_cmds: Vec<[u8; FEATURE_REPORT_LEN]>,
         soft_reenum_cmds: Vec<[u8; FEATURE_REPORT_LEN]>,
-        /// Simulated ticks after cold reset before normal mode re-appears (when enabled).
+        /// Simulated ticks after cold reset while device is off the USB bus.
         pending_boot_ticks: Option<u32>,
     }
 
@@ -1253,10 +1254,11 @@ mod cold_reset_tests {
                 let mut st = self.state.lock().unwrap();
                 st.cold_reset_cmds.push(*report);
                 let do_reenum = st.reenum_on_cold_reset;
+                let do_reappear_rec = st.reappear_in_recovery;
                 let do_err = st.disconnect_err_on_cold_reset;
-                if do_reenum {
+                if do_reenum || do_reappear_rec {
                     // Simulate USB disconnect for 2 poll cycles (~300 ms) before Mask ROM
-                    // finishes loading SPI flash and re-enumerates in normal mode.
+                    // finishes loading SPI flash (or falls back to 345f:0001).
                     st.pending_boot_ticks = Some(2);
                 }
                 drop(st);
@@ -1349,15 +1351,18 @@ mod cold_reset_tests {
                 if let Some(rem) = st.pending_boot_ticks {
                     if rem <= 1 {
                         st.pending_boot_ticks = None;
+                        let to_normal = st.reenum_on_cold_reset;
                         drop(st);
-                        // Transition the underlying mock from 345f:0001 to normal mode via
-                        // 0xFC 0x00 + 0xB6 DD FF 5A internally (simulating Mask ROM boot).
-                        let dev_arc = self.inner.device(idx);
-                        let mut dev = dev_arc.lock().unwrap();
-                        let clear = [0x01, OP_HID_ONLY_SET, 0x00, 0, 0, 0, 0, 0, 0];
-                        let reenum = [0x01, OP_WRITE_DATA, 0xDD, 0xFF, 0x5A, 0, 0, 0, 0];
-                        let _ = dev.send_flash_cmd(&clear);
-                        let _ = dev.send_flash_cmd(&reenum);
+                        if to_normal {
+                            // Transition the underlying mock from 345f:0001 to normal mode via
+                            // 0xFC 0x00 + 0xB6 DD FF 5A internally (simulating Mask ROM boot).
+                            let dev_arc = self.inner.device(idx);
+                            let mut dev = dev_arc.lock().unwrap();
+                            let clear = [0x01, OP_HID_ONLY_SET, 0x00, 0, 0, 0, 0, 0, 0];
+                            let reenum = [0x01, OP_WRITE_DATA, 0xDD, 0xFF, 0x5A, 0, 0, 0, 0];
+                            let _ = dev.send_flash_cmd(&clear);
+                            let _ = dev.send_flash_cmd(&reenum);
+                        }
                     } else {
                         st.pending_boot_ticks = Some(rem - 1);
                     }
@@ -1466,6 +1471,7 @@ mod cold_reset_tests {
                         fw_patch: 0,
                     },
                     reenum_on_cold_reset: true,
+                    reappear_in_recovery: false,
                     disconnect_err_on_cold_reset: true,
                     cold_reset_cmds: Vec::new(),
                     soft_reenum_cmds: Vec::new(),
@@ -1478,6 +1484,7 @@ mod cold_reset_tests {
                 ColdResetState {
                     info2: Info2Mode::StockEcho,
                     reenum_on_cold_reset: false,
+                    reappear_in_recovery: false,
                     disconnect_err_on_cold_reset: false,
                     cold_reset_cmds: Vec::new(),
                     soft_reenum_cmds: Vec::new(),
@@ -1574,6 +1581,7 @@ mod cold_reset_tests {
                 },
                 // Simulate stuck device that never leaves 345f:0001.
                 reenum_on_cold_reset: false,
+                reappear_in_recovery: false,
                 disconnect_err_on_cold_reset: false,
                 cold_reset_cmds: Vec::new(),
                 soft_reenum_cmds: Vec::new(),
@@ -1596,7 +1604,7 @@ mod cold_reset_tests {
                 reboot: true,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
-                // Pass 1.0s to verify the wait floor of max(5.0)s is enforced.
+                // Pass 1.0s to verify the wait floor of max(12.0)s is enforced.
                 reenum_timeout_secs: 1.0,
             },
             |_| Ok(true),
@@ -1617,18 +1625,96 @@ mod cold_reset_tests {
             vec![cold_reset_report()]
         );
         assert!(
-            backend.monotonic_secs() >= 5.0,
-            "cold reset wait must enforce at least 5.0s floor"
+            backend.monotonic_secs() >= 12.0,
+            "cold reset wait must enforce at least 12.0s floor"
         );
         assert!(report.warnings.iter().any(|w| {
-            w.contains("Warning: cold reset did not re-enumerate within 5.0s")
+            w.contains("Warning: cold reset did not re-enumerate within 12.0s")
+                && w.contains("device remained in recovery mode")
                 && w.contains(
                     "flash is 100% verified -- unplug and replug USB to boot the new firmware",
                 )
         }));
         assert!(logs.iter().any(|l| {
-            l.contains("Warning: cold reset did not re-enumerate within 5.0s")
+            l.contains("Warning: cold reset did not re-enumerate within 12.0s")
                 && l.contains("unplug and replug USB")
+        }));
+    }
+
+    #[test]
+    fn flash_v3_cold_reset_reappearing_in_345f_0001_reports_mask_rom_fallback() {
+        let new_v3 = build_v3_image(
+            0x67,
+            false,
+            Some((TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES)),
+        );
+        let open_cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            5,
+            &MscfBody::default(),
+        )
+        .with_recovery(true);
+        let rec_dev = MockTransport::new(0x345F, 0x0001, ChipFamily::V3, Framing::NumberedReport1)
+            .with_topology(1, 6, "1-3.2", "usb-0000:00:14.0-3.2")
+            .with_open_cfg(open_cfg)
+            .with_flash(vec![0xFFu8; 0x40000]);
+
+        let backend = ColdResetBackend::new(vec![(
+            rec_dev,
+            ChipFamily::V3,
+            ColdResetState {
+                info2: Info2Mode::Supported {
+                    cap2: CAP2_COLD_RESET,
+                    fw_patch: 0,
+                },
+                reenum_on_cold_reset: false,
+                reappear_in_recovery: true,
+                disconnect_err_on_cold_reset: true,
+                cold_reset_cmds: Vec::new(),
+                soft_reenum_cmds: Vec::new(),
+                pending_boot_ticks: None,
+            },
+        )]);
+
+        let mut logs = Vec::new();
+        let report = run_flash(
+            &backend,
+            &FlashOptions {
+                selector: DeviceSelector::default(),
+                image_bytes: new_v3,
+                image_label: "ms2131s.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: true,
+                reboot: true,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout_secs: 10.0,
+            },
+            |_| Ok(true),
+            &mut |ev| {
+                if let FlashEvent::Log(msg) = ev {
+                    logs.push(msg);
+                }
+            },
+        )
+        .unwrap();
+
+        assert!(report.cold_reboot_attempted);
+        assert!(!report.cold_rebooted);
+        assert!(!report.exited_hid_only);
+        assert!(backend.monotonic_secs() >= 12.0);
+        assert!(logs.iter().any(|l| {
+            l.contains("Device re-enumerated in recovery/Mask ROM mode") && l.contains("345f:0001")
+        }));
+        assert!(report.warnings.iter().any(|w| {
+            w.contains("Warning: cold reset did not re-enumerate within 12.0s")
+                && w.contains("device re-enumerated in recovery/Mask ROM mode")
+                && w.contains("345f:0001")
         }));
     }
 
@@ -1656,6 +1742,7 @@ mod cold_reset_tests {
                     fw_patch: 0,
                 },
                 reenum_on_cold_reset: true,
+                reappear_in_recovery: false,
                 disconnect_err_on_cold_reset: false,
                 cold_reset_cmds: Vec::new(),
                 soft_reenum_cmds: Vec::new(),
@@ -1726,6 +1813,7 @@ mod cold_reset_tests {
             ColdResetState {
                 info2: Info2Mode::OldOpenFwBadKey,
                 reenum_on_cold_reset: true,
+                reappear_in_recovery: false,
                 disconnect_err_on_cold_reset: false,
                 cold_reset_cmds: Vec::new(),
                 soft_reenum_cmds: Vec::new(),
@@ -1784,6 +1872,7 @@ mod cold_reset_tests {
             ColdResetState {
                 info2: Info2Mode::StockEcho,
                 reenum_on_cold_reset: true,
+                reappear_in_recovery: false,
                 disconnect_err_on_cold_reset: false,
                 cold_reset_cmds: Vec::new(),
                 soft_reenum_cmds: Vec::new(),
@@ -1844,6 +1933,7 @@ mod cold_reset_tests {
                     fw_patch: 0,
                 },
                 reenum_on_cold_reset: true,
+                reappear_in_recovery: false,
                 disconnect_err_on_cold_reset: false,
                 cold_reset_cmds: Vec::new(),
                 soft_reenum_cmds: Vec::new(),
@@ -1904,6 +1994,7 @@ mod cold_reset_tests {
                     fw_patch: 0,
                 },
                 reenum_on_cold_reset: true,
+                reappear_in_recovery: false,
                 disconnect_err_on_cold_reset: false,
                 cold_reset_cmds: Vec::new(),
                 soft_reenum_cmds: Vec::new(),

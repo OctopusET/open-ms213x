@@ -106,5 +106,10 @@ __sdcc_banked_ret::
 	mov	CODEBANK,__bank_shadow	; MOV direct,direct (85 <sh> FF)
 	ret
 
+_crt_bank0_select::
+	mov	__bank_shadow,#0
+	mov	CODEBANK,#0
+	ret
+
 sdcc_atomic_maybe_rollback::
 	reti

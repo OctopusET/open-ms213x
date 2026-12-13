@@ -1286,9 +1286,9 @@ fn test4_cold_reset_gating_and_sequence(
         .iter()
         .rposition(|e| e.kind == ColdResetEventKind::EaDisabled)
         .ok_or_else(|| EmuError::Assertion(format!("{target} missing EA=0 before SFR 0xFE=1")))?;
-    if idx_ea0 <= idx_disc {
+    if idx_ea0 >= idx_disc {
         return Err(EmuError::Assertion(format!(
-            "{target} final EA=0 ({idx_ea0}) did not occur after dwc3_disconnect ({idx_disc})"
+            "{target} EA=0 ({idx_ea0}) must occur before dwc3_disconnect ({idx_disc}) and stay off"
         )));
     }
     if tail[idx_ea0 + 1..=idx_fe]
@@ -1296,18 +1296,18 @@ fn test4_cold_reset_gating_and_sequence(
         .any(|e| e.kind == ColdResetEventKind::EaEnabled || e.ea)
     {
         return Err(EmuError::Assertion(format!(
-            "{target} EA was re-enabled during atomic cold-reset section: {:?}",
+            "{target} EA was re-enabled during atomic cold-reset teardown: {:?}",
             &tail[idx_ea0..=idx_fe]
         )));
     }
 
-    let idx_pinmux = tail[idx_ea0 + 1..idx_fe]
+    let idx_pinmux = tail[idx_disc + 1..idx_fe]
         .iter()
         .position(|e| matches!(e.kind, ColdResetEventKind::PinMux(v) if (v & 0x10) != 0))
-        .map(|i| idx_ea0 + 1 + i)
+        .map(|i| idx_disc + 1 + i)
         .ok_or_else(|| {
             EmuError::Assertion(format!(
-                "{target} missing PIN_MUX[4]=1 (spi_init) with EA=0 before SFR 0xFE=1"
+                "{target} missing PIN_MUX[4]=1 (spi_init) with EA=0 after dwc3_disconnect"
             ))
         })?;
     let idx_fc = tail[idx_pinmux + 1..idx_fe]
@@ -1341,7 +1341,14 @@ fn test4_cold_reset_gating_and_sequence(
             ))
         })?;
 
-    for &idx in &[idx_ea0, idx_pinmux, idx_fc, idx_fa, idx_fe] {
+    if tail[idx_fe].icount != tail[idx_fa].icount + 1 {
+        return Err(EmuError::Assertion(format!(
+            "{target} SFR 0xFA=0 (ic={}) and SFR 0xFE=1 (ic={}) must be back-to-back with 0 NOPs",
+            tail[idx_fa].icount, tail[idx_fe].icount
+        )));
+    }
+
+    for &idx in &[idx_ea0, idx_disc, idx_pinmux, idx_fc, idx_fa, idx_fe] {
         let ev = tail[idx];
         if ev.pc >= 0x8000 {
             return Err(EmuError::Assertion(format!(
@@ -1355,10 +1362,50 @@ fn test4_cold_reset_gating_and_sequence(
                 ev.kind, ev.pin_mux
             )));
         }
+        if idx >= idx_fc && ev.bank != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{target} cold-reset event {:?} executed with bank={} != 0",
+                ev.kind, ev.bank
+            )));
+        }
+    }
+
+    if res.cpu.sfr[0xA8] != 0x00 {
+        return Err(EmuError::Assertion(format!(
+            "{target} IE=0x{:02X} != 0x00 at cold reset",
+            res.cpu.sfr[0xA8]
+        )));
+    }
+    if (res.cpu.sfr[0x88] & 0x50) != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{target} TCON=0x{:02X} still has TR0/TR1 active at cold reset",
+            res.cpu.sfr[0x88]
+        )));
+    }
+    if res.cpu.x[0xF21E] != 0x58 {
+        return Err(EmuError::Assertion(format!(
+            "{target} REG_USB_REENUM_F21E=0x{:02X} != 0x58 at cold reset",
+            res.cpu.x[0xF21E]
+        )));
+    }
+    if res.cpu.x[0xF051] != 0x00 || res.cpu.x[0xF058] != 0x00 || res.cpu.x[0x3F02] != 0x00 {
+        return Err(EmuError::Assertion(format!(
+            "{target} dirty XDATA state at cold reset: F051=0x{:02X} F058=0x{:02X} 3F02=0x{:02X}",
+            res.cpu.x[0xF051], res.cpu.x[0xF058], res.cpu.x[0x3F02]
+        )));
+    }
+    if (res.cpu.x[0xF581] & 0x01) != 0
+        || (res.cpu.x[0xF58B] & 0x80) != 0
+        || (res.cpu.x[0xF050] & 0x01) == 0
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} video/capture not quiesced at cold reset: F581=0x{:02X} F58B=0x{:02X} F050=0x{:02X}",
+            res.cpu.x[0xF581], res.cpu.x[0xF58B], res.cpu.x[0xF050]
+        )));
     }
 
     println!(
-        "PASS Flash Test 4 ({target} V3 GET_INFO2=0x01 + recovery-only atomic cold reset): disc->EA=0->PIN_MUX[4]=1->FC=0->FA=0->FE=1 in HOME (ic={trig_ic})"
+        "PASS Flash Test 4 ({target} V3 GET_INFO2=0x01 + recovery-only atomic cold reset): EA=0/IE=0->disc->F21E=0x58->quiesce->PIN_MUX[4]=1->B0->FC=0->FA=0->FE=1 (0-gap) in HOME (ic={trig_ic})"
     );
     Ok(())
 }

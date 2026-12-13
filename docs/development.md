@@ -190,7 +190,7 @@ New firmware code must satisfy all of the following hard invariants:
 4. **Forbidden instructions and symbols**:
    - **0 `MOVX @Ri`** opcodes (`0xE2`, `0xE3`, `0xF2`, `0xF3`) across all
      executable areas (protects `P2` SPI CS# and I2C lines).
-   - On V3: **0 reads** and **exactly 3 CRT writes** to write-only `SFR 0xFF`.
+   - On V3: **0 reads** and **exactly 4 CRT writes** to write-only `SFR 0xFF`.
    - None of these symbols/modules may appear in `.map`: `crtpagesfr`,
      `crtxinit`, `crtxclear`, `crtxstack`, `crtbank`, `__XPAGE`, `_gptrget`,
      `_gptrgetc`, `_gptrput`, `sdcc_atomic_exchange`. Always qualify pointers

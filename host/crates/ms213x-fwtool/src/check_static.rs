@@ -1178,13 +1178,13 @@ fn run_v3(
             fmt.join(", ")
         )));
     }
-    if sfr_ff_w.len() != 3 {
+    if sfr_ff_w.len() != 4 {
         let fmt: Vec<String> = sfr_ff_w
             .iter()
             .map(|(pc, op)| format!("0x{pc:05X}:0x{op:02X}"))
             .collect();
         return Err(check_err(format!(
-            "expected exactly 3 SFR 0xFF write sites (CRT), got {}: {}",
+            "expected exactly 4 SFR 0xFF write sites (CRT), got {}: {}",
             sfr_ff_w.len(),
             fmt.join(", ")
         )));

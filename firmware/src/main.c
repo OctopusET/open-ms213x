@@ -27,6 +27,8 @@
 const __code char fw_compile_date[] = __DATE__;
 
 #if MS_IS_S_SERIES
+extern void crt_bank0_select(void) MS_NONBANKED;
+
 static void chip_cold_reset(void) MS_NONBANKED
 {
     uint8_t wait = 50U;
@@ -38,25 +40,45 @@ static void chip_cold_reset(void) MS_NONBANKED
     }
     spin2(5U);
 
+    /* Keep all interrupts permanently disabled from disconnect through reset:
+     * spin2() is a pure busy-loop, and masking INT0/T0/T1/INT1 prevents any
+     * ISR from firing during USB and MMIO teardown. */
     EA = 0;
+    IE = 0x00U;
     cold_reset_pending = 0U;
     dwc3_disconnect();
-    EA = 1;
 
-    /* Hold pull-up off so host xHCI detects clean disconnect before reset. */
+    /* Match stock 400 ms USB pull-off + USB3 PHY reset kick (usb_reenumerate)
+     * so host xHCI detects a clean SuperSpeed disconnect without error -71. */
     spin2(200U);
+    spin2(200U);
+    XBYTE[REG_USB_REENUM_F21E] = 0x58U;
 
-    /* Atomic Mask ROM cold reset from HOME (Bank 0) with interrupts off. */
-    EA = 0;
+    /* Quiesce dirty XDATA/MMIO peripherals that survive SFR_FE = 0x01
+     * (8051 core-only reset). */
+    TR0 = 0;
+    TR1 = 0;
+    XBYTE[REG_TIMER0_EN] = 0x00U;
+    XBYTE[REG_TIMER0_PEND_CLR] = 0x00U;
+    XBYTE[REG_WIN_PAGE_HI] = 0x00U;
+    XBYTE[REG_RX_F581] &= (uint8_t)~0x01U;
+    XBYTE[REG_RX_F58B] &= (uint8_t)~0x80U;
+    XBYTE[REG_CAP_HOLD_F050] |= 0x01U;
+    XBYTE[XRAM_REENUM_FLAG] = 0x00U;
+
+    /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) before Mask ROM 0x03. */
     spi_init();
+    P2_2 = 1;
+    delay_units(5U);
+
+    /* Zero-gap atomic Mask ROM handoff from HOME (Bank 0) at 24 MHz XTAL. */
+    crt_bank0_select();
     CPU_CLK_SFR = 0x00U;
     NOP();
     NOP();
     NOP();
     NOP();
     SFR_FA = 0x00U;
-    NOP();
-    NOP();
     SFR_FE = 0x01U;
     for (;;) {
         NOP();

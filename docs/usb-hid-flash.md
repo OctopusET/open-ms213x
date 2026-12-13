@@ -366,18 +366,33 @@ sum over code bytes, BE16):
   Normal capture mode, wrong magic bytes, and all V2 targets ignore it
   completely. When triggered, `chip_cold_reset()` runs strictly in Bank 0
   (`HOME`, `MS_NONBANKED`):
-  1. Wait for EP0 status completion + `spin2(5)`, then `EA = 0; dwc3_disconnect(); EA = 1`.
-  2. Hold USB pull-up off (`spin2(200)`) so host xHCI detects a clean disconnect.
-  3. Execute atomically with interrupts disabled (`EA = 0`):
-     `spi_init()` (`PIN_MUX[4] = 1`) -> `CPU_CLK_SFR = 0x00` (24 MHz XTAL) ->
-     4x `NOP()` -> `SFR_FA = 0x00` (remap `0x0000` to Mask ROM) -> 2x `NOP()` ->
-     `SFR_FE = 0x01` (trigger MCU cold reset) -> `for (;;) NOP()`.
-  Why atomic Bank 0 execution is mandatory: issuing `SFR 0xFC`, `SFR 0xFA`, and
-  `SFR 0xFE` as separate host HID packets hits an ISR and code-bank race once
-  `SFR 0xFA = 0` remaps CODE space to Mask ROM underneath active SRAM code or
-  pending interrupts. Keeping the entire `EA = 0` sequence inside `HOME`
-  eliminates bank switches and ISR preemption; verified 20/20 on live `MS2131S`
-  hardware with ~1.2 s Mask ROM SPI-to-SRAM reload.
+  1. Wait for EP0 status completion + `spin2(5)`, then permanently mask all
+     interrupts (`EA = 0; IE = 0x00`) and run `dwc3_disconnect()` (never
+     re-enabling `EA`).
+  2. Match stock 400 ms USB pull-off + USB3 PHY reset kick (`spin2(200);
+     spin2(200); XBYTE[REG_USB_REENUM_F21E] = 0x58`) so host xHCI detects a
+     clean SuperSpeed disconnect without `error -71`.
+  3. Quiesce XDATA/MMIO peripherals that survive `SFR_FE = 0x01` (8051 core
+     reset only): stop Timer 0/1 (`TR0 = 0; TR1 = 0; REG_TIMER0_EN = 0;
+     REG_TIMER0_PEND_CLR = 0`), close the paged SDRAM window
+     (`REG_WIN_PAGE_HI = 0`), quiesce SDRAM video windows
+     (`REG_RX_F581 &= ~0x01; REG_RX_F58B &= ~0x80`), hold capture
+     (`REG_CAP_HOLD_F050 |= 0x01`), and clear `XRAM_REENUM_FLAG = 0`.
+  4. Re-initialize SPI and hold CS# idle (`spi_init(); P2_2 = 1;
+     delay_units(5)`) before Mask ROM `0x03` SPI read.
+  5. Zero-gap atomic Mask ROM handoff: `crt_bank0_select()` (explicit Bank 0
+     select via write-only `SFR 0xFF = 0`) -> `CPU_CLK_SFR = 0x00` (24 MHz
+     XTAL) -> 4x `NOP()` -> `SFR_FA = 0x00` (remap `0x0000` to Mask ROM) ->
+     `SFR_FE = 0x01` (back-to-back with 0 NOPs between remap and reset) ->
+     `for (;;) NOP()`.
+  Why zero-gap atomic Bank 0 execution is mandatory: issuing `SFR 0xFC`,
+  `SFR 0xFA`, and `SFR 0xFE` as separate host HID packets or placing NOPs
+  between `SFR_FA = 0` and `SFR_FE = 1` risks fetching arbitrary Mask ROM bytes
+  or hitting an ISR once `SFR 0xFA = 0` remaps CODE space to Mask ROM
+  underneath SRAM code. Keeping interrupts permanently masked, quiescing
+  surviving XDATA/MMIO blocks, and executing `SFR_FA = 0; SFR_FE = 1`
+  back-to-back inside `HOME` eliminates bank switches, ISR preemption, and
+  SuperSpeed `error -71`.
 - **Why V2 (`MS2130` / `MS2131`) excludes Mask ROM cold reset**: On V2 silicon,
   writing `0xFF11 = 0x00` + `0xFFFF = 0x01` triggers a genuine Mask ROM
   SPI-to-SRAM reload from a fresh cold boot (while `0xFF11 = 0x01` +

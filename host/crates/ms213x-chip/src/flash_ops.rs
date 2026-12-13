@@ -956,9 +956,37 @@ where
     })
 }
 
+const COLD_RESET_MIN_TIMEOUT_SECS: f64 = 12.0;
+
 struct ColdResetOutcome {
     re_enumerated: Option<(String, u16, u16)>,
     warning: Option<String>,
+}
+
+fn matches_target_port(
+    hid_phys: Option<&str>,
+    usb_port: Option<&str>,
+    target_phys_prefix: Option<&str>,
+    target_usb_port: Option<&str>,
+) -> bool {
+    if target_phys_prefix.is_none() && target_usb_port.is_none() {
+        return true;
+    }
+    let phys_match = match (
+        target_phys_prefix,
+        hid_phys.map(phys_port_prefix).filter(|p| !p.is_empty()),
+    ) {
+        (Some(want), Some(got)) => Some(want == got),
+        _ => None,
+    };
+    let usb_match = match (target_usb_port, usb_port.filter(|p| !p.is_empty())) {
+        (Some(want), Some(got)) => Some(want == got),
+        _ => None,
+    };
+    !matches!(
+        (phys_match, usb_match),
+        (Some(false), _) | (_, Some(false)) | (None, None)
+    )
 }
 
 fn is_expected_v3_normal_pid(
@@ -1077,11 +1105,15 @@ where
     }
     drop(dev);
 
-    let wait_secs = reenum_timeout_secs.max(5.0);
+    let wait_secs = reenum_timeout_secs.max(COLD_RESET_MIN_TIMEOUT_SECS);
     on_event(FlashEvent::Log(format!(
         "Waiting up to {wait_secs:.1}s for device to leave 345f:0001 and re-enumerate in normal mode (345f:2132 / 345f:2133)..."
     )));
     let deadline = backend.monotonic_secs() + wait_secs;
+    let mut saw_recovery_disconnect = false;
+    let mut last_recovery_node: Option<(String, u16, u16)> = None;
+    let mut recovery_reappeared: Option<(String, u16, u16)> = None;
+    let mut logged_recovery_reappear = false;
 
     while backend.monotonic_secs() < deadline {
         backend.sleep(Duration::from_millis(150));
@@ -1102,8 +1134,21 @@ where
             }
         }
 
+        let mut same_port_recovery: Option<(String, u16, u16)> = None;
         let mut candidates = Vec::new();
         for n in nodes {
+            let on_target_port = matches_target_port(
+                n.hid_phys.as_deref(),
+                n.usb_port.as_deref(),
+                target_phys_prefix.as_deref(),
+                target_usb_port.as_deref(),
+            );
+            if is_hid_only_pid(n.vid, n.pid) {
+                if on_target_port {
+                    same_port_recovery = Some((n.path.clone(), n.vid, n.pid));
+                }
+                continue;
+            }
             if !is_expected_v3_normal_pid(n.vid, n.pid, vid_override, pid_override) {
                 continue;
             }
@@ -1122,33 +1167,27 @@ where
             {
                 continue;
             }
-
-            if target_phys_prefix.is_some() || target_usb_port.is_some() {
-                let phys_match = match (
-                    target_phys_prefix.as_deref(),
-                    n.hid_phys
-                        .as_deref()
-                        .map(phys_port_prefix)
-                        .filter(|p| !p.is_empty()),
-                ) {
-                    (Some(want), Some(got)) => Some(want == got),
-                    _ => None,
-                };
-                let usb_match = match (
-                    target_usb_port.as_deref(),
-                    n.usb_port.as_deref().filter(|p| !p.is_empty()),
-                ) {
-                    (Some(want), Some(got)) => Some(want == got),
-                    _ => None,
-                };
-                match (phys_match, usb_match) {
-                    (Some(false), _) | (_, Some(false)) => continue,
-                    (None, None) => continue,
-                    _ => {}
-                }
+            if !on_target_port {
+                continue;
             }
 
             candidates.push(n);
+        }
+
+        if let Some((ref rpath, rvid, rpid)) = same_port_recovery {
+            if saw_recovery_disconnect || rpath != &rec_usb.path {
+                recovery_reappeared = Some((rpath.clone(), rvid, rpid));
+                if !logged_recovery_reappear {
+                    logged_recovery_reappear = true;
+                    on_event(FlashEvent::Log(format!(
+                        "Device re-enumerated in recovery/Mask ROM mode ({rpath}, {rvid:04x}:{rpid:04x}) instead of normal mode (345f:2132 / 345f:2133); continuing to wait..."
+                    )));
+                }
+            }
+            last_recovery_node = same_port_recovery;
+        } else {
+            saw_recovery_disconnect = true;
+            last_recovery_node = None;
         }
 
         if candidates.len() == 1 {
@@ -1190,13 +1229,22 @@ where
         .or(target_phys_prefix)
         .map(|p| format!(" on port {p}"))
         .unwrap_or_default();
+    let state_part = if let Some((path, vid, pid)) = recovery_reappeared {
+        format!("; device re-enumerated in recovery/Mask ROM mode ({path} {vid:04x}:{pid:04x})")
+    } else if let Some((path, vid, pid)) = last_recovery_node {
+        format!("; device remained in recovery mode ({path} {vid:04x}:{pid:04x})")
+    } else if saw_recovery_disconnect {
+        "; device disconnected and did not reappear on USB".to_string()
+    } else {
+        String::new()
+    };
     let err_part = last_error
         .as_deref()
         .filter(|e| !e.is_empty())
         .map(|e| format!(" (last error: {e})"))
         .unwrap_or_default();
     let warn = format!(
-        "Warning: cold reset did not re-enumerate within {wait_secs:.1}s{port_part}{err_part}; flash is 100% verified -- unplug and replug USB to boot the new firmware"
+        "Warning: cold reset did not re-enumerate within {wait_secs:.1}s{port_part}{state_part}{err_part}; flash is 100% verified -- unplug and replug USB to boot the new firmware"
     );
     on_event(FlashEvent::Log(warn.clone()));
     Ok(ColdResetOutcome {
