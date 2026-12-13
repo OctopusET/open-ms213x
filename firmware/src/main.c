@@ -113,6 +113,7 @@ static void chip_cold_reset(void) MS_NONBANKED
     XBYTE[XRAM_BOOT_GUARD] = 0x00U;
 
     /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) before Mask ROM 0x03. */
+    SFR_8E = 0x01U;
     spi_init();
     P2_2 = 1;
     delay_units(5U);
@@ -195,6 +196,10 @@ static void usb_reenumerate(void) MS_NONBANKED
     if (recovery_mode)
         boot_guard_disarm();
     EA = 1;
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS && MS_DEMO_PLL_BOOST
+    if (recovery_mode && cpu_mhz > 48U)
+        demo_cpu_restore_48mhz();
+#endif
 
     /* Hold pull-up off ~400 ms (matching stock) so hosts detect disconnect. */
     spin2(200U);
@@ -221,6 +226,9 @@ void main(void)
 
     board_init_clocks_timers();
     board_init_gpio_strap();
+#if MS_DEMO_HOOKS && MS_DEMO_BOOT_EARLY
+    demo_boot_early();
+#endif
     boot_guard_init();
     cfg_init();
     if (!recovery_mode) {
@@ -230,6 +238,10 @@ void main(void)
     }
     board_init_usb_pll();
     spi_init();
+#if MS_DEMO_HOOKS
+    if (!recovery_mode)
+        demo_boot_init();
+#endif
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
     if (!recovery_mode)
         audio_codec_init();
@@ -273,7 +285,9 @@ void main(void)
                 boot_guard_disarm();
             if ((uint16_t)(now_tick - last_rx_tick) >= 2U) {
                 last_rx_tick = now_tick;
+#if !(MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX)
                 hdmi_rx_poll();
+#endif
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
                 audio_codec_poll();
 #endif
@@ -283,6 +297,9 @@ void main(void)
             video_housekeeping_poll();
 #endif
             overlay_task(now_tick);
+#if MS_DEMO_HOOKS
+            demo_main_tick();
+#endif
         }
         if (!idle_dropped && usb_idle_timeout != 0U) {
             EA = 0;

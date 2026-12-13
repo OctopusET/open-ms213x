@@ -9,6 +9,16 @@
 #include "audio.h"
 #include "audio_internal.h"
 
+#if MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX
+void audio_s_apply_alt(void)
+{
+    XBYTE[REG_AUD_CTRL] &= (uint8_t)~0x01U;
+}
+
+void audio_hw_init(void) MS_SAMEBANK
+{
+}
+#else
 static void audio_s_rate_set(uint32_t rate_hz) MS_SAMEBANK
 {
     uint8_t r0 = 0x40U;
@@ -188,3 +198,4 @@ void audio_hw_init(void) MS_SAMEBANK
     XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x03U) | 0x02U;
 #endif
 }
+#endif /* !(MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX) */

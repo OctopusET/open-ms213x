@@ -561,7 +561,11 @@ void uvc_stream_stop_ep7(void) MS_NONBANKED
         XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
         XBYTE[REG_ISO_CTL] = 0x80U;
         /* DWC3 6.3.2.5.7: >= 100 us settle after ENDTRANSFER (CMDIOC=0); ISR-local loop. */
+#if MS_DEMO_HOOKS
+        t = ((uint16_t)cpu_mhz << 4) + (uint16_t)cpu_mhz;
+#else
         t = (MS_CPU_MHZ == 48U) ? 800U : 400U;
+#endif
         do {
             NOP();
             NOP();
@@ -604,10 +608,16 @@ static void uvc_s_video_park_isr(void) MS_NONBANKED
     XBYTE[REG_S_PATH_F06F]   &= 0xF0U;
     XBYTE[REG_S_IN_OUT]      &= 0xF3U;
     XBYTE[REG_S_SC_F660]     &= (uint8_t)~0x01U;
+#if MS_DEMO_HOOKS && MS_DEMO_SDRAM_PERSIST
+    /* Keep S-series SDRAM clocks/resets live across stop/reopen. */
+    XBYTE[REG_USB_RST_CTL]   &= 0x7FU;
+    XBYTE[REG_SYS_F00C]      &= 0xFEU;
+#else
     XBYTE[REG_USB_RST_CTL]   &= 0x07U;
     XBYTE[REG_SYS_F00C]      &= 0xA0U;
     XBYTE[REG_SYS_F003]      &= 0x07U;
     XBYTE[REG_SYS_F004]      &= 0xA0U;
+#endif
     video_running = 0U;
     video_stop_pending = 1U;
     vs_dirty = 1U;

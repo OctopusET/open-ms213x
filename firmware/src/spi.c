@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
 #include "reg_sys.h"
+#if MS_DEMO_HOOKS
+#include "board.h"
+#endif
 #include "dwc3.h"
 #include "spi.h"
 
@@ -41,6 +44,12 @@ enum spi_ctrl_const {
 
 __xdata uint8_t  spi_ahi;
 __xdata uint16_t spi_alo;
+#if MS_DEMO_HOOKS && MS_DEMO_SPI_ISR_GEN
+volatile __xdata uint8_t spi_isr_gen = 0U;
+#define SPI_ISR_BUMP() (spi_isr_gen++)
+#else
+#define SPI_ISR_BUMP() ((void)0)
+#endif
 static __xdata uint8_t  spi_probe;
 static __xdata uint8_t  spi_serial_save[SPI_SERIAL_SAVE_LEN];
 
@@ -63,8 +72,22 @@ void spi_init(void) MS_NONBANKED
     P3_2 = 0;
     P2_2 = 1;
     SPIM_CTRL &= (uint8_t)~SPIM_CTRL_BURST;
-    SPIM_CFG &= (uint8_t)~0x40U;
+    SPIM_CFG &= (uint8_t)~0x4CU;
+#if MS_DEMO_HOOKS
+#ifdef MS_DEMO_SPI_DIV
+    SPIM_CTRL &= (uint8_t)~0x03U;
+    SPIM_CFG = (SPIM_CFG & 0xF0U) | ((uint8_t)(MS_DEMO_SPI_DIV) & 0x03U) | SPIM_CFG_ON;
+#else
+    if (cpu_mhz >= 96U) {
+        SPIM_CTRL &= (uint8_t)~0x03U;
+        SPIM_CFG = (SPIM_CFG & 0xF0U) | 0x02U | SPIM_CFG_ON;
+    } else {
+        SPIM_CFG |= SPIM_CFG_ON;
+    }
+#endif
+#else
     SPIM_CFG |= SPIM_CFG_ON;
+#endif
     SPIM_CMD = SPIM_CMD_NEXT;
     (void)SPIM_DATA;
     (void)SPIM_DATA;
@@ -76,6 +99,7 @@ void spi_ensure_ready(void) MS_NONBANKED
 {
     if ((XBYTE[REG_PIN_MUX] & 0x10U) == 0U
         || (SPIM_CFG & SPIM_CFG_ON) != SPIM_CFG_ON
+        || (SPIM_CTRL & SPIM_CTRL_BURST) != 0U
         || P3_2 != 0) {
         spi_init();
     }
@@ -109,6 +133,7 @@ uint8_t spi_xfer_byte(uint8_t tx) MS_NONBANKED
 
 static void spi_cmd_addr(uint8_t op) MS_NONBANKED
 {
+    SPI_ISR_BUMP();
     P2_2 = 0;
     (void)spi_xfer_byte(op);
     (void)spi_xfer_byte(spi_ahi);
@@ -118,6 +143,7 @@ static void spi_cmd_addr(uint8_t op) MS_NONBANKED
 
 static void spi_wren(void) MS_NONBANKED
 {
+    SPI_ISR_BUMP();
     P2_2 = 0;
     (void)spi_xfer_byte(SPI_CMD_WREN);
     P2_2 = 1;
@@ -129,6 +155,7 @@ static void spi_wait_wip(void) MS_NONBANKED
     uint16_t poll;
     uint8_t st;
 
+    SPI_ISR_BUMP();
     for (pass = 16U; pass > 0U; pass--) {
         for (poll = 60000U; poll > 0U; poll--) {
             P2_2 = 0;
@@ -286,6 +313,7 @@ uint32_t spi_flash_size_bytes(void) MS_NONBANKED
 {
     uint8_t cap;
 
+    SPI_ISR_BUMP();
     P2_2 = 0;
     (void)spi_xfer_byte(SPI_CMD_RDID);
     (void)spi_xfer_byte(0xFFU);

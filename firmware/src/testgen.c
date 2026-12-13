@@ -397,7 +397,7 @@ static void tg_fill_words(void) MS_SAMEBANK
     uint8_t n;
 
     while (tg_wc > 0UL) {
-        prem = 1024U - (uint16_t)(tg_wa & 0x03FFUL);
+        prem = 256U - (uint16_t)(tg_wa & 0x00FFUL);
         n = (prem > TG_BURST_MAX_WORDS) ? TG_BURST_MAX_WORDS : (uint8_t)prem;
         if (tg_wc < (uint32_t)n)
             n = (uint8_t)tg_wc;

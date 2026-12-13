@@ -6,7 +6,7 @@
 #include "uac.h"
 #include "audio.h"
 #include "hdmi_rx.h"
-#if MS_IS_S_SERIES
+#if MS_IS_S_SERIES && !MS_DEMO_HOOKS
 #include "testgen.h"
 #endif
 
@@ -318,6 +318,11 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
     uint8_t i;
     __xdata uint8_t *live = (__xdata uint8_t *)&cfg_live;
 
+#if MS_DEMO_HOOKS && MS_DEMO_HID_CMD
+    if (demo_hid_cmd(buf) != 0U)
+        return;
+#endif
+
     buf[0] = 0xA0U;
     buf[1] = (uint8_t)(sub | 0x80U);
     for (i = 2U; i < 8U; i++)
@@ -394,7 +399,7 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
         } else {
             cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT;
         }
-#if MS_IS_S_SERIES
+#if MS_IS_S_SERIES && !MS_DEMO_HOOKS
         if (testgen_mode != TESTGEN_OFF) {
             testgen_mode = TESTGEN_OFF;
             testgen_flags = 0U;

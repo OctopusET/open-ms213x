@@ -7,6 +7,9 @@
 
 extern __xdata uint8_t  spi_ahi;
 extern __xdata uint16_t spi_alo;
+#if MS_DEMO_HOOKS && MS_DEMO_SPI_ISR_GEN
+extern volatile __xdata uint8_t spi_isr_gen;
+#endif
 
 void spi_init(void) MS_NONBANKED;
 void spi_ensure_ready(void) MS_NONBANKED;

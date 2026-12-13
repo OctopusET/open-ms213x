@@ -8,7 +8,7 @@
 #define OVERLAY_PIXCLK_CAP_10K      20000UL
 #define OVERLAY_HUD_NV12_CAP_10K    25000UL
 
-#if MS_IS_S_SERIES
+#if MS_IS_S_SERIES && !MS_DEMO_HOOKS
 
 #include "testgen.h"
 

@@ -28,6 +28,37 @@ __xdata uint32_t cur_audio_rate_hz;
 __xdata uint32_t aud_acr_cts;
 __xdata uint32_t aud_acr_n;
 __xdata uint8_t aud_acr_valid;
+#if MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX
+void audio_mute_update(void)
+{
+    uint8_t muted = (host_aud_mute != 0U || alt_aud == 0U
+                     || av_muted != 0U || dwc.dev_asleep != 0U) ? 1U : 0U;
+
+    if (muted != 0U)
+        XBYTE[REG_AUD_CTRL] |= 0x04U;
+    else
+        XBYTE[REG_AUD_CTRL] &= (uint8_t)~0x04U;
+    XBYTE[REG_UAC_MUTE] = muted;
+}
+
+void audio_init(void)
+{
+    iec958_fs_code = IEC958_FS_48000;
+    cur_audio_rate_hz = 48000UL;
+    audio_mute_update();
+}
+
+void audio_clk_div_config(uint16_t rate, uint8_t x2) { (void)rate; (void)x2; }
+void hdmi_rx_audio_fifo_reset(uint8_t hold) { (void)hold; }
+uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force) { (void)tmds_10khz; (void)force; return 0U; }
+void audio_watchdog_reset(void) { }
+void audio_watchdog_poll(void) { }
+#if MS_ENABLE_SPDIF_I2S_OUT && MS_HAS_HDMI_TX
+void audio_spdif_i2s_apply(uint8_t iec_fs) { (void)iec_fs; }
+void audio_spdif_i2s_disable(void) { }
+void audio_spdif_i2s_sync(void) { }
+#endif
+#else
 static __xdata uint16_t locked_audio_fs_100hz;
 static __xdata uint16_t aud_fs_100hz;
 static __xdata uint8_t aupll_unlock_cnt;
@@ -376,3 +407,4 @@ void audio_watchdog_poll(void)
         aupll_unlock_cnt = 0U;
     }
 }
+#endif /* !(MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX) */

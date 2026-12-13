@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <mcs51/compiler.h>
+#include "config.h"
 
 /* Must be included in main.c so SDCC emits all four vector LJMPs. */
 INTERRUPT(usb_isr, 0);
@@ -17,5 +18,12 @@ extern volatile __data uint16_t frame_count;
 extern volatile __data uint16_t usb_idle_elapsed;
 extern volatile __data uint16_t usb_idle_timeout;
 extern volatile __data uint8_t  int1_tick_count;
+#if MS_DEMO_HOOKS && MS_DEMO_VSYNC_SWAP
+extern volatile __xdata uint8_t demo_swap_req;
+extern volatile __xdata uint8_t demo_next_buf;
+extern volatile __xdata uint8_t demo_front_buf;
+extern volatile __xdata uint8_t demo_vsync_cnt;
+extern volatile __xdata uint8_t demo_vsync_target;
+#endif
 
 #endif /* IRQ_H */

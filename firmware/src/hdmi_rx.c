@@ -90,6 +90,115 @@ __xdata uint8_t rx_hdr_valid;
 __xdata uint8_t rx_hdr_eotf;
 __xdata uint8_t rx_hdr_pkt[26];
 
+#if MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX
+#define DEMO_RX_READY_WAIT      2U
+
+#if MS_IS_S_SERIES
+static const __code struct reg8_op rx_s_sdram_phy_seq[] = {
+    REG8_CLR(REG_UNIT_OFF, 0x01U),
+    SDRAM_PHY_INIT_OPS,
+};
+#endif
+
+static const __code struct reg8_op rx_eq_def_seq[] = {
+    REG8_CLR(REG_RX_F5E0, 0x70U),
+    REG8_W(REG_RX_F5C2, 0x20U),
+    REG8_CLR(REG_RX_F5C3, 0x0FU),
+    REG8_W(REG_RX_F5D6, 0x03U),
+    REG8_RMW(REG_RX_F5CF, 0x0FU, 0x02U),
+    REG8_CLR(REG_RX_EQ_TAP, 0x1FU),
+};
+
+static void rx_reset_pulse(void) MS_SAMEBANK
+{
+    XBYTE[REG_RX_F5CF] |= 0x80U;
+    delay_units(1U);
+    XBYTE[REG_RX_F5CF] &= (uint8_t)~0x80U;
+}
+
+static void rx_eq_defaults(void) MS_SAMEBANK
+{
+    reg_apply_seq(rx_eq_def_seq, REG_SEQ_LEN(rx_eq_def_seq));
+    rx_reset_pulse();
+}
+
+static uint8_t rx_eq_train(void) MS_SAMEBANK
+{
+    uint8_t tap;
+    uint8_t best_start = 0U;
+    uint8_t head_run = 0U;
+    uint8_t best_run = 0U;
+    uint8_t run_start = 0U;
+    uint8_t run_len = 0U;
+    uint8_t in_run = 0U;
+    uint8_t total;
+    uint8_t chosen;
+
+    for (tap = 0U; tap < RX_EQ_TAPS; tap++) {
+        XBYTE[REG_RX_EQ_TAP] = (XBYTE[REG_RX_EQ_TAP] & (uint8_t)~0x1FU) | tap;
+        rx_reset_pulse();
+        XBYTE[REG_RX_STREAM_KICK] |= 0x01U;
+        delay_units(DEMO_RX_READY_WAIT);
+        if ((XBYTE[REG_RX_STREAM_KICK] & 0x01U) != 0U) {
+            if (run_start == 0U)
+                head_run++;
+            run_len++;
+            in_run = 1U;
+        } else {
+            if (run_len > best_run) {
+                best_start = run_start;
+                best_run = run_len;
+            }
+            run_start = (uint8_t)(tap + 1U);
+            run_len = 0U;
+            in_run = 0U;
+        }
+    }
+
+    if (in_run != 0U) {
+        total = (run_start == 0U) ? run_len : (uint8_t)(run_len + head_run);
+        if (total > best_run) {
+            best_start = run_start;
+            best_run = total;
+        }
+    }
+
+    if (best_run == 0U) {
+        rx_eq_defaults();
+        return 0U;
+    }
+
+    chosen = (uint8_t)((best_start + (best_run >> 1)) & (RX_EQ_TAPS - 1U));
+    XBYTE[REG_RX_EQ_TAP] = (XBYTE[REG_RX_EQ_TAP] & (uint8_t)~0x1FU) | chosen;
+    rx_reset_pulse();
+    return 1U;
+}
+
+uint8_t source_scan(void)
+{
+#if MS_IS_S_SERIES
+    reg_apply_seq(rx_s_sdram_phy_seq, REG_SEQ_LEN(rx_s_sdram_phy_seq));
+    f5ed_f5cf_enable(1U);
+#endif
+    if (rx_eq_train() != 0U)
+        return 1U;
+
+    rx_eq_defaults();
+    XBYTE[REG_RX_STREAM_KICK] |= 0x01U;
+    delay_units(DEMO_RX_READY_WAIT);
+    return (XBYTE[REG_RX_STREAM_KICK] & 0x01U) ? 1U : 0U;
+}
+
+uint32_t hdmi_rx_read32(uint16_t addr) MS_SAMEBANK { (void)addr; return 0UL; }
+void hdmi_rx_write32(uint16_t addr, uint32_t v) MS_SAMEBANK { (void)addr; (void)v; }
+void hdmi_rx_modify32(uint16_t addr, uint32_t mask, uint32_t val) MS_SAMEBANK { (void)addr; (void)mask; (void)val; }
+void hdmi_rx_set_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK { (void)addr; (void)mask; }
+void hdmi_rx_clear_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK { (void)addr; (void)mask; }
+void hdmi_rx_modify_bool32(uint16_t addr, uint32_t mask, uint8_t on) MS_SAMEBANK { (void)addr; (void)mask; (void)on; }
+void hdmirx_init(uint32_t clk_hz) { (void)clk_hz; av_muted = 0U; rx_state = RX_ST_NO_SIGNAL; }
+void hdmi_rx_reapply_raw_bypass(void) { }
+void hdmi_rx_poll(void) { }
+#else
 static __xdata struct video_timing meas_timing;
 static __xdata struct video_timing tmp_timing;
 static __xdata struct hdmi_info tmp_info;
@@ -1663,3 +1772,4 @@ void hdmi_rx_poll(void)
     rx_hdcp_avmute_poll(src_det);
     telemetry_mirror_update(src_det, live_tmds);
 }
+#endif /* !(MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX) */

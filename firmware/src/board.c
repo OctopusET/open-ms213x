@@ -46,7 +46,15 @@ void board_init_clocks_timers(void) MS_NONBANKED
     CPU_CLK_SFR = 0x00U;
     XBYTE[REG_CLK_GATE] |= 0x3FU;
 
-#if MS_CPU_MHZ == 48U
+#if MS_DEMO_HOOKS && (MS_CPU_MHZ == 96U)
+    pll_s_program(0U, 9600U);
+    CPU_CLK_SFR = 0x01U;
+    NOP();
+    NOP();
+    NOP();
+    NOP();
+    cpu_mhz = 96U;
+#elif MS_CPU_MHZ == 48U
     pll_s_program(0U, 4800U);
     CPU_CLK_SFR = 0x01U;
     NOP();
@@ -66,7 +74,11 @@ void board_init_clocks_timers(void) MS_NONBANKED
     XBYTE[XRAM_FW_DATE_MM]   = FW_DATE_MM;
     XBYTE[XRAM_FW_DATE_DD]   = FW_DATE_DD;
 
-#if MS_CPU_MHZ == 48U
+#if MS_DEMO_HOOKS && (MS_CPU_MHZ == 96U)
+    /* XDATA Timer 0: 5 ms tick at 96 MHz -> reload = (96 * 5000) / 1024 = 468 (0x01D4). */
+    XBYTE[REG_TIMER0_RELOAD_L] = 0xD4U;
+    XBYTE[REG_TIMER0_RELOAD_H] = 0x01U;
+#elif MS_CPU_MHZ == 48U
     /* XDATA Timer 0: 5 ms tick at 48 MHz -> reload = (48 * 5000) / 1024 = 234 (0x00EA). */
     XBYTE[REG_TIMER0_RELOAD_L] = 0xEAU;
     XBYTE[REG_TIMER0_RELOAD_H] = 0x00U;
@@ -81,7 +93,13 @@ void board_init_clocks_timers(void) MS_NONBANKED
     TR0 = 1;
     ET0 = 1;
 
-#if MS_CPU_MHZ == 48U
+#if MS_DEMO_HOOKS && (MS_CPU_MHZ == 96U)
+    /* 32-bit SFR Timer 1: 1 s tick at 96 MHz -> 0xFFFFFFFF - 96000000 = 0xFA4727FF. */
+    T1_BC = 0xFFU;
+    T1_BD = 0x27U;
+    T1_BE = 0x47U;
+    T1_BF = 0xFAU;
+#elif MS_CPU_MHZ == 48U
     /* 32-bit SFR Timer 1: 1 s tick at 48 MHz -> 0xFFFFFFFF - 48000000 = 0xFD2393FF. */
     T1_BC = 0xFFU;
     T1_BD = 0x93U;

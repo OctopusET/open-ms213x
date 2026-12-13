@@ -230,6 +230,10 @@ void video_init(void)
 void video_restart_finish(uint8_t saved_st)
 {
     (void)saved_st;
+#if MS_DEMO_HOOKS
+    XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+    video_mute_set(0U);
+#else
 #if MS_HAS_OVERLAY
     if (overlay_ready() != 0U) {
         video_mute_set(0U);
@@ -241,6 +245,7 @@ void video_restart_finish(uint8_t saved_st)
     } else {
         video_mute_set(0U);
     }
+#endif
 
     {
         uint8_t saved_ea = EA ? 1U : 0U;
@@ -395,8 +400,12 @@ void stream_state_sync(void)
         if (stop_pend != 0U)
             video_path_stop();
         overlay_prepare();
+#if MS_DEMO_HOOKS
+        frame_rate_apply();
+#else
         if (OVERLAY_OR_ACTIVE(dirty != 0U || stop_pend != 0U))
             frame_rate_apply();
+#endif
 #else
     if (video_running != 0U && (live == 0U || want == 0U)) {
         video_running = 0U;

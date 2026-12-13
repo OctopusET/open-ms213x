@@ -139,6 +139,7 @@
 #define REG_S_SC2_OUT_W         0xF624U
 #define REG_S_SC2_IN_H          0xF626U
 #define REG_S_SC2_OUT_H         0xF628U
+#define REG_S_SC2_HSCALE        0xF62EU
 #define REG_S_SC2_HMODE         0xF632U
 #define REG_S_SC2_VMODE         0xF633U
 #define REG_S_SC2_PACK0         0xF636U

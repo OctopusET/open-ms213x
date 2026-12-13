@@ -66,4 +66,24 @@ void sharpness_apply(void);
 void vehc_range_apply(void);
 void vehc_apply_pu(uint8_t dirty_mask, uint8_t brt, uint8_t con, uint8_t hue, uint8_t sat);
 
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS
+#if MS_DEMO_SDRAM_PERSIST
+extern volatile __xdata uint8_t demo_sdram_ready;
+#endif
+#if MS_DEMO_SDRAM_WIN || MS_DEMO_PLL_BOOST
+void demo_sdram_write_word(uint16_t page, uint16_t byte_ofs, uint32_t word) MS_NONBANKED;
+uint32_t demo_sdram_read_word(uint16_t page, uint16_t byte_ofs) MS_NONBANKED;
+void demo_sdram_blit_16b(uint16_t page, uint16_t byte_ofs,
+                         const __xdata uint8_t *src, uint8_t chunks_16b) MS_NONBANKED;
+void demo_sdram_fill_words(uint16_t page, uint16_t byte_ofs,
+                           uint32_t word, uint16_t n_words) MS_NONBANKED;
+#endif
+#if MS_DEMO_PLL_BOOST
+uint16_t demo_sdram_selftest(uint16_t test_page);
+uint16_t demo_sdram_phy_train(uint16_t test_page);
+uint8_t demo_cpu_boost_144mhz(void);
+void demo_cpu_restore_48mhz(void);
+#endif
+#endif
+
 #endif /* VIDEO_H */

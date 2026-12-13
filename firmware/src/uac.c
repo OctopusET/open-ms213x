@@ -28,7 +28,10 @@ static __xdata uint8_t uac_reply[2];
 uint16_t uac_alt_pkt_len(uint8_t alt) MS_NONBANKED
 {
 #if MS_IS_S_SERIES
-#if MS_UAC_6CH_24BIT
+#if MS_DEMO_HOOKS && MS_DEMO_UAC_48K_ONLY
+    (void)alt;
+    return 192U;
+#elif MS_UAC_6CH_24BIT
     (void)alt;
     return 864U;
 #elif MS_UAC_6CH
@@ -99,7 +102,7 @@ void uac_on_set_config(uint8_t cfg) MS_NONBANKED
 void uac_on_set_interface(uint8_t alt) MS_NONBANKED
 {
 #if MS_IS_S_SERIES
-#if MS_UAC_6CH
+#if (MS_DEMO_HOOKS && MS_DEMO_UAC_48K_ONLY) || MS_UAC_6CH
     if (alt > 1U) {
         dwc.ep0_stall = 1U;
         return;
@@ -117,7 +120,9 @@ void uac_on_set_interface(uint8_t alt) MS_NONBANKED
         alt_aud = alt;
         dwc3_audio_in_enable();
     }
+#if !(MS_DEMO_HOOKS && MS_DEMO_UAC_48K_ONLY)
     aud_cfg_dirty = 1U;
+#endif
     aud_mute_dirty = 1U;
 #else
     if (alt > 1U) {

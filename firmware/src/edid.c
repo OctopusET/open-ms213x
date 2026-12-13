@@ -23,6 +23,14 @@ const __code uint8_t fallback_edid[EDID_SIZE] = {
 };
 
 __xdata uint8_t edid_runtime_override;
+#if MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX
+void hdmi_rx_hpd_set(uint8_t ready) { (void)ready; }
+void edid_load_fallback_ram(void) { }
+void edid_sync_src_det(uint8_t src_det) { (void)src_det; }
+void edid_init(void) { edid_runtime_override = 0U; }
+void edid_apply_runtime_cmd(uint8_t action, uint8_t hold_ticks) { (void)action; (void)hold_ticks; }
+void edid_poll_hpd(void) { }
+#else
 static __xdata uint8_t hpd_hold_ticks;
 static __xdata uint8_t src_det_last;
 
@@ -166,3 +174,4 @@ void edid_poll_hpd(void)
         hdmi_rx_hpd_set(src_det);
     }
 }
+#endif /* !(MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX) */

@@ -9,7 +9,7 @@
 #include "uvc.h"
 #include "audio.h"
 #include "hid.h"
-#if MS_IS_S_SERIES
+#if MS_IS_S_SERIES && !MS_DEMO_HOOKS
 #include "testgen.h"
 #endif
 
@@ -56,12 +56,30 @@ static __xdata uint8_t  f7_hi;
 static __xdata uint16_t f7_lo;
 static __xdata uint16_t f8_rem;
 static __xdata uint16_t hid_spi_todo;
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS && MS_DEMO_HID_SDRAM_UPLOAD
+static __xdata struct {
+    uint8_t  w[4];
+    uint16_t ofs;
+    uint8_t  pg_lo;
+    uint8_t  pg_hi;
+    uint8_t  wn;
+} hid_sd;
+static __xdata uint16_t hid_sdram_todo;
+#endif
 
 void hid_reset_xfer(void) MS_NONBANKED
 {
     f8_rem = 0U;
     hid_spi_todo = 0U;
-#if MS_IS_S_SERIES
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS
+#if MS_DEMO_HID_SDRAM_UPLOAD
+    hid_sdram_todo = 0U;
+    hid_sd.wn = 0U;
+#endif
+#if MS_DEMO_HID_BULK_RX
+    demo_hid_bulk_reset();
+#endif
+#elif MS_IS_S_SERIES
     testgen_isr_reset();
 #endif
 }
@@ -110,7 +128,13 @@ static uint8_t hid_spi_busy(void) MS_NONBANKED
  * spin2()/delay_units() with the main loop. */
 static void hid_delay_1ms(void) MS_NONBANKED
 {
+#if MS_DEMO_HOOKS
+    uint16_t t = ((uint16_t)cpu_mhz << 6)
+               + ((uint16_t)cpu_mhz << 4)
+               + ((uint16_t)cpu_mhz << 2);
+#else
     uint16_t t = (MS_CPU_MHZ == 48U) ? 4000U : 2000U;
+#endif
 
     do {
         NOP();
@@ -379,7 +403,7 @@ static void vendor_cmd_exec(void) MS_NONBANKED
 {
     switch (cmd_buf[0]) {
     case HID_OP_OPEN_CFG:
-#if MS_IS_S_SERIES
+#if MS_IS_S_SERIES && !MS_DEMO_HOOKS
         if (cmd_buf[1] == CFG_SUB_TESTGEN || cmd_buf[1] == CFG_SUB_OSD_CMD) {
             testgen_hid_cmd();
             return;
@@ -436,8 +460,39 @@ static void vendor_cmd_exec(void) MS_NONBANKED
     case HID_OP_BULK_ARM:
         if (hid_spi_busy() != 0U) {
             hid_spi_todo = 0U;
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS
+#if MS_DEMO_HID_SDRAM_UPLOAD
+            hid_sdram_todo = 0U;
+#endif
+#if MS_DEMO_HID_BULK_RX
+            demo_hid_bulk_reset();
+#endif
+#endif
             return;
         }
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS && MS_DEMO_HID_BULK_RX
+        demo_hid_bulk_reset();
+#endif
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS && MS_DEMO_HID_SDRAM_UPLOAD
+        if (cmd_buf[7] == 0x01U) {
+            uint8_t pghi = cmd_buf[1] & 0x07U;
+            uint8_t pglo = cmd_buf[2];
+            uint16_t pg = ((uint16_t)pghi << 8) | (uint16_t)pglo;
+            uint16_t ofs = cmd_be16(3U);
+            hid_spi_todo = 0U;
+            hid_sd.wn = 0U;
+            if (ofs < 4096U && (ofs & 3U) == 0U && demo_hid_sdram_can_arm(pg, ofs) != 0U) {
+                hid_sd.pg_lo   = pglo;
+                hid_sd.pg_hi   = (uint8_t)(0x80U | pghi);
+                hid_sd.ofs     = ofs;
+                hid_sdram_todo = cmd_be16(5U);
+            } else {
+                hid_sdram_todo = 0U;
+            }
+            return;
+        }
+        hid_sdram_todo = 0U;
+#endif
         spi_set_addr24(cmd_buf[2], cmd_be16(3U));
         hid_spi_todo = cmd_be16(5U);
 #if MS_IS_S_SERIES
@@ -546,6 +601,12 @@ static void hid_bulk_in(void) MS_NONBANKED
 {
     uint16_t chunk;
 
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS && MS_DEMO_HID_SDRAM_UPLOAD
+    if (hid_sdram_todo != 0U) {
+        dwc.ep0_stall = 1U;
+        return;
+    }
+#endif
     if (!hid_bulk_ready()) {
         dwc.ep0_stall = 1U;
         return;
@@ -558,6 +619,137 @@ static void hid_bulk_in(void) MS_NONBANKED
     dwc.ep0_bulk = 1U;
 }
 
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS && MS_DEMO_HID_SDRAM_UPLOAD
+/*
+ * MS2131S silicon laws: ZERO XRAM accesses while REG_WIN_PAGE_HI[7]==1,
+ * and always commit full 32-bit aligned 4-byte words with EA=0 + SFR_8E=2.
+ */
+static void hid_sdram_commit_word(void) MS_NONBANKED
+{
+    __asm
+        mov     dptr, #_hid_sd
+        movx    a, @dptr
+        mov     r0, a
+        inc     dptr
+        movx    a, @dptr
+        mov     r1, a
+        inc     dptr
+        movx    a, @dptr
+        mov     r2, a
+        inc     dptr
+        movx    a, @dptr
+        mov     r3, a
+        inc     dptr
+        movx    a, @dptr
+        anl     a, #0xFC
+        mov     r4, a
+        inc     dptr
+        movx    a, @dptr
+        anl     a, #0x0F
+        add     a, #0x80
+        mov     r5, a
+        inc     dptr
+        movx    a, @dptr
+        mov     r6, a
+        inc     dptr
+        movx    a, @dptr
+        mov     b, a
+
+        mov     r7, #0x00
+        jnb     _EA, 00003$
+        mov     r7, #0x01
+    00003$:
+        clr     _EA
+        push    0x8E
+        mov     0x8E, #0x02
+        mov     dptr, #0xF057
+        mov     a, r6
+        movx    @dptr, a
+        inc     dptr
+        mov     a, b
+        movx    @dptr, a
+
+        mov     dpl, r4
+        mov     dph, r5
+        mov     a, r0
+        movx    @dptr, a
+        inc     dptr
+        mov     a, r1
+        movx    @dptr, a
+        inc     dptr
+        mov     a, r2
+        movx    @dptr, a
+        inc     dptr
+        mov     a, r3
+        movx    @dptr, a
+        inc     dptr
+        mov     r4, dpl
+        mov     r5, dph
+
+        mov     dptr, #0xF058
+        clr     a
+        movx    @dptr, a
+        pop     0x8E
+        mov     a, r7
+        jz      00004$
+        setb    _EA
+    00004$:
+
+        mov     dptr, #(_hid_sd + 4)
+        mov     a, r5
+        cjne    a, #0x90, 00001$
+        clr     a
+        movx    @dptr, a
+        inc     dptr
+        movx    @dptr, a
+        inc     dptr
+        movx    a, @dptr
+        inc     a
+        movx    @dptr, a
+        jnz     00002$
+        inc     dptr
+        movx    a, @dptr
+        inc     a
+        movx    @dptr, a
+        sjmp    00002$
+    00001$:
+        add     a, #0x80
+        mov     r5, a
+        mov     a, r4
+        movx    @dptr, a
+        inc     dptr
+        mov     a, r5
+        movx    @dptr, a
+    00002$:
+    __endasm;
+}
+
+void hid_sdram_stream_begin(uint16_t start_page, uint16_t start_ofs) MS_NONBANKED
+{
+    hid_sd.pg_lo = (uint8_t)start_page;
+    hid_sd.pg_hi = (uint8_t)(0x80U | ((uint8_t)(start_page >> 8) & 0x07U));
+    hid_sd.ofs   = start_ofs & 0x0FFCU;
+    hid_sd.wn    = 0U;
+}
+
+void hid_sdram_stream_feed(const __xdata uint8_t *src, uint8_t len) MS_NONBANKED
+{
+    uint8_t wn = hid_sd.wn;
+    uint8_t i = 0U;
+
+    if (len == 0U)
+        return;
+    do {
+        hid_sd.w[wn++] = src[i++];
+        if (wn == 4U) {
+            hid_sdram_commit_word();
+            wn = 0U;
+        }
+    } while (--len != 0U);
+    hid_sd.wn = wn;
+}
+#endif
+
 static void hid_bulk_out(void) MS_NONBANKED
 {
     uint16_t rem;
@@ -565,7 +757,30 @@ static void hid_bulk_out(void) MS_NONBANKED
     uint16_t dma_ofs = DMA_HID_BULK_OUT;
     uint8_t skip = 1U;
 
-#if MS_IS_S_SERIES
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS
+    if (!recovery_mode) {
+#if MS_DEMO_HID_SDRAM_UPLOAD
+        if (hid_sdram_todo == 0U || setup.wLength < 2U) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        if (dwc.ep0_bulk == 2U)
+            dma_ofs = DMA_EP0_IN_BUF;
+        rem = setup.wLength - 1U;
+        if (hid_sdram_todo < rem)
+            rem = hid_sdram_todo;
+#else
+        dwc.ep0_stall = 1U;
+        return;
+#endif
+    } else {
+        if (!hid_bulk_ready()) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        rem = hid_bulk_clamp();
+    }
+#elif MS_IS_S_SERIES
     if (!recovery_mode) {
         if (osd_rx_armed == 0U || osd_rx_rem == 0U || setup.wLength < 2U) {
             dwc.ep0_stall = 1U;
@@ -602,16 +817,30 @@ static void hid_bulk_out(void) MS_NONBANKED
                 hid_spi_todo -= rem;
                 spi_ensure_ready();
             }
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS && MS_DEMO_HID_SDRAM_UPLOAD
+            else {
+                hid_sdram_todo -= rem;
+            }
+#endif
         }
         n = 256U - (uint16_t)skip;
         if (rem < n)
             n = rem;
-#if MS_IS_S_SERIES
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS
+#if MS_DEMO_HID_SDRAM_UPLOAD
         if (!recovery_mode)
-            osd_rx_write_chunk(skip, n);
+            hid_sdram_stream_feed(&spi_buf[skip], (uint8_t)n);
         else
 #endif
             spi_write_cur(n, &spi_buf[skip]);
+#elif MS_IS_S_SERIES
+        if (!recovery_mode)
+            osd_rx_write_chunk(skip, n);
+        else
+            spi_write_cur(n, &spi_buf[skip]);
+#else
+        spi_write_cur(n, &spi_buf[skip]);
+#endif
         rem -= n;
         skip = 0U;
         dma_ofs += 256U;
@@ -671,7 +900,31 @@ void hid_class_setup(void) MS_NONBANKED
             goto stall;
         if (hid_is_bulk_report() != 0U) {
             max_rep = (setup.wValue_lo == 0x02U) ? 64U : 4096U;
-#if MS_IS_S_SERIES
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS
+            if (!recovery_mode) {
+                if (hid_disconnecting() != 0U || setup.wLength < 2U)
+                    goto stall;
+#if MS_DEMO_HID_SDRAM_UPLOAD
+                if (hid_sdram_todo != 0U) {
+                    uint16_t sd_max = (setup.wValue_lo == 0x02U) ? 64U : 2048U;
+                    if (setup.wLength > sd_max)
+                        goto stall;
+                    dwc.ep0_bulk = 2U;
+                    return;
+                }
+#endif
+#if MS_DEMO_HID_BULK_RX
+                if (setup.wLength <= 2048U
+                    && demo_hid_bulk_ready(setup.wValue_lo, setup.wLength) != 0U) {
+                    dwc.ep0_bulk = 2U;
+                    return;
+                }
+#endif
+                goto stall;
+            }
+            if (!hid_bulk_ready() || setup.wLength > max_rep)
+                goto stall;
+#elif MS_IS_S_SERIES
             if (!recovery_mode) {
                 if (osd_rx_armed == 0U || osd_rx_rem == 0U || hid_disconnecting() != 0U
                     || setup.wLength < 2U || setup.wLength > max_rep)
@@ -744,6 +997,16 @@ void hid_class_out_complete(void) MS_NONBANKED
         return;
 
     if (hid_is_bulk_report() != 0U) {
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS && MS_DEMO_HID_BULK_RX
+        if (!recovery_mode && dwc.ep0_bulk == 2U
+#if MS_DEMO_HID_SDRAM_UPLOAD
+            && hid_sdram_todo == 0U
+#endif
+           ) {
+            demo_hid_bulk_rx(setup.wValue_lo, (uint16_t)(setup.wLength - 1U));
+            return;
+        }
+#endif
         hid_bulk_out();
         return;
     }

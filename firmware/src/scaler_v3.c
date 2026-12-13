@@ -37,6 +37,9 @@ static volatile __xdata uint16_t sc_out_vf;
 static __xdata uint8_t  sc_path_mode;
 static __xdata uint8_t  sc_half_in;
 static __xdata uint8_t  sc_half_out;
+#if MS_DEMO_HOOKS
+static __xdata struct demo_scaler_win demo_sc_win;
+#endif
 
 struct s_fmt_route {
     uint8_t sc1_fmt;
@@ -67,6 +70,7 @@ static const __code struct s_fmt_route s_fmt_routes[6] = {
     { 0x01U, 0x12U, 0x01U, 0x80U, 0x82U, 0x00U, 1U, 0x01U }, /* RGB24 overlay (YUY2->RGB) */
 };
 
+#if !MS_DEMO_HOOKS
 static const __code struct reg8_op s_rgb24_bypass_seq[] = {
     REG8_W(REG_S_IN_FMT, 0x11U),
     REG8_W(REG_S_IN_WIN, 0x08U),
@@ -75,6 +79,7 @@ static const __code struct reg8_op s_rgb24_bypass_seq[] = {
     REG8_W(REG_LUMA_PROC, 0x11U),
     REG8_W(REG_CHROMA_PROC, 0x11U),
 };
+#endif
 
 static const __code struct reg8_op s_yuy2_raw_seq[] = {
     REG8_W(REG_S_IN_FMT, 0x12U),
@@ -148,6 +153,7 @@ static void s_sdram_win_enable(uint16_t base, uint16_t stride,
     XBYTE[base + 0x0BU] = (XBYTE[base + 0x0BU] & (uint8_t)~0xA0U) | enb;
 }
 
+#if !MS_DEMO_HOOKS
 static void s_mjpeg_tick_setup(uint8_t fps, uint8_t single_2m) MS_SAMEBANK
 {
     uint32_t frame_ticks;
@@ -180,6 +186,7 @@ static uint8_t s_vf_matched(void) MS_SAMEBANK
                                          : (uint16_t)(sc_out_vf - sc_in_vf);
     return (d < 30U) ? 1U : 0U;
 }
+#endif
 
 static void scaler_apply_state(void) MS_SAMEBANK
 {
@@ -187,8 +194,10 @@ static void scaler_apply_state(void) MS_SAMEBANK
     uint8_t hsel;
     uint8_t v0;
     uint8_t v1;
+#if !MS_DEMO_HOOKS
     uint8_t pu_neutral;
     uint8_t rgb_bypass;
+#endif
 
     if (sc_src_w < 4U) sc_src_w = 640U;
     if (sc_src_h < 2U) sc_src_h = 480U;
@@ -201,10 +210,15 @@ static void scaler_apply_state(void) MS_SAMEBANK
         sc_src_h >>= 1;
 
     sc_out_vf = (uint16_t)sc_fps * 100U;
+#if !MS_DEMO_HOOKS
     pu_neutral = (pu_val[0] == 50U && pu_val[1] == 50U
                && pu_val[2] == 50U && pu_val[3] == 50U) ? 1U : 0U;
+#endif
 
     /* Select S-series SDRAM window topology in XBYTE[0x1F00] (never __at()). */
+#if MS_DEMO_HOOKS
+    sc_path_mode = (cur_format == UVC_FMT_NV12) ? 0x10U : 0x01U;
+#else
 #if MS_HAS_OVERLAY
     if (overlay_active() != 0U) {
         sc_path_mode = (cur_format == UVC_FMT_NV12) ? 0x10U : 0x01U;
@@ -239,6 +253,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
         /* YUY2 or MJPEG fallback (<=1080p60, interlaced, or <=600p input) */
         sc_path_mode = ((uint16_t)(sc_in_vf + 90U) >= sc_out_vf) ? 0x02U : 0x01U;
     }
+#endif
     XBYTE[XRAM_PATH_MODE] = sc_path_mode;
 
     /* Dual-pixel switches (0xF007[6:5] paired with 0xF06C[2:1]):
@@ -248,6 +263,16 @@ static void scaler_apply_state(void) MS_SAMEBANK
                     && (sc_dst_w > 1920U || (sc_dst_w == 1920U && sc_fps > 60U)))
                    || (cur_format == UVC_FMT_MJPEG && sc_dst_w >= 4096U)) ? 1U : 0U;
     sc_half_in = 0U;
+#if MS_DEMO_HOOKS
+    sc1_in_w = sc_src_w;
+    sc2_out_w = (sc_half_out != 0U) ? (uint16_t)(sc_dst_w >> 1) : sc_dst_w;
+    demo_sc_win.win_w = sc2_out_w;
+    demo_sc_win.win_h = sc_dst_h;
+    demo_scaler_params(cur_format, sc2_out_w, sc_dst_h, &demo_sc_win);
+    sc_win_w = demo_sc_win.win_w;
+    sc_win_h = demo_sc_win.win_h;
+    sc_stride = (cur_format == UVC_FMT_NV12) ? (sc_win_w >> 2) : (sc_win_w >> 1);
+#else
     if (signal_present != 0U
         && (sc_in_pclk >= 29800U
             || (sc_in_pclk >= 29000U && rx_info.color_space == HDMI_YUV420))) {
@@ -297,12 +322,29 @@ static void scaler_apply_state(void) MS_SAMEBANK
         if (sc_stride == 0U)
             sc_stride = 320U;
     }
+#endif
 
     /* Configure the 3 SDRAM window blocks (0xF580, 0xF860, 0xFE80). */
     XBYTE[REG_RX_F5BF] = 0x00U;
     if ((sc_path_mode & 0x10U) != 0U) {
         /* Dual-buffer NV12 handshake (0xF5BF=0x07, 0x2B/0xA0) deadlocks OTG readout on S silicon
          * when no HDMI frames are written; run single-buffer free-running on no-signal / OSD. */
+#if MS_DEMO_HOOKS
+        s_sdram_win_disable(REG_S_MJPEG_SDRAM_BASE);
+        s_sdram_win_disable(0xF580U);
+        s_sdram_win_disable(REG_S_NV12_UV_SDRAM);
+        XBYTE[REG_RX_F5A4] = 0x00U;
+        s_sdram_win_enable(0xF580U, sc_stride,
+                           0x000000UL, MS_DEMO_NV12_Y_END,
+                           MS_DEMO_NV12_Y_BASE1, MS_DEMO_NV12_Y_END1,
+                           0x23U, 0x80U);
+        XBYTE[REG_S_NV12_UV_SDRAM + 0x24U]  = 0x01U;
+        XBYTE[REG_S_NV12_UV_SDRAM + 0x3DU] |= 0x10U;
+        s_sdram_win_enable(REG_S_NV12_UV_SDRAM, sc_stride,
+                           MS_DEMO_NV12_UV_BASE0, MS_DEMO_NV12_UV_END0,
+                           MS_DEMO_NV12_UV_BASE1, MS_DEMO_NV12_UV_END1,
+                           0x23U, 0x80U);
+#else
         uint8_t nv12_dual = OVERLAY_AND_INACTIVE(signal_present != 0U) ? 1U : 0U;
         uint8_t en1 = (nv12_dual != 0U) ? 0x2BU : 0x23U;
         uint8_t enb = (nv12_dual != 0U) ? 0xA0U : 0x80U;
@@ -320,6 +362,8 @@ static void scaler_apply_state(void) MS_SAMEBANK
         s_sdram_win_enable(REG_S_NV12_UV_SDRAM, sc_stride,
                            0x0A0000UL, 0x0FFFFFUL, 0x1A0000UL, 0x1FFFFFUL,
                            en1, enb);
+#endif
+#if !MS_DEMO_HOOKS
     } else if ((sc_path_mode & 0x08U) != 0U) {
         s_sdram_win_disable(REG_S_MJPEG_SDRAM_BASE);
         s_sdram_win_disable(0xF580U);
@@ -357,25 +401,40 @@ static void scaler_apply_state(void) MS_SAMEBANK
         s_sdram_win_enable(0xF580U, sc_stride,
                            0x000000UL, sc_num32, 0x100000UL, 0x1FFFFFUL,
                            0x23U, 0x80U);
+#endif
     } else if ((sc_path_mode & 0x01U) != 0U) {
         s_sdram_win_disable(REG_S_MJPEG_SDRAM_BASE);
         s_sdram_win_disable(REG_S_NV12_UV_SDRAM);
         XBYTE[REG_RX_F5A4] = 0x00U;
+#if MS_DEMO_HOOKS
+        s_sdram_win_enable(0xF580U, sc_stride,
+                           0x000000UL, MS_DEMO_YUY2_END0,
+                           MS_DEMO_YUY2_BASE1, MS_DEMO_YUY2_END1,
+                           0x2BU, 0xA0U);
+#else
         s_sdram_win_enable(0xF580U, sc_stride,
                            0x000000UL, 0x0FFFFFUL, 0x100000UL, 0x1FFFFFUL,
                            0x2BU, 0xA0U);
+#endif
     } else {
         s_sdram_win_disable(0xF580U);
         s_sdram_win_disable(REG_S_MJPEG_SDRAM_BASE);
         s_sdram_win_disable(REG_S_NV12_UV_SDRAM);
     }
-#if MS_HAS_OVERLAY
+#if MS_DEMO_HOOKS
+    XBYTE[REG_RX_F581] &= (uint8_t)~0x08U;
+    XBYTE[REG_RX_F58B] &= (uint8_t)~0x20U;
+#elif MS_HAS_OVERLAY
     if (overlay_active() != 0U) {
         XBYTE[REG_RX_F581] &= (uint8_t)~0x08U;
         XBYTE[REG_RX_F58B] &= (uint8_t)~0x20U;
     }
 #endif
 
+#if MS_DEMO_HOOKS
+    XBYTE[REG_RX_SYS_F065] &= (uint8_t)~0x01U;
+    XBYTE[REG_S_SC_F660]    = 0x40U;
+#else
     if ((sc_path_mode & 0x40U) != 0U) {
         XBYTE[REG_RX_SYS_F065] |= 0x01U;
         XBYTE[REG_S_SC_F660]    = 0x41U;
@@ -383,6 +442,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
         XBYTE[REG_RX_SYS_F065] &= (uint8_t)~0x01U;
         XBYTE[REG_S_SC_F660]    = 0x40U;
     }
+#endif
 
     /* Stage 1 pre-SDRAM downscaler (0xF604..0xF618) + mirror 0xF11C..0xF11D. */
     reg_write_le16(REG_S_SC1_IN_W,  sc1_in_w);
@@ -412,7 +472,43 @@ static void scaler_apply_state(void) MS_SAMEBANK
     reg_write_le16(REG_S_SC2_OUT_W, sc2_out_w);
     reg_write_le16(REG_S_SC2_IN_H,  sc_win_h);
     reg_write_le16(REG_S_SC2_OUT_H, sc_dst_h);
+#if MS_DEMO_HOOKS
+#if (MS_DEMO_SCALER_NV12_MARGIN > 0U) || (MS_DEMO_SCALER_YUY2_MARGIN > 0U)
+    {
+        /* Clamp Q12 HSCALE to (sc_win_w - edge) when upscaling CPU SDRAM canvases:
+         * 4 taps for NV12 4:2:0 chroma, 2 taps for YUY2/RGB24/MJPEG. */
+        uint16_t edge_margin = (cur_format == UVC_FMT_NV12)
+                             ? (uint16_t)MS_DEMO_SCALER_NV12_MARGIN
+                             : (uint16_t)MS_DEMO_SCALER_YUY2_MARGIN;
+        if (sc_win_w < sc2_out_w && sc_win_w > edge_margin
+#if (MS_DEMO_SCALER_NV12_MARGIN == 0U) || (MS_DEMO_SCALER_YUY2_MARGIN == 0U)
+            && edge_margin != 0U
+#endif
+           ) {
+            sc_num32 = ((uint32_t)(sc_win_w - edge_margin) << 12) / (uint32_t)sc2_out_w;
+            reg_write_le16(REG_S_SC2_HSCALE, (uint16_t)sc_num32);
+            XBYTE[REG_S_SC2_HMODE] = 0x00U;
+        } else {
+            XBYTE[REG_S_SC2_HMODE] = (sc_win_w == sc2_out_w) ? 0x82U : 0x80U;
+        }
+    }
+#else
     XBYTE[REG_S_SC2_HMODE] = (sc_win_w == sc2_out_w) ? 0x82U : 0x80U;
+#endif
+#elif MS_HAS_OVERLAY
+    {
+        uint16_t edge_margin = (cur_format == UVC_FMT_NV12) ? 4U : 2U;
+        if (overlay_active() != 0U && sc_win_w < sc2_out_w && sc_win_w > edge_margin) {
+            sc_num32 = ((uint32_t)(sc_win_w - edge_margin) << 12) / (uint32_t)sc2_out_w;
+            reg_write_le16(REG_S_SC2_HSCALE, (uint16_t)sc_num32);
+            XBYTE[REG_S_SC2_HMODE] = 0x00U;
+        } else {
+            XBYTE[REG_S_SC2_HMODE] = (sc_win_w == sc2_out_w) ? 0x82U : 0x80U;
+        }
+    }
+#else
+    XBYTE[REG_S_SC2_HMODE] = (sc_win_w == sc2_out_w) ? 0x82U : 0x80U;
+#endif
     XBYTE[REG_S_SC2_VMODE] = (sc_win_h == sc_dst_h) ? 0x82U : 0x80U;
 
     /* Restore REG_S_IN_FMT / REG_S_IN_WIN[5] / REG_S_IN_CSC before format override. */
@@ -435,6 +531,12 @@ static void scaler_apply_state(void) MS_SAMEBANK
     }
     XBYTE[REG_S_IN_CSC] = 0x08U;
 
+#if MS_DEMO_HOOKS
+    hsel = 0x02U | ((sc_half_out != 0U) ? 0x00U : 0x04U);
+    XBYTE[REG_S_PATH_F06C] = hsel;
+    XBYTE[REG_CAPTURE_CTL] = (XBYTE[REG_CAPTURE_CTL] & (uint8_t)~0x60U)
+                           | ((sc_half_out != 0U) ? 0x40U : 0x00U);
+#else
     hsel = (((sc_path_mode & 0x20U) != 0U) ? 0x01U : 0x00U)
          | ((sc_half_in != 0U) ? 0x00U : 0x02U)
          | ((sc_half_out != 0U) ? 0x00U : 0x04U);
@@ -442,12 +544,17 @@ static void scaler_apply_state(void) MS_SAMEBANK
     XBYTE[REG_CAPTURE_CTL] = (XBYTE[REG_CAPTURE_CTL] & (uint8_t)~0x60U)
                            | ((sc_half_out != 0U) ? 0x40U : 0x00U)
                            | ((sc_half_in != 0U) ? 0x20U : 0x00U);
+#endif
 
     /* Format-specific output packing, path flags, and transparent RGB24/YUY2 bypass routing. */
     if (cur_format == UVC_FMT_NV12) {
         s_apply_fmt_route(S_ROUTE_NV12, 0U);
         XBYTE[REG_S_IN_OUT] = 0x00U;
     } else if (cur_format == UVC_FMT_RGB24) {
+#if MS_DEMO_HOOKS
+        s_apply_fmt_route(S_ROUTE_RGB24_OVL, 0U);
+        XBYTE[REG_S_IN_OUT] = 0x08U;
+#else
 #if MS_HAS_OVERLAY
         s_apply_fmt_route((overlay_active() != 0U) ? S_ROUTE_RGB24_OVL : S_ROUTE_RGB24, 0U);
 #else
@@ -463,6 +570,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
         } else {
             XBYTE[REG_S_IN_OUT] = 0x08U;
         }
+#endif
     } else if (cur_format == UVC_FMT_MJPEG) {
         uint8_t dir = ((sc_path_mode & 0x20U) != 0U) ? 1U : 0U;
         s_apply_fmt_route((dir != 0U) ? S_ROUTE_MJPEG_DIR : S_ROUTE_MJPEG,
@@ -486,6 +594,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
 #endif
 }
 
+#if !MS_DEMO_HOOKS
 static void s_direct_mjpeg_vtotal_adjust(void) MS_SAMEBANK
 {
     uint16_t delay_lines;
@@ -534,6 +643,7 @@ static void s_direct_mjpeg_vtotal_adjust(void) MS_SAMEBANK
 
     reg_write_le16(REG_S_SC_F664, delay_lines);
 }
+#endif
 
 void scaler_window_apply(void)
 {
@@ -551,6 +661,55 @@ void scaler_window_apply(void)
     rx_interlace_set(((in_timing.polarity & 1U) == 0U && cfg_live.deinterlace == 0U) ? 1U : 0U);
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 }
+
+#if MS_DEMO_HOOKS
+void scaler_demo_retarget(uint16_t w, uint16_t h)
+{
+    uint16_t stride;
+    uint16_t edge_margin;
+
+    sc_win_w = w;
+    sc_win_h = h;
+    stride = (cur_format == UVC_FMT_NV12) ? (w >> 2) : (w >> 1);
+    sc_stride = stride;
+
+    reg_write_le16(0xF580U + 0x17U, stride);
+    reg_write_le16(0xF580U + 0x19U, stride);
+    if (cur_format == UVC_FMT_NV12) {
+        reg_write_le16(REG_S_NV12_UV_SDRAM + 0x17U, stride);
+        reg_write_le16(REG_S_NV12_UV_SDRAM + 0x19U, stride);
+    }
+
+    reg_write_le16(REG_S_SC1_OUT_W, w);
+    reg_write_le16(REG_S_CAP_OUT_W, w);
+    reg_write_le16(REG_S_SC1_OUT_H, h);
+    reg_write_le16(REG_S_SC2_IN_W,  w);
+    reg_write_le16(REG_S_SC2_IN_H,  h);
+
+#if (MS_DEMO_SCALER_NV12_MARGIN > 0U) || (MS_DEMO_SCALER_YUY2_MARGIN > 0U)
+    edge_margin = (cur_format == UVC_FMT_NV12)
+                ? (uint16_t)MS_DEMO_SCALER_NV12_MARGIN
+                : (uint16_t)MS_DEMO_SCALER_YUY2_MARGIN;
+    if (w < sc2_out_w && w > edge_margin
+#if (MS_DEMO_SCALER_NV12_MARGIN == 0U) || (MS_DEMO_SCALER_YUY2_MARGIN == 0U)
+        && edge_margin != 0U
+#endif
+       ) {
+        sc_num32 = ((uint32_t)(w - edge_margin) << 12) / (uint32_t)sc2_out_w;
+        reg_write_le16(REG_S_SC2_HSCALE, (uint16_t)sc_num32);
+        XBYTE[REG_S_SC2_HMODE] = 0x00U;
+    } else {
+        XBYTE[REG_S_SC2_HMODE] = (w == sc2_out_w) ? 0x82U : 0x80U;
+    }
+#else
+    (void)edge_margin;
+    XBYTE[REG_S_SC2_HMODE] = (w == sc2_out_w) ? 0x82U : 0x80U;
+#endif
+    XBYTE[REG_S_SC2_VMODE] = (h == sc_dst_h) ? 0x82U : 0x80U;
+
+    s_otg_commit_strobe();
+}
+#endif
 
 void frame_rate_apply(void)
 {
@@ -579,8 +738,10 @@ void frame_rate_apply(void)
 
     /* Configure scaler & XBYTE[0x1F00] PATH_MODE before OTG so NV12/direct-MJPEG rules apply. */
     scaler_window_apply();
+#if !MS_DEMO_HOOKS
     if ((XBYTE[XRAM_PATH_MODE] & 0x40U) != 0U)
         s_direct_mjpeg_vtotal_adjust();
+#endif
 
     /* Dual-pixel modes (0xF007[6]=1) divide PLL3 internally by 2, so PLL3 always uses full
      * out_timing.htotal; scaled/high-fps MJPEG (PATH_MODE & 0x40) genlocks OTG to input rate
@@ -600,7 +761,10 @@ void frame_rate_apply(void)
     sc_num32 = (uint32_t)out_timing.htotal * (uint32_t)otg_vt;
     sc_num32 *= (uint32_t)pll_fps;
     sc_den32 = sc_num32 / 10000UL;
-#if MS_HAS_OVERLAY
+#if MS_DEMO_HOOKS
+    if (sc_den32 > MS_DEMO_PIXCLK_CAP_10K)
+        sc_den32 = MS_DEMO_PIXCLK_CAP_10K;
+#elif MS_HAS_OVERLAY
     if (overlay_active() != 0U) {
         OVERLAY_CAP_PIXCLK_10K(sc_den32, cur_format);
     }

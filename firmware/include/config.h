@@ -187,4 +187,101 @@
 #define MS_SPDIF_PAD_MASK           0x0FU
 #define MS_SPDIF_PAD_VAL            0x00U
 
+/* Opt-in extension hooks for external standalone builds (0 for all stock releases).
+ * When 1, the consumer provides "demo_hooks.h" on the compiler include path.
+ * See include/demo_hooks_stub.h for the full hook contract and defaults. */
+#ifndef MS_DEMO_HOOKS
+#define MS_DEMO_HOOKS               0
+#endif
+
+#if MS_DEMO_HOOKS
+#include <stdint.h>
+#include "demo_hooks.h"
+
+#ifndef MS_DEMO_NO_HDMI_RX
+#define MS_DEMO_NO_HDMI_RX          1
+#endif
+#ifndef MS_DEMO_SDRAM_PERSIST
+#define MS_DEMO_SDRAM_PERSIST       0
+#endif
+#ifndef MS_DEMO_UAC_48K_ONLY
+#define MS_DEMO_UAC_48K_ONLY        0
+#endif
+#ifndef MS_DEMO_AUDIO_ISR
+#define MS_DEMO_AUDIO_ISR           0
+#endif
+#ifndef MS_DEMO_HID_CMD
+#define MS_DEMO_HID_CMD             0
+#endif
+#ifndef MS_DEMO_HID_SDRAM_UPLOAD
+#define MS_DEMO_HID_SDRAM_UPLOAD    0
+#endif
+#ifndef MS_DEMO_HID_BULK_RX
+#define MS_DEMO_HID_BULK_RX         0
+#endif
+#ifndef MS_DEMO_SPI_ISR_GEN
+#define MS_DEMO_SPI_ISR_GEN         0
+#endif
+#ifndef MS_DEMO_T0_HOOK
+#define MS_DEMO_T0_HOOK             0
+#endif
+#ifndef MS_DEMO_VSYNC_SWAP
+#define MS_DEMO_VSYNC_SWAP          0
+#endif
+#ifndef MS_DEMO_VSYNC_HOOK
+#define MS_DEMO_VSYNC_HOOK          0
+#endif
+#ifndef MS_DEMO_PLL_BOOST
+#define MS_DEMO_PLL_BOOST           0
+#endif
+#ifndef MS_DEMO_SDRAM_WIN
+#define MS_DEMO_SDRAM_WIN           0
+#endif
+#ifndef MS_DEMO_BOOT_EARLY
+#define MS_DEMO_BOOT_EARLY          0
+#endif
+#ifndef MS_DEMO_ON_STREAM_STOP
+#define MS_DEMO_ON_STREAM_STOP      0
+#endif
+#ifndef MS_DEMO_SCALER_NV12_MARGIN
+#define MS_DEMO_SCALER_NV12_MARGIN  4U
+#endif
+#ifndef MS_DEMO_SCALER_YUY2_MARGIN
+#define MS_DEMO_SCALER_YUY2_MARGIN  2U
+#endif
+#ifndef MS_DEMO_NV12_Y_END
+#define MS_DEMO_NV12_Y_END          0x19FFFFUL
+#endif
+#ifndef MS_DEMO_NV12_Y_BASE1
+#define MS_DEMO_NV12_Y_BASE1        0x100000UL
+#endif
+#ifndef MS_DEMO_NV12_Y_END1
+#define MS_DEMO_NV12_Y_END1         0x19FFFFUL
+#endif
+#ifndef MS_DEMO_NV12_UV_BASE0
+#define MS_DEMO_NV12_UV_BASE0       0x0A0000UL
+#endif
+#ifndef MS_DEMO_NV12_UV_END0
+#define MS_DEMO_NV12_UV_END0        0x1FFFFFUL
+#endif
+#ifndef MS_DEMO_NV12_UV_BASE1
+#define MS_DEMO_NV12_UV_BASE1       0x1A0000UL
+#endif
+#ifndef MS_DEMO_NV12_UV_END1
+#define MS_DEMO_NV12_UV_END1        0x1FFFFFUL
+#endif
+#ifndef MS_DEMO_YUY2_END0
+#define MS_DEMO_YUY2_END0           0x1FFFFFUL
+#endif
+#ifndef MS_DEMO_YUY2_BASE1
+#define MS_DEMO_YUY2_BASE1          0x100000UL
+#endif
+#ifndef MS_DEMO_YUY2_END1
+#define MS_DEMO_YUY2_END1           0x1FFFFFUL
+#endif
+#ifndef MS_DEMO_PIXCLK_CAP_10K
+#define MS_DEMO_PIXCLK_CAP_10K      25000UL
+#endif
+#endif /* MS_DEMO_HOOKS */
+
 #endif /* CONFIG_H */

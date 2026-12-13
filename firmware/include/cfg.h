@@ -26,7 +26,7 @@ enum ms_target_id {
 };
 
 #if MS_IS_S_SERIES
-#if MS_HAS_HDMI_TX
+#if MS_HAS_HDMI_TX || (MS_DEMO_HOOKS && (MS_CPU_MHZ >= 48U))
 #define MS_CFG_TARGET_ID        MS_TARGET_MS2131S
 #else
 #define MS_CFG_TARGET_ID        MS_TARGET_MS2130S
@@ -81,11 +81,19 @@ enum ms_cap2_flag {
     MS_CAP2_LIVE_OSD    = 0x10,
 };
 
+#if MS_DEMO_HOOKS
+#define MS_CAP2_FLAGS_VAL ( \
+    (MS_IS_S_SERIES         ? MS_CAP2_COLD_RESET  : 0U) | \
+    (MS_AUDIO_MIXER_CAPABLE ? MS_CAP2_AUDIO_MIXER : 0U) | \
+    (MS_UAC_OUT_CAPABLE     ? MS_CAP2_UAC_OUT     : 0U)   \
+)
+#else
 #define MS_CAP2_FLAGS_VAL ( \
     (MS_IS_S_SERIES         ? (MS_CAP2_COLD_RESET | MS_CAP2_TESTGEN | MS_CAP2_LIVE_OSD) : 0U) | \
     (MS_AUDIO_MIXER_CAPABLE ? MS_CAP2_AUDIO_MIXER : 0U) | \
     (MS_UAC_OUT_CAPABLE     ? MS_CAP2_UAC_OUT     : 0U)   \
 )
+#endif
 
 enum ms_cfg_source {
     MS_CFG_SRC_CODE_DEFAULT  = 0,

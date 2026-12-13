@@ -15,5 +15,14 @@ uint16_t scale_ratio_q12(uint16_t a, uint16_t b);
 #endif
 void scaler_window_apply(void);
 void frame_rate_apply(void);
+#if MS_IS_S_SERIES && MS_DEMO_HOOKS
+struct demo_scaler_win {
+    uint16_t win_w;
+    uint16_t win_h;
+};
+void demo_scaler_params(uint8_t fmt, uint16_t out_w, uint16_t out_h,
+                        __xdata struct demo_scaler_win *out);
+void scaler_demo_retarget(uint16_t w, uint16_t h);
+#endif
 
 #endif /* SCALER_H */
