@@ -1,12 +1,9 @@
 # MS213x Register Reference
 
-Dual-family hardware register reference for MacroSilicon MS2130, MS2131
-(non-S, V2) and MS2130S, MS2131S (S-series, V3), grounded in
+Dual-family register map for MS2130/MS2131 (V2) and MS2130S/MS2131S (V3), matching
 [ms213x.h](../firmware/include/ms213x.h), [dwc3.h](../firmware/include/dwc3.h),
-and [regs.rs](../host/crates/ms213x-proto/src/regs.rs).
-
-See [hardware.md](hardware.md) for the memory map, banking model, clock tree,
-and bus bridge architecture.
+and [regs.rs](../host/crates/ms213x-proto/src/regs.rs). See [hardware.md](hardware.md)
+for memory map, banking, PLLs, and bus bridges.
 
 ## Bus Access Conventions and Read/Write Hazards
 
@@ -18,46 +15,23 @@ and bus bridge architecture.
 | DWC3 Regs (`0xC110..0xC89F`) | SFR Window A (`0xD1..0xD6`) | Non-incrementing 32-bit LE, commits on `REGA_D3` (`0xD4`); `EA = 0` | Internal to firmware (`sfr_win.c`) |
 | USB DMA RAM (`0x0000..0xFFFF`) | SFR Window B (`0xD9..0xDE`) | Auto-incrementing 32-bit LE, advances +4 on `REGB_D3` (`0xDC`); `EA = 0` | Internal to firmware (`sfr_win.c`) |
 
-### Special Read Windows and Non-Readable Traps
+### Access Hazards and Non-Readable Windows
 
-- **32-bit HDMI RX latching (`0xE000..0xEFFF`)**: Hardware latches read data
-  and commits write side-effects on byte `+3`. In firmware, `hdmi_rx_read32()`
-  and `hdmi_rx_write32()` ([hdmi_rx.c](../firmware/src/hdmi_rx.c)) transfer
-  bytes `+0`, `+1`, `+2`, `+3` in ascending order with `EA = 0`. In HID `0xB5`
-  ([hid.c](../firmware/src/hid.c)), an aligned read pre-reads `addr`, waits
-  four NOPs, then reads `addr..addr+3`; an unaligned read pre-reads the
-  4-byte-aligned base twice before reading `addr` (stride 1). Never issue raw
-  single-byte writes into `0xE000..0xEFFF` from the host unless testing
-  intentionally with `--force`.
-- **Indirect PHY Gen3 reads (`0xE2C8..0xE2D4`)**: Clear
-  `REG_HDMI_ICLR` (`0xEFE8`) `= 0x70000000` before issuing an `IREG_CMD` read
-  (`2`) and poll `REG_HDMI_ISTS` (`0xEFE0`) bits `[30:28]` for `1` before
-  reading `REG_IREG_RDATA` (`0xE2D0`).
-- **Double-read HID `0xB5` windows** (`xdata_read_stride()` in
-  [wire.rs](../host/crates/ms213x-proto/src/wire.rs)):
-  - `0xF300..0xF4FF` (all chips): firmware reads the byte twice with a 1 ms
-    delay (stride 1).
-  - `0xF800..0xF83F` (V2 MJPEG): open firmware reads twice with four NOPs
-    (stride 1). Stock V2 firmware has a 1-transfer pipeline lag here and
-    requires two consecutive `0xB5` reads per address.
-  - `0xFE00..0xFE6F` (V3 MJPEG): firmware reads twice with four NOPs
-    (stride 1). When UVC streaming is stopped (`0xF004 = 0x00`,
-    `0xF00B = 0x07`, `0xF00C = 0x00`), this block is clock-gated and echoes the
-    last latched byte (`0x00`, `0x01`, or `0xFF`) across the entire range.
-- **Unreadable / floating addresses**:
-  - `SFR 0xFF` (V3 code bank select): write-only; never readable from C or HID.
-  - `REG_EDID_RAM` (`0xF900..0xFAFF`): reads back `0x00` or `0xFF` over HID
-    when `EDID_GATE` (`0xF062[7]`) is `0`. Open firmware mirrors the active
-    256-byte EDID at `XRAM_EDID_SHADOW` (`0x2000..0x20FF`).
-  - `0xDF00..0xDF0F`: bus-float `0xFF` on all four chips.
-  - `0xFF10..0xFF13`: reads `02 01 00 00` on V2, undecoded `FF FF FF FF` on V3
-    (replaced by `SFR 0xFD`, `0xFA`, `0xFE`, `0xFC` on V3).
+- **HDMI RX (`0xE000..0xEFFF`)**: 32-bit LE; latches reads and commits writes on byte `+3`. Firmware accesses `+0..+3` ascending with `EA = 0` ([hdmi_rx.c](../firmware/src/hdmi_rx.c)). HID `0xB5` ([hid.c](../firmware/src/hid.c)) pre-reads aligned `addr` + 4 NOPs before reading 4 B (or double-reads aligned base on unaligned reads, stride 1). Single-byte host writes split transactions and require `--force`.
+- **PHY Gen3 indirect reads (`0xE2C8..0xE2D4`)**: Clear `REG_HDMI_ICLR` (`0xEFE8`) `= 0x70000000` before `IREG_CMD = 2`, then poll `REG_HDMI_ISTS` (`0xEFE0[30:28] == 1`) before reading `REG_IREG_RDATA` (`0xE2D0`).
+- **Double-read HID `0xB5` windows** (`xdata_read_stride()` in [wire.rs](../host/crates/ms213x-proto/src/wire.rs)):
+  - `0xF300..0xF4FF` (all): 2 reads with 1 ms delay (stride 1).
+  - `0xF800..0xF83F` (V2 MJPEG): 2 reads + 4 NOPs (stride 1; stock V2 has 1-transfer pipeline lag).
+  - `0xFE00..0xFE6F` (V3 MJPEG): 2 reads + 4 NOPs (stride 1); clock-gated when UVC stopped (`0xF004=0`, `0xF00B=7`, `0xF00C=0`) and echoes last latched byte.
+- **Unreadable / floating**:
+  - `SFR 0xFF` (V3 `CODEBANK`): write-only, never readable from C or HID.
+  - `REG_EDID_RAM` (`0xF900..0xFAFF`): unreadable over HID when `EDID_GATE` (`0xF062[7]`) is `0`; read `XRAM_EDID_SHADOW` (`0x2000..0x20FF`).
+  - `0xDF00..0xDF0F`: floats `0xFF` on all chips.
+  - `0xFF10..0xFF13`: `02 01 00 00` on V2; undecoded `FF` on V3 (use `SFR 0xFD`, `0xFA`, `0xFE`, `0xFC`).
 
 ## 8051 Special Function Registers (`SFR 0x80..0xFF`)
 
-HID `0xC5` / `0xC6` whitelists 23 R/W SFRs on V2 and 27 readable / 26 writable
-SFRs on V3 (`SFR 0xFD` is read-only on V3; `SFR 0xFF` is never whitelisted).
-See `READABLE_SFRS` in [wire.rs](../host/crates/ms213x-proto/src/wire.rs).
+HID `0xC5`/`0xC6` whitelists 23 R/W SFRs on V2 and 27 R / 26 W on V3 (`0xFD` R/O, never `0xFF`; `READABLE_SFRS` in [wire.rs](../host/crates/ms213x-proto/src/wire.rs)).
 
 | SFR | Symbol (`ms213x.h`) | Access | HID `0xC5`/`0xC6` | Description |
 |---|---|---|---|---|
@@ -106,9 +80,7 @@ See `READABLE_SFRS` in [wire.rs](../host/crates/ms213x-proto/src/wire.rs).
 
 ## XDATA MMIO Register Map (`0xD090..0xFFFF`)
 
-Columns show both non-S (V2) and S-series (V3) addresses (`-` means absent or
-not used on that generation). Multi-byte register widths are marked `LE16`,
-`LE24`, `LE32`, or `BE16`.
+`-` = absent/unused on that generation. Multi-byte widths: `LE16`, `LE24`, `LE32`, `BE16`.
 
 ### `0xD090..0xD0AC`: Audio Serial Port (ASP) and UAC Mute
 
@@ -126,11 +98,7 @@ not used on that generation). Multi-byte register widths are marked `LE16`,
 
 ### `0xD100..0xD25E`: Clock PLLs (V2 Integer/Frac vs V3 6x Frac)
 
-On V2, integer PLL slots occupy `0xD100 + (slot << 4)` (slot 1 at `0xD110` for
-250 MHz USB, slot 2 at `0xD120` for 180 MHz video) and the fractional-N pixel
-PLL sits at slot 4 (`0xD140..0xD156`). On V3, six uniform fractional-N PLL
-instances sit at `REG_SPLL_BASE + 0x40 * n` (`0xD100`, `0xD140`, `0xD180`,
-`0xD1C0`, `0xD200` unpopulated, `0xD240` YUV420 fixed preset).
+V2: integer slots at `0xD100 + (slot << 4)` (slot 1 `0xD110` 250 MHz USB, slot 2 `0xD120` 180 MHz video) and frac slot 4 at `0xD140..0xD156`. V3: 6 frac PLLs at `0xD100 + 0x40 * n` (`0xD200` unpopulated, `0xD240` YUV420 preset).
 
 | Non-S (V2) | S-Series (V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|---|
@@ -168,9 +136,7 @@ instances sit at `REG_SPLL_BASE + 0x40 * n` (`0xD100`, `0xD140`, `0xD180`,
 
 ### `0xE000..0xEFFF`: Synopsys DWC HDMI RX (32-bit LE)
 
-Identical addresses across V2 and V3. All registers are 32-bit LE and commit
-on byte `+3`. All measurement counters run on the 24 MHz XTAL / 384 MHz clock
-base regardless of CPU clock.
+Identical on V2/V3; commits on byte `+3`; counters use 24 MHz XTAL / 384 MHz base.
 
 | Addr (V2 & V3) | Symbol (`ms213x.h` / `regs.rs`) | Access | Description |
 |---|---|---|---|
@@ -238,8 +204,7 @@ base regardless of CPU clock.
 | `0xEFE0` / `0xEFE8` | `REG_HDMI_ISTS` / `REG_HDMI_ICLR` | R / W1C | HDMI IRQ status/clear (bit 6 clock change; `[30:28]` IREG completion) |
 | `0xEFF0` | `REG_SW_RST` | W | Controller soft reset (`0x01` main, `0x02` modet, `0x04` HDMI, `0x10` audio on V3) |
 
-Key indirect Synopsys PHY Gen3 registers accessed through `REG_IREG_INDEX`
-(`0xE2C8`) in [hdmi_rx.c](../firmware/src/hdmi_rx.c):
+Indirect PHY Gen3 registers via `REG_IREG_INDEX` (`0xE2C8`, [hdmi_rx.c](../firmware/src/hdmi_rx.c)):
 
 | IREG Index | Symbol (`hdmi_rx.c`) | Role |
 |---|---|---|
@@ -291,7 +256,7 @@ Key indirect Synopsys PHY Gen3 registers accessed through `REG_IREG_INDEX`
 | `0xF055` | `0xF055` | `REG_INT1_PEND_CLR` | 8 W | Write `0x00` in `int1_isr` to clear VSYNC interrupt |
 | `0xF056` | `0xF056` | `REG_FRONT_F056` | 8 R/W | Front-end init enable (bit 0 set once at bring-up) |
 | `0xF057` | `0xF057` | `REG_WIN_PAGE_LO` | 8 W | Paged SDRAM word window page `[7:0]` (maps XDATA `0x8000..0x8FFF`) |
-| `0xF058` | `0xF058` | `REG_WIN_PAGE_HI` | 8 W | Bit 7 enable, `[6:0]` page `[14:8]`; write `0x00` to close |
+| `0xF058` | `0xF058` | `REG_WIN_PAGE_HI` | 8 W | Bit 7 enable, `[6:0]` page `[14:8]`; `0x00` to close. **Silicon law**: zero XRAM accesses while bit 7 = 1 (`EA = 0`, `__data` staging) |
 | `0xF060..0xF061` | `0xF060..0xF061` | `REG_RX_SYS_F060/F061` | 8 R/W | RX system/audio clock enables |
 | `0xF062` | `0xF062` | `REG_EDID_GATE` | 8 R/W | Bit 7 (`0x80`) opens CPU writes to `REG_EDID_RAM` (`0xF900..0xFAFF`) |
 | `0xF063` | `0xF063` | `REG_RX_SYS_F063` | 8 R/W | Bit 3 RX HPD pin control, bit 1 audio DLL reset, bits 2/4 AUPLL reset |
@@ -308,9 +273,7 @@ Key indirect Synopsys PHY Gen3 registers accessed through `REG_IREG_INDEX`
 
 ### `0xF100..0xF16F` / `0xF700..0xF76F`: USB Streamers and V3 Input / Fill DMA / MJPEG Tick
 
-On V3, the USB hardware streamer shifts `+0x600` from `0xF100` to `0xF700`,
-and `0xF119..0xF151` is reused for V3 capture staging, 32-bit SDRAM solid-fill
-DMA, and the direct-MJPEG tick generator.
+On V3, the USB streamer shifts `+0x600` to `0xF700`, freeing `0xF119..0xF151` for staging, SDRAM fill DMA, and MJPEG tick.
 
 | Non-S (V2) | S-Series (V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|---|
@@ -347,10 +310,7 @@ DMA, and the direct-MJPEG tick generator.
 
 ### `0xF500..0xF5FF`, `0xF860..0xF89F`, `0xFE80..0xFEBF`: RX Front-End, SDRAM Windows, and Equalizer
 
-SDRAM window blocks share a common register layout (`+0x01` enable, `+0x02`
-mode/interlace/freeze, `+0x04..+0x1A` 21-bit LE buffer bounds and 16-bit
-strides, `+0x0E` FRC mode): Window 0 at `0xF580` (both families), Window 2 at
-`0xF860` (V3 direct MJPEG), and Window 3 at `0xFE80` (V3 NV12 UV plane).
+SDRAM window blocks share offsets (`+0x01` enable, `+0x02` mode/interlace/freeze, `+0x04..+0x1A` 21-bit LE bounds + 16-bit strides, `+0x0E` FRC): Win 0 `0xF580` (V2/V3), Win 2 `0xF860` (V3 MJPEG ring), Win 3 `0xFE80` (V3 NV12 UV).
 
 | Non-S (V2) | S-Series (V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|---|
@@ -364,9 +324,7 @@ strides, `+0x0E` FRC mode): Window 0 at `0xF580` (both families), Window 2 at
 
 ### `0xF600..0xF66B`: Scaler, OTG, and V2 Hardware Aspect Borders
 
-Because V3 introduces a two-stage scaler inside `0xF604..0xF637` and shifts
-OTG down to `0xF638..0xF65D`, several addresses (`0xF622..0xF628`, `0xF660`)
-have different meanings across generations.
+V3 adds Stage 2 (`0xF622..0xF637`) and shifts OTG to `0xF638..0xF65D`; `0xF622..0xF628` and `0xF660` collide with V2.
 
 | Non-S (V2) | S-Series (V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|---|
@@ -400,8 +358,7 @@ have different meanings across generations.
 
 ### `0xF6B0..0xF6EA` / `0xFC80..0xFCBA`: VEHC Picture Controls and Test Pattern
 
-Relocated `+0x5D0` on S-series (`REG_VEHC_BASE = 0xF6B0` on V2, `0xFC80` on
-V3).
+`REG_VEHC_BASE` = `0xF6B0` (V2) / `0xFC80` (V3, `+0x5D0`).
 
 | Non-S (V2) | S-Series (V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|---|
@@ -419,9 +376,7 @@ V3).
 
 ### `0xF800..0xF847` / `0xFE00..0xFE67`: MJPEG Encoder and V2 Audio Rate Shadow
 
-Relocated `+0x600` on S-series (`REG_MJPEG_BASE = 0xF800` on V2, `0xFE00` on
-V3). Note the double-read HID `0xB5` behavior and V3 clock-gated stuck-latch
-described in the hazards section above.
+`REG_MJPEG_BASE` = `0xF800` (V2) / `0xFE00` (V3, `+0x600`). See access hazards above for `0xB5` double-read and V3 clock-gating.
 
 | Non-S (V2) | S-Series (V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|---|
@@ -517,21 +472,11 @@ described in the hazards section above.
 | `0xFF13` | `-` | `CPU_CLK_SEL` | 8 R/W | V2 bit 0 selects integer PLL slot 0 (`0x00` = 24 MHz XTAL); replaced by `SFR 0xFC` on V3 |
 | `0xFFFF` | `-` | `-` | 8 R/W | V2 MCU reset trigger (write `0x01`): resets 8051 into `0xFF11` mapping (see silicon note below) |
 
-V2 cold-reset silicon note (`0xFF11` + `0xFFFF`): from a fresh cold boot,
-writing `0xFF11 = 0x00` then `0xFFFF = 0x01` triggers a genuine Mask ROM
-SPI-to-SRAM reload, whereas `0xFF11 = 0x01` + `0xFFFF = 0x01` resets only the
-8051 CPU from existing CODE SRAM. However, once `usb_reenumerate()`
-(`0xFC 0x01`) has executed, `0xFF11 = 0x00` + `0xFFFF = 0x01` hangs
-deterministically (even when executed atomically inside firmware with
-`dwc3_disconnect()`, `EA = 0`, and `spi_init()`), requiring a physical USB
-replug. `MS_CAP2_COLD_RESET` and `ms213x flash --reboot` Mask ROM reload
-therefore remain strictly V3 S-series only.
+V2 `0xFF11 = 0x00` + `0xFFFF = 0x01` reloads SPI flash from a fresh cold boot, but hangs deterministically after `usb_reenumerate()` (`0xFC 0x01`); see [usb-hid-flash.md](usb-hid-flash.md#safe-erase-0xfe-and-recovery-paths).
 
 ## DWC3 Controller Registers via SFR Window A (`0xC110..0xC89F`)
 
-32-bit little-endian registers in the Synopsys DWC3 USB 3.0 core, accessed via
-`dwc3_read32()` / `dwc3_write32()` ([sfr_win.c](../firmware/src/sfr_win.c),
-[dwc3.h](../firmware/include/dwc3.h)). Identical on V2 and V3.
+32-bit LE via `dwc3_read32()`/`dwc3_write32()` ([sfr_win.c](../firmware/src/sfr_win.c), [dwc3.h](../firmware/include/dwc3.h)); identical on V2/V3.
 
 | Offset | Symbol (`dwc3.h`) | Access | Description |
 |---|---|---|---|
@@ -562,11 +507,7 @@ therefore remain strictly V3 S-series only.
 
 ## USB Controller DMA RAM Map via SFR Window B (`0x0000..0xFFFF`)
 
-Private 64 KiB DMA RAM inside the USB controller (separate from 8051 XDATA),
-defined in [dwc3.h](../firmware/include/dwc3.h). Open firmware assigns a
-dedicated `DMA_HID_IN_BUF` instead of aliasing video buffer B, and on S-series
-relocates `DMA_EP0_IN_BUF` to `0xF000` (2,048 B) so full SuperSpeed/High-Speed
-configuration descriptors transfer without wraparound.
+Private 64 KiB DMA RAM ([dwc3.h](../firmware/include/dwc3.h)), separate from XDATA. `DMA_HID_BULK_OUT` (`0x0000`) and `DMA_HID_BULK_IN` (`0x4000`) alias `DMA_VIDEO_A`; open firmware blocks HID bulk reports while UVC video streams. `DMA_HID_IN_BUF` is dedicated, and V3 relocates `DMA_EP0_IN_BUF` to `0xF000` (2 KiB) for full SS descriptors.
 
 | Non-S (V2) | S-Series (V3) | Symbol (`dwc3.h`) | Size | Consumer |
 |---|---|---|---|---|
@@ -585,38 +526,30 @@ configuration descriptors transfer without wraparound.
 
 ## Open-Firmware Fixed XRAM Structures
 
-### Live Telemetry Mirror (`XRAM_TELEMETRY_BASE = 0x1F20..0x1F3F`)
+### Live Telemetry Mirror (`0x1F20..0x1F3F`)
 
-Updated every 10 ms by `hdmi_rx_poll()` (plus `int1_isr()` and
-`fps_lock_irq()`), allowing `ms213x status` to poll safely at 100 ms cadence
-during active capture with only 8 HID reads and zero MMIO bus contention.
-Decoded by `decode_telemetry_mirror()` in
-[regs.rs](../host/crates/ms213x-proto/src/regs.rs).
+Updated every 10 ms by `hdmi_rx_poll()` (`+0x00..+0x1A`), `fps_lock_irq()` (`+0x1B`), and `int1_isr()` (`+0x1C..+0x1F`). Decoded by `decode_telemetry_mirror()` in [regs.rs](../host/crates/ms213x-proto/src/regs.rs).
 
 | Offset | XDATA Addr | Type | Field | Notes |
 |---|---|---|---|---|
-| `+0x00..0x01` | `0x1F20..0x1F21` | `[u8; 2]` | `magic` | ASCII `"TM"` (`0x54, 0x4D`); rejects stock firmware |
+| `+0x00..0x01` | `0x1F20..0x1F21` | `[u8; 2]` | `magic` | `"TM"` (`0x54, 0x4D`); rejects stock firmware |
 | `+0x02` | `0x1F22` | `u8` | `ver` | Schema version (`1`) |
-| `+0x03` | `0x1F23` | `u8` | `seq` | Monotonic update counter incremented each poll |
+| `+0x03` | `0x1F23` | `u8` | `seq` | Wrapping update counter (`tm_seq`) |
 | `+0x04` | `0x1F24` | `u8` | `flags` | b0 `signal_present`, b1 `hdmi_flag`, b2 `av_muted`, b3 `video_running`, b4 `interlaced`, b5 `hsync_pos`, b6 `vsync_pos`, b7 `hdr_valid` |
-| `+0x05` | `0x1F25` | `u8` | `rx_state` | HDMI RX lock state machine state |
-| `+0x06..0x07` | `0x1F26..0x1F27` | `LE16` | `in_hactive` | Detected HDMI input active width (pixels) |
-| `+0x08..0x09` | `0x1F28..0x1F29` | `LE16` | `in_vactive` | Detected HDMI input active height (lines) |
-| `+0x0A..0x0B` | `0x1F2A..0x1F2B` | `LE16` | `in_vfreq_x100` | Input vertical refresh in 0.01 Hz (e.g. `5994` = 59.94 Hz) |
-| `+0x0C..0x0D` | `0x1F2C..0x1F2D` | `LE16` | `in_pixclk_10k` | Post-deep-color pixel clock in 10 kHz (e.g. `14850` = 148.50 MHz) |
+| `+0x05` | `0x1F25` | `u8` | `rx_state` | HDMI RX FSM state (`0..4`) |
+| `+0x06..0x0D` | `0x1F26..0x1F2D` | 4 x `LE16` | `in_timing` | `hactive`, `vactive`, `vfreq` (0.01 Hz), `pixclk` (10 kHz, post-deep-color) |
 | `+0x0E` | `0x1F2E` | `u8` | `cs_cd_pr` | `[1:0]` color space, `[3:2]` color depth code, `[7:4]` pixel repetition |
-| `+0x0F` | `0x1F2F` | `u8` | `colorimetry` | AVI InfoFrame colorimetry code |
-| `+0x10` | `0x1F30` | `u8` | `vic` | AVI Video Identification Code (VIC) |
-| `+0x11` | `0x1F31` | `u8` | `avi_q_yq` | AVI RGB/YCC quantization range flags |
-| `+0x12..0x13` | `0x1F32..0x1F33` | `LE16` | `out_hactive` | Active UVC output width |
-| `+0x14..0x15` | `0x1F34..0x1F35` | `LE16` | `out_vactive` | Active UVC output height |
-| `+0x16` | `0x1F36` | `u8` | `stream_fps` | Negotiated UVC output fps |
-| `+0x17` | `0x1F37` | `u8` | `cur_format` | Active UVC format (`1`=YUY2, `2`=MJPEG, `3`=NV12, `4`=RGB24) |
-| `+0x18` | `0x1F38` | `u8` | `hdr_eotf` | HDR10 DRM EOTF (`0` SDR, `1` HDR gamma, `2` PQ/HDR10, `3` HLG, `0xFF` none) |
-| `+0x19` | `0x1F39` | `u8` | `edid_state` | `[6:0]` EDID FSM state; bit 7 = live `edid_override` active |
-| `+0x1A` | `0x1F3A` | `u8` | `iec958_fs_code` | Active IEC 60958-3 audio sample rate code |
-| `+0x1B` | `0x1F3B` | `u8` | `vsync_fps_last` | Measured hardware VSYNC count over the last 1 s (`fps_lock_irq()`) |
-| `+0x1C..0x1F` | `0x1F3C..0x1F3F` | `LE32` | `vsync_cnt` | Free-running 32-bit VSYNC interrupt counter (`int1_isr()`) |
+| `+0x0F` | `0x1F2F` | `u8` | `colorimetry` | AVI colorimetry code |
+| `+0x10` | `0x1F30` | `u8` | `vic` | AVI VIC |
+| `+0x11` | `0x1F31` | `u8` | `avi_q_yq` | `[1:0]` `avi_q`, `[5:4]` `avi_yq` (mask `0x33`), b6 `hdcp_encrypted` (`HDCP_STS[9]`), b7 `gcp_avmute` |
+| `+0x12..0x15` | `0x1F32..0x1F35` | 2 x `LE16` | `out_timing` | Active UVC `out_hactive`, `out_vactive` |
+| `+0x16` | `0x1F36` | `u8` | `stream_fps` | Negotiated UVC fps |
+| `+0x17` | `0x1F37` | `u8` | `cur_format` | `1`=YUY2, `2`=MJPEG, `3`=NV12, `4`=RGB24 |
+| `+0x18` | `0x1F38` | `u8` | `hdr_eotf` | HDR10 DRM EOTF (`0` SDR, `1` HDR gamma, `2` PQ/HDR10, `3` HLG, `0xFF` when `!hdr_valid`) |
+| `+0x19` | `0x1F39` | `u8` | `edid_state` | `[6:0]` EDID FSM state (`0..3`); b7 `edid_runtime_override` |
+| `+0x1A` | `0x1F3A` | `u8` | `iec958_fs_code` | Active IEC 60958-3 sample rate code |
+| `+0x1B` | `0x1F3B` | `u8` | `vsync_fps_last` | Measured OTG VSYNC fps (1 s latch, `fps_lock_irq()`) |
+| `+0x1C..0x1F` | `0x1F3C..0x1F3F` | `LE32` | `vsync_cnt` | Monotonic OTG VSYNC counter (`int1_isr()`) |
 
 ### Boot Info Block (`0x1FC0..0x1FFF`)
 
