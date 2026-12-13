@@ -29,7 +29,6 @@ def make_check(
     detail: str = "",
     metrics: dict | None = None,
 ) -> dict:
-    """Create a normalized check result entry."""
     if status not in VALID_STATUSES:
         raise ValueError(f"invalid check status: {status}")
     entry: dict = {

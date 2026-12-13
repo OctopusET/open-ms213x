@@ -220,13 +220,11 @@ void hdmi_tx_init(void)
     XBYTE[REG_DDC_TIMING_B + 1U] = 0x34U;
 #endif
 
-    /* 3. Master enables and HW DDC pad select. */
     XBYTE[REG_HD_TX_FD06]        = 0x55U;
     XBYTE[REG_SERM_BASE]         = 0x55U;
     XBYTE[REG_SERIAL_STATUS_EN]  = 0x0FU;
     XBYTE[REG_DDC_PAD_F016]     |= 0x40U;
 
-    /* 4. TX shell defaults. */
     XBYTE[REG_HD_TX_MISC_ACLK] = (XBYTE[REG_HD_TX_MISC_ACLK] | 0x10U) & (uint8_t)~0x04U;
     XBYTE[REG_HD_TX_FD05]     |= 0x0FU;
     XBYTE[REG_SERM_MODE]      |= 0x04U;
@@ -273,7 +271,6 @@ void hdmi_tx_apply(void)
     if (rx_state != RX_ST_LOCKED || (XBYTE[REG_HD_TX_SHELL_STATUS] & 0x01U) == 0U)
         return;
 
-    /* 1. Sink capability clamp. */
     tx_cs = rx_info.color_space;
     if (tx_cs == HDMI_YCBCR444 && (sink_caps.ycc & 0x20U) == 0U) {
         tx_cs = HDMI_RGB;
@@ -357,7 +354,6 @@ void hdmi_tx_apply(void)
 
     XBYTE[REG_HD_TX_MISC_RST] |= 0x03U;
 
-    /* 5. CTA-861 InfoFrames (HDMI sinks only). */
     if (tx_hdmi != 0U) {
         tx_send_avi(tx_cs, clamped);
         tx_send_audio();
@@ -367,7 +363,6 @@ void hdmi_tx_apply(void)
         XBYTE[REG_HD_TX_SHELL_CFG]  &= (uint8_t)~0x01U;
     }
 
-    /* 6. Unmute TX video and audio. */
     XBYTE[REG_HD_TX_SHELL_AVMUTE] &= (uint8_t)~0x06U;
 #if !MS_IS_S_SERIES
     fracpll_pulse_on();

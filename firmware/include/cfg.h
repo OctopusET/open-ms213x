@@ -5,7 +5,6 @@
 #include <stdint.h>
 #include "config.h"
 
-/* Canonical 48-byte MSCF __code default block constants (all LE, zero padding). */
 #define MS_CFG_MAGIC_0          'M'
 #define MS_CFG_MAGIC_1          'S'
 #define MS_CFG_MAGIC_2          'C'
@@ -41,7 +40,6 @@
 /* Compile-time hardware aspect-ratio (pillarbox/letterbox) capability gate. */
 #define MS_ASPECT_CAPABLE       (!MS_IS_S_SERIES)
 
-/* Capability bitmask (read-only metadata describing compiled-in features). */
 #define MS_CAP_HDMI_TX          0x01U
 #define MS_CAP_SPDIF_OUT        0x02U
 #define MS_CAP_EXT_CODEC        0x04U
@@ -65,13 +63,11 @@
 #define MS_CAP2_COLD_RESET          0x01U
 #define MS_CAP2_FLAGS_VAL           (MS_IS_S_SERIES ? MS_CAP2_COLD_RESET : 0U)
 
-/* Active config source reported by HID 0xA0 0x00 GET_INFO. */
 #define MS_CFG_SRC_CODE_DEFAULT     0U
 #define MS_CFG_SRC_RAM_OVERRIDE     1U
 #define MS_CFG_SRC_HARD_FALLBACK    2U
 #define MS_CFG_SRC_RECOVERY         3U
 
-/* HID 0xA0 sub-commands and error codes. */
 #define CFG_SUB_GET_INFO            0x00U
 #define CFG_SUB_GET_LIVE            0x01U
 #define CFG_SUB_GET_DEFAULT         0x02U
@@ -130,20 +126,19 @@ struct ms_cfg_body {
     uint8_t reserved[3];         /* 0x00 */
 };
 
-/* Discoverable 48-byte __code default block (defined in dedicated src/cfg_blob.c). */
 struct ms_cfg_blob {
-    uint8_t  magic[4];           /* "MSCF" */
-    uint8_t  schema_ver;         /* 1 */
-    uint8_t  struct_len;         /* 48 */
-    uint8_t  target_id;          /* MS_CFG_TARGET_ID */
-    uint8_t  cap_flags;          /* MS_CAP_FLAGS_VAL */
-    uint8_t  fw_ver[3];          /* {major, minor, patch} */
-    uint8_t  policy_offset;      /* 22 */
-    uint16_t edid_code_addr;     /* LE16 CODE addr of fallback_edid (stamped by ms213x-fwtool) */
-    uint16_t edid_len;           /* LE16 256 */
-    uint8_t  meta_reserved[6];   /* 0x00 */
-    struct ms_cfg_body body;     /* 24 bytes at [22..45] */
-    uint16_t crc16;              /* LE16 CRC-16/CCITT-FALSE over [0..45] (stamped by ms213x-fwtool) */
+    uint8_t  magic[4];
+    uint8_t  schema_ver;
+    uint8_t  struct_len;
+    uint8_t  target_id;
+    uint8_t  cap_flags;
+    uint8_t  fw_ver[3];
+    uint8_t  policy_offset;
+    uint16_t edid_code_addr;     /* LE16 CODE addr of fallback_edid (stamped by mkimage) */
+    uint16_t edid_len;
+    uint8_t  meta_reserved[6];
+    struct ms_cfg_body body;
+    uint16_t crc16;              /* LE16 CRC-16/CCITT-FALSE over [0..45] (stamped by mkimage) */
 };
 
 /* Defined in isolated TU src/cfg_blob.c; read ONLY via volatile __code pointer in cfg.c. */

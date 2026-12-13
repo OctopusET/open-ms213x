@@ -20,8 +20,8 @@
 #define HUD_LINE_CHARS          48U
 #define HUD_UP_CHARS            12U
 
-#define HUD_YUY2_STRIDE         (HUD_CANVAS_W >> 1) /* 160 words/line */
-#define HUD_NV12_STRIDE         (HUD_CANVAS_W >> 2) /* 80 words/line */
+#define HUD_YUY2_STRIDE         (HUD_CANVAS_W >> 1)
+#define HUD_NV12_STRIDE         (HUD_CANVAS_W >> 2)
 #define HUD_NV12_UV_HI          0x0AU               /* 0x0A0000UL >> 16 */
 
 #define HUD_PAL_BG              0U
@@ -195,7 +195,6 @@ static void hud_sdram_fill_16(uint8_t addr_hi, uint16_t addr_lo, uint16_t count)
     XBYTE[REG_SDRAM_FILL_CTRL]   = 0x00U;
 }
 
-/* Fill a full-width horizontal band [y0, y0+h) with palette color via 0xF120 DMA. */
 static void hud_fill_band(uint8_t y0, uint8_t h, uint8_t pal_idx) MS_SAMEBANK
 {
     uint8_t py  = hud_pal[pal_idx][0];

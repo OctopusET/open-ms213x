@@ -56,7 +56,6 @@ struct hdmi_info {
 #define RX_HDCP_ENC_BIT         0x01U
 #define RX_GCP_AVMUTE_BIT       0x02U
 
-/* Exported HDMI RX runtime state */
 extern __xdata uint8_t rx_state;
 extern __xdata uint8_t av_muted;
 extern __xdata uint8_t rx_hdcp_status;
@@ -75,13 +74,11 @@ void hdmi_rx_set_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK;
 void hdmi_rx_clear_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK;
 void hdmi_rx_modify_bool32(uint16_t addr, uint32_t mask, uint8_t on) MS_SAMEBANK;
 
-/* HDMI RX core, PHY Gen3, analog EQ sweep, and non-blocking FSM */
 void hdmirx_init(uint32_t clk_hz);
 uint8_t source_scan(void);
 void hdmi_rx_poll(void);
 void hdmi_rx_reapply_raw_bypass(void);
 
-/* Fallback EDID RAM load and non-blocking HPD/SCDC control */
 extern const __code uint8_t fallback_edid[256];
 extern __xdata uint8_t edid_runtime_override;
 void edid_load_fallback_ram(void);

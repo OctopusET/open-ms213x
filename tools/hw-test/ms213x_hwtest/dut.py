@@ -14,7 +14,6 @@ import subprocess
 import time
 from typing import Any
 
-# Known MacroSilicon USB VID/PID pairs.
 MACROSILICON_VIDS = frozenset({0x534D, 0x345F})
 TX_MODELS = frozenset({"ms2131", "ms2131s"})
 V3_MODELS = frozenset({"ms2130s", "ms2131s"})
@@ -40,8 +39,6 @@ class Ms213xCliError(RuntimeError):
 
 @dataclass
 class UacAltSetting:
-    """Parsed UAC 1.0 streaming alt setting descriptor."""
-
     alt: int
     channels: int
     bit_depth: int
@@ -50,8 +47,6 @@ class UacAltSetting:
 
 @dataclass
 class DutProfile:
-    """Auto-detected hardware and firmware profile for an MS213x device."""
-
     port: str
     usb_sysfs_path: str = ""
     vid: int = 0
@@ -86,7 +81,6 @@ class DutProfile:
     raw_info: dict[str, Any] = field(default_factory=dict)
 
     def to_report_dict(self) -> dict[str, Any]:
-        """Serialize DUT metadata for the v1 JSON report."""
         data = asdict(self)
         data.pop("raw_info", None)
         data["vid_hex"] = f"0x{self.vid:04x}" if self.vid else ""
@@ -94,7 +88,6 @@ class DutProfile:
         return data
 
     def min_poll_ms(self) -> int:
-        """Return the minimum safe HID polling period in milliseconds."""
         return MIN_OPEN_POLL_MS if self.fw_kind == "open" else MIN_STOCK_POLL_MS
 
 
@@ -125,7 +118,6 @@ def _parse_hex_u16(val: str) -> int:
 
 
 def parse_alsa_stream_file(text: str) -> list[UacAltSetting]:
-    """Parse /proc/asound/cardN/stream0 into UAC streaming alt settings."""
     alts: list[UacAltSetting] = []
     cur: UacAltSetting | None = None
     in_capture = False
@@ -179,12 +171,10 @@ def parse_alsa_stream_file(text: str) -> list[UacAltSetting]:
 
 
 def _normalize_port(port: str) -> str:
-    """Normalize port identifiers such as usb-0000:00:14.0-1.2 or 8-1.1."""
     return port.strip()
 
 
 def walk_sysfs_usb(port: str, sysfs_root: str = "/sys/bus/usb/devices") -> dict[str, Any]:
-    """Inspect Linux sysfs USB tree for speed, descriptors, V4L2, ALSA, and HID."""
     info: dict[str, Any] = {
         "usb_sysfs_path": "",
         "vid": 0,
@@ -220,7 +210,6 @@ def walk_sysfs_usb(port: str, sysfs_root: str = "/sys/bus/usb/devices") -> dict[
     info["power_control"] = _read_text(os.path.join(dev_dir, "power", "control"))
     info["runtime_status"] = _read_text(os.path.join(dev_dir, "power", "runtime_status"))
 
-    # Inspect child USB interfaces (<port>:<cfg>.<if>).
     video_devs: list[str] = []
     alsa_cards: list[dict[str, Any]] = []
     seen_cards: set[int] = set()
@@ -234,7 +223,6 @@ def walk_sysfs_usb(port: str, sysfs_root: str = "/sys/bus/usb/devices") -> dict[
         if if_class == 0x03 and info["hid_if"] < 0:
             info["hid_if"] = if_num
 
-        # V4L2 video nodes under video4linux/.
         v4l_dir = os.path.join(if_dir, "video4linux")
         if os.path.isdir(v4l_dir):
             for entry in sorted(os.listdir(v4l_dir)):
@@ -247,7 +235,6 @@ def walk_sysfs_usb(port: str, sysfs_root: str = "/sys/bus/usb/devices") -> dict[
                     else:
                         video_devs.append(dev_node)
 
-        # ALSA sound cards under sound/cardN.
         snd_dir = os.path.join(if_dir, "sound")
         if os.path.isdir(snd_dir):
             for entry in sorted(os.listdir(snd_dir)):
@@ -271,7 +258,6 @@ def walk_sysfs_usb(port: str, sysfs_root: str = "/sys/bus/usb/devices") -> dict[
                     for alt in parse_alsa_stream_file(stream0):
                         uac_alts.append(asdict(alt))
 
-    # Deduplicate preserving order.
     info["video_devices"] = list(dict.fromkeys(video_devs))
     info["alsa_cards"] = alsa_cards
     info["uac_alts"] = uac_alts
@@ -364,7 +350,6 @@ class Ms213xCli:
         addr: int,
         length: int = 1,
     ) -> list[int]:
-        """Guarded read-only XDATA access enforcing chip and stock safety rules."""
         validate_xdata_read(profile, addr, length)
         extra = ["xdata", f"0x{addr:04x}", str(length)]
         res = self._run_json(self._base_cmd("read", extra), timeout_s=10.0)
@@ -379,7 +364,6 @@ class Ms213xCli:
         image_only: bool = False,
         timeout_s: float = 60.0,
     ) -> dict[str, Any]:
-        """Strictly zero-write SPI flash readback (never enters write mode)."""
         extra = ["-o", out_path]
         if image_only:
             extra.append("--image-only")
@@ -411,7 +395,6 @@ class Ms213xCli:
         profile: DutProfile,
         interval_ms: int,
     ) -> subprocess.Popen[str]:
-        """Spawn ms213x --json status --watch N respecting safe polling floor."""
         safe_ms = max(interval_ms, profile.min_poll_ms())
         cmd = self._base_cmd("status", ["--watch", str(safe_ms)])
         return subprocess.Popen(
@@ -423,7 +406,6 @@ class Ms213xCli:
 
 
 def validate_xdata_read(profile: DutProfile, addr: int, length: int) -> None:
-    """Enforce read-only register safety rules across V2/V3 and stock/open."""
     if length < 1:
         raise GuardViolationError("read length must be >= 1")
     end = addr + length - 1
@@ -448,7 +430,6 @@ def validate_xdata_read(profile: DutProfile, addr: int, length: int) -> None:
 
 
 def validate_cold_reset_allowed(profile: DutProfile, allow_cold_reset: bool) -> None:
-    """Guard 0xFC cold-reset command so stock firmware is never touched."""
     if not allow_cold_reset:
         raise GuardViolationError("cold-reset test requires explicit --test-cold-reset")
     if profile.fw_kind != "open":
@@ -462,7 +443,6 @@ def profile_from_info_and_sysfs(
     info: dict[str, Any],
     sysfs_info: dict[str, Any],
 ) -> DutProfile:
-    """Combine ms213x --json info output and Linux sysfs walk into a DutProfile."""
     usb = info.get("usb") or {}
     family = str(info.get("family") or usb.get("family_guess") or "unknown").lower()
     model = str(info.get("model") or usb.get("model_guess") or "unknown").lower()
@@ -557,7 +537,6 @@ def discover_dut(
     port: str | None = None,
     ms213x_bin: str = "ms213x",
 ) -> tuple[DutProfile, Ms213xCli]:
-    """Discover and profile the target MS213x device via ms213x CLI and sysfs."""
     cli = Ms213xCli(binary=ms213x_bin, port=port)
     resolved_port = port or ""
 
@@ -587,7 +566,6 @@ def discover_dut(
 
 
 def collect_host_info(port: str = "") -> dict[str, Any]:
-    """Collect host kernel, GPU, and USB host controller metadata."""
     host: dict[str, Any] = {
         "hostname": platform.node(),
         "kernel": platform.release(),
@@ -597,7 +575,6 @@ def collect_host_info(port: str = "") -> dict[str, Any]:
         "usb_hc": "unknown",
     }
 
-    # Detect DRM GPU cards.
     gpus: list[str] = []
     for card in sorted(glob.glob("/sys/class/drm/card[0-9]")):
         dev_link = os.path.join(card, "device")
@@ -614,7 +591,6 @@ def collect_host_info(port: str = "") -> dict[str, Any]:
     if gpus:
         host["gpu"] = ", ".join(gpus)
 
-    # Detect USB host controller for the DUT port if available.
     if port:
         bus_num = port.split("-", 1)[0]
         usb_bus = f"/sys/bus/usb/devices/usb{bus_num}"
@@ -632,7 +608,6 @@ def collect_host_info(port: str = "") -> dict[str, Any]:
 
 
 def wait_for_usb_port(port: str, timeout_s: float = 10.0) -> float | None:
-    """Wait until /sys/bus/usb/devices/<port> is present; return elapsed seconds."""
     target = os.path.join("/sys/bus/usb/devices", _normalize_port(port))
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout_s:

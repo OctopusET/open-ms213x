@@ -18,25 +18,20 @@ from . import STATUS_FAIL, STATUS_PASS, STATUS_SKIP, STATUS_WARN, make_check
 from .dut import DutProfile, Ms213xCli, wait_for_usb_port, walk_sysfs_usb
 from .v4l2 import V4L2Capture, capture_burst, enumerate_formats, open_close_storm
 
-# Expected advertised V4L2 fourccs per silicon family.
 EXPECTED_FORMATS_V2 = frozenset({"YUYV", "MJPG"})
 EXPECTED_FORMATS_V3 = frozenset({"YUYV", "NV12", "BGR3", "MJPG"})
 
-# Header layout constants for MacroSilicon 3C C3 SPI flash image.
 SPI_HEADER_LEN = 64
 SPI_MAGIC = b"\x3c\xc3"
 
 
 def parse_spi_header(raw: bytes) -> dict[str, Any]:
-    """Validate a 64-byte MacroSilicon 3C C3 SPI flash header (read-only)."""
     if len(raw) < 16:
         return {"valid": False, "error": f"header too short ({len(raw)} bytes)"}
     magic = raw[0:2]
     magic_ok = magic == SPI_MAGIC
-    # Big-endian code length field at bytes 2..4 (in 256-byte pages or raw field).
     code_len_field = (raw[2] << 8) | raw[3]
     flags = raw[4]
-    # Standard header checksum check: sum of bytes 0..15 or 0..63 mod 256 (informational).
     hdr_sum16 = sum(raw[:16]) & 0xFF
     sha256_hdr = hashlib.sha256(raw[:SPI_HEADER_LEN]).hexdigest()
     return {
@@ -51,7 +46,6 @@ def parse_spi_header(raw: bytes) -> dict[str, Any]:
 
 
 def _parse_v4l2_compliance(text: str) -> dict[str, int]:
-    """Parse summary line from v4l2-compliance output."""
     res = {"total": 0, "succeeded": 0, "failed": 0, "warnings": 0}
     m = re.search(
         r"Total for .+:\s*(\d+),\s*Succeeded:\s*(\d+),\s*Failed:\s*(\d+),\s*Warnings:\s*(\d+)",
@@ -107,7 +101,6 @@ def _run_descriptor_audit(
 ) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
 
-    # USB speed and bMaxPacketSize0.
     speed = profile.usb_speed_mbps
     mps0 = profile.bmaxpacketsize0
     if speed >= 5000:
@@ -128,7 +121,6 @@ def _run_descriptor_audit(
         )
     )
 
-    # UVC advertised formats vs silicon family.
     advertised = {f["fourcc"] for f in formats}
     malformed = [fc for fc in advertised if "?" in fc or len(fc) != 4]
     expected = EXPECTED_FORMATS_V3 if profile.family == "v3" else EXPECTED_FORMATS_V2
@@ -151,7 +143,6 @@ def _run_descriptor_audit(
         )
     )
 
-    # UAC 1.0 alt settings.
     alts = profile.uac_alts
     if alts:
         has_48k = any(48000 in (a.get("sample_rates") or []) for a in alts)
@@ -169,7 +160,6 @@ def _run_descriptor_audit(
         )
     )
 
-    # HID interface presence.
     hid_ok = profile.hid_if >= 0
     checks.append(
         make_check(
@@ -187,7 +177,6 @@ def _run_probe_commit_matrix(
     formats: list[dict[str, Any]],
     frames_per_mode: int = 10,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Probe/commit every advertised (fourcc, WxH, fps) and count zero-byte/error frames."""
     mode_results: list[dict[str, Any]] = []
     total_zlen = 0
     total_err = 0
@@ -263,7 +252,6 @@ def _run_hid_jitter_under_stream(
     vdev: str,
     duration_s: float = 10.0,
 ) -> dict[str, Any]:
-    """Stream 1080p60 YUYV (1080p30 on USB2) while polling HID status concurrently."""
     fps = 60.0 if profile.usb_speed_mbps >= 5000 else 30.0
     interval_ms = profile.min_poll_ms()
 
@@ -478,7 +466,6 @@ def _run_cold_reset_cycles(
     work_dir: str,
     cycles: int = 5,
 ) -> dict[str, Any]:
-    """Opt-in Mask ROM cold-reset verification (open CAP2_COLD_RESET only)."""
     if profile.fw_kind != "open" or not profile.supports_cold_reset:
         return make_check(
             "cold_reset_cycles",
@@ -549,7 +536,6 @@ def run_tier0(
     cold_reset_cycles: int = 5,
     hid_jitter_s: float = 10.0,
 ) -> dict[str, Any]:
-    """Execute Tier 0: zero-HDMI USB, V4L2, HID jitter, EDID, and flash audit."""
     os.makedirs(work_dir, exist_ok=True)
     checks: list[dict[str, Any]] = []
     vdev = profile.primary_video_dev

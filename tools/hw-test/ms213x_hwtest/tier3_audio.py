@@ -39,7 +39,6 @@ _BH7_MAINLOBE_HALF = 7
 
 
 def bh7_window(n: int) -> list[float]:
-    """Periodic 7-term Blackman-Harris window (sidelobes < -180 dB for 24-bit SNR)."""
     if n <= 1:
         return [1.0] * n
     a0, a1, a2, a3, a4, a5, a6 = _BH7_COEFFS
@@ -57,7 +56,6 @@ def bh7_window(n: int) -> list[float]:
 
 
 def bh4_window(n: int) -> list[float]:
-    """Periodic 4-term Blackman-Harris window (sidelobes < -92 dB)."""
     a0, a1, a2, a3 = 0.35875, 0.48829, 0.14128, 0.01168
     if n <= 1:
         return [1.0] * n
@@ -72,12 +70,10 @@ def bh4_window(n: int) -> list[float]:
 
 
 def fft_radix2(samples: list[float | complex]) -> list[complex]:
-    """Iterative pure-Python Cooley-Tukey radix-2 FFT (zero external deps)."""
     n = len(samples)
     if n == 0 or (n & (n - 1)) != 0:
         raise ValueError(f"FFT length must be a power of 2, got {n}")
 
-    # Bit-reversal permutation.
     out = [complex(x) for x in samples]
     j = 0
     for i in range(1, n):
@@ -89,7 +85,6 @@ def fft_radix2(samples: list[float | complex]) -> list[complex]:
         if i < j:
             out[i], out[j] = out[j], out[i]
 
-    # Butterfly stages.
     length = 2
     while length <= n:
         half = length >> 1
@@ -108,7 +103,6 @@ def fft_radix2(samples: list[float | complex]) -> list[complex]:
 
 
 def _mag_spectrum(samples: list[float], n_fft: int) -> tuple[list[float], float]:
-    """Compute single-sided magnitude spectrum with 7-term BH windowing."""
     if len(samples) < n_fft:
         padded = list(samples) + [0.0] * (n_fft - len(samples))
     else:
@@ -131,7 +125,6 @@ def bin_energy_db(
     target_hz: float,
     span_bins: int = _BH7_MAINLOBE_HALF,
 ) -> float:
-    """Measure integrated narrowband tone amplitude (dBFS) around target_hz."""
     n_fft = (len(mags) - 1) * 2
     center = int(round(target_hz * n_fft / float(sample_rate)))
     lo = max(1, center - span_bins)
@@ -147,7 +140,6 @@ def analyze_tone_channel(
     expected_hz: float,
     n_fft: int = 16384,
 ) -> dict[str, Any]:
-    """Measure peak frequency, ppm error, amplitude dBFS, SNR, THD, DC, and clicks."""
     n_use = n_fft
     while n_use > len(samples) and n_use > 1024:
         n_use >>= 1
@@ -178,12 +170,10 @@ def analyze_tone_channel(
     peak_hz = (peak_bin + delta) * df
     freq_err_ppm = ((peak_hz - expected_hz) / expected_hz) * 1e6 if expected_hz > 0 else 0.0
 
-    # Fundamental power (mainlobe +/- 7 bins for 7-term BH).
     fund_lo = max(1, peak_bin - _BH7_MAINLOBE_HALF)
     fund_hi = min(len(mags) - 1, peak_bin + _BH7_MAINLOBE_HALF)
     fund_pwr = sum(mags[k] ** 2 for k in range(fund_lo, fund_hi + 1))
 
-    # Harmonics 2..5.
     harm_bins: set[int] = set()
     harm_pwr = 0.0
     for h in range(2, 6):
@@ -193,7 +183,6 @@ def analyze_tone_channel(
                 harm_bins.add(k)
                 harm_pwr += mags[k] ** 2
 
-    # Noise power outside DC, fundamental, and harmonics.
     noise_pwr = 0.0
     for k in range(dc_excl, len(mags)):
         if fund_lo <= k <= fund_hi or k in harm_bins:
@@ -229,7 +218,6 @@ def generate_multitone_pcm(
     amp_dbfs: float = -12.0,
     bit_depth: int = 16,
 ) -> list[list[float]]:
-    """Generate normalized float PCM channels [-1, 1] with distinct tone per channel."""
     n_samples = int(round(sample_rate * duration_s))
     amp = 10.0 ** (amp_dbfs / 20.0)
     # Quantize to target bit depth to simulate realistic PCM generation.
@@ -247,7 +235,6 @@ def encode_wav_bytes(
     sample_rate: int = 48000,
     bit_depth: int = 16,
 ) -> bytes:
-    """Encode normalized multi-channel float PCM to standard WAV bytes (16-bit or 24-bit)."""
     n_ch = len(channels)
     n_frames = len(channels[0]) if channels else 0
     sampwidth = bit_depth // 8
@@ -284,7 +271,6 @@ def encode_wav_bytes(
 
 
 def decode_wav_bytes(wav_bytes: bytes) -> tuple[int, int, list[list[float]]]:
-    """Decode 16-bit, 24-bit, or 32-bit PCM WAV bytes into per-channel float arrays."""
     with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
         n_ch = wf.getnchannels()
         sw = wf.getsampwidth()
@@ -328,7 +314,6 @@ def analyze_2ch_pcm(
     bit_depth: int = 16,
     freqs_hz: list[float] | None = None,
 ) -> dict[str, Any]:
-    """Analyze stereo 2ch multi-tone capture for SNR, THD, ppm drift, and L/R crosstalk."""
     tones = freqs_hz or TONES_2CH
     if len(channels) < 2:
         return {"status": STATUS_FAIL, "error": f"expected 2 channels, got {len(channels)}"}
@@ -382,7 +367,6 @@ def analyze_6ch_matrix(
     sample_rate: int = 48000,
     freqs_hz: list[float] | None = None,
 ) -> dict[str, Any]:
-    """Build 6x6 slot-vs-tone energy matrix and auto-classify SMPTE 5.1 vs CEA-861 swap."""
     tones = freqs_hz or TONES_6CH
     if len(channels) < 6:
         return {
@@ -420,7 +404,6 @@ def analyze_6ch_matrix(
                     if xt > worst_crosstalk:
                         worst_crosstalk = xt
 
-    # Classify mapping.
     if dominant_tone_per_slot == [0, 1, 2, 3, 4, 5]:
         detected = "SMPTE_5_1"
         cea_swap = False
@@ -466,7 +449,6 @@ def _run_alsa_loopback_capture(
     bit_depth: int,
     duration_s: float,
 ) -> tuple[bool, str, float]:
-    """Run synchronized aplay -> arecord loopback and return (ok, msg, elapsed_s)."""
     fmt = "S24_3LE" if bit_depth == 24 else "S16_LE"
     rec_dur = max(1, int(math.ceil(duration_s)))
 
@@ -516,7 +498,6 @@ def _run_mode_switch_audio_recovery(
     display: DisplayDriver,
     work_dir: str,
 ) -> dict[str, Any]:
-    """Keep continuous audio running across video mode switches & DPMS; catch EIO."""
     if not display.supports_automation():
         return make_check("audio_mode_recovery", STATUS_SKIP, "manual HDMI source")
 
@@ -567,7 +548,6 @@ def _run_mode_switch_audio_recovery(
     if os.path.isfile(out_wav) and not eio_hit:
         with open(out_wav, "rb") as fh:
             sr, bd, chs = decode_wav_bytes(fh.read())
-        # Check tail 1.5s recovered clean tone.
         tail_n = min(len(chs[0]), int(sr * 1.5))
         tail_res = analyze_2ch_pcm([c[-tail_n:] for c in chs], sr, bd)
         post_ok = tail_res["status"] == STATUS_PASS
@@ -588,7 +568,6 @@ def run_tier3(
     hdmi_alsa: str = "",
     drift_s: float = 15.0,
 ) -> dict[str, Any]:
-    """Execute Tier 3: 2ch/6ch multi-tone FFT, channel-order, recovery, and clock drift."""
     os.makedirs(work_dir, exist_ok=True)
     checks: list[dict[str, Any]] = []
     cap_dev = profile.alsa_capture_dev
@@ -602,7 +581,6 @@ def run_tier3(
         checks.append(make_check("audio_tools", STATUS_SKIP, "aplay/arecord not in PATH"))
         return {"checks": checks, "pcm_2ch": {}, "pcm_6ch": {}, "drift_ppm": None}
 
-    # 1. 2ch 48k/16b test.
     pcm_2ch_res: dict[str, Any] = {}
     in_2ch = os.path.join(work_dir, "tone_2ch_48k.wav")
     out_2ch = os.path.join(work_dir, "cap_2ch_48k.wav")
@@ -626,7 +604,6 @@ def run_tier3(
             )
         )
 
-    # 2. 6ch / 5.1 channel order and crosstalk matrix (when 6ch alt is advertised).
     pcm_6ch_res: dict[str, Any] = {}
     if profile.has_6ch_audio:
         in_6ch = os.path.join(work_dir, "tone_6ch_48k.wav")
@@ -654,11 +631,9 @@ def run_tier3(
     else:
         checks.append(make_check("audio_6ch_matrix", STATUS_SKIP, "6ch UAC alt not advertised"))
 
-    # 3. Mode-switch audio recovery.
     rec_check = _run_mode_switch_audio_recovery(hdmi_alsa, cap_dev, display, work_dir)
     checks.append(rec_check)
 
-    # 4. Sample-rate clock drift measurement.
     drift_ppm: float | None = None
     fs_actual: float | None = None
     in_drift = os.path.join(work_dir, "tone_drift.wav")

@@ -20,13 +20,11 @@
 #include "hud.h"
 #endif
 
-/* DWC HDMI RX controller reset domains */
 #define HDMI_RX_CTRL_MAIN           0x00001UL
 #define HDMI_RX_CTRL_MODET          0x00002UL
 #define HDMI_RX_CTRL_HDMI           0x00004UL
 #define HDMI_RX_CTRL_AUD            0x00010UL
 
-/* Synopsys PHY Gen3 indirect I2CM port constants */
 #define PHYG3_CTRL_REPROGRAM        0x00000052UL
 #define PHYG3_CTRL_NORMAL           0x00000050UL
 #define IREG_CMD_WRITE              1UL
@@ -35,7 +33,6 @@
 #define IREG_DONE                   1U
 #define IREG_TIMEOUT                5000U
 
-/* Synopsys PHY Gen3 register indices */
 #define PHY_CMU_CONFIG              0x02U
 #define PHY_SYSTEM_CONFIG           0x03U
 #define PHY_MAIN_FSM_OVERRIDE2      0x08U
@@ -61,7 +58,6 @@
 #define PHY_EQ_WORD_P1              0x011FU
 #define PHY_EQ_WORD_P2              0x211FU
 
-/* Interrupt status bitmasks */
 #define CLK_CHANGE_ISTS             (1UL << 6)
 #define AKSV_RCV_ISTS               (1UL << 25)
 #define HDCP_STS_ENC_BIT            (1UL << 9)
@@ -79,7 +75,6 @@
 #define MDT_CHANGE_MASK             0x2045UL
 #define MDT_VALID_ISTS              0xFE6FUL
 
-/* Timing measurement and lock FSM thresholds */
 #define MD_STS_SYNC_VALID           0x1107UL
 #define MDT_MIN                     50U
 #define MDT_MAX_HACTIVE             4096U
@@ -1372,7 +1367,6 @@ static void telemetry_mirror_update(void) MS_SAMEBANK
     tm[0x1AU] = iec958_fs_code;
 }
 
-/* Non-blocking 10 ms tick HDMI RX lock FSM (fixes vendor tiliqua #180 warm-boot wedge). */
 void hdmi_rx_poll(void)
 {
     uint8_t src_det;

@@ -1000,7 +1000,6 @@ void vehc_apply_pu(uint8_t dirty_mask, uint8_t brt, uint8_t con, uint8_t hue, ui
 
 void video_init(void)
 {
-    /* 1. Pre-PLL and pad setup */
 #if MS_IS_S_SERIES
     XBYTE[REG_S_MJPEG_TICK_F151] |= 0xFFU;
     XBYTE[REG_S_MJPEG_TICK_F150]  = 0x40U;
@@ -1033,10 +1032,8 @@ void video_init(void)
     XBYTE[REG_UNIT_OFF] |= 0x16U;
 #endif
 
-    /* 2. DWC HDMI RX core & Synopsys PHY Gen3 init */
     hdmirx_init((uint32_t)MS_CPU_MHZ * 1000000UL);
 
-    /* 3. Input staging, RX/SDRAM front-end, and analog EQ sweep */
 #if MS_IS_S_SERIES
     XBYTE[REG_S_IN_FMT]  = 0x10U;
     XBYTE[REG_S_IN_WIN]  = 0x08U;
@@ -1091,7 +1088,6 @@ void video_init(void)
     XBYTE[REG_RX_F581] |= 0x01U;
     XBYTE[REG_RX_F58B] |= 0x80U;
 
-    /* 4. VEHC defaults and colorbar test pattern */
 #if !MS_IS_S_SERIES
     XBYTE[REG_PIC_F65F]    = (XBYTE[REG_PIC_F65F] & (uint8_t)~0x3FU) | 0x06U;
     XBYTE[REG_PIC_F65A]   &= (uint8_t)~0x7EU;
@@ -1112,7 +1108,6 @@ void video_init(void)
     XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
     XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
 
-    /* 5. Seed valid progressive timing, MJPEG Q-table, audio, HDMI TX, scaler + recycle */
     in_predec_4k = 0U;
     usb_was_asleep = 0U;
     mjpeg_init();
@@ -1147,7 +1142,6 @@ void video_init(void)
     fracpll_enable(0U);
 #endif
 
-    /* 6. Load open fallback EDID into 0xF900..0xF9FF with non-blocking boot HPD hold */
     edid_init();
 
 #if MS_IS_S_SERIES
@@ -1684,7 +1678,6 @@ void stream_state_sync(void)
     }
 #endif
 
-    /* Apply UAC mute updates outside EA=0. */
     if (aud_mute_dirty != 0U) {
         EA = 0;
         aud_mute_dirty = 0U;

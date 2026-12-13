@@ -10,7 +10,6 @@
 #include "uvc.h"
 #include "uac.h"
 
-/* Standard USB Chapter 9 request codes */
 #define USB_REQ_GET_STATUS          0x00U
 #define USB_REQ_CLEAR_FEATURE       0x01U
 #define USB_REQ_SET_FEATURE         0x03U
@@ -23,7 +22,6 @@
 #define USB_REQ_SET_SEL             0x30U
 #define USB_REQ_SET_ISOCH_DELAY     0x31U
 
-/* Descriptor types */
 #define USB_DT_DEVICE               0x01U
 #define USB_DT_CONFIG               0x02U
 #define USB_DT_STRING               0x03U
@@ -656,7 +654,6 @@ void usb_setup_dispatch(void) MS_NONBANKED
         }
     }
 
-    /* Vendor, reserved, and unknown class requests STALL cleanly. */
 stall:
     dwc.ep0_stall = 1U;
 }

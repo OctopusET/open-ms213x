@@ -17,7 +17,6 @@
 #define OSD_MAX_CANVAS_W        1920U
 #define OSD_MAX_CANVAS_H        1080U
 
-/* Exported runtime state (accessible by audio.c, scaler.c, video.c, and tests) */
 extern __xdata uint8_t  osd_logo_active;
 extern __xdata uint8_t  osd_nosig_ready;
 extern __xdata uint16_t osd_row_idx;

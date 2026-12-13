@@ -757,7 +757,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
     uint8_t sel;
     uint8_t sctl;
 
-    /* Clear stale H-crop window outside non-standard 4K custom offsets (fixes ustreamer #282). */
+    /* Clear stale H-crop window outside non-standard 4K custom offsets. */
     if (sc_predec == 0U)
         XBYTE[REG_IN_WIN_CTRL] &= (uint8_t)~IN_WIN_CUSTOM;
 

@@ -55,7 +55,6 @@ def _clamp_u8(val: float) -> int:
 
 
 def srgb_to_lab(rgb: tuple[float, float, float]) -> tuple[float, float, float]:
-    """Convert 8-bit sRGB tuple (0..255) to CIE L*a*b* (D65)."""
     lin: list[float] = []
     for c in rgb:
         s = max(0.0, min(1.0, c / 255.0))
@@ -76,7 +75,6 @@ def srgb_to_lab(rgb: tuple[float, float, float]) -> tuple[float, float, float]:
 
 
 def delta_e76(rgb1: tuple[float, float, float], rgb2: tuple[float, float, float]) -> float:
-    """Compute CIE76 color difference between two sRGB tuples."""
     l1, a1, b1 = srgb_to_lab(rgb1)
     l2, a2, b2 = srgb_to_lab(rgb2)
     return math.sqrt((l1 - l2) ** 2 + (a1 - a2) ** 2 + (b1 - b2) ** 2)
@@ -89,7 +87,6 @@ def rgb_euclidean(rgb1: tuple[float, float, float], rgb2: tuple[float, float, fl
 
 
 def encode_rgb24_to_yuy2_bt709(rgb_bytes: bytes, width: int, height: int) -> bytes:
-    """Encode RGB24 bytes to full-range BT.709 YUY2 (helper for offline tests)."""
     if _np is not None:
         arr = _np.frombuffer(rgb_bytes, dtype=_np.uint8).reshape((height, width, 3)).astype(_np.float32)
         r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
@@ -122,7 +119,6 @@ def encode_rgb24_to_yuy2_bt709(rgb_bytes: bytes, width: int, height: int) -> byt
 
 
 def encode_rgb24_to_nv12_bt709(rgb_bytes: bytes, width: int, height: int) -> bytes:
-    """Encode RGB24 bytes to full-range BT.709 NV12 (helper for offline tests)."""
     if _np is not None:
         arr = _np.frombuffer(rgb_bytes, dtype=_np.uint8).reshape((height, width, 3)).astype(_np.float32)
         r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
@@ -171,7 +167,6 @@ def decode_frame_to_rgb24(
     matrix: str = "bt709",
     force_pure_python: bool = False,
 ) -> bytes:
-    """Decode BGR3, RGB3, YUYV/YUY2, NV12, or MJPG frame bytes into packed RGB24."""
     fc = fourcc.upper()
     if fc == "RGB3":
         return data[: width * height * 3]
@@ -187,7 +182,6 @@ def decode_frame_to_rgb24(
         out[2::3] = mv[0 : width * height * 3 : 3]
         return bytes(out)
 
-    # Full-range YCbCr -> RGB coefficients.
     if matrix == "bt601":
         kr_cr, kg_cb, kg_cr, kb_cb = 1.402, -0.344136, -0.714136, 1.772
     else:
@@ -313,7 +307,6 @@ def _mean_rgb_rect(rgb_bytes: bytes, width: int, rect: Rect) -> tuple[float, flo
 
 
 def _classify_corner_color(rgb: tuple[float, float, float]) -> str:
-    """Match an observed corner mean RGB against R/G/B/W fiducial colors."""
     candidates = {
         "R": (255.0, 0.0, 0.0),
         "G": (0.0, 255.0, 0.0),
@@ -334,7 +327,6 @@ def detect_orientation_and_channels(
     rgb_bytes: bytes,
     spec: ChartSpec,
 ) -> dict[str, Any]:
-    """Inspect the 4 corner fiducials to flag upside-down RGB24, mirror, or BGR swap."""
     obs_rgb = {k: _mean_rgb_rect(rgb_bytes, spec.width, r) for k, r in spec.corners.items()}
     sig = (
         _classify_corner_color(obs_rgb["TL"]),
@@ -343,8 +335,6 @@ def detect_orientation_and_channels(
         _classify_corner_color(obs_rgb["BR"]),
     )
 
-    # Expected normal signature: (R, G, B, W)
-    # Test all 8 combinations of (flip_v, flip_h, swap_rb).
     def transform_sig(flip_v: bool, flip_h: bool, swap_rb: bool) -> tuple[str, str, str, str]:
         tl, tr, bl, br = "R", "G", "B", "W"
         if flip_v:
@@ -445,7 +435,6 @@ def _stripe_modulation_pct(
     rect: Rect,
     mode: str = "luma",
 ) -> float:
-    """Measure modulation % in a 1-px/2-px stripe or chroma pattern ROI."""
     inner = rect.inset(max(4, rect.width // 10), max(4, rect.height // 10))
     vals: list[float] = []
 
@@ -492,11 +481,10 @@ def _analyze_slanted_edge(
     rgb_bytes: bytes,
     spec: ChartSpec,
 ) -> dict[str, Any]:
-    """Compute oversampled ESF, 10-90% width (px), and overshoot/undershoot ringing %."""
     r = spec.slanted_edge
     inner = r.inset(max(6, r.width // 10), max(4, r.height // 10))
     bins: dict[int, list[float]] = {}
-    bins_per_px = 4  # 4x oversampling
+    bins_per_px = 4
     window_px = 8
     stride = spec.width * 3
 
@@ -536,7 +524,6 @@ def _analyze_slanted_edge(
             "esf_y": esf_vals,
         }
 
-    # Estimate low and high plateaus from outer 25% tails.
     tail = max(2, len(esf_vals) // 5)
     lo_plat = sum(esf_vals[:tail]) / tail
     hi_plat = sum(esf_vals[-tail:]) / tail
@@ -547,7 +534,6 @@ def _analyze_slanted_edge(
     overshoot_pct = max(0.0, ((max_v - hi_plat) / step) * 100.0)
     undershoot_pct = max(0.0, ((lo_plat - min_v) / step) * 100.0)
 
-    # 10% and 90% crossing points via linear interpolation.
     t10 = lo_plat + 0.10 * step
     t90 = lo_plat + 0.90 * step
 
@@ -575,7 +561,6 @@ def _analyze_slanted_edge(
 
 
 def _analyze_vstep(rgb_bytes: bytes, width: int, rect: Rect) -> dict[str, float]:
-    """Measure horizontal step overshoot/undershoot across a vertical boundary."""
     inner = rect.inset(max(4, rect.width // 12), max(4, rect.height // 8))
     stride = width * 3
     profile: list[float] = []
@@ -599,7 +584,6 @@ def _analyze_vstep(rgb_bytes: bytes, width: int, rect: Rect) -> dict[str, float]
 
 
 def _crop_proof_strip_b64(rgb_bytes: bytes, width: int, rect: Rect, max_w: int = 160, max_h: int = 80) -> str:
-    """Export a cropped 1:1 PNG proof strip as a base64 data URI."""
     cw = min(max_w, rect.width)
     ch = min(max_h, rect.height)
     if cw <= 0 or ch <= 0:
@@ -620,7 +604,6 @@ def analyze_chart_rgb24(
     spec: ChartSpec,
     include_proof_strips: bool = False,
 ) -> dict[str, Any]:
-    """Run full mathematical video quality analysis on a captured RGB24 chart frame."""
     orient = detect_orientation_and_channels(rgb_bytes, spec)
     work_rgb = _apply_virtual_correction(
         rgb_bytes,
@@ -631,7 +614,6 @@ def analyze_chart_rgb24(
         orient["bgr_swapped"],
     )
 
-    # 11 color and range patches.
     patch_metrics: dict[str, dict[str, Any]] = {}
     de_list: list[float] = []
     rgb_err_list: list[float] = []
@@ -648,14 +630,12 @@ def analyze_chart_rgb24(
             "rgb_err": round(re_d, 2),
         }
 
-    # Range crush check.
     blk0 = sum(patch_metrics["Black0"]["observed"]) / 3.0
     wht255 = sum(patch_metrics["White255"]["observed"]) / 3.0
     lim_blk = sum(patch_metrics["LimBlk16"]["observed"]) / 3.0
     lim_wht = sum(patch_metrics["LimWht235"]["observed"]) / 3.0
     range_ok = (blk0 <= 2.5) and (wht255 >= 252.5) and (lim_blk - blk0 >= 8.0) and (wht255 - lim_wht >= 8.0)
 
-    # 16-step grayscale linearity.
     gray_obs: list[float] = []
     gray_errs: list[float] = []
     for expected_val, rect in spec.gray_steps:
@@ -665,7 +645,6 @@ def analyze_chart_rgb24(
         gray_errs.append(abs(luma - expected_val))
     gray_monotonic = all(gray_obs[i] <= gray_obs[i + 1] + 0.5 for i in range(len(gray_obs) - 1))
 
-    # Sharpness and chroma subsampling modulation %.
     v1_mod = _stripe_modulation_pct(work_rgb, spec.width, spec.v1_stripe, "luma")
     v2_mod = _stripe_modulation_pct(work_rgb, spec.width, spec.v2_stripe, "luma")
     h1_mod = _stripe_modulation_pct(work_rgb, spec.width, spec.h1_stripe, "luma")
@@ -673,7 +652,6 @@ def analyze_chart_rgb24(
     rg1_mod = _stripe_modulation_pct(work_rgb, spec.width, spec.rg_1px, "rg")
     rb1_mod = _stripe_modulation_pct(work_rgb, spec.width, spec.rb_1px, "rb")
 
-    # Slanted edge & vertical steps.
     slanted = _analyze_slanted_edge(work_rgb, spec)
     vstep_mid = _analyze_vstep(work_rgb, spec.width, spec.vstep_40_215)
     vstep_full = _analyze_vstep(work_rgb, spec.width, spec.vstep_0_255)
@@ -727,7 +705,6 @@ def analyze_chart_rgb24(
 
 
 def score_format_metrics(fourcc: str, metrics: dict[str, Any]) -> tuple[str, str]:
-    """Evaluate objective pass/fail thresholds for a captured pixel format."""
     issues: list[str] = []
     fc = fourcc.upper()
 
@@ -761,7 +738,6 @@ def score_format_metrics(fourcc: str, metrics: dict[str, Any]) -> tuple[str, str
 
 
 def _run_pu_sanity(vdev: str, spec: ChartSpec) -> dict[str, Any]:
-    """Nudge brightness and saturation off neutral, verify response, and restore."""
     bri_meta = query_ctrl(vdev, V4L2_CID_BRIGHTNESS)
     sat_meta = query_ctrl(vdev, V4L2_CID_SATURATION)
     if not bri_meta and not sat_meta:
@@ -822,7 +798,6 @@ def _run_pu_sanity(vdev: str, spec: ChartSpec) -> dict[str, Any]:
 def analyze_latency_samples(
     samples: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Compute latency percentiles, tear/repeat/skip counts, and clock-slip plateaus."""
     lat_ms: list[float] = []
     torn = 0
     repeated = 0
@@ -877,7 +852,6 @@ def run_tier1(
     run_latency: bool = False,
     latency_duration_s: float = 180.0,
 ) -> dict[str, Any]:
-    """Execute Tier 1: HDMI loopback video fidelity across all advertised formats."""
     os.makedirs(work_dir, exist_ok=True)
     checks: list[dict[str, Any]] = []
     formats_out: dict[str, Any] = {}
@@ -961,7 +935,6 @@ def run_tier1(
 
         latency_res: dict[str, Any] = {}
         if run_latency:
-            # Capture frames with live barcode stamp decoding when source presents stamps.
             samples: list[dict[str, Any]] = []
             t_end = time.monotonic() + min(latency_duration_s, 300.0)
             try:

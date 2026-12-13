@@ -157,7 +157,6 @@ void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
     XBYTE[REG_MJPEG_CTRL] = 0x00U;
     XBYTE[REG_MJPEG_CTRL] = 0x01U;
 
-    /* 2. Disarm encoder head. */
     XBYTE[REG_MJPEG_HEAD]      = 0x00U;
     XBYTE[REG_MJPEG_HEAD + 1U] = 0x00U;
     XBYTE[REG_MJPEG_HEAD + 2U] = 0x00U;
@@ -247,7 +246,6 @@ void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
     XBYTE[REG_MJPEG_ENC_HEIGHT]      = (uint8_t)h;
     XBYTE[REG_MJPEG_ENC_HEIGHT + 1U] = (uint8_t)(h >> 8);
 
-    /* 14. Arm encoder head. */
     XBYTE[REG_MJPEG_HEAD]      = 0x00U;
     XBYTE[REG_MJPEG_HEAD + 1U] = 0x00U;
     XBYTE[REG_MJPEG_HEAD + 2U] = 0x00U;

@@ -5,7 +5,6 @@
 #include <stdint.h>
 #include "config.h"
 
-/* DWC3 Window A MMIO register offsets */
 #define DWC3_GCTL                       0xC110U
 #define DWC3_GUCTL1                     0xC11CU
 #define DWC3_GHWPARAMS3                 0xC14CU
@@ -70,29 +69,24 @@
 #define USB_SPEED_HIGH                  3U
 #define USB_SPEED_SUPER                 5U
 
-/* USB device states */
 #define USB_STATE_DEFAULT               0U
 #define USB_STATE_ADDRESS               1U
 #define USB_STATE_CONFIGURED            2U
 
-/* EP0 control states */
 #define EP0_SETUP_PHASE                 1U
 #define EP0_DATA_PHASE                  2U
 #define EP0_STATUS_PHASE                3U
 
-/* Physical endpoint indices */
 #define DWC3_MAX_EPS                    10U
 #define DWC3_EP_AUDIO_IN                5U
 #define DWC3_EP_VIDEO_IN                7U
 #define DWC3_EP_HID_IN                  9U
 
-/* Endpoint flags */
 #define DWC3_EP_ENABLED                 0x01U
 #define DWC3_EP_STALL                   0x02U
 #define DWC3_EP_TRANSFER_STARTED        0x04U
 #define DWC3_EP_END_TRANSFER_PENDING    0x08U
 
-/* DEPCMD opcodes and flags */
 #define DWC3_DEPCMD_SETEPCONFIG         0x01UL
 #define DWC3_DEPCMD_SETTRANSFRESOURCE   0x02UL
 #define DWC3_DEPCMD_SETSTALL            0x04UL
@@ -107,11 +101,9 @@
 #define DWC3_DEPCMD_CLEARPENDIN         (1UL << 11)
 #define DWC3_DEPCMD_PARAM(x)            ((uint32_t)(x) << 16)
 
-/* DEPCFG action bits */
 #define DWC3_DEPCFG_ACTION_INIT         (0UL << 30)
 #define DWC3_DEPCFG_ACTION_MODIFY       (2UL << 30)
 
-/* TRB control words */
 #define DWC3_TRB_CTRL_NORMAL_NOIOC      0x00000011UL
 #define DWC3_TRB_CTRL_NORMAL            0x00000811UL
 #define DWC3_TRB_CTRL_ISOC_FIRST        0x00000461UL
@@ -121,7 +113,6 @@
 #define DWC3_TRB_CTRL_STATUS3           0x00000C43UL
 #define DWC3_TRB_CTRL_DATA              0x00000C53UL
 
-/* DEPEVT types and status codes */
 #define DWC3_DEPEVT_XFERCOMPLETE        1U
 #define DWC3_DEPEVT_XFERINPROGRESS      2U
 #define DWC3_DEPEVT_XFERNOTREADY        3U
@@ -129,7 +120,6 @@
 #define DEPEVT_STATUS_CONTROL_DATA      1U
 #define DEPEVT_STATUS_CONTROL_STATUS    2U
 
-/* DEVT types */
 #define DWC3_DEVT_DISCONN               0U
 #define DWC3_DEVT_USBRST                1U
 #define DWC3_DEVT_CONNECTDONE           2U
@@ -182,7 +172,6 @@ void dma_write_xdata(uint16_t dma_addr, const __xdata uint8_t *src, uint16_t len
 void dma_write_code(uint16_t dma_addr, const __code uint8_t *src, uint16_t len) MS_NONBANKED;
 void dma_read_xdata(uint16_t dma_addr, __xdata uint8_t *dst, uint16_t len) MS_NONBANKED;
 
-/* DWC3 core / gadget / event ring */
 void dwc3_dctl_write_safe(uint32_t val) MS_NONBANKED;
 uint8_t dwc3_send_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t par0, uint32_t par1, uint32_t par2) MS_NONBANKED;
 void dwc3_ep0_out_start(void) MS_NONBANKED;

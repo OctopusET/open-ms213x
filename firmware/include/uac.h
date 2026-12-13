@@ -5,7 +5,6 @@
 #include <stdint.h>
 #include "config.h"
 
-/* UAC 1.0 interface numbers and entity IDs */
 #define UAC_IF_AC               2U
 #define UAC_IF_AS               3U
 #define UAC_IF_AC2_NONE         0xFFU
@@ -13,17 +12,14 @@
 #define UAC_ENTITY_FU           2U
 #define UAC_ENTITY_OT           3U
 
-/* UAC 1.0 class-specific request codes */
 #define UAC_SET_CUR             0x01U
 #define UAC_GET_CUR             0x81U
 #define UAC_GET_MIN             0x82U
 #define UAC_GET_MAX             0x83U
 #define UAC_GET_RES             0x84U
 
-/* Feature Unit control selector */
 #define UAC_FU_MUTE_CONTROL     0x01U
 
-/* Active audio streaming alt setting and host mute state (shared with audio.c) */
 extern volatile __xdata uint8_t alt_aud;
 extern volatile __xdata uint8_t host_aud_mute;
 extern volatile __xdata uint8_t aud_mute_dirty;

@@ -665,7 +665,6 @@ void edid_filter_on_runtime_cmd(uint8_t action, uint8_t hold_ticks)
     edid_fsm_state = EDID_ST_HPD_HOLD;
 }
 
-/* Non-blocking 10 ms live DDC hotplug FSM (fixes tiliqua #180 cold-only EDID read). */
 void edid_task(void)
 {
     uint8_t sink_hpd = (XBYTE[REG_HD_TX_SHELL_STATUS] & 0x01U) ? 1U : 0U;

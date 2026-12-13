@@ -179,9 +179,7 @@ void audio_rate_publish(uint32_t rate_hz, uint32_t ref_hz)
 }
 #endif
 
-/* Fixed stock bugs:
- * 1) n16 kept 16-bit so 400 <= rate <= 781 never wraps 256..500 mod 256.
- * 2) pkt_size clamped <= 0x100 with initialized burst_sel = 6 (never uninitialized at 0x200). */
+/* Keep n16 16-bit (400..781 must not wrap mod 256) and clamp pkt_size <= 0x100 with burst_sel = 6. */
 void audio_clk_div_config(uint16_t rate, uint8_t x2)
 {
     uint16_t n16;
@@ -238,7 +236,7 @@ struct asp_rate_entry {
     uint16_t count_800hz;
 };
 
-/* Corrected 7-rate table (fixes vendor 44.1k MCLK 400 Hz typo -> 45158400 Hz). */
+/* 7-rate ASP MCLK table (44.1 kHz = 45,158,400 Hz). */
 static const __code struct asp_rate_entry asp_rates[7] = {
     { IEC958_FS_32000,  0x21U, 0x5000U }, /* 32 kHz * 256 * 2 / 800 */
     { IEC958_FS_44100,  0x20U, 0x3720U }, /* 44.1 kHz * 256 / 800 */
@@ -655,13 +653,11 @@ void audio_codec_poll(void)
 void audio_init(void)
 {
 #if MS_IS_S_SERIES
-    /* 1. S-series audio clock gates and rate triplets (0xF025..27 and 0xF084..86) */
     XBYTE[REG_RX_SYS_F061] |= 0x50U;
     audio_s_rate_set(48000UL);
     XBYTE[REG_RX_SYS_F061]  = (XBYTE[REG_RX_SYS_F061] & 0xCFU) | 0x20U;
 
-    /* 2. Audio clock / slot block (0xF0B0..0xF0BB) and default 2ch packing (0xD2A2/A4/A6 = 9).
-     * Crossbar 10 23 54 swaps CTA-861 LFE/FC into SMPTE 5.1 (FL,FR,FC,LFE,BL,BR) for 0x003F. */
+    /* Crossbar 10 23 54 swaps CTA-861 LFE/FC into SMPTE 5.1 (FL,FR,FC,LFE,BL,BR) for 0x003F. */
     XBYTE[REG_AUD_CLK_F0B9]  = 0x10U;
     XBYTE[REG_AUD_CLK_F0BA]  = 0x23U;
     XBYTE[REG_AUD_CLK_F0BB]  = 0x54U;
@@ -679,7 +675,6 @@ void audio_init(void)
     XBYTE[REG_AUD_CH_EN_D2A4] = 0x09U;
     XBYTE[REG_AUD_CH_EN_D2A6] = 0x09U;
 
-    /* 3. S-series ASRC / mixer routing (MS2130S uses HDMI RX direct, 0 TX/ASP writes) */
 #if MS_HAS_HDMI_TX || MS_HAS_EXT_CODEC
     XBYTE[REG_UNIT_OFF]      &= (uint8_t)~0x10U;
     XBYTE[REG_SYS_GATE]      |= 0x18U;
@@ -727,7 +722,6 @@ void audio_init(void)
     XBYTE[REG_AUD_MIX_D28E]   = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x03U) | 0x02U;
 #endif
 
-    /* 4. Fallback AUPLL divider and initial muted state */
     audio_clk_div_config(AUDIO_RATE_FALLBACK, 1U);
     iec958_fs_code = IEC958_FS_48000;
     cur_audio_rate_hz = 48000UL;
@@ -735,7 +729,6 @@ void audio_init(void)
     aupll_unlock_cnt = 0U;
     audio_mute_update();
 #else
-    /* 1. Audio clock / ASRC block (0xF0B0..0xF0B8) */
     XBYTE[REG_AUD_CLK_F0B1] |= 0xF3U;
     XBYTE[REG_AUD_CLK_F0B2]  = 0x0FU;
     XBYTE[REG_AUD_CLK_F0B3]  = 0x00U;
@@ -755,7 +748,6 @@ void audio_init(void)
     XBYTE[REG_AUD_MIX3 + 1U] = 0x00U;
     XBYTE[REG_AUD_MIX_SRC]  |= 0x01U;
 
-    /* 3. System audio clock and reset gates */
     XBYTE[REG_SYS_F00D]     |= 0x0CU;
     XBYTE[REG_RX_SYS_F061]  |= 0x40U;
     XBYTE[REG_AUD_GATE_F098]|= 0x11U;
@@ -763,13 +755,11 @@ void audio_init(void)
     XBYTE[REG_SYS_GATE]     |= 0x18U;
     XBYTE[REG_UNIT_OFF]     &= (uint8_t)~0x10U;
 
-    /* 4. Rate triplet and initial 48 kHz UAC shadow */
     XBYTE[REG_AUD_TRIPLE_0]  = 0x40U;
     XBYTE[REG_AUD_TRIPLE_1]  = 0x71U;
     XBYTE[REG_AUD_TRIPLE_2]  = 0x02U;
     audio_rate_publish(48000UL, AUDIO_RATE_REF_HZ);
 
-    /* 5. Fallback AUPLL divider and initial muted state */
     audio_clk_div_config(AUDIO_RATE_FALLBACK, 1U);
     iec958_fs_code = IEC958_FS_48000;
     cur_audio_rate_hz = 48000UL;

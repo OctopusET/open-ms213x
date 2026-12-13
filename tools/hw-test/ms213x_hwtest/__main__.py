@@ -187,7 +187,6 @@ def _cmd_compare(args: argparse.Namespace) -> int:
 
 
 def _inject_synthetic_halo(rgb: bytes, spec: Any) -> bytes:
-    """Inject a synthetic sharpening halo (+22% overshoot) on the slanted edge."""
     buf = bytearray(rgb)
     r = spec.slanted_edge
     stride = spec.width * 3
@@ -221,7 +220,6 @@ def _swap_rgb24_bgr(rgb: bytes) -> bytes:
 
 
 def run_self_tests() -> tuple[int, int]:
-    """Run offline self-test suite covering chart math, RGB24 flip, FFT, schema, and HTML."""
     passed = 0
     failed = 0
 
@@ -236,7 +234,6 @@ def run_self_tests() -> tuple[int, int]:
             traceback.print_exc(limit=3)
             failed += 1
 
-    # 1. Chart generation (both fast & pure-Python fallback) + PNG encoding.
     w, h = 640, 360
     chart_rgb, spec = generate_chart_rgb24(w, h)
 
@@ -264,7 +261,6 @@ def run_self_tests() -> tuple[int, int]:
 
     test("chart_identity_and_png_encoding", t_chart_identity)
 
-    # 2. Upside-down RGB24 detection (stock S-series vertical flip bug).
     def t_upside_down_rgb24() -> None:
         flipped = _flip_rgb24_vertical(chart_rgb, w, h)
         m = analyze_chart_rgb24(flipped, spec)
@@ -272,14 +268,12 @@ def run_self_tests() -> tuple[int, int]:
         assert m["flipped_v"] is True, "failed to detect upside-down RGB24"
         assert m["flipped_h"] is False
         assert m["bgr_swapped"] is False
-        # After virtual unflip, color accuracy is still computed accurately.
         assert m["mean_de76"] == 0.0
         st, detail = score_format_metrics("BGR3", m)
         assert st == STATUS_FAIL and "upside-down" in detail
 
     test("upside_down_rgb24_detection", t_upside_down_rgb24)
 
-    # 3. BGR channel swap and synthetic edge halo detection.
     def t_bgr_swap_and_halo() -> None:
         swapped = _swap_rgb24_bgr(chart_rgb)
         m_sw = analyze_chart_rgb24(swapped, spec)
@@ -298,7 +292,6 @@ def run_self_tests() -> tuple[int, int]:
 
     test("bgr_swap_and_halo_overshoot_detection", t_bgr_swap_and_halo)
 
-    # 4. YUY2 and NV12 full-range BT.709 encode/decode round-trip (both paths).
     def t_yuv_roundtrip() -> None:
         yuy2 = encode_rgb24_to_yuy2_bt709(chart_rgb, w, h)
         dec_yuy2 = decode_frame_to_rgb24(yuy2, "YUYV", w, h, matrix="bt709")
@@ -313,7 +306,6 @@ def run_self_tests() -> tuple[int, int]:
 
     test("yuy2_and_nv12_bt709_roundtrip", t_yuv_roundtrip)
 
-    # 5. Frame-stamp latency barcode round-trip & tear detection.
     def t_latency_barcode() -> None:
         clean = generate_stamp_frame_rgb24(1234, 320, 180)
         top_id, bot_id = decode_stamp_frame_rgb24(clean, 320, 180)
@@ -333,7 +325,6 @@ def run_self_tests() -> tuple[int, int]:
 
     test("latency_barcode_and_tear_detection", t_latency_barcode)
 
-    # 6. Pure-Python radix-2 FFT 2ch WAV round-trip.
     def t_audio_2ch_fft() -> None:
         pcm2 = generate_multitone_pcm(TONES_2CH, sample_rate=48000, duration_s=0.6, bit_depth=16)
         wav2 = encode_wav_bytes(pcm2, sample_rate=48000, bit_depth=16)
@@ -347,7 +338,6 @@ def run_self_tests() -> tuple[int, int]:
 
     test("pure_python_fft_2ch_multitone", t_audio_2ch_fft)
 
-    # 7. Pure-Python radix-2 FFT 6ch SMPTE 5.1 vs CEA-861 LFE/FC swap detection.
     def t_audio_6ch_smpte_vs_cea861() -> None:
         pcm6 = generate_multitone_pcm(TONES_6CH, sample_rate=48000, duration_s=0.6, bit_depth=16)
         res_smpte = analyze_6ch_matrix(pcm6, sample_rate=48000)
@@ -366,7 +356,6 @@ def run_self_tests() -> tuple[int, int]:
 
     test("pure_python_fft_6ch_smpte_vs_cea861", t_audio_6ch_smpte_vs_cea861)
 
-    # 8. Strict stock read-only & register safety guards + SPI header parser.
     def t_stock_guards_and_spi_header() -> None:
         stock_v2 = DutProfile(port="1-1", family="v2", model="ms2130", fw_kind="stock", has_tx=False)
         open_v3 = DutProfile(
@@ -377,7 +366,6 @@ def run_self_tests() -> tuple[int, int]:
             has_tx=True,
             supports_cold_reset=True,
         )
-        # Stock cold reset must be rejected even if flag is set.
         for prof, allow in ((stock_v2, True), (open_v3, False)):
             try:
                 validate_cold_reset_allowed(prof, allow)
@@ -386,7 +374,6 @@ def run_self_tests() -> tuple[int, int]:
                 pass
         validate_cold_reset_allowed(open_v3, True)
 
-        # Non-TX 0xFB00..0xFDFF read blocked; V2 multi-byte 0xF800..0xF83F blocked.
         for addr, ln in ((0xFB02, 1), (0xF800, 4)):
             try:
                 validate_xdata_read(stock_v2, addr, ln)
@@ -402,7 +389,6 @@ def run_self_tests() -> tuple[int, int]:
 
     test("stock_readonly_guards_and_spi_header", t_stock_guards_and_spi_header)
 
-    # 9. Unified v1 JSON schema & self-contained HTML A/B Stock-vs-Open scorecard.
     def t_report_schema_and_html() -> None:
         halo_flipped = _flip_rgb24_vertical(_inject_synthetic_halo(chart_rgb, spec), w, h)
         m_stock = analyze_chart_rgb24(halo_flipped, spec, include_proof_strips=True)
@@ -459,7 +445,6 @@ def run_self_tests() -> tuple[int, int]:
         assert "CEA861_SWAPPED" in html_out
         assert "SMPTE_5_1" in html_out
         assert "data:image/png;base64," in html_out
-        # Enforce zero external CDN / network references.
         assert "http://" not in html_out and "https://" not in html_out
 
     test("json_schema_and_offline_html_scorecard", t_report_schema_and_html)

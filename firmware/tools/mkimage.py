@@ -75,17 +75,14 @@ class RoundtripReport:
 
 
 def sum16(data: bytes | bytearray | memoryview) -> int:
-    """Compute 16-bit wrapping byte sum."""
     return sum(data) & 0xFFFF
 
 
 def sha256_hex(data: bytes | bytearray | memoryview) -> str:
-    """Compute lowercase hexadecimal SHA-256 digest."""
     return hashlib.sha256(data).hexdigest()
 
 
 def crc16_ccitt_false(data: bytes | bytearray | memoryview) -> int:
-    """Compute CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflect, xorout 0)."""
     crc = 0xFFFF
     for byte in data:
         crc ^= byte << 8
@@ -110,7 +107,6 @@ def compute_header_sum(hdr: bytes | bytearray | memoryview, is_spi_flash: bool =
 
 
 def parse_u16_auto(text: str, name: str) -> int:
-    """Parse decimal, 0x hex, 0b binary, or 0o octal u16 CLI value."""
     trimmed = text.strip()
     try:
         if trimmed.startswith(("0x", "0X")):
@@ -133,7 +129,6 @@ def _is_hex8_upper(tok: str) -> bool:
 
 
 def parse_map_symbols(map_text: str) -> dict[str, int]:
-    """Parse SDCC .map symbol addresses matching map.rs."""
     syms: dict[str, int] = {}
     for line in map_text.splitlines():
         trimmed = line.lstrip()
@@ -154,7 +149,6 @@ def parse_map_symbols(map_text: str) -> dict[str, int]:
 
 
 def parse_map_areas(map_text: str) -> dict[str, tuple[int, int]]:
-    """Parse SDCC .map area headers matching map.rs."""
     areas: dict[str, tuple[int, int]] = {}
     for line in map_text.splitlines():
         if not line or line[0].isspace():
@@ -173,7 +167,6 @@ def parse_map_areas(map_text: str) -> dict[str, tuple[int, int]]:
 
 
 def parse_ihx_banked(ihx_text: str) -> bytearray:
-    """Parse a banked SDCC Intel HEX file into a 96 KiB (0x18000 B) 0xFF-filled buffer."""
     code = bytearray(b"\xFF" * V3_BANKED_CODE_LEN)
     upper = 0
 
@@ -263,7 +256,6 @@ def stamp_mscf_in_code(
     expected_mscf_addr: int | None,
     v3: bool,
 ) -> int:
-    """Stamp MSCF edid_code_addr and CRC-16/CCITT-FALSE in code in-place."""
     matches = find_mscf_magic_positions(code)
     if not matches:
         raise FwtoolError("MSCF marker not found in CODE image")
@@ -304,7 +296,6 @@ def stamp_mscf_in_code(
 
 
 def stamp_mscf_with_map(code: bytearray, map_path: Path | None, v3: bool) -> int | None:
-    """Stamp MSCF edid_code_addr and crc16 using symbols from SDCC .map."""
     matches = find_mscf_magic_positions(code)
     if not matches:
         if map_path is not None:
@@ -328,7 +319,6 @@ def stamp_mscf_with_map(code: bytearray, map_path: Path | None, v3: bool) -> int
 
 
 def encode_pack_string_slot(text: str | None) -> bytes:
-    """Encode an optional 1..15 ASCII USB string slot into 16 bytes."""
     if text is None:
         return b"\xFF" * 16
     if not text.isascii():
@@ -340,7 +330,6 @@ def encode_pack_string_slot(text: str | None) -> bytes:
 
 
 def decode_pack_string_slot(slot: bytes) -> str | None:
-    """Decode a 16-byte USB string slot for strict roundtrip verification."""
     if len(slot) != 16:
         raise FwtoolError("string slot must be 16 bytes")
     if slot == b"\xFF" * 16:
@@ -357,7 +346,6 @@ def decode_pack_string_slot(slot: bytes) -> str | None:
 
 
 def build_spi_header(len_field: int, opts: PackOptions) -> bytes:
-    """Build 48-byte 3C C3 SPI NOR container header."""
     if len(opts.reserved) != 3 or len(opts.stamp) != 4:
         raise FwtoolError("invalid header reserved/stamp field length")
     return (
@@ -370,7 +358,6 @@ def build_spi_header(len_field: int, opts: PackOptions) -> bytes:
 
 
 def pack_v2(code: bytes | bytearray, opts: PackOptions) -> bytes:
-    """Pack a flat V2 3C C3 SPI NOR firmware container."""
     code_len = len(code)
     if code_len == 0 or code_len > V2_MAX_CODE_LEN:
         raise FwtoolError(f"invalid V2 code length {code_len}")
@@ -383,7 +370,6 @@ def pack_v2(code: bytes | bytearray, opts: PackOptions) -> bytes:
 
 
 def pack_v3(code: bytes | bytearray, opts: PackOptions, osd: bytes | None = None) -> bytes:
-    """Pack a banked V3 (98,356 B) or V3b + OSD (116,736 B) 3C C3 container."""
     if len(code) != V3_BANKED_CODE_LEN:
         raise FwtoolError(f"expected {V3_BANKED_CODE_LEN} B code, got {len(code)}")
     mirror_dst_slice = code[V3_BANK0_MIRROR_DST : V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
@@ -421,7 +407,6 @@ def _fmt_banked_addr(offset: int) -> str:
 
 
 def roundtrip_verify(data: bytes) -> RoundtripReport:
-    """Unpack a V2/V3/V3b 3C C3 container, repack from scratch, and verify equality."""
     if len(data) < HEADER_LEN + TRAILER_LEN:
         raise FwtoolError(f"image too short: {len(data)} B < {HEADER_LEN + TRAILER_LEN} B")
     if data[0:2] != b"\x3C\xC3":
@@ -508,11 +493,6 @@ def roundtrip_verify(data: bytes) -> RoundtripReport:
     )
 
 
-# ---------------------------------------------------------------------------
-# Pure-stdlib PNG decoder + 4bpp OSD encoder matching ms213x-proto/src/image.rs
-# ---------------------------------------------------------------------------
-
-
 def _paeth(a: int, b: int, c: int) -> int:
     p = a + b - c
     pa = abs(p - a)
@@ -526,7 +506,6 @@ def _paeth(a: int, b: int, c: int) -> int:
 
 
 def _unfilter_pass(raw: memoryview, offset: int, width: int, height: int, bpp: int, stride: int) -> tuple[bytes, int]:
-    """Unfilter one PNG image or Adam7 pass."""
     out = bytearray(height * stride)
     prev = bytearray(stride)
     pos = offset
@@ -565,7 +544,6 @@ def _unfilter_pass(raw: memoryview, offset: int, width: int, height: int, bpp: i
 
 
 def _unpack_subbyte_row(row: bytes, width: int, bit_depth: int) -> list[int]:
-    """Unpack 1-, 2-, or 4-bit big-endian PNG samples from one scanline."""
     mask = (1 << bit_depth) - 1
     out: list[int] = []
     for byte in row:
@@ -585,7 +563,6 @@ def _convert_scanlines_to_rgba8(
     palette: bytes | None,
     trns: bytes | None,
 ) -> bytearray:
-    """Convert unfiltered PNG scanlines to tightly packed 8-bit RGBA."""
     channels_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
     channels = channels_map[color_type]
     stride = (width * channels * bit_depth + 7) // 8
@@ -712,7 +689,6 @@ def _convert_scanlines_to_rgba8(
 
 
 def decode_png_to_rgba8(png_bytes: bytes) -> tuple[int, int, bytes]:
-    """Decode PNG bytes into (width, height, tightly packed 8-bit RGBA)."""
     if len(png_bytes) < 8 or png_bytes[:8] != PNG_SIGNATURE:
         raise FwtoolError("failed to decode PNG: invalid signature")
 
@@ -793,7 +769,6 @@ def decode_png_to_rgba8(png_bytes: bytes) -> tuple[int, int, bytes]:
         )
         return width, height, bytes(rgba)
 
-    # Adam7 interlaced decoding
     adam7 = (
         (0, 0, 8, 8),
         (4, 0, 8, 8),
@@ -896,7 +871,6 @@ def encode_osd_4bpp_from_rgba(
     fit: str = "contain",
     dither: bool = False,
 ) -> bytes:
-    """Encode RGBA8 into 10,010-byte 260x77 4bpp OSD bitmap matching ms213x-proto."""
     if width <= 0 or height <= 0:
         raise FwtoolError("image dimensions must be non-zero")
     expected_len = width * height * 4
@@ -982,14 +956,12 @@ def encode_osd_4bpp_from_rgba(
 def encode_osd_4bpp_from_png(
     png_bytes: bytes, fit: str = "contain", dither: bool = False
 ) -> tuple[int, int, bytes]:
-    """Decode PNG bytes and encode into 10,010-byte 260x77 4bpp OSD bitmap."""
     width, height, rgba = decode_png_to_rgba8(png_bytes)
     encoded = encode_osd_4bpp_from_rgba(width, height, rgba, fit=fit, dither=dither)
     return width, height, encoded
 
 
 def load_osd_bytes(path: Path) -> bytes:
-    """Load raw 10,010 B 4bpp OSD file or decode+encode a PNG splash."""
     raw = path.read_bytes()
     if not raw.startswith(PNG_SIGNATURE):
         return raw

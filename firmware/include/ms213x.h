@@ -62,7 +62,6 @@ SFR(SFR_FD,      0xFD);
 SFR(SFR_FE,      0xFE);
 #endif
 
-/* Bit-addressable SFR bits */
 SBIT(IT0,        0x88, 0);
 SBIT(IE0,        0x88, 1);
 SBIT(IT1,        0x88, 2);

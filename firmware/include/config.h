@@ -2,9 +2,6 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-/* Compile-time target and feature switches (overridable via -D flags). */
-
-/* 1 = S-series banked V3 target (MS2130S / MS2131S), 0 = flat V2 (MS2130 / MS2131). */
 #ifndef MS_IS_S_SERIES
 #define MS_IS_S_SERIES          0
 #endif
@@ -123,7 +120,6 @@
 #error "MS_UAC_6CH requires S-series target"
 #endif
 
-/* Semantic firmware version embedded in MSCF header and reported by HID 0xA0. */
 #ifndef MS_FW_VER_MAJOR
 #define MS_FW_VER_MAJOR         0U
 #endif
@@ -134,7 +130,6 @@
 #define MS_FW_VER_PATCH         2U
 #endif
 
-/* Behavioral policy defaults compiled into the MSCF __code block. */
 #ifndef MS_NOSIG_MODE_DEFAULT
 #define MS_NOSIG_MODE_DEFAULT   0U
 #endif

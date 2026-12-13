@@ -17,7 +17,6 @@ from .dut import DutProfile, Ms213xCli
 from .tier1_video import decode_frame_to_rgb24
 from .v4l2 import V4L2Capture, capture_burst
 
-# Standard, SD, retro, and speaker mode matrix.
 MODE_MATRIX: list[tuple[int, int, float, str]] = [
     (640, 480, 60.0, "vga_480p60"),
     (720, 480, 60.0, "sd_480p60"),
@@ -38,7 +37,6 @@ MODE_MATRIX: list[tuple[int, int, float, str]] = [
     (3840, 2160, 30.0, "uhd_2160p30"),
 ]
 
-# Kernel log error filter matching USB, UVC, and UAC driver faults.
 _KERNEL_ERR_RE = re.compile(
     r"(xhci_hcd|uvcvideo|snd-usb-audio|usb\s+\d+-\d+).*?"
     r"(error|timeout|stall|reset|disconnect|failed|urb|xacterr|babble|overflow)",
@@ -47,7 +45,6 @@ _KERNEL_ERR_RE = re.compile(
 
 
 def snapshot_kernel_log() -> tuple[str, list[str]]:
-    """Capture a kernel log cursor (journalctl -k) or line snapshot (dmesg fallback)."""
     if shutil.which("journalctl"):
         proc = subprocess.run(
             ["journalctl", "-k", "-n", "1", "--show-cursor", "--no-pager"],
@@ -74,7 +71,6 @@ def snapshot_kernel_log() -> tuple[str, list[str]]:
 
 
 def diff_kernel_usb_errors(snapshot: tuple[str, list[str]]) -> dict[str, Any]:
-    """Return new USB/UVC/UAC kernel errors since snapshot_kernel_log()."""
     kind, ref = snapshot
     new_lines: list[str] = []
 
@@ -111,7 +107,6 @@ def diff_kernel_usb_errors(snapshot: tuple[str, list[str]]) -> dict[str, Any]:
 
 
 def frame_luma_stats(rgb_bytes: bytes, width: int, height: int) -> dict[str, float]:
-    """Compute sampled luma mean, std dev, and vertical colorbar correlation."""
     stride = width * 3
     step_y = max(1, height // 36)
     step_x = max(1, width // 64)
@@ -153,7 +148,6 @@ def frame_luma_stats(rgb_bytes: bytes, width: int, height: int) -> dict[str, flo
 
 
 def _read_video_mute_bit(profile: DutProfile, cli: Ms213xCli) -> int | None:
-    """Read REG_VIDEO_MUTE[0] safely (0xF6E9 on V2, 0xFCB9 on V3)."""
     if profile.family == "v2":
         addr = 0xF6E9
     elif profile.family == "v3":
@@ -184,7 +178,6 @@ def _wait_for_hdmi_lock(
     expected_h: int,
     timeout_s: float = 4.0,
 ) -> tuple[bool, float, dict[str, Any]]:
-    """Poll ms213x status until HDMI RX reports signal lock matching target size."""
     t0 = time.monotonic()
     poll_s = max(profile.min_poll_ms() / 1000.0, 0.15)
     last_st: dict[str, Any] = {}
@@ -215,7 +208,6 @@ def _check_tx_loopout(
     cli: Ms213xCli,
     loopout_vdev: str = "",
 ) -> dict[str, Any]:
-    """Read-only HDMI TX loop-out status check on MS2131 / MS2131S."""
     if not profile.has_tx:
         return make_check(
             "hdmi_tx_loopout",
@@ -266,7 +258,6 @@ def run_tier2(
     loopout_vdev: str = "",
     hotplug_cycles: int = 10,
 ) -> dict[str, Any]:
-    """Execute Tier 2: mode-switch matrix, SD mute check, hotplugs, TX audit, dmesg diff."""
     klog_snap = snapshot_kernel_log()
     checks: list[dict[str, Any]] = []
     mode_results: list[dict[str, Any]] = []
@@ -279,7 +270,6 @@ def run_tier2(
         return {"checks": checks, "modes": [], "relock_ms": _summarize_relock_ms([]), "sd_mute_ok": False, "dmesg_usb_errors": 0}
 
     if not display.supports_automation():
-        # Manual source: verify current mode lock, non-black frame, TX, and kernel log.
         locked, ms, _ = _wait_for_hdmi_lock(profile, cli, 0, 0, timeout_s=4.0)
         stats, fr = capture_burst(vdev, 1920, 1080, "YUYV", fps=30.0, num_frames=5, keep_last_frame=True)
         luma = frame_luma_stats(decode_frame_to_rgb24(fr.data, "YUYV", fr.width, fr.height), fr.width, fr.height) if fr else {}
@@ -317,7 +307,6 @@ def run_tier2(
                 if locked:
                     relock_times.append(relock_ms)
 
-                # Drain stale frames and inspect a fresh active frame.
                 fr = None
                 for _ in range(8):
                     fr = cap.read_frame(timeout_s=1.0)
@@ -351,7 +340,6 @@ def run_tier2(
                     }
                 )
 
-            # DPMS / HPD hotplug cycles while UVC stream remains open.
             hp_ok = 0
             hp_relocks: list[float] = []
             for _ in range(hotplug_cycles):
@@ -366,7 +354,6 @@ def run_tier2(
                     hp_relocks.append(relock_ms)
                     relock_times.append(relock_ms)
 
-            # 5x rapid mode-bounce (1080p60 -> off -> 720p60 -> off -> 1080p50).
             bounce_seq = [(1920, 1080, 60.0), (1280, 720, 60.0), (1920, 1080, 50.0)]
             bounce_ok = 0
             for bw, bh, bhz in bounce_seq:

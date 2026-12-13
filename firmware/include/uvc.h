@@ -16,11 +16,9 @@
 #define MS_NOSIG_MODE_DEFAULT   MS_NOSIG_COLORBAR
 #endif
 
-/* UVC 1.0 interface numbers in normal mode */
 #define UVC_IF_VC               0U
 #define UVC_IF_VS               1U
 
-/* UVC 1.0 VideoControl entity IDs */
 #define UVC_VC_ENTITY_IF        0U
 #define UVC_VC_ENTITY_IT        1U
 #define UVC_VC_ENTITY_PU        2U
@@ -43,7 +41,6 @@
 #define UVC_VC_ENTITY_MAX       UVC_VC_ENTITY_OT
 #endif
 
-/* UVC 1.0 class-specific request codes */
 #define UVC_SET_CUR             0x01U
 #define UVC_GET_CUR             0x81U
 #define UVC_GET_MIN             0x82U
@@ -53,18 +50,15 @@
 #define UVC_GET_INFO            0x86U
 #define UVC_GET_DEF             0x87U
 
-/* UVC 1.0 VideoControl selectors */
 #define UVC_VC_VIDEO_POWER_MODE_CONTROL     0x01U
 #define UVC_VC_REQUEST_ERROR_CODE_CONTROL   0x02U
 
-/* UVC 1.0 Processing Unit selectors */
 #define UVC_PU_BRIGHTNESS_CONTROL           0x02U
 #define UVC_PU_CONTRAST_CONTROL             0x03U
 #define UVC_PU_HUE_CONTROL                  0x06U
 #define UVC_PU_SATURATION_CONTROL           0x07U
 #define UVC_PU_SHARPNESS_CONTROL            0x08U
 
-/* UVC 1.0 VideoStreaming selectors */
 #define UVC_VS_PROBE_CONTROL                0x01U
 #define UVC_VS_COMMIT_CONTROL               0x02U
 #define UVC_VS_STREAM_ERROR_CODE_CONTROL    0x06U
@@ -99,7 +93,6 @@
 #define UVC_PROBE_LEN                       26U
 #define UVC_PROBE_MAX_LEN                   48U
 
-/* Exported runtime state (accessible by video.c and test harnesses) */
 extern volatile __xdata uint8_t nosig_mode;
 extern volatile __xdata uint8_t signal_present;
 extern volatile __xdata uint8_t stream_live;

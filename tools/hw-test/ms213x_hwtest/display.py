@@ -14,13 +14,11 @@ import time
 from typing import Any
 import zlib
 
-# Optional NumPy acceleration for fast 1080p chart synthesis.
 try:
     import numpy as _np  # type: ignore[import-not-found]
 except ImportError:
     _np = None
 
-# 11 standard color and dynamic-range patches.
 COLOR_PATCHES: list[tuple[str, tuple[int, int, int]]] = [
     ("White255", (255, 255, 255)),
     ("Yellow", (255, 255, 0)),
@@ -35,15 +33,13 @@ COLOR_PATCHES: list[tuple[str, tuple[int, int, int]]] = [
     ("LimWht235", (235, 235, 235)),
 ]
 
-# Asymmetric corner fiducials for orientation and channel-order detection.
 CORNER_FIDUCIALS: dict[str, tuple[int, int, int]] = {
-    "TL": (255, 0, 0),      # Red
-    "TR": (0, 255, 0),      # Green
-    "BL": (0, 0, 255),      # Blue
-    "BR": (255, 255, 255),  # White
+    "TL": (255, 0, 0),
+    "TR": (0, 255, 0),
+    "BL": (0, 0, 255),
+    "BR": (255, 255, 255),
 }
 
-# Minimal 5x7 1-px bitmap font for crisp single-pixel RGB legibility check.
 _FONT_5X7: dict[str, list[str]] = {
     "M": ["10001", "11011", "10101", "10001", "10001", "10001", "10001"],
     "S": ["01110", "10001", "10000", "01110", "00001", "10001", "01110"],
@@ -86,8 +82,6 @@ class Rect:
 
 @dataclass(frozen=True)
 class ChartSpec:
-    """Exact geometry of all regions on the mathematical test chart."""
-
     width: int
     height: int
     corners: dict[str, Rect]
@@ -109,7 +103,6 @@ class ChartSpec:
 
 
 def build_chart_spec(width: int = 1920, height: int = 1080) -> ChartSpec:
-    """Compute exact non-overlapping chart ROIs for any target resolution."""
     cw = max(16, width // 24)
     ch = max(16, height // 14)
     pad = max(8, width // 160)
@@ -121,7 +114,6 @@ def build_chart_spec(width: int = 1920, height: int = 1080) -> ChartSpec:
         "BR": Rect(width - pad - cw, height - pad - ch, width - pad, height - pad),
     }
 
-    # Top band: 11 color/range patches centered between TL and TR fiducials.
     top_y0 = pad
     top_y1 = int(height * 0.30)
     top_x0 = pad + cw + pad
@@ -133,7 +125,6 @@ def build_chart_spec(width: int = 1920, height: int = 1080) -> ChartSpec:
         px1 = px0 + patch_w - 2
         patches.append((name, rgb, Rect(px0, top_y0, px1, top_y1)))
 
-    # Middle band: 16-step grayscale ramp (0..255).
     mid_y0 = int(height * 0.34)
     mid_y1 = int(height * 0.48)
     mid_x0 = pad + cw + pad
@@ -146,7 +137,6 @@ def build_chart_spec(width: int = 1920, height: int = 1080) -> ChartSpec:
         sx1 = sx0 + step_w
         gray_steps.append((val, Rect(sx0, mid_y0, sx1, mid_y1)))
 
-    # Bottom band: two rows of sharpness, edge, and chroma subsampling targets.
     bot_x0 = pad + cw + pad
     bot_x1 = width - pad - cw - pad
     bot_w = bot_x1 - bot_x0
@@ -155,7 +145,6 @@ def build_chart_spec(width: int = 1920, height: int = 1080) -> ChartSpec:
     r2_y0 = int(height * 0.75)
     r2_y1 = height - pad
 
-    # Row 1: 5 equal columns (v1, v2, h1, checker, slanted edge).
     col_w1 = bot_w // 5
     gap = max(4, width // 240)
     v1_stripe = Rect(bot_x0 + 0 * col_w1, r1_y0, bot_x0 + 1 * col_w1 - gap, r1_y1)
@@ -164,7 +153,6 @@ def build_chart_spec(width: int = 1920, height: int = 1080) -> ChartSpec:
     checker_1px = Rect(bot_x0 + 3 * col_w1, r1_y0, bot_x0 + 4 * col_w1 - gap, r1_y1)
     slanted_edge = Rect(bot_x0 + 4 * col_w1, r1_y0, bot_x1, r1_y1)
 
-    # Row 2: 5 equal columns (vstep 40->215, vstep 0->255, R/G 1px, R/B 1px, 1px text).
     vstep_40_215 = Rect(bot_x0 + 0 * col_w1, r2_y0, bot_x0 + 1 * col_w1 - gap, r2_y1)
     vstep_0_255 = Rect(bot_x0 + 1 * col_w1, r2_y0, bot_x0 + 2 * col_w1 - gap, r2_y1)
     rg_1px = Rect(bot_x0 + 2 * col_w1, r2_y0, bot_x0 + 3 * col_w1 - gap, r2_y1)
@@ -230,7 +218,6 @@ def generate_chart_rgb24(
     height: int = 1080,
     force_pure_python: bool = False,
 ) -> tuple[bytes, ChartSpec]:
-    """Generate packed RGB24 mathematical test chart bytes and its ChartSpec."""
     spec = build_chart_spec(width, height)
 
     if _np is not None and not force_pure_python:
@@ -245,32 +232,27 @@ def generate_chart_rgb24(
         for val, rect in spec.gray_steps:
             img[rect.y0 : rect.y1, rect.x0 : rect.x1] = (val, val, val)
 
-        # 1-px vertical B/W stripes.
         r = spec.v1_stripe
         xs = _np.arange(r.width)
         pat = ((xs % 2) * 255).astype(_np.uint8)
         img[r.y0 : r.y1, r.x0 : r.x1] = pat[None, :, None]
 
-        # 2-px vertical B/W stripes.
         r = spec.v2_stripe
         xs = _np.arange(r.width)
         pat = (((xs // 2) % 2) * 255).astype(_np.uint8)
         img[r.y0 : r.y1, r.x0 : r.x1] = pat[None, :, None]
 
-        # 1-px horizontal B/W stripes.
         r = spec.h1_stripe
         ys = _np.arange(r.height)
         pat = ((ys % 2) * 255).astype(_np.uint8)
         img[r.y0 : r.y1, r.x0 : r.x1] = pat[:, None, None]
 
-        # 1-px checkerboard.
         r = spec.checker_1px
         ys = _np.arange(r.height)[:, None]
         xs = _np.arange(r.width)[None, :]
         chk = (((xs + ys) % 2) * 255).astype(_np.uint8)
         img[r.y0 : r.y1, r.x0 : r.x1] = chk[:, :, None]
 
-        # ISO-12233 slanted edge (40 -> 215, slope 1/16).
         r = spec.slanted_edge
         ys = _np.arange(r.height)[:, None]
         xs = _np.arange(r.width)[None, :]
@@ -278,19 +260,16 @@ def generate_chart_rgb24(
         slanted = _np.where(xs < edge_x, spec.slanted_low, spec.slanted_high).astype(_np.uint8)
         img[r.y0 : r.y1, r.x0 : r.x1] = slanted[:, :, None]
 
-        # Vertical step 40 -> 215.
         r = spec.vstep_40_215
         mid_x = r.x0 + r.width // 2
         img[r.y0 : r.y1, r.x0 : mid_x] = (40, 40, 40)
         img[r.y0 : r.y1, mid_x : r.x1] = (215, 215, 215)
 
-        # Vertical step 0 -> 255.
         r = spec.vstep_0_255
         mid_x = r.x0 + r.width // 2
         img[r.y0 : r.y1, r.x0 : mid_x] = (0, 0, 0)
         img[r.y0 : r.y1, mid_x : r.x1] = (255, 255, 255)
 
-        # 1-px R/G chroma stripes.
         r = spec.rg_1px
         xs = _np.arange(r.width)
         odd = (xs % 2) == 1
@@ -299,7 +278,6 @@ def generate_chart_rgb24(
         row_rg[odd] = (0, 255, 0)
         img[r.y0 : r.y1, r.x0 : r.x1] = row_rg[None, :, :]
 
-        # 1-px R/B chroma stripes.
         r = spec.rb_1px
         xs = _np.arange(r.width)
         odd = (xs % 2) == 1
@@ -308,7 +286,6 @@ def generate_chart_rgb24(
         row_rb[odd] = (0, 0, 255)
         img[r.y0 : r.y1, r.x0 : r.x1] = row_rb[None, :, :]
 
-        # 1-px colored bitmap text on black background.
         r = spec.text_box
         img[r.y0 : r.y1, r.x0 : r.x1] = (0, 0, 0)
         raw = bytearray(img.tobytes())
@@ -318,7 +295,6 @@ def generate_chart_rgb24(
         _draw_text_py(raw, width, r.x0 + 8, r.y0 + 54, "RGB TEST", (0, 0, 255))
         return bytes(raw), spec
 
-    # Pure-Python stdlib fallback.
     buf = bytearray([24] * (width * height * 3))
     stride = width * 3
 
@@ -331,21 +307,18 @@ def generate_chart_rgb24(
     for val, rect in spec.gray_steps:
         _fill_rect_py(buf, width, rect, (val, val, val))
 
-    # 1-px vertical B/W stripes.
     r = spec.v1_stripe
     row_v1 = bytes(255 if (x % 2) else 0 for x in range(r.width) for _ in range(3))
     for y in range(r.y0, r.y1):
         s = y * stride + r.x0 * 3
         buf[s : s + len(row_v1)] = row_v1
 
-    # 2-px vertical B/W stripes.
     r = spec.v2_stripe
     row_v2 = bytes(255 if ((x // 2) % 2) else 0 for x in range(r.width) for _ in range(3))
     for y in range(r.y0, r.y1):
         s = y * stride + r.x0 * 3
         buf[s : s + len(row_v2)] = row_v2
 
-    # 1-px horizontal B/W stripes.
     r = spec.h1_stripe
     row_blk = bytes([0] * (r.width * 3))
     row_wht = bytes([255] * (r.width * 3))
@@ -353,7 +326,6 @@ def generate_chart_rgb24(
         s = y * stride + r.x0 * 3
         buf[s : s + len(row_blk)] = row_wht if ((y - r.y0) % 2) else row_blk
 
-    # 1-px checkerboard.
     r = spec.checker_1px
     row_chk0 = bytes(255 if (x % 2) else 0 for x in range(r.width) for _ in range(3))
     row_chk1 = bytes(255 if ((x + 1) % 2) else 0 for x in range(r.width) for _ in range(3))
@@ -361,7 +333,6 @@ def generate_chart_rgb24(
         s = y * stride + r.x0 * 3
         buf[s : s + len(row_chk0)] = row_chk1 if ((y - r.y0) % 2) else row_chk0
 
-    # ISO-12233 slanted edge (40 -> 215, slope 1/16).
     r = spec.slanted_edge
     lo_px = bytes([spec.slanted_low] * 3)
     hi_px = bytes([spec.slanted_high] * 3)
@@ -372,7 +343,6 @@ def generate_chart_rgb24(
         s = (r.y0 + dy) * stride + r.x0 * 3
         buf[s : s + len(row_sl)] = row_sl
 
-    # Vertical steps.
     r = spec.vstep_40_215
     mid_x = r.x0 + r.width // 2
     _fill_rect_py(buf, width, Rect(r.x0, r.y0, mid_x, r.y1), (40, 40, 40))
@@ -383,21 +353,18 @@ def generate_chart_rgb24(
     _fill_rect_py(buf, width, Rect(r.x0, r.y0, mid_x, r.y1), (0, 0, 0))
     _fill_rect_py(buf, width, Rect(mid_x, r.y0, r.x1, r.y1), (255, 255, 255))
 
-    # 1-px R/G chroma stripes.
     r = spec.rg_1px
     row_rg = b"".join((b"\x00\xff\x00" if (x % 2) else b"\xff\x00\x00") for x in range(r.width))
     for y in range(r.y0, r.y1):
         s = y * stride + r.x0 * 3
         buf[s : s + len(row_rg)] = row_rg
 
-    # 1-px R/B chroma stripes.
     r = spec.rb_1px
     row_rb = b"".join((b"\x00\x00\xff" if (x % 2) else b"\xff\x00\x00") for x in range(r.width))
     for y in range(r.y0, r.y1):
         s = y * stride + r.x0 * 3
         buf[s : s + len(row_rb)] = row_rb
 
-    # 1-px colored bitmap text.
     r = spec.text_box
     _fill_rect_py(buf, width, r, (0, 0, 0))
     _draw_text_py(buf, width, r.x0 + 8, r.y0 + 12, "MS213X 1PX", (255, 255, 255))
@@ -409,7 +376,6 @@ def generate_chart_rgb24(
 
 
 def encode_png_rgb24(width: int, height: int, rgb_bytes: bytes) -> bytes:
-    """Zero-dependency pure-Python RGB24 PNG encoder using zlib and struct."""
     expected = width * height * 3
     if len(rgb_bytes) != expected:
         raise ValueError(f"expected {expected} RGB24 bytes, got {len(rgb_bytes)}")
@@ -436,7 +402,6 @@ def write_chart_png(
     width: int = 1920,
     height: int = 1080,
 ) -> ChartSpec:
-    """Generate the mathematical test chart and write it as a PNG file."""
     rgb, spec = generate_chart_rgb24(width, height)
     png_bytes = encode_png_rgb24(width, height, rgb)
     parent = os.path.dirname(os.path.abspath(path))
@@ -474,7 +439,6 @@ def generate_stamp_frame_rgb24(
     height: int = 1080,
     bottom_frame_id: int | None = None,
 ) -> bytes:
-    """Render binary barcode frame IDs at top and bottom rows for latency/tear testing."""
     top_word = _pack_stamp_word(frame_id)
     bot_word = _pack_stamp_word(frame_id if bottom_frame_id is None else bottom_frame_id)
 
@@ -500,7 +464,6 @@ def decode_stamp_frame_rgb24(
     width: int,
     height: int,
 ) -> tuple[int | None, int | None]:
-    """Decode top and bottom binary barcode frame IDs from a captured RGB24 frame."""
     cell_w = max(8, width // (_STAMP_BITS + 4))
     bar_h = max(16, height // 24)
     x_off = (width - cell_w * _STAMP_BITS) // 2
@@ -520,8 +483,6 @@ def decode_stamp_frame_rgb24(
 
 
 class DisplayDriver:
-    """Abstract base class for local or manual HDMI output drivers."""
-
     backend_name: str = "base"
 
     def __init__(self, output: str = "") -> None:
@@ -565,8 +526,6 @@ class DisplayDriver:
 
 
 class ManualDriver(DisplayDriver):
-    """Fallback driver when an external HDMI source or pattern generator is used."""
-
     backend_name = "manual"
 
     def supports_automation(self) -> bool:
@@ -591,8 +550,6 @@ class ManualDriver(DisplayDriver):
 
 
 class SwayDriver(DisplayDriver):
-    """Wayland Sway output driver using swaymsg and swaybg/imv."""
-
     backend_name = "sway"
 
     def _swaymsg(self, *args: str) -> subprocess.CompletedProcess[str]:
@@ -670,8 +627,6 @@ class SwayDriver(DisplayDriver):
 
 
 class XrandrDriver(DisplayDriver):
-    """X11 xrandr output driver."""
-
     backend_name = "xrandr"
 
     def list_modes(self) -> list[dict[str, Any]]:
@@ -753,8 +708,6 @@ class XrandrDriver(DisplayDriver):
 
 
 class KmsModetestDriver(DisplayDriver):
-    """Headless DRM/KMS driver using libdrm modetest (zero compositor needed)."""
-
     backend_name = "kms"
 
     def __init__(self, output: str = "", drm_module: str = "") -> None:
@@ -831,7 +784,6 @@ def create_display_driver(
     backend: str = "auto",
     output: str = "",
 ) -> DisplayDriver:
-    """Instantiate the requested or auto-detected HDMI display driver."""
     choice = backend.lower().strip()
     if not output and choice in ("auto", "manual"):
         return ManualDriver(output="")
@@ -844,7 +796,6 @@ def create_display_driver(
     if choice == "kms":
         return KmsModetestDriver(output=output)
 
-    # Auto-detect active display environment.
     if os.environ.get("SWAYSOCK") and shutil.which("swaymsg"):
         return SwayDriver(output=output)
     if os.environ.get("DISPLAY") and shutil.which("xrandr"):

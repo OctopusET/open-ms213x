@@ -840,7 +840,6 @@ uint8_t dwc3_init(void) MS_NONBANKED
         p[i] = 0U;
     dwc.ep0state = EP0_SETUP_PHASE;
 
-    /* USB controller reset release and pre-core PHY glue writes. */
     XBYTE[REG_USB_RST_CTL]  |= 0x03U;
     XBYTE[REG_USB_PHY_F209]  = 0x02U;
     XBYTE[REG_USB_PHY_F221]  = 0x03U;
@@ -862,7 +861,6 @@ uint8_t dwc3_init(void) MS_NONBANKED
     dwc3_write32(DWC3_GUSB2PHYCFG0,
                  dwc3_read32(DWC3_GUSB2PHYCFG0) & ~DWC3_GUSB2PHYCFG_SUSPHY);
 
-    /* Core soft reset. */
     reg = dwc3_read32(DWC3_DCTL);
     dwc3_write32(DWC3_DCTL, reg | DWC3_DCTL_CSFTRST);
     for (retries = 1000U; retries > 0U; retries--) {
@@ -879,7 +877,6 @@ uint8_t dwc3_init(void) MS_NONBANKED
     dwc3_write32(DWC3_GEVNTSIZ0,   (uint32_t)DMA_EVENT_BUF_LEN);
     dwc3_write32(DWC3_GEVNTCOUNT0, 0UL);
 
-    /* Core and USB2 PHY configuration. */
     dwc3_write32(DWC3_GUCTL2, dwc3_read32(DWC3_GUCTL2) | 0x00004000UL);
     dwc3_write32(DWC3_GUSB2PHYCFG0, 0x0000140FUL);
     dwc3_write32(DWC3_GUCTL1, dwc3_read32(DWC3_GUCTL1) & ~0x00000002UL);
@@ -899,13 +896,11 @@ uint8_t dwc3_init(void) MS_NONBANKED
     dwc.eps[DWC3_EP_HID_IN].type = 3U;
     dwc.eps[DWC3_EP_HID_IN].binterval = 10U;
 
-    /* Gadget start: assert RUN_STOP and wait for controller unhalt. */
     dwc.speed = USB_SPEED_HIGH;
     reg = (dwc3_read32(DWC3_DCTL) & ~DWC3_DCTL_KEEP_CONNECT) | DWC3_DCTL_RUN_STOP;
     dwc3_write32(DWC3_DCTL, reg);
     dwc3_wait_halt(0U);
 
-    /* Configure transfer resources for all physical endpoints and enable EP0 OUT/IN. */
     dwc3_ep_cmd0(0U, DWC3_DEPCMD_DEPSTARTCFG);
     for (i = 0U; i < dwc.num_eps; i++)
         (void)dwc3_send_ep_cmd(i, DWC3_DEPCMD_SETTRANSFRESOURCE, 1UL, 0UL, 0UL);
@@ -916,7 +911,6 @@ uint8_t dwc3_init(void) MS_NONBANKED
     dwc3_dalepena_mask(2U, 1U);
     dwc3_write32(DWC3_DALEPENA, DWC3_DALEPENA_ALL);
 
-    /* Arm initial EP0 SETUP TRB and unmask device events. */
     dwc3_ep0_out_start();
     dwc3_write32(DWC3_DEVTEN, DWC3_DEVTEN_MASK);
 #if MS_IS_S_SERIES
@@ -926,7 +920,6 @@ uint8_t dwc3_init(void) MS_NONBANKED
     dwc3_write32(DWC3_GUSB3PIPECTL0, dwc3_read32(DWC3_GUSB3PIPECTL0) | 0x01020000UL);
 #endif
 
-    /* Post-core XDATA glue writes matching silicon bring-up. */
     XBYTE[REG_USB_GLUE_F082]   = 0x00U;
     XBYTE[REG_USB_STARTUP_WIN] = 0x3FU;
     XBYTE[REG_USB_GLUE_F215]   = 0x01U;

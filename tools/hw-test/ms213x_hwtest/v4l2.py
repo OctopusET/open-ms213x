@@ -51,7 +51,6 @@ def _iowr(ioc_type: str, nr: int, struct_cls: type) -> int:
     return _ioc(_IOC_READ | _IOC_WRITE, ioc_type, nr, ctypes.sizeof(struct_cls))
 
 
-# V4L2 constants.
 V4L2_BUF_TYPE_VIDEO_CAPTURE = 1
 V4L2_MEMORY_MMAP = 1
 V4L2_FIELD_ANY = 0
@@ -67,7 +66,6 @@ V4L2_FRMIVAL_TYPE_STEPWISE = 3
 
 V4L2_BUF_FLAG_ERROR = 0x00000040
 
-# Common V4L2 User Controls (UVC Processing Unit).
 V4L2_CID_BASE = 0x00980900
 V4L2_CID_BRIGHTNESS = V4L2_CID_BASE + 0
 V4L2_CID_CONTRAST = V4L2_CID_BASE + 1
@@ -76,7 +74,6 @@ V4L2_CID_HUE = V4L2_CID_BASE + 3
 
 
 def str_to_fourcc(code: str) -> int:
-    """Convert 4-character pixel format string (e.g. 'YUYV') to V4L2 u32."""
     raw = code.encode("ascii")
     if len(raw) != 4:
         raise ValueError(f"fourcc must be 4 ASCII chars: {code!r}")
@@ -84,13 +81,11 @@ def str_to_fourcc(code: str) -> int:
 
 
 def fourcc_to_str(val: int) -> str:
-    """Convert V4L2 u32 pixelformat to 4-character ASCII string."""
     raw = struct.pack("<I", val & 0xFFFFFFFF)
     return "".join(chr(b) if 32 <= b < 127 else "?" for b in raw)
 
 
 def expected_raw_bytes(fourcc: str, width: int, height: int) -> int | None:
-    """Return expected frame byte size for uncompressed pixel formats, or None."""
     fc = fourcc.upper()
     if fc in ("YUYV", "YUY2", "UYVY"):
         return width * height * 2
@@ -104,7 +99,6 @@ def expected_raw_bytes(fourcc: str, width: int, height: int) -> int | None:
 
 
 def validate_mjpeg(data: bytes) -> tuple[bool, str]:
-    """Validate basic JPEG SOI (FFD8) and EOI (FFD9) framing."""
     if len(data) < 4:
         return False, f"truncated MJPEG ({len(data)} bytes)"
     if data[0] != 0xFF or data[1] != 0xD8:
@@ -347,7 +341,6 @@ class v4l2_queryctrl(ctypes.Structure):
     ]
 
 
-# V4L2 ioctl request codes.
 VIDIOC_QUERYCAP = _ior("V", 0, v4l2_capability)
 VIDIOC_ENUM_FMT = _iowr("V", 2, v4l2_fmtdesc)
 VIDIOC_G_FMT = _iowr("V", 4, v4l2_format)
@@ -380,8 +373,6 @@ def _xioctl(fd: int, req: int, arg: Any) -> None:
 
 @dataclass
 class FrameInfo:
-    """Captured video frame with metadata and monotonic receive timestamp."""
-
     data: bytes
     fourcc: str
     width: int
@@ -395,8 +386,6 @@ class FrameInfo:
 
 @dataclass
 class CaptureStats:
-    """Aggregated protocol statistics for a V4L2 capture burst."""
-
     fourcc: str
     width: int
     height: int
@@ -415,7 +404,6 @@ class CaptureStats:
 
 
 def query_capability(dev_path: str) -> dict[str, Any]:
-    """Query V4L2 capability strings and flags for a video node."""
     fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
     try:
         cap = v4l2_capability()
@@ -433,7 +421,6 @@ def query_capability(dev_path: str) -> dict[str, Any]:
 
 
 def enumerate_formats(dev_path: str) -> list[dict[str, Any]]:
-    """Enumerate all advertised V4L2 capture formats, sizes, and frame intervals."""
     fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
     formats: list[dict[str, Any]] = []
     try:
@@ -500,7 +487,6 @@ def enumerate_formats(dev_path: str) -> list[dict[str, Any]]:
 
 
 def query_ctrl(dev_path: str, cid: int) -> dict[str, Any] | None:
-    """Query V4L2 control metadata (min/max/step/default) or return None."""
     fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
     try:
         qc = v4l2_queryctrl()
@@ -522,7 +508,6 @@ def query_ctrl(dev_path: str, cid: int) -> dict[str, Any] | None:
 
 
 def get_ctrl(dev_path: str, cid: int) -> int | None:
-    """Read current V4L2 control integer value."""
     fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
     try:
         ctrl = v4l2_control(id=cid)
@@ -535,7 +520,6 @@ def get_ctrl(dev_path: str, cid: int) -> int | None:
 
 
 def set_ctrl(dev_path: str, cid: int, value: int) -> bool:
-    """Set V4L2 control integer value."""
     fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
     try:
         ctrl = v4l2_control(id=cid, value=int(value))
@@ -548,8 +532,6 @@ def set_ctrl(dev_path: str, cid: int, value: int) -> bool:
 
 
 class V4L2Capture:
-    """Zero-dependency V4L2 mmap video capture session."""
-
     def __init__(
         self,
         dev_path: str,
@@ -633,7 +615,6 @@ class V4L2Capture:
             raise
 
     def read_frame(self, timeout_s: float = 2.0) -> FrameInfo | None:
-        """Dequeue one frame, copy its bytes, and immediately re-queue the buffer."""
         if not self._streaming or self.fd < 0:
             raise RuntimeError("V4L2Capture is not streaming")
 
@@ -708,7 +689,6 @@ def capture_burst(
     timeout_s: float = 2.0,
     keep_last_frame: bool = False,
 ) -> tuple[CaptureStats, FrameInfo | None]:
-    """Capture a short burst and collect zero-byte, error-flag, and MJPEG metrics."""
     stats = CaptureStats(
         fourcc=fourcc,
         width=width,
@@ -780,7 +760,6 @@ def open_close_storm(
     fps: float = 30.0,
     iterations: int = 10,
 ) -> dict[str, Any]:
-    """Run rapid V4L2 open -> streamon -> 1 frame -> streamoff -> close storm."""
     ok_iters = 0
     zero_byte_total = 0
     err_flag_total = 0

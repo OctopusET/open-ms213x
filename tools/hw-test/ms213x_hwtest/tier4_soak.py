@@ -20,7 +20,6 @@ from .v4l2 import V4L2Capture, V4L2_BUF_FLAG_ERROR
 
 
 def atomic_write_json(path: str, payload: dict[str, Any]) -> None:
-    """Atomically write JSON by writing to a sibling temp file and calling os.replace."""
     parent = os.path.dirname(os.path.abspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -34,7 +33,6 @@ def atomic_write_json(path: str, payload: dict[str, Any]) -> None:
 
 
 def append_event_jsonl(path: str, event: dict[str, Any]) -> None:
-    """Append a single UTC-timestamped event line to events.jsonl."""
     parent = os.path.dirname(os.path.abspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -51,7 +49,6 @@ def run_tier4_soak(
     duration_s: float = 3600.0,
     switch_interval_s: float = 45.0,
 ) -> dict[str, Any]:
-    """Run continuous soak with concurrent UVC, UAC, HID telemetry, and mode cycling."""
     os.makedirs(work_dir, exist_ok=True)
     status_path = os.path.join(work_dir, "status.json")
     events_path = os.path.join(work_dir, "events.jsonl")
@@ -84,7 +81,6 @@ def run_tier4_soak(
 
     append_event_jsonl(events_path, {"type": "soak_start", "duration_s": duration_s, "port": profile.port})
 
-    # Video soak worker thread.
     def video_worker() -> None:
         while not stop_ev.is_set():
             try:
@@ -107,7 +103,6 @@ def run_tier4_soak(
                 append_event_jsonl(events_path, {"type": "video_restart", "error": str(exc)})
                 time.sleep(1.0)
 
-    # Audio capture soak worker thread (discards audio into /dev/null while monitoring EIO).
     def audio_worker() -> None:
         if not cap_dev or not shutil.which("arecord"):
             return
@@ -133,7 +128,6 @@ def run_tier4_soak(
             append_event_jsonl(events_path, {"type": "audio_error", "rc": proc.returncode, "stderr": err[:120]})
             time.sleep(1.0)
 
-    # HID telemetry watch worker thread.
     def hid_worker() -> None:
         last_vsync: int | None = None
         proc = cli.status_watch_process(profile, profile.min_poll_ms())

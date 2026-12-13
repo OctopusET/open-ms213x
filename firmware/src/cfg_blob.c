@@ -2,7 +2,6 @@
 #include <stddef.h>
 #include "cfg.h"
 
-/* Compile-time layout assertions for the canonical 48-byte MSCF struct. */
 typedef char cfg_assert_body_len[(sizeof(struct ms_cfg_body) == MS_CFG_BODY_LEN) ? 1 : -1];
 typedef char cfg_assert_blob_len[(sizeof(struct ms_cfg_blob) == MS_CFG_BLOB_LEN) ? 1 : -1];
 typedef char cfg_assert_body_ofs[(offsetof(struct ms_cfg_blob, body) == MS_CFG_POLICY_OFS) ? 1 : -1];
@@ -11,7 +10,7 @@ typedef char cfg_assert_deint_ofs[(offsetof(struct ms_cfg_body, deinterlace) == 
 typedef char cfg_assert_crc_ofs[(offsetof(struct ms_cfg_blob, crc16) == 46U) ? 1 : -1];
 
 /* Dedicated TU prevents SDCC from constant-folding offline-patched MSCF bytes.
- * Placed in HOME/CONST (< 0x8000 on V3); edid_code_addr and crc16 are stamped by ms213x-fwtool. */
+ * Placed in HOME/CONST (< 0x8000 on V3); edid_code_addr and crc16 are stamped by mkimage. */
 const __code struct ms_cfg_blob ms_cfg_default = {
     { MS_CFG_MAGIC_0, MS_CFG_MAGIC_1, MS_CFG_MAGIC_2, MS_CFG_MAGIC_3 },
     MS_CFG_SCHEMA_VER,

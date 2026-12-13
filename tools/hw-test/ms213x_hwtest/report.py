@@ -21,7 +21,6 @@ from . import (
 
 
 def summarize_tiers(tiers: dict[str, Any]) -> dict[str, Any]:
-    """Roll up check counts across all executed tiers."""
     counts = {
         "pass": 0,
         "fail": 0,
@@ -64,7 +63,6 @@ def build_report(
     profile_name: str = "custom",
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Construct a unified ms213x-hw-report.v1 JSON report dict."""
     return {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id or uuid.uuid4().hex[:12],
@@ -78,7 +76,6 @@ def build_report(
 
 
 def validate_report_schema(report: dict[str, Any]) -> list[str]:
-    """Validate required fields of a ms213x-hw-report.v1 document."""
     errs: list[str] = []
     if report.get("schema_version") != SCHEMA_VERSION:
         errs.append(f"unexpected schema_version: {report.get('schema_version')!r}")
@@ -145,14 +142,12 @@ def _render_esf_svg(
     open_fmt: dict[str, Any] | None,
     fmt_label: str,
 ) -> str:
-    """Render inline SVG slanted-edge step-response profile comparing Stock vs Open."""
     w, h = 560, 220
     pad_l, pad_r, pad_t, pad_b = 46, 20, 24, 34
     pw = w - pad_l - pad_r
     ph = h - pad_t - pad_b
 
     def to_xy(x_px: float, y_val: float) -> tuple[float, float]:
-        # X range: -8..+8 px, Y range: 0..260 luma
         xn = (max(-8.0, min(8.0, x_px)) + 8.0) / 16.0
         yn = max(0.0, min(260.0, y_val)) / 260.0
         return pad_l + xn * pw, pad_t + (1.0 - yn) * ph
@@ -169,7 +164,6 @@ def _render_esf_svg(
         da = f' stroke-dasharray="{dash}"' if dash else ""
         return f'<polyline fill="none" stroke="{color}" stroke-width="2.2"{da} points="{pts}"/>'
 
-    # Ideal 40 -> 215 step guide line.
     x_lo, y_40 = to_xy(-8.0, 40.0)
     x_mid, _ = to_xy(0.0, 40.0)
     _, y_215 = to_xy(0.0, 215.0)
@@ -215,7 +209,6 @@ def _render_de76_svg(
     open_fmt: dict[str, Any] | None,
     fmt_label: str,
 ) -> str:
-    """Render inline SVG per-patch CIE76 dE76 grouped bar chart."""
     s_patches = (stock_fmt or {}).get("patches") or {}
     o_patches = (open_fmt or {}).get("patches") or {}
     names = list(o_patches.keys() or s_patches.keys())
@@ -273,7 +266,6 @@ def _render_de76_svg(
 
 
 def _render_6ch_heatmap_svg(title: str, pcm_6ch: dict[str, Any] | None) -> str:
-    """Render inline SVG 6x6 audio channel-slot vs injected-tone energy heatmap."""
     mat = (pcm_6ch or {}).get("matrix_db") or []
     if len(mat) != 6:
         return ""
@@ -290,7 +282,6 @@ def _render_6ch_heatmap_svg(title: str, pcm_6ch: dict[str, Any] | None) -> str:
         for c in range(6):
             cx = pad_l + c * cell
             val = float(mat[r][c])
-            # Color scale: strong signal (> -30 dB) highlighted green on diagonal or red off-diagonal.
             if val > -30.0:
                 fill = "#16a34a" if r == c else "#dc2626"
                 txt_col = "#ffffff"
@@ -335,7 +326,6 @@ def render_comparison_html(
     open_report: dict[str, Any],
     title: str = "MS213x Hardware Validation Scorecard (Stock vs Open)",
 ) -> str:
-    """Render a zero-CDN self-contained HTML A/B comparison scorecard."""
     s_dut = stock_report.get("dut") or {}
     o_dut = open_report.get("dut") or {}
     s_sum = stock_report.get("summary") or {}
@@ -343,7 +333,6 @@ def render_comparison_html(
     s_tiers = stock_report.get("tiers") or {}
     o_tiers = open_report.get("tiers") or {}
 
-    # Video fidelity comparison rows.
     s_vfmts = (s_tiers.get("tier1_video") or {}).get("formats") or {}
     o_vfmts = (o_tiers.get("tier1_video") or {}).get("formats") or {}
     fmt_names = list(dict.fromkeys(list(o_vfmts.keys()) + list(s_vfmts.keys())))
@@ -372,7 +361,6 @@ def render_comparison_html(
             f"<td>{_esc(sf.get('esf_10_90_px'))} / <strong>{_esc(of.get('esf_10_90_px'))}</strong></td>"
             "</tr>"
         )
-        # Embed proof strips if present.
         s_strip = ((sf.get("proof_strips") or {}).get("text_1px")) or ""
         o_strip = ((of.get("proof_strips") or {}).get("text_1px")) or ""
         if s_strip or o_strip:
@@ -387,19 +375,16 @@ def render_comparison_html(
     esf_svg = _render_esf_svg(s_vfmts.get(primary_fmt), o_vfmts.get(primary_fmt), primary_fmt)
     de_svg = _render_de76_svg(s_vfmts.get(primary_fmt), o_vfmts.get(primary_fmt), primary_fmt)
 
-    # Audio 6ch heatmaps & 2ch summary.
     s_aud = s_tiers.get("tier3_audio") or {}
     o_aud = o_tiers.get("tier3_audio") or {}
     heat_stock = _render_6ch_heatmap_svg("Stock 5.1 Matrix", s_aud.get("pcm_6ch"))
     heat_open = _render_6ch_heatmap_svg("Open 5.1 Matrix", o_aud.get("pcm_6ch"))
 
-    # Mode-switch summary.
     s_t2 = s_tiers.get("tier2_modes") or {}
     o_t2 = o_tiers.get("tier2_modes") or {}
     s_relock = s_t2.get("relock_ms") or {}
     o_relock = o_t2.get("relock_ms") or {}
 
-    # All check rows side by side.
     all_checks: dict[str, tuple[dict[str, Any] | None, dict[str, Any] | None]] = {}
     for tier_key in sorted(set(list(s_tiers.keys()) + list(o_tiers.keys()))):
         for chk in (s_tiers.get(tier_key) or {}).get("checks") or []:
