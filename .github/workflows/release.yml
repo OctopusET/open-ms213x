@@ -191,18 +191,21 @@ jobs:
 
             | Chip | USB ID | Flash | Base features | Images (`.bin`) |
             |---|---|---|---|---|
-            | MS2130 | 345f:2130 | V2 | YUY2, MJPEG | `ms2130`, `-xu`, `-raw3` |
+            | MS2130 | 345f:2130 | V2 | YUY2, MJPEG | `ms2130`, `-xu`, `-xu-hold`, `-raw3` |
             | MS2131 | 345f:2131 | V2 | YUY2, MJPEG, HDMI TX, SPDIF | `ms2131`, `-xu`, `-xu-hold`, `-raw3` |
             | MS2130S | 345f:2132 | V3 | YUY2, MJPEG, NV12, RGB24 | `ms2130s`, `-xu`, `-xu-osd`, `-xu-hold`, `-6ch` |
-            | MS2131S | 345f:2133 | V3 | YUY2, MJPEG, NV12, RGB24, HDMI TX, CJC8988, SPDIF | `ms2131s`, `-xu`, `-xu-osd`, `-xu-osd-spdif-hold`, `-6ch` |
+            | MS2131S | 345f:2133 | V3 | YUY2, MJPEG, NV12, RGB24, HDMI TX, CJC8988, SPDIF | `ms2131s`, `-xu`, `-xu-osd`, `-xu-osd-spdif-hold`, `-6ch`, `-6ch24`, `-hud`, `-uac-out` |
 
             Suffixes:
 
             - `-xu`: UVC Extension Unit (`0xA0` config over UVC)
             - `-osd`: V3b no-signal splash (customizable via `ms213x patch --splash`)
+            - `-hud`: live SDRAM no-signal diagnostic HUD overlay
             - `-spdif`: SPDIF/I2S on at boot (MS2131/MS2131S images always support runtime toggle)
             - `-hold`: hold stream on signal loss instead of colorbars
-            - `-6ch`: 6ch (5.1) UAC Alt 1 + 6ch EDID
+            - `-6ch`: 6ch (5.1) 16-bit UAC Alt 1 + 6ch EDID
+            - `-6ch24`: 6ch (5.1) 24-bit UAC Alt 1 + 6ch EDID
+            - `-uac-out`: UAC 1.0 Audio OUT (EP `0x02` -> CJC8988 headphone DAC)
             - `-raw3`: `raw_bypass=3` (raw 4:2:2/RGB24 for `hsdaoh`)
 
             ### Other assets

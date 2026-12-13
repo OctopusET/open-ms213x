@@ -461,13 +461,6 @@ if build_firmware
       error('Feature options (-Dxu, -Dosd, -Dsplash, -Dspdif, -Duac_6ch, -Duac_6ch_24bit, -Duac_out, -Dnosig, -Draw_bypass, -Dname) require -Dchip=<ms2130|ms2131|ms2130s|ms2131s>')
     endif
     selected_variants = get_option('presets')
-    if 'ms2131s' in selected_variants
-      foreach extra_v : ['ms2131s-6ch24', 'ms2131s-hud', 'ms2131s-uac-out']
-        if extra_v not in selected_variants
-          selected_variants += [extra_v]
-        endif
-      endforeach
-    endif
   endif
 
   fw_install_dir = get_option('datadir') / 'open-ms213x' / 'firmware'

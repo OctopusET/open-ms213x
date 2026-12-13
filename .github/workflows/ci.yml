@@ -93,7 +93,7 @@ jobs:
 
       - name: Verify firmware-only build without Rust (-Dhost=disabled)
         run: |
-          meson setup build-norust -Dhost=disabled -Dfirmware=enabled -Dpresets=ms2131,ms2131s-xu-osd
+          meson setup build-norust -Dhost=disabled -Dfirmware=enabled -Dpresets=ms2131,ms2131s-xu-osd,ms2131s-uac-out
           meson compile -C build-norust
           meson test -C build-norust --suite firmware --print-errorlogs
 
