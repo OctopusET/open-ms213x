@@ -158,10 +158,14 @@ void hdmi_rx_write32(uint16_t addr, uint32_t v) MS_SAMEBANK
     EA = saved_ea;
 }
 
+static __xdata uint32_t rx_mod_tmp;
+
 void hdmi_rx_modify32(uint16_t addr, uint32_t mask, uint32_t val) MS_SAMEBANK
 {
     rx_scratch32 = hdmi_rx_read32(addr);
-    rx_scratch32 = (rx_scratch32 & ~mask) | (val & mask);
+    rx_mod_tmp = val & mask;
+    rx_scratch32 &= ~mask;
+    rx_scratch32 |= rx_mod_tmp;
     hdmi_rx_write32(addr, rx_scratch32);
 }
 
@@ -177,7 +181,10 @@ void hdmi_rx_clear_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK
 
 void hdmi_rx_modify_bool32(uint16_t addr, uint32_t mask, uint8_t on) MS_SAMEBANK
 {
-    hdmi_rx_modify32(addr, mask, (on != 0U) ? mask : 0UL);
+    if (on != 0U)
+        hdmi_rx_set_bits32(addr, mask);
+    else
+        hdmi_rx_clear_bits32(addr, mask);
 }
 
 static uint16_t phy_ireg_read(uint8_t reg) MS_SAMEBANK

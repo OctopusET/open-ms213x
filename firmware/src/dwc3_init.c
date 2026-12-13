@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Boot-only DWC3 core initialization placed in BANK0 on S-series banked builds
- * (never reachable from usb_isr, frees ~925 B of HOME headroom). */
+/* Boot-only DWC3 and USB descriptor initialization placed in BANK1 on S-series
+ * banked builds (never reachable from usb_isr, frees ~2 KiB of HOME headroom). */
 
 #include "ms213x.h"
 #include "reg_sys.h"
@@ -9,7 +9,15 @@
 #if MS_BANKED
 
 #include "board.h"
+#include "cfg.h"
+#include "spi.h"
 #include "dwc3.h"
+#include "usb.h"
+#include "usb_desc.h"
+
+#define FLASH_SERIAL_ADDR               0x018040UL
+
+static __xdata uint8_t serial_tmp[16];
 
 #define DWC3_DCTL_KEEP_CONNECT          (1UL << 19)
 #define DWC3_DCTL_CSFTRST               (1UL << 30)
@@ -111,6 +119,159 @@ uint8_t dwc3_init(void)
     XBYTE[REG_SBLK_F73D]      |= 0x03U;
 
     return 0U;
+}
+
+static uint8_t boot_str_valid(uint16_t xaddr) MS_SAMEBANK
+{
+    uint8_t n = XBYTE[xaddr];
+    uint8_t i;
+    uint8_t ch;
+
+    if (n < 2U || n > 16U)
+        return 0U;
+    for (i = 1U; i < n; i++) {
+        ch = XBYTE[xaddr + i];
+        if (ch < 0x20U || ch > 0x7EU)
+            return 0U;
+    }
+    return n;
+}
+
+static void load_utf16_from_boot(uint16_t xaddr, uint8_t n, __xdata uint8_t *dst) MS_SAMEBANK
+{
+    *dst++ = (uint8_t)(n << 1);
+    *dst++ = 0x03U;
+    xaddr++;
+    while (--n != 0U) {
+        *dst++ = XBYTE[xaddr++];
+        *dst++ = 0x00U;
+    }
+}
+
+static uint8_t cfg_has_serial_override(void) MS_SAMEBANK
+{
+    uint8_t i;
+
+    for (i = 0U; i < 8U; i++) {
+        if (cfg_live.serial_override[i] < '0' || cfg_live.serial_override[i] > '9')
+            return 0U;
+    }
+    return 1U;
+}
+
+static void copy_code_x(__xdata uint8_t *dst, const __code uint8_t *src, uint8_t n) MS_SAMEBANK
+{
+    while (n > 0U) {
+        *dst++ = *src++;
+        n--;
+    }
+}
+
+static void fill_utf16_serial(uint8_t len, uint8_t rev_hs) MS_SAMEBANK
+{
+    uint8_t i;
+    uint8_t o = 2U;
+    uint8_t r = len;
+
+    str_serial_ss[0] = (uint8_t)(2U + (len << 1));
+    str_serial_ss[1] = 0x03U;
+    str_serial_hs[0] = str_serial_ss[0];
+    str_serial_hs[1] = 0x03U;
+    for (i = 0U; i < len; i++) {
+        r--;
+        str_serial_ss[o] = serial_tmp[i];
+        str_serial_ss[o + 1U] = 0x00U;
+        str_serial_hs[o] = serial_tmp[rev_hs ? r : i];
+        str_serial_hs[o + 1U] = 0x00U;
+        o += 2U;
+    }
+}
+
+void usb_descriptors_init(void)
+{
+    uint8_t all_digits;
+    uint8_t i;
+    uint8_t n;
+
+    if (recovery_mode) {
+        /* Recovery mode ignores flash header VID/PID/product and uses fixed strings. */
+        copy_code_x(dev_desc_ss, DEV_DESC_REC_SS, 18U);
+        copy_code_x(dev_desc_hs, DEV_DESC_REC_HS, 18U);
+        copy_code_x(str_product, STR_PROD_RECOVERY, STR_PROD_RECOVERY_LEN);
+        copy_code_x(str_serial_ss, STR_SERIAL_RECOVERY, 18U);
+        copy_code_x(str_serial_hs, STR_SERIAL_RECOVERY, 18U);
+        return;
+    }
+
+    copy_code_x(dev_desc_ss, DEV_DESC_SS_INIT, 18U);
+    copy_code_x(dev_desc_hs, DEV_DESC_HS_INIT, 18U);
+
+    /* Apply optional BE16 VID/PID overrides from read-only boot header mirror. */
+    if (XBYTE[XRAM_BOOT_HDR_VID] != 0xFFU || XBYTE[XRAM_BOOT_HDR_VID + 1U] != 0xFFU) {
+        dev_desc_ss[8]  = XBYTE[XRAM_BOOT_HDR_VID + 1U];
+        dev_desc_ss[9]  = XBYTE[XRAM_BOOT_HDR_VID];
+        dev_desc_hs[8]  = XBYTE[XRAM_BOOT_HDR_VID + 1U];
+        dev_desc_hs[9]  = XBYTE[XRAM_BOOT_HDR_VID];
+    }
+    if (XBYTE[XRAM_BOOT_HDR_PID] != 0xFFU || XBYTE[XRAM_BOOT_HDR_PID + 1U] != 0xFFU) {
+        dev_desc_ss[10] = XBYTE[XRAM_BOOT_HDR_PID + 1U];
+        dev_desc_ss[11] = XBYTE[XRAM_BOOT_HDR_PID];
+        dev_desc_hs[10] = XBYTE[XRAM_BOOT_HDR_PID + 1U];
+        dev_desc_hs[11] = XBYTE[XRAM_BOOT_HDR_PID];
+    }
+
+    /* Product string from X:0x1FE0 (length byte includes itself, 2..16). */
+    n = boot_str_valid(XRAM_BOOT_HDR_VIDEO_STR);
+    if (n != 0U)
+        load_utf16_from_boot(XRAM_BOOT_HDR_VIDEO_STR, n, str_product);
+    else
+        copy_code_x(str_product, STR_PROD_DEFAULT, (uint8_t)sizeof(STR_PROD_DEFAULT));
+
+    /* Audio function string from X:0x1FF0, fallback USB3/USB2 Digital Audio. */
+    n = boot_str_valid(XRAM_BOOT_HDR_AUDIO_STR);
+    if (n != 0U) {
+        load_utf16_from_boot(XRAM_BOOT_HDR_AUDIO_STR, n, str_audio_ss);
+        load_utf16_from_boot(XRAM_BOOT_HDR_AUDIO_STR, n, str_audio_hs);
+    } else {
+        copy_code_x(str_audio_ss, STR_AUDIO_SS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_SS_DEFAULT));
+        copy_code_x(str_audio_hs, STR_AUDIO_HS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_HS_DEFAULT));
+    }
+
+    if (cfg_has_serial_override() != 0U) {
+        for (i = 0U; i < 8U; i++)
+            serial_tmp[i] = cfg_live.serial_override[i];
+        fill_utf16_serial(8U, 0U);
+        return;
+    }
+
+    /* Read-only 16-byte ASCII decimal serial at 0x018040; fallback if blank/non-digit. */
+    spi_read(FLASH_SERIAL_ADDR, 16U, serial_tmp);
+    all_digits = 1U;
+    for (i = 0U; i < 16U; i++) {
+        if (serial_tmp[i] < '0' || serial_tmp[i] > '9') {
+            all_digits = 0U;
+            break;
+        }
+    }
+    if (all_digits != 0U) {
+#if MS_UAC_6CH
+        /* Perturb last digit (+1 for 16-bit 6ch, +2 for 24-bit 6ch) to bust Windows cache. */
+        {
+            uint8_t d = (uint8_t)(serial_tmp[15] + (MS_UAC_6CH_24BIT ? 2U : 1U));
+            serial_tmp[15] = (d > '9') ? (uint8_t)(d - 10U) : d;
+        }
+#endif
+        fill_utf16_serial(16U, 0U);
+    } else {
+        copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
+#if MS_UAC_6CH
+        {
+            uint8_t d = (uint8_t)(serial_tmp[7] + (MS_UAC_6CH_24BIT ? 2U : 1U));
+            serial_tmp[7] = (d > '9') ? (uint8_t)(d - 10U) : d;
+        }
+#endif
+        fill_utf16_serial(8U, 1U);
+    }
 }
 
 #endif /* MS_BANKED */

@@ -18,9 +18,22 @@ struct usb_setup_pkt {
     uint16_t wLength;
 };
 
-extern __xdata struct usb_setup_pkt setup;
+#if MS_IS_S_SERIES
+#define USB_SERIAL_DESC_CAP     34U
+#else
+#define USB_SERIAL_DESC_CAP     18U
+#endif
 
-void usb_descriptors_init(void) MS_NONBANKED;
+extern __xdata struct usb_setup_pkt setup;
+extern __xdata uint8_t dev_desc_ss[18];
+extern __xdata uint8_t dev_desc_hs[18];
+extern __xdata uint8_t str_product[36];
+extern __xdata uint8_t str_serial_ss[USB_SERIAL_DESC_CAP];
+extern __xdata uint8_t str_serial_hs[USB_SERIAL_DESC_CAP];
+extern __xdata uint8_t str_audio_ss[38];
+extern __xdata uint8_t str_audio_hs[38];
+
+void usb_descriptors_init(void);
 void usb_setup_dispatch(void) MS_NONBANKED;
 void usb_ep0_out_complete(void) MS_NONBANKED;
 uint8_t usb_active_hid_if(void) MS_NONBANKED;

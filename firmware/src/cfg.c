@@ -347,15 +347,16 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
         }
         for (i = 0U; i < 4U; i++) {
             uint8_t idx = (uint8_t)(arg0 + i);
-            if (idx >= MS_CFG_BODY_LEN) {
-                buf[3U + i] = 0U;
-            } else if (sub == CFG_SUB_GET_LIVE) {
-                buf[3U + i] = live[idx];
-            } else if (cfg_boot_valid != 0U) {
-                buf[3U + i] = cfg_read_blob_byte((uint8_t)(MS_CFG_POLICY_OFS + idx));
-            } else {
-                buf[3U + i] = cfg_hard_default_byte(idx);
+            uint8_t val = 0U;
+            if (idx < MS_CFG_BODY_LEN) {
+                if (sub == CFG_SUB_GET_LIVE)
+                    val = live[idx];
+                else if (cfg_boot_valid != 0U)
+                    val = cfg_read_blob_byte((uint8_t)(MS_CFG_POLICY_OFS + idx));
+                else
+                    val = cfg_hard_default_byte(idx);
             }
+            buf[3U + i] = val;
         }
         return;
     }

@@ -37,23 +37,23 @@ enum usb_desc_type {
 
 #if MS_IS_S_SERIES
 #define FLASH_SERIAL_ADDR           0x018040UL
-#define SERIAL_DESC_CAP             34U
 #else
 #define FLASH_SERIAL_ADDR           0x00FC40UL
-#define SERIAL_DESC_CAP             18U
 #endif
 
 __xdata struct usb_setup_pkt setup;
 
-static __xdata uint8_t dev_desc_ss[18];
-static __xdata uint8_t dev_desc_hs[18];
-static __xdata uint8_t str_product[36];
-static __xdata uint8_t str_serial_ss[SERIAL_DESC_CAP];
-static __xdata uint8_t str_serial_hs[SERIAL_DESC_CAP];
-static __xdata uint8_t str_audio_ss[38];
-static __xdata uint8_t str_audio_hs[38];
+__xdata uint8_t dev_desc_ss[18];
+__xdata uint8_t dev_desc_hs[18];
+__xdata uint8_t str_product[36];
+__xdata uint8_t str_serial_ss[USB_SERIAL_DESC_CAP];
+__xdata uint8_t str_serial_hs[USB_SERIAL_DESC_CAP];
+__xdata uint8_t str_audio_ss[38];
+__xdata uint8_t str_audio_hs[38];
 static __xdata uint8_t ep0_scratch[32];
+#if !MS_BANKED
 static __xdata uint8_t serial_tmp[16];
+#endif
 
 uint8_t usb_active_hid_if(void) MS_NONBANKED
 {
@@ -106,6 +106,7 @@ static void ep0_send_xdata(const __xdata uint8_t *src, uint16_t max_len) MS_NONB
     dma_write_xdata(DMA_EP0_IN_BUF, src, setup.wLength);
 }
 
+#if !MS_BANKED
 static uint8_t boot_str_valid(uint16_t xaddr) MS_NONBANKED
 {
     uint8_t n = XBYTE[xaddr];
@@ -172,7 +173,7 @@ static void fill_utf16_serial(uint8_t len, uint8_t rev_hs) MS_NONBANKED
     }
 }
 
-void usb_descriptors_init(void) MS_NONBANKED
+void usb_descriptors_init(void)
 {
 #if MS_IS_S_SERIES
     uint8_t all_digits;
@@ -276,6 +277,7 @@ void usb_descriptors_init(void) MS_NONBANKED
     fill_utf16_serial(8U, 1U);
 #endif
 }
+#endif /* !MS_BANKED */
 
 static void handle_get_status(void) MS_NONBANKED
 {
