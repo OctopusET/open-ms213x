@@ -16,6 +16,58 @@ static volatile __xdata uint8_t cfg_pu_dirty;
 static volatile __xdata uint8_t edid_cmd_req;
 static volatile __xdata uint8_t edid_cmd_hold;
 
+enum cfg_key_flag {
+    CFG_KF_DIRTY2 = 0x01,
+    CFG_KF_PU     = 0x02,
+    CFG_KF_UNSUP  = 0x04,
+};
+
+/* 4-byte power-of-2 descriptor (shift-indexed, 0 SDCC lib helpers in usb_isr). */
+struct cfg_key_desc {
+    uint8_t key;
+    uint8_t max_val;
+    uint8_t dirty_mask;
+    uint8_t flags;
+};
+
+#if MS_SPDIF_CAPABLE
+#define CFG_SPDIF_FLAGS         0U
+#else
+#define CFG_SPDIF_FLAGS         CFG_KF_UNSUP
+#endif
+#if MS_ASPECT_CAPABLE
+#define CFG_ASPECT_FLAGS        CFG_KF_DIRTY2
+#else
+#define CFG_ASPECT_FLAGS        (CFG_KF_DIRTY2 | CFG_KF_UNSUP)
+#endif
+
+static const __code struct cfg_key_desc cfg_key_tbl[13] = {
+    { CFG_KEY_NOSIG_MODE,    1U,   CFG_DIRTY_NOSIG,      0U               },
+    { CFG_KEY_RAW_BYPASS,    3U,   CFG_DIRTY_RAW_BYPASS, 0U               },
+    { CFG_KEY_SHARPNESS,     1U,   CFG_DIRTY_SHARPNESS,  0U               },
+    { CFG_KEY_MJPEG_Q,       4U,   CFG_DIRTY_MJPEG_Q,    0U               },
+    { CFG_KEY_MJPEG_VEHC,    1U,   CFG_DIRTY_MJPEG_VEHC, 0U               },
+    { CFG_KEY_SPDIF_OUT,     1U,   CFG_DIRTY_SPDIF,      CFG_SPDIF_FLAGS  },
+    { CFG_KEY_EDID_MODE,     1U,   CFG_DIRTY_EDID,       0U               },
+    { CFG_KEY_PU_BRIGHTNESS, 100U, CFG_DIRTY_PU,         CFG_KF_PU        },
+    { CFG_KEY_PU_CONTRAST,   100U, CFG_DIRTY_PU,         CFG_KF_PU        },
+    { CFG_KEY_PU_HUE,        100U, CFG_DIRTY_PU,         CFG_KF_PU        },
+    { CFG_KEY_PU_SATURATION, 100U, CFG_DIRTY_PU,         CFG_KF_PU        },
+    { CFG_KEY_ASPECT_MODE,   1U,   CFG_DIRTY2_ASPECT,    CFG_ASPECT_FLAGS },
+    { CFG_KEY_DEINTERLACE,   1U,   CFG_DIRTY2_DEINT,     CFG_KF_DIRTY2    },
+};
+
+static const __code struct cfg_key_desc *cfg_find_key(uint8_t key) MS_NONBANKED
+{
+    uint8_t i;
+
+    for (i = 0U; i < 13U; i++) {
+        if (cfg_key_tbl[i].key == key)
+            return &cfg_key_tbl[i];
+    }
+    return 0;
+}
+
 /* Volatile __code read guarantees MOVC and blocks constant-folding of offline patches. */
 static uint8_t cfg_read_blob_byte(uint8_t idx) MS_NONBANKED
 {
@@ -35,31 +87,17 @@ static uint8_t cfg_hard_default_byte(uint8_t idx) MS_NONBANKED
 
 static void cfg_sanitize_live(void) MS_NONBANKED
 {
+    __xdata uint8_t *live = (__xdata uint8_t *)&cfg_live;
     uint8_t i;
     uint8_t valid_serial = 1U;
 
-    if (cfg_live.nosig_mode > 1U)
-        cfg_live.nosig_mode = 0U;
-    if (cfg_live.raw_bypass_mode > 3U)
-        cfg_live.raw_bypass_mode = 0U;
-    if (cfg_live.sharpness > 1U)
-        cfg_live.sharpness = 0U;
-    if (cfg_live.mjpeg_q_default > 4U)
-        cfg_live.mjpeg_q_default = 0U;
-    if (cfg_live.mjpeg_vehc_mode > 1U)
-        cfg_live.mjpeg_vehc_mode = 0U;
-#if MS_SPDIF_CAPABLE
-    if (cfg_live.spdif_out_mode > 1U)
-        cfg_live.spdif_out_mode = 0U;
-#else
-    cfg_live.spdif_out_mode = 0U;
-#endif
-    if (cfg_live.edid_mode > 1U)
-        cfg_live.edid_mode = 0U;
-
-    for (i = 0U; i < 4U; i++) {
-        if (cfg_live.pu_def[i] > 100U)
-            cfg_live.pu_def[i] = 50U;
+    for (i = 0U; i < 13U; i++) {
+        uint8_t k = cfg_key_tbl[i].key;
+        uint8_t f = cfg_key_tbl[i].flags;
+        if ((f & CFG_KF_UNSUP) != 0U)
+            live[k] = 0U;
+        else if (live[k] > cfg_key_tbl[i].max_val)
+            live[k] = ((f & CFG_KF_PU) != 0U) ? 50U : 0U;
     }
 
     for (i = 0U; i < 8U; i++) {
@@ -72,16 +110,6 @@ static void cfg_sanitize_live(void) MS_NONBANKED
         for (i = 0U; i < 8U; i++)
             cfg_live.serial_override[i] = 0xFFU;
     }
-
-#if MS_ASPECT_CAPABLE
-    if (cfg_live.aspect_mode > 1U)
-        cfg_live.aspect_mode = 0U;
-#else
-    cfg_live.aspect_mode = 0U;
-#endif
-
-    if (cfg_live.deinterlace > 1U)
-        cfg_live.deinterlace = 0U;
 
     for (i = 0U; i < 3U; i++)
         cfg_live.reserved[i] = 0U;
@@ -168,6 +196,7 @@ void cfg_init(void) MS_NONBANKED
 #if MS_ENABLE_UVC_XU
 uint8_t cfg_get_default_key(uint8_t key) MS_NONBANKED
 {
+    const __code struct cfg_key_desc *d;
     uint8_t v;
 
     if (key >= MS_CFG_BODY_LEN)
@@ -176,27 +205,14 @@ uint8_t cfg_get_default_key(uint8_t key) MS_NONBANKED
         v = cfg_read_blob_byte((uint8_t)(MS_CFG_POLICY_OFS + key));
     else
         v = cfg_hard_default_byte(key);
-    if (key == CFG_KEY_SPDIF_OUT) {
-#if MS_SPDIF_CAPABLE
-        return (v <= 1U) ? v : 0U;
-#else
+    d = cfg_find_key(key);
+    if (d == 0)
+        return v;
+    if ((d->flags & CFG_KF_UNSUP) != 0U)
         return 0U;
-#endif
-    }
-    if (key == CFG_KEY_ASPECT_MODE) {
-#if MS_ASPECT_CAPABLE
-        return (v <= 1U) ? v : 0U;
-#else
-        return 0U;
-#endif
-    }
-    if (key == CFG_KEY_RAW_BYPASS)
-        return (v <= 3U) ? v : 0U;
-    if (key == CFG_KEY_MJPEG_Q)
-        return (v <= 4U) ? v : 0U;
-    if (key <= CFG_KEY_EDID_MODE || key == CFG_KEY_DEINTERLACE)
-        return (v <= 1U) ? v : 0U;
-    return v;
+    if (v <= d->max_val)
+        return v;
+    return ((d->flags & CFG_KF_PU) != 0U) ? 50U : 0U;
 }
 #endif
 
@@ -206,91 +222,27 @@ static
 uint8_t cfg_set_key_val(uint8_t key, uint8_t val) MS_NONBANKED
 {
     __xdata uint8_t *live = (__xdata uint8_t *)&cfg_live;
-    uint8_t err = CFG_ERR_OK;
-    uint8_t dbit = 0U;
+    const __code struct cfg_key_desc *d;
 
     if (recovery_mode)
         return CFG_ERR_RECOVERY;
 
-    switch (key) {
-    case CFG_KEY_NOSIG_MODE:
-        if (val > 1U) err = CFG_ERR_RANGE;
-        else dbit = CFG_DIRTY_NOSIG;
-        break;
-    case CFG_KEY_RAW_BYPASS:
-        if (val > 3U) err = CFG_ERR_RANGE;
-        else dbit = CFG_DIRTY_RAW_BYPASS;
-        break;
-    case CFG_KEY_SHARPNESS:
-        if (val > 1U) err = CFG_ERR_RANGE;
-        else dbit = CFG_DIRTY_SHARPNESS;
-        break;
-    case CFG_KEY_MJPEG_Q:
-        if (val > 4U) err = CFG_ERR_RANGE;
-        else dbit = CFG_DIRTY_MJPEG_Q;
-        break;
-    case CFG_KEY_MJPEG_VEHC:
-        if (val > 1U) err = CFG_ERR_RANGE;
-        else dbit = CFG_DIRTY_MJPEG_VEHC;
-        break;
-    case CFG_KEY_SPDIF_OUT:
-        if (val > 1U) {
-            err = CFG_ERR_RANGE;
-#if !MS_SPDIF_CAPABLE
-        } else if (val == 1U) {
-            err = CFG_ERR_UNSUPPORTED;
-#endif
-        } else {
-            dbit = CFG_DIRTY_SPDIF;
-        }
-        break;
-    case CFG_KEY_EDID_MODE:
-        if (val > 1U) err = CFG_ERR_RANGE;
-        else dbit = CFG_DIRTY_EDID;
-        break;
-    case CFG_KEY_PU_BRIGHTNESS:
-    case CFG_KEY_PU_CONTRAST:
-    case CFG_KEY_PU_HUE:
-    case CFG_KEY_PU_SATURATION:
-        if (val > 100U) err = CFG_ERR_RANGE;
-        else dbit = CFG_DIRTY_PU;
-        break;
-    case CFG_KEY_ASPECT_MODE:
-        if (val > 1U) {
-            err = CFG_ERR_RANGE;
-#if !MS_ASPECT_CAPABLE
-        } else if (val != 0U) {
-            err = CFG_ERR_UNSUPPORTED;
-#endif
-        }
-        break;
-    case CFG_KEY_DEINTERLACE:
-        if (val > 1U) err = CFG_ERR_RANGE;
-        break;
-    default:
-        err = CFG_ERR_BAD_KEY;
-        break;
-    }
-
-    if (err != CFG_ERR_OK)
-        return err;
+    d = cfg_find_key(key);
+    if (d == 0)
+        return CFG_ERR_BAD_KEY;
+    if (val > d->max_val)
+        return CFG_ERR_RANGE;
+    if ((d->flags & CFG_KF_UNSUP) != 0U && val != 0U)
+        return CFG_ERR_UNSUPPORTED;
 
     live[key] = val;
-    if (key == CFG_KEY_PU_BRIGHTNESS)
-        cfg_pu_dirty |= 0x01U;
-    else if (key == CFG_KEY_PU_CONTRAST)
-        cfg_pu_dirty |= 0x02U;
-    else if (key == CFG_KEY_PU_HUE)
-        cfg_pu_dirty |= 0x04U;
-    else if (key == CFG_KEY_PU_SATURATION)
-        cfg_pu_dirty |= 0x08U;
+    if ((d->flags & CFG_KF_PU) != 0U)
+        cfg_pu_dirty |= (uint8_t)(1U << (key - CFG_KEY_PU_BRIGHTNESS));
     cfg_source = MS_CFG_SRC_RAM_OVERRIDE;
-    if (key == CFG_KEY_ASPECT_MODE)
-        cfg_dirty2 |= CFG_DIRTY2_ASPECT;
-    else if (key == CFG_KEY_DEINTERLACE)
-        cfg_dirty2 |= CFG_DIRTY2_DEINT;
+    if ((d->flags & CFG_KF_DIRTY2) != 0U)
+        cfg_dirty2 |= d->dirty_mask;
     else
-        cfg_dirty |= dbit;
+        cfg_dirty |= d->dirty_mask;
     return CFG_ERR_OK;
 }
 

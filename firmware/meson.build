@@ -154,6 +154,7 @@ if build_firmware
     'include/reg_audio.h',
     'include/reg_hdmi_rx.h',
     'include/reg_hdmi_tx.h',
+    'include/reg_ops.h',
     'include/reg_sys.h',
     'include/reg_video.h',
     'include/scaler.h',
@@ -509,6 +510,13 @@ if build_firmware
       depend_files: fw_headers,
       command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
     )
+    reg_ops_obj = custom_target(
+      'fw-' + vname + '-reg_ops',
+      input: [files('src/reg_ops.c')] + fw_gen_hdrs,
+      output: [v_prefix + 'reg_ops.rel', v_prefix + 'reg_ops.asm'],
+      depend_files: fw_headers,
+      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
+    )
 
     isr_rels = []
     foreach stem : fw_isr_srcs
@@ -546,15 +554,18 @@ if build_firmware
     if spec['hdmi_tx'] == 1
       bank1_srcs += ['hdmi_tx', 'edid_filter']
     endif
-    bank1_flags = v_banked ? ['--codeseg', 'BANK1', '--constseg', 'CONST'] : []
+    bank1_flags = v_banked ? ['--codeseg', 'BANK1', '--constseg', 'BANK1_CONST'] : []
+    bank1_home_const_flags = v_banked ? ['--codeseg', 'BANK1', '--constseg', 'CONST'] : []
     bank1_rels = []
     foreach stem : bank1_srcs
+      # Keep edid.c const data (_fallback_edid) in HOME CONST (< 0x8000) for MSCF pointer.
+      b1_f = (stem == 'edid') ? bank1_home_const_flags : bank1_flags
       obj = custom_target(
         'fw-' + vname + '-' + stem,
         input: [files('src' / (stem + '.c'))] + fw_gen_hdrs,
         output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
         depend_files: fw_headers,
-        command: [sdcc] + v_cflags + bank1_flags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
+        command: [sdcc] + v_cflags + b1_f + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
       )
       bank1_rels += [obj[0]]
     endforeach
@@ -563,7 +574,7 @@ if build_firmware
       # Link crt_ms213x.rel first so DPTR-only startup overrides mcs51.lib.
       v_link_target = custom_target(
         'fw-' + vname + '-link',
-        input: [crt_rel, main_obj[0], board_obj[0]] + bank0_rels + bank1_rels + isr_rels,
+        input: [crt_rel, main_obj[0], board_obj[0], reg_ops_obj[0]] + bank0_rels + bank1_rels + isr_rels,
         output: [vname + '.ihx', vname + '.map', vname + '.mem'],
         command: [
           sdcc, '-mmcs51', '--model-large',
@@ -599,7 +610,7 @@ if build_firmware
       # main.rel MUST precede crt_ms213xs.rel so __interrupt_vect stays at C:0x0000..0x001D.
       v_link_target = custom_target(
         'fw-' + vname + '-link',
-        input: [main_obj[0], crt_rel, board_obj[0]] + isr_rels + bank0_rels + bank1_rels,
+        input: [main_obj[0], crt_rel, board_obj[0], reg_ops_obj[0]] + isr_rels + bank0_rels + bank1_rels,
         output: [vname + '.ihx', vname + '.map'],
         command: [
           sdld, '-n', '-muwx', '-i', '@OUTPUT0@',

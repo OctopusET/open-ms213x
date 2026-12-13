@@ -1048,11 +1048,15 @@ def run_v3(
             )
 
     b0_lo, b0_len = areas.get("BANK0", (0, 0))
+    b0c_lo, b0c_len = areas.get("BANK0_CONST", (0, 0))
+    b0_end = max(b0_lo + b0_len, (b0c_lo + b0c_len) if b0c_len else 0)
     b1_lo, b1_len = areas.get("BANK1", (0, 0))
-    if b0_lo != 0x08000 or b0_len == 0 or (b0_lo + b0_len) > 0xFFD0:
-        raise FwtoolError(f"BANK0 out of bounds [0x08000, 0x0FFD0): 0x{b0_lo:05X}+0x{b0_len:X}")
-    if b1_lo != 0x18000 or b1_len == 0 or (b1_lo + b1_len) > 0x20000:
-        raise FwtoolError(f"BANK1 out of bounds [0x18000, 0x20000): 0x{b1_lo:05X}+0x{b1_len:X}")
+    b1c_lo, b1c_len = areas.get("BANK1_CONST", (0, 0))
+    b1_end = max(b1_lo + b1_len, (b1c_lo + b1c_len) if b1c_len else 0)
+    if b0_lo != 0x08000 or b0_len == 0 or b0_end > 0xFFD0:
+        raise FwtoolError(f"BANK0 out of bounds [0x08000, 0x0FFD0): 0x{b0_lo:05X}..0x{b0_end:05X}")
+    if b1_lo != 0x18000 or b1_len == 0 or b1_end > 0x20000:
+        raise FwtoolError(f"BANK1 out of bounds [0x18000, 0x20000): 0x{b1_lo:05X}..0x{b1_end:05X}")
     if (
         code[V3_BANK0_MIRROR_DST : V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
         != code[V3_COMMON_MIRROR_SRC : V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN]
@@ -1137,7 +1141,8 @@ def run_v3(
     print(
         f"PASS V3 static checks: HOME_end=0x{home_end:04X} "
         f"(CSEG={cseg_len}B CONST={const_len}B XINIT={xinit_len}B) "
-        f"BANK0={b0_len}B(end=0x{b0_lo + b0_len:05X}) BANK1={b1_len}B(end=0x{b1_lo + b1_len:05X}) "
+        f"BANK0={b0_len}+{b0c_len}B(end=0x{b0_end:05X}) "
+        f"BANK1={b1_len}+{b1c_len}B(end=0x{b1_end:05X}) "
         f"XRAM_end=0x{xram_end:04X}(XSEG={l_xseg}B,XISEG={l_xiseg}B) PSEG={l_pseg}B "
         f"BSEG={l_bseg}b({l_bseg_bytes}B) stack_start=0x{stack_start:02X} free_stack={free_stack}B "
         f"movx_ri=0 sfr_ff=(r:0,w:{len(sfr_ff_w)}) isr_vecs=4/4 "

@@ -2,6 +2,7 @@
 #include "ms213x.h"
 #include "reg_sys.h"
 #include "reg_video.h"
+#include "reg_ops.h"
 #include "board.h"
 #include "cfg.h"
 #include "uvc.h"
@@ -52,18 +53,8 @@ static __xdata uint8_t  sc_half_in;
 static __xdata uint8_t  sc_half_out;
 #endif
 
-#define WRITE_LE16(addr, val) do { \
-    uint16_t _w16 = (val); \
-    XBYTE[(addr)]      = (uint8_t)_w16; \
-    XBYTE[(addr) + 1U] = (uint8_t)(_w16 >> 8); \
-} while (0)
-
-#define WRITE_LE24(addr, val) do { \
-    uint32_t _w24 = (val); \
-    XBYTE[(addr)]      = (uint8_t)_w24; \
-    XBYTE[(addr) + 1U] = (uint8_t)(_w24 >> 8); \
-    XBYTE[(addr) + 2U] = (uint8_t)(_w24 >> 16); \
-} while (0)
+#define WRITE_LE16 reg_write_le16
+#define WRITE_LE24 reg_write_le24
 
 #if !MS_IS_S_SERIES
 /* Guarded Q12 upscaler ratio: round((a << 12) / b), clamped to [1, 0x1000]. */
@@ -85,6 +76,80 @@ uint16_t scale_ratio_q12(uint16_t a, uint16_t b)
 #endif
 
 #if MS_IS_S_SERIES
+struct s_fmt_route {
+    uint8_t sc1_fmt;
+    uint8_t pack0;
+    uint8_t pack1;
+    uint8_t f06d;     /* 0x80 => RMW clear 0x20, else direct write */
+    uint8_t f06e;     /* 0x82 => RMW (clr 0x07 | 0x02), else direct write */
+    uint8_t f06f;     /* 0x01 => direct write 0x01, else RMW &= 0xF8 */
+    uint8_t f11b_set; /* 1 => set bit 0, 0 => clear bit 0 */
+    uint8_t f664_lo;  /* 0 => leave untouched, else WRITE_LE16(val) */
+};
+
+enum s_route_id {
+    S_ROUTE_YUY2        = 0,
+    S_ROUTE_NV12        = 1,
+    S_ROUTE_MJPEG       = 2,
+    S_ROUTE_MJPEG_DIR   = 3,
+    S_ROUTE_RGB24       = 4,
+    S_ROUTE_RGB24_OVL   = 5,
+};
+
+static const __code struct s_fmt_route s_fmt_routes[6] = {
+    { 0x01U, 0x12U, 0x01U, 0x20U, 0x00U, 0x00U, 1U, 0x01U }, /* YUY2 */
+    { 0x03U, 0x42U, 0x00U, 0x20U, 0x00U, 0x01U, 0U, 0x01U }, /* NV12 */
+    { 0x01U, 0x12U, 0x01U, 0x20U, 0x00U, 0x00U, 1U, 0x01U }, /* MJPEG buffered */
+    { 0x00U, 0x12U, 0x01U, 0x20U, 0x00U, 0x00U, 0U, 0x28U }, /* MJPEG direct (0x20) */
+    { 0x00U, 0x0AU, 0x04U, 0x80U, 0x82U, 0x00U, 0U, 0x07U }, /* RGB24 native */
+    { 0x01U, 0x12U, 0x01U, 0x80U, 0x82U, 0x00U, 1U, 0x01U }, /* RGB24 overlay (YUY2->RGB) */
+};
+
+static const __code struct reg8_op s_rgb24_bypass_seq[] = {
+    REG8_W(REG_S_IN_FMT, 0x11U),
+    REG8_W(REG_S_IN_WIN, 0x08U),
+    REG8_W(REG_S_IN_OUT, 0x0CU),
+    REG8_W(REG_SHARPNESS, 0x00U),
+    REG8_W(REG_LUMA_PROC, 0x11U),
+    REG8_W(REG_CHROMA_PROC, 0x11U),
+};
+
+static const __code struct reg8_op s_yuy2_raw_seq[] = {
+    REG8_W(REG_S_IN_FMT, 0x12U),
+    REG8_W(REG_S_IN_CSC, 0x0AU),
+    REG8_W(REG_S_SC1_FMT, 0x11U),
+    REG8_W(REG_SHARPNESS, 0x00U),
+    REG8_W(REG_LUMA_PROC, 0x11U),
+    REG8_W(REG_CHROMA_PROC, 0x11U),
+};
+
+static void s_apply_fmt_route(uint8_t id, uint8_t skip_f664) MS_SAMEBANK
+{
+    const __code struct s_fmt_route *r = &s_fmt_routes[id];
+
+    XBYTE[REG_S_SC1_FMT]   = r->sc1_fmt;
+    XBYTE[REG_S_SC2_PACK0] = r->pack0;
+    XBYTE[REG_S_SC2_PACK1] = r->pack1;
+    if ((r->f06d & 0x80U) != 0U)
+        XBYTE[REG_S_PATH_F06D] &= (uint8_t)~0x20U;
+    else
+        XBYTE[REG_S_PATH_F06D] = r->f06d;
+    if ((r->f06e & 0x80U) != 0U)
+        XBYTE[REG_S_PATH_F06E] = (XBYTE[REG_S_PATH_F06E] & (uint8_t)~0x07U) | (r->f06e & 0x07U);
+    else
+        XBYTE[REG_S_PATH_F06E] = r->f06e;
+    if (r->f06f != 0U)
+        XBYTE[REG_S_PATH_F06F] = r->f06f;
+    else
+        XBYTE[REG_S_PATH_F06F] &= 0xF8U;
+    if (r->f11b_set != 0U)
+        XBYTE[REG_S_CAP_F11B] |= 0x01U;
+    else
+        XBYTE[REG_S_CAP_F11B] &= (uint8_t)~0x01U;
+    if (skip_f664 == 0U && r->f664_lo != 0U)
+        WRITE_LE16(REG_S_SC_F664, (uint16_t)r->f664_lo);
+}
+
 static void s_otg_commit_strobe(void) MS_SAMEBANK
 {
     uint8_t p;
@@ -416,90 +481,38 @@ static void scaler_apply_state(void) MS_SAMEBANK
                            | ((sc_half_out != 0U) ? 0x40U : 0x00U)
                            | ((sc_half_in != 0U) ? 0x20U : 0x00U);
 
-    /* Format-specific output packing, path flags, and transparent RGB24 bypass routing. */
+    /* Format-specific output packing, path flags, and transparent RGB24/YUY2 bypass routing. */
     if (cur_format == UVC_FMT_NV12) {
-        XBYTE[REG_S_SC1_FMT]   = 0x03U;
-        XBYTE[REG_S_SC2_PACK0] = 0x42U;
-        XBYTE[REG_S_SC2_PACK1] = 0x00U;
-        XBYTE[REG_S_PATH_F06D] = 0x20U;
-        XBYTE[REG_S_PATH_F06E] = 0x00U;
-        XBYTE[REG_S_PATH_F06F] = 0x01U;
-        XBYTE[REG_S_CAP_F11B] &= (uint8_t)~0x01U;
-        XBYTE[REG_S_IN_OUT]    = 0x00U;
-        WRITE_LE16(REG_S_SC_F664, 0x0001U);
+        s_apply_fmt_route(S_ROUTE_NV12, 0U);
+        XBYTE[REG_S_IN_OUT] = 0x00U;
     } else if (cur_format == UVC_FMT_RGB24) {
 #if MS_HAS_OVERLAY
-        if (overlay_active() != 0U) {
-            /* Blit YUY2 in SDRAM and convert to RGB24 at output. */
-            XBYTE[REG_S_SC1_FMT]   = 0x01U;
-            XBYTE[REG_S_SC2_PACK0] = 0x12U;
-            XBYTE[REG_S_SC2_PACK1] = 0x01U;
-            XBYTE[REG_S_CAP_F11B] |= 0x01U;
-            WRITE_LE16(REG_S_SC_F664, 0x0001U);
-        } else
+        s_apply_fmt_route((overlay_active() != 0U) ? S_ROUTE_RGB24_OVL : S_ROUTE_RGB24, 0U);
+#else
+        s_apply_fmt_route(S_ROUTE_RGB24, 0U);
 #endif
-        {
-            XBYTE[REG_S_SC1_FMT]   = 0x00U;
-            XBYTE[REG_S_SC2_PACK0] = 0x0AU;
-            XBYTE[REG_S_SC2_PACK1] = 0x04U;
-            XBYTE[REG_S_CAP_F11B] &= (uint8_t)~0x01U;
-            WRITE_LE16(REG_S_SC_F664, 0x0007U);
-        }
-        XBYTE[REG_S_PATH_F06D] &= (uint8_t)~0x20U;
-        XBYTE[REG_S_PATH_F06E] = (XBYTE[REG_S_PATH_F06E] & (uint8_t)~0x07U) | 0x02U;
-        XBYTE[REG_S_PATH_F06F] &= 0xF8U;
-
         rgb_bypass = OVERLAY_AND_INACTIVE(raw_bypass_mode != 0U
                                           || (sc_path_mode == 0x20U && rx_info.color_space == HDMI_RGB
                                               && pu_neutral != 0U))
                    ? 1U : 0U;
         if (rgb_bypass != 0U) {
             /* Transparent bit-exact RGB24 bypass (zero CSC / zero sharpening / zero VEHC). */
-            XBYTE[REG_S_IN_FMT]    = 0x11U;
-            XBYTE[REG_S_IN_WIN]    = 0x08U;
-            XBYTE[REG_S_IN_OUT]    = 0x0CU;
-            XBYTE[REG_SHARPNESS]   = 0x00U;
-            XBYTE[REG_LUMA_PROC]   = 0x11U;
-            XBYTE[REG_CHROMA_PROC] = 0x11U;
+            reg_apply_seq(s_rgb24_bypass_seq, REG_SEQ_LEN(s_rgb24_bypass_seq));
         } else {
-            XBYTE[REG_S_IN_OUT]    = 0x08U;
+            XBYTE[REG_S_IN_OUT] = 0x08U;
         }
     } else if (cur_format == UVC_FMT_MJPEG) {
-        XBYTE[REG_S_SC1_FMT]   = ((sc_path_mode & 0x20U) != 0U) ? 0x00U : 0x01U;
-        XBYTE[REG_S_SC2_PACK0] = 0x12U;
-        XBYTE[REG_S_SC2_PACK1] = 0x01U;
-        XBYTE[REG_S_PATH_F06D] = 0x20U;
-        XBYTE[REG_S_PATH_F06E] = 0x00U;
-        XBYTE[REG_S_PATH_F06F] &= 0xF8U;
-        if ((sc_path_mode & 0x20U) != 0U) {
-            XBYTE[REG_S_CAP_F11B] &= (uint8_t)~0x01U;
-            WRITE_LE16(REG_S_SC_F664, 0x0028U);
-        } else {
-            XBYTE[REG_S_CAP_F11B] |= 0x01U;
-            if ((sc_path_mode & 0x40U) == 0U)
-                WRITE_LE16(REG_S_SC_F664, 0x0001U);
-        }
-        XBYTE[REG_S_IN_OUT]    = 0x00U;
+        uint8_t dir = ((sc_path_mode & 0x20U) != 0U) ? 1U : 0U;
+        s_apply_fmt_route((dir != 0U) ? S_ROUTE_MJPEG_DIR : S_ROUTE_MJPEG,
+                          (dir == 0U && (sc_path_mode & 0x40U) != 0U) ? 1U : 0U);
+        XBYTE[REG_S_IN_OUT] = 0x00U;
     } else {
+        s_apply_fmt_route(S_ROUTE_YUY2, 0U);
         if (OVERLAY_AND_INACTIVE(raw_bypass_mode == 3U)) {
             /* Transparent YUY2 4:2:2 raw bypass (hsdaoh): disable chroma interp and VEHC. */
-            XBYTE[REG_S_IN_FMT]    = 0x12U;
-            XBYTE[REG_S_IN_CSC]    = 0x0AU;
-            XBYTE[REG_S_SC1_FMT]   = 0x11U;
-            XBYTE[REG_SHARPNESS]   = 0x00U;
-            XBYTE[REG_LUMA_PROC]   = 0x11U;
-            XBYTE[REG_CHROMA_PROC] = 0x11U;
-        } else {
-            XBYTE[REG_S_SC1_FMT]   = 0x01U;
+            reg_apply_seq(s_yuy2_raw_seq, REG_SEQ_LEN(s_yuy2_raw_seq));
         }
-        XBYTE[REG_S_SC2_PACK0] = 0x12U;
-        XBYTE[REG_S_SC2_PACK1] = 0x01U;
-        XBYTE[REG_S_PATH_F06D] = 0x20U;
-        XBYTE[REG_S_PATH_F06E] = 0x00U;
-        XBYTE[REG_S_PATH_F06F] &= 0xF8U;
-        XBYTE[REG_S_CAP_F11B] |= 0x01U;
-        XBYTE[REG_S_IN_OUT]    = 0x00U;
-        WRITE_LE16(REG_S_SC_F664, 0x0001U);
+        XBYTE[REG_S_IN_OUT] = 0x00U;
     }
 
     s_otg_commit_strobe();
@@ -786,18 +799,8 @@ void frame_rate_apply(void)
     uint16_t min_ht;
 #endif
 
-    if (active != 0U) {
-        XBYTE[REG_CAP_WIN_F04D]  &= 0x9FU;
-#if MS_IS_S_SERIES
-        XBYTE[REG_CAPTURE_CTL]   &= (uint8_t)~0x83U;
-#else
-        XBYTE[REG_CAPTURE_CTL]   &= (uint8_t)~0x03U;
-#endif
-        XBYTE[REG_CAP_PATH_F04C] &= 0xFEU;
-        XBYTE[REG_CAP_HOLD_F050] |= 0x01U;
-        XBYTE[REG_USB_RST_CTL]   &= 0x7FU;
-        XBYTE[REG_SYS_F00C]      &= 0xFEU;
-    }
+    if (active != 0U)
+        video_capture_pause_hw();
 
     idx = (cur_frame >= 1U && cur_frame <= UVC_MAX_FRAMES)
         ? uvc_frame_mode_idx[cur_frame - 1U]

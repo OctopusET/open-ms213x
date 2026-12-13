@@ -23,6 +23,8 @@
 	.area XINIT   (CODE)
 	.area BANK0   (CODE)
 	.area BANK0_CONST (CODE)
+	.area BANK1   (CODE)
+	.area BANK1_CONST (CODE)
 
 	.globl s_XINIT
 	.globl l_XINIT

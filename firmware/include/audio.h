@@ -6,13 +6,27 @@
 #include "config.h"
 
 /* IEC 60958-3 channel status byte 3 sampling frequency codes */
-#define IEC958_FS_44100         0x00U
-#define IEC958_FS_48000         0x02U
-#define IEC958_FS_32000         0x03U
-#define IEC958_FS_88200         0x08U
-#define IEC958_FS_96000         0x0AU
-#define IEC958_FS_176400        0x0CU
-#define IEC958_FS_192000        0x0EU
+enum iec958_fs {
+    IEC958_FS_44100  = 0x00,
+    IEC958_FS_48000  = 0x02,
+    IEC958_FS_32000  = 0x03,
+    IEC958_FS_88200  = 0x08,
+    IEC958_FS_96000  = 0x0A,
+    IEC958_FS_176400 = 0x0C,
+    IEC958_FS_192000 = 0x0E,
+};
+
+struct audio_rate_entry {
+    uint16_t max_fs_100hz;
+    uint32_t rate_hz;
+    uint8_t  iec_fs;
+    uint8_t  asp_ratio;
+    uint16_t asp_cnt;
+    uint8_t  tx_sel;
+};
+
+enum { AUDIO_RATE_COUNT = 7 };
+extern const __code struct audio_rate_entry audio_rate_tbl[AUDIO_RATE_COUNT];
 
 extern __xdata uint8_t iec958_fs_code;
 extern __xdata uint32_t cur_audio_rate_hz;

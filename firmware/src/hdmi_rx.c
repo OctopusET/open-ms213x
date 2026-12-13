@@ -4,6 +4,7 @@
 #include "reg_video.h"
 #include "reg_audio.h"
 #include "reg_hdmi_rx.h"
+#include "reg_ops.h"
 #include "config.h"
 #include "cfg.h"
 #include "board.h"
@@ -235,16 +236,116 @@ static void phy_eqctrl1_write(uint8_t high) MS_SAMEBANK
     phy_ireg_write(PHY_EQCTRL1_CH2, v);
 }
 
-static void hdmi_phy_preset_write(void) MS_SAMEBANK
+struct phy_ireg_op {
+    uint8_t  reg;
+    uint16_t val;
+};
+
+struct reg32_op {
+    uint16_t addr;
+    uint32_t mask;
+    uint32_t val;
+};
+
+#define REG32_W(a, v)       { (a), 0xFFFFFFFFUL, (v) }
+#define REG32_M(a, m, v)    { (a), (m), (v) }
+#define REG32_SET(a, m)     { (a), (m), (m) }
+#define REG32_CLR(a, m)     { (a), (m), 0UL }
+
+static const __code struct phy_ireg_op phy_preset_seq[] = {
+    { PHY_CMU_CONFIG,       0x2260U },
+    { PHY_MPLL_PARAMETERS2, 0x1394U },
+    { PHY_MPLL_PARAMETERS3, 0x24DAU },
+    { PHY_MPLL_PARAMETERS4, 0x1291U },
+    { PHY_MPLL_PARAMETERS5, 0x324AU },
+    { PHY_MPLL_PARAMETERS6, 0x0002U },
+    { PHY_MPLL_PARAMETERS7, 0x0100U },
+    { PHY_MPLL_PARAMETERS8, 0x0000U },
+};
+
+static const __code struct reg8_op rx_aupll_sys_seq[] = {
+    REG8_W(REG_AUPLL_UPD_TIMER_L, 0x00U),
+    REG8_W(REG_AUPLL_UPD_TIMER_M, 0x03U),
+    REG8_W(REG_AUPLL_CFG_COEF, 0x0AU),
+    REG8_CLR(REG_AUPLL_F0_LATCH, 0x01U),
+    REG8_SET(REG_RX_SYS_F061, 0x04U),
+    REG8_SET(REG_RX_SYS_F063, 0x02U),
+    REG8_SET(REG_RX_SYS_F061, 0x08U),
+    REG8_RMW(REG_RX_SYS_F061, 0x03U, 0x01U),
+};
+
+static const __code struct reg32_op hdmirx_core_init_seq[] = {
+    REG32_W(REG_HDMI_CKM_EVLTM, 0x0112FFF0UL),
+    REG32_W(REG_HDMI_CKM_F, 0xFFFF0800UL),
+    REG32_W(REG_HDMI_MODE_RECOVER, 0x30150020UL),
+    REG32_W(REG_HDMI_ERROR_PROTECT, 0x00003F18UL),
+    REG32_M(REG_MD_IL_CTRL, 0xFF000000UL, 0x11000000UL),
+    REG32_W(REG_MD_HCTRL2, 0x0000223AUL),
+    REG32_W(REG_MD_VTH, 0x00000A92UL),
+    REG32_M(REG_PDEC_ACRM_CTRL, 0x0000001CUL, 0x00000014UL),
+    REG32_M(REG_AUD_MUTE_CTRL, 0x00000060UL, 0x00000000UL),
+#if MS_IS_S_SERIES
+    REG32_SET(REG_AUD_FIFO_CTRL, (1UL << 17)),
+#if MS_HAS_HDMI_TX
+    REG32_CLR(REG_AUD_SAO_CTRL, 0x000007FEUL),
+#endif
+#else
+    REG32_CLR(REG_AUD_SAO_CTRL, 0x000007FEUL),
+#endif
+    REG32_M(REG_HDMI_DCM_CTRL, 0x0000003CUL, 0x00000008UL),
+    REG32_SET(REG_PDEC_ERR_FILTER, 0x00000FFFUL),
+    REG32_SET(REG_SCDC_CONFIG, 0x00000001UL),
+    REG32_SET(REG_HDMI20_CONTROL, 0x00000F00UL),
+    REG32_CLR(REG_HDMI20_CONTROL, 0x00001000UL),
+    REG32_SET(REG_HDMI20_CONTROL, 0x00004000UL),
+};
+
+#if MS_IS_S_SERIES
+static const __code struct reg8_op rx_s_sdram_phy_seq[] = {
+    REG8_CLR(REG_UNIT_OFF, 0x01U),
+    SDRAM_PHY_INIT_OPS,
+};
+#endif
+
+static const __code struct reg8_op rx_eq_def_seq[] = {
+    REG8_CLR(REG_RX_F5E0, 0x70U),
+    REG8_W(REG_RX_F5C2, 0x20U),
+    REG8_CLR(REG_RX_F5C3, 0x0FU),
+    REG8_W(REG_RX_F5D6, 0x03U),
+    REG8_RMW(REG_RX_F5CF, 0x0FU, 0x02U),
+    REG8_CLR(REG_RX_EQ_TAP, 0x1FU),
+};
+
+static volatile __xdata uint16_t rx_seq_addr;
+static volatile __xdata uint32_t rx_seq_mask;
+static volatile __xdata uint32_t rx_seq_val;
+
+static void hdmi_rx_apply_core_init(void) MS_SAMEBANK
 {
-    phy_ireg_write(PHY_CMU_CONFIG,       0x2260U);
-    phy_ireg_write(PHY_MPLL_PARAMETERS2, 0x1394U);
-    phy_ireg_write(PHY_MPLL_PARAMETERS3, 0x24DAU);
-    phy_ireg_write(PHY_MPLL_PARAMETERS4, 0x1291U);
-    phy_ireg_write(PHY_MPLL_PARAMETERS5, 0x324AU);
-    phy_ireg_write(PHY_MPLL_PARAMETERS6, 0x0002U);
-    phy_ireg_write(PHY_MPLL_PARAMETERS7, 0x0100U);
-    phy_ireg_write(PHY_MPLL_PARAMETERS8, 0x0000U);
+    uint8_t i;
+
+    for (i = 0U; i < REG_SEQ_LEN(hdmirx_core_init_seq); i++) {
+        rx_seq_addr = hdmirx_core_init_seq[i].addr;
+        rx_seq_mask = hdmirx_core_init_seq[i].mask;
+        rx_seq_val  = hdmirx_core_init_seq[i].val;
+        if (rx_seq_mask == 0xFFFFFFFFUL)
+            hdmi_rx_write32(rx_seq_addr, rx_seq_val);
+        else
+            hdmi_rx_modify32(rx_seq_addr, rx_seq_mask, rx_seq_val);
+    }
+}
+
+static void hdmi_phy_mpll_program(void) MS_SAMEBANK
+{
+    uint8_t i;
+
+    phy_ireg_update(PHY_OVL_PROT_CTRL, 0x0002U, 0x0002U);
+    for (i = 0U; i < REG_SEQ_LEN(phy_preset_seq); i++)
+        phy_ireg_write(phy_preset_seq[i].reg, phy_preset_seq[i].val);
+    phy_ireg_write(PHY_MAIN_FSM_OVERRIDE2, 0x0020U);
+    phy_ireg_update(PHY_EQCTRL1_CH0, 0x0007U, 0x0004U);
+    phy_ireg_update(PHY_EQCTRL1_CH1, 0x0007U, 0x0004U);
+    phy_ireg_update(PHY_EQCTRL1_CH2, 0x0007U, 0x0004U);
 }
 
 static void hdmi_rx_sync_data_enable(uint8_t on) MS_SAMEBANK
@@ -317,12 +418,7 @@ static void rx_phy_reinit(void) MS_SAMEBANK
     hdmi_rx_write32(REG_SNPS_PHYG3_CTRL, PHYG3_CTRL_REPROGRAM);
     spin2(1U);
     hdmi_rx_write32(REG_SNPS_PHYG3_CTRL, PHYG3_CTRL_NORMAL);
-    phy_ireg_update(PHY_OVL_PROT_CTRL, 0x0002U, 0x0002U);
-    hdmi_phy_preset_write();
-    phy_ireg_write(PHY_MAIN_FSM_OVERRIDE2, 0x0020U);
-    phy_ireg_update(PHY_EQCTRL1_CH0, 0x0007U, 0x0004U);
-    phy_ireg_update(PHY_EQCTRL1_CH1, 0x0007U, 0x0004U);
-    phy_ireg_update(PHY_EQCTRL1_CH2, 0x0007U, 0x0004U);
+    hdmi_phy_mpll_program();
     rx_phy_cd = 0U;
 }
 
@@ -379,39 +475,8 @@ void hdmirx_init(uint32_t clk_hz)
 
     /* Step A: RX soft reset + AUPLL + core clock gates + DWC RX core config (17 W32) */
     hdmi_rx_write32(REG_SW_RST, HDMI_RX_CTRL_MAIN);
-
-    XBYTE[REG_AUPLL_UPD_TIMER_L] = 0x00U;
-    XBYTE[REG_AUPLL_UPD_TIMER_M] = 0x03U;
-    XBYTE[REG_AUPLL_CFG_COEF]    = 0x0AU;
-    XBYTE[REG_AUPLL_F0_LATCH]   &= (uint8_t)~0x01U;
-    XBYTE[REG_RX_SYS_F061]      |= 0x04U;
-    XBYTE[REG_RX_SYS_F063]      |= 0x02U;
-    XBYTE[REG_RX_SYS_F061]      |= 0x08U;
-    XBYTE[REG_RX_SYS_F061]       = (XBYTE[REG_RX_SYS_F061] & (uint8_t)~0x03U) | 0x01U;
-
-    hdmi_rx_write32(REG_HDMI_CKM_EVLTM, 0x0112FFF0UL);
-    hdmi_rx_write32(REG_HDMI_CKM_F, 0xFFFF0800UL);
-    hdmi_rx_write32(REG_HDMI_MODE_RECOVER, 0x30150020UL);
-    hdmi_rx_write32(REG_HDMI_ERROR_PROTECT, 0x00003F18UL);
-    hdmi_rx_modify32(REG_MD_IL_CTRL, 0xFF000000UL, 0x11000000UL);
-    hdmi_rx_write32(REG_MD_HCTRL2, 0x0000223AUL);
-    hdmi_rx_write32(REG_MD_VTH, 0x00000A92UL);
-    hdmi_rx_modify32(REG_PDEC_ACRM_CTRL, 0x0000001CUL, 0x00000014UL);
-    hdmi_rx_modify32(REG_AUD_MUTE_CTRL, 0x00000060UL, 0x00000000UL);
-#if MS_IS_S_SERIES
-    hdmi_rx_set_bits32(REG_AUD_FIFO_CTRL, (1UL << 17));
-#if MS_HAS_HDMI_TX
-    hdmi_rx_clear_bits32(REG_AUD_SAO_CTRL, 0x000007FEUL);
-#endif
-#else
-    hdmi_rx_clear_bits32(REG_AUD_SAO_CTRL, 0x000007FEUL);
-#endif
-    hdmi_rx_modify32(REG_HDMI_DCM_CTRL, 0x0000003CUL, 0x00000008UL);
-    hdmi_rx_set_bits32(REG_PDEC_ERR_FILTER, 0x00000FFFUL);
-    hdmi_rx_set_bits32(REG_SCDC_CONFIG, 0x00000001UL);
-    hdmi_rx_set_bits32(REG_HDMI20_CONTROL, 0x00000F00UL);
-    hdmi_rx_clear_bits32(REG_HDMI20_CONTROL, 0x00001000UL);
-    hdmi_rx_set_bits32(REG_HDMI20_CONTROL, 0x00004000UL);
+    reg_apply_seq(rx_aupll_sys_seq, REG_SEQ_LEN(rx_aupll_sys_seq));
+    hdmi_rx_apply_core_init();
 
     XBYTE[REG_RX_SYS_F060] |= 0x03U;
     XBYTE[REG_RX_SYS_F065] |= 0x08U;
@@ -422,12 +487,7 @@ void hdmirx_init(uint32_t clk_hz)
     hdmi_rx_write32(REG_I2CM_PHYG3_SS_CNTS, ((uint32_t)rate_a << 16) | (uint32_t)rate_b);
     hdmi_rx_write32(REG_SNPS_PHYG3_CTRL, PHYG3_CTRL_REPROGRAM);
     spin2(1U);
-    phy_ireg_update(PHY_OVL_PROT_CTRL, 0x0002U, 0x0002U);
-    hdmi_phy_preset_write();
-    phy_ireg_write(PHY_MAIN_FSM_OVERRIDE2, 0x0020U);
-    phy_ireg_update(PHY_EQCTRL1_CH0, 0x0007U, 0x0004U);
-    phy_ireg_update(PHY_EQCTRL1_CH1, 0x0007U, 0x0004U);
-    phy_ireg_update(PHY_EQCTRL1_CH2, 0x0007U, 0x0004U);
+    hdmi_phy_mpll_program();
     hdmi_rx_write32(REG_SNPS_PHYG3_CTRL, PHYG3_CTRL_NORMAL);
     phy_eq_default();
     hdmi_rx_write32(REG_PHY_MODE, 0UL);
@@ -465,12 +525,7 @@ static void rx_reset_pulse(void) MS_SAMEBANK
 
 static void rx_eq_defaults(void) MS_SAMEBANK
 {
-    XBYTE[REG_RX_F5E0] &= (uint8_t)~0x70U;
-    XBYTE[REG_RX_F5C2]  = 0x20U;
-    XBYTE[REG_RX_F5C3] &= (uint8_t)~0x0FU;
-    XBYTE[REG_RX_F5D6]  = 0x03U;
-    XBYTE[REG_RX_F5CF]  = (XBYTE[REG_RX_F5CF] & (uint8_t)~0x0FU) | 0x02U;
-    XBYTE[REG_RX_EQ_TAP] &= (uint8_t)~0x1FU;
+    reg_apply_seq(rx_eq_def_seq, REG_SEQ_LEN(rx_eq_def_seq));
     rx_reset_pulse();
 }
 
@@ -530,22 +585,7 @@ uint8_t source_scan(void)
 {
 #if MS_IS_S_SERIES
     /* S-series SDRAM/DDR PHY init runs here on each source scan. */
-    XBYTE[REG_UNIT_OFF]    &= (uint8_t)~0x01U;
-    XBYTE[REG_PATH_STATE]   = 0x33U;
-    XBYTE[REG_SYS_F003]    |= 0x40U;
-    XBYTE[REG_USB_RST_CTL] |= 0x40U;
-    XBYTE[REG_PATH_STATE]   = 0x23U;
-
-    XBYTE[REG_RX_F5EA] &= (uint8_t)~0x06U;
-    XBYTE[REG_RX_F5E5]  = 0x51U;
-    XBYTE[REG_RX_F508] &= (uint8_t)~0x70U;
-    XBYTE[REG_RX_F507] |= 0x04U;
-    XBYTE[REG_RX_F513]  = (XBYTE[REG_RX_F513] & (uint8_t)~0x3FU) | 0x32U;
-    XBYTE[REG_RX_F510]  = (XBYTE[REG_RX_F510] & (uint8_t)~0x07U) | 0x01U;
-    XBYTE[REG_RX_F513] &= (uint8_t)~0x0FU;
-    XBYTE[REG_RX_F510] |= 0x08U;
-    XBYTE[REG_RX_F514] &= (uint8_t)~0x02U;
-
+    reg_apply_seq(rx_s_sdram_phy_seq, REG_SEQ_LEN(rx_s_sdram_phy_seq));
     f5ed_f5cf_enable(1U);
 #endif
     if (rx_eq_train() != 0U)

@@ -59,6 +59,7 @@ void frame_rate_mode(uint16_t in_vf, uint16_t out_vf);
 uint8_t video_restart_begin(__xdata uint8_t *settle_ms);
 void video_restart_finish(uint8_t saved_st);
 void video_path_stop(void);
+void video_capture_pause_hw(void);
 uint8_t video_capture_pause(void);
 void video_capture_resume(void);
 void sharpness_apply(void);

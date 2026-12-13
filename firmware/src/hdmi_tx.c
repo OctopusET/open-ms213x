@@ -7,6 +7,7 @@
 #include "reg_sys.h"
 #include "reg_video.h"
 #include "reg_hdmi_tx.h"
+#include "reg_ops.h"
 #include "board.h"
 #include "hdmi_rx.h"
 #include "audio.h"
@@ -64,15 +65,14 @@ void serm_write16(uint8_t reg, uint16_t val)
 /* One-hot audio rate code in 0xFB31[6:0] (44.1k/48k share 0x04). */
 void hdmi_tx_set_audio_rate(uint8_t iec_fs)
 {
-    uint8_t sel;
+    uint8_t i;
+    uint8_t sel = 0x04U;
 
-    switch (iec_fs) {
-    case IEC958_FS_192000: sel = 0x01U; break;
-    case IEC958_FS_96000:  sel = 0x02U; break;
-    case IEC958_FS_176400: sel = 0x08U; break;
-    case IEC958_FS_88200:  sel = 0x10U; break;
-    case IEC958_FS_32000:  sel = 0x40U; break;
-    default:               sel = 0x04U; break;
+    for (i = 0U; i < AUDIO_RATE_COUNT; i++) {
+        if (audio_rate_tbl[i].iec_fs == iec_fs) {
+            sel = audio_rate_tbl[i].tx_sel;
+            break;
+        }
     }
     XBYTE[REG_HD_TX_AUDIO_RATE] = (XBYTE[REG_HD_TX_AUDIO_RATE] & 0x80U) | sel;
 }
@@ -180,11 +180,69 @@ static void tx_send_vsif(void) MS_SAMEBANK
     XBYTE[REG_HD_TX_SHELL_CFG] |= 0x01U;
 }
 
+static const __code struct reg8_op tx_stop_seq[] = {
+    REG8_SET(REG_HD_TX_SHELL_AVMUTE, 0x06U),
+    REG8_CLR(REG_HD_TX_MISC_CLK, 0x05U),
+    REG8_CLR(REG_HD_TX_MISC_RST, 0x03U),
+};
+
+static const __code struct reg8_op tx_init_seq[] = {
+    REG8_CLR(REG_SERM_CTRL, 0x08U),
+#if MS_CPU_MHZ == 48U
+    REG8_W(REG_SERM_TIMING_A, 0x00U),
+    REG8_W(REG_SERM_TIMING_A + 1U, 0xC0U),
+    REG8_W(REG_SERM_TIMING_B, 0x00U),
+    REG8_W(REG_SERM_TIMING_B + 1U, 0xE0U),
+    REG8_CLR(REG_DDC_CTRL, 0x08U),
+    REG8_W(REG_DDC_TIMING_A, 0x03U),
+    REG8_W(REG_DDC_TIMING_A + 1U, 0xC0U),
+    REG8_W(REG_DDC_TIMING_B, 0x04U),
+    REG8_W(REG_DDC_TIMING_B + 1U, 0x68U),
+#else
+    REG8_W(REG_SERM_TIMING_A, 0x00U),
+    REG8_W(REG_SERM_TIMING_A + 1U, 0x60U),
+    REG8_W(REG_SERM_TIMING_B, 0x00U),
+    REG8_W(REG_SERM_TIMING_B + 1U, 0x70U),
+    REG8_CLR(REG_DDC_CTRL, 0x08U),
+    REG8_W(REG_DDC_TIMING_A, 0x01U),
+    REG8_W(REG_DDC_TIMING_A + 1U, 0xE0U),
+    REG8_W(REG_DDC_TIMING_B, 0x02U),
+    REG8_W(REG_DDC_TIMING_B + 1U, 0x34U),
+#endif
+    REG8_W(REG_HD_TX_FD06, 0x55U),
+    REG8_W(REG_SERM_BASE, 0x55U),
+    REG8_W(REG_SERIAL_STATUS_EN, 0x0FU),
+    REG8_SET(REG_DDC_PAD_F016, 0x40U),
+    REG8_RMW(REG_HD_TX_MISC_ACLK, 0x04U, 0x10U),
+    REG8_SET(REG_HD_TX_FD05, 0x0FU),
+    REG8_SET(REG_SERM_MODE, 0x04U),
+};
+
+struct tx_phy_band {
+    uint16_t max_clk;
+    uint16_t r06;
+    uint16_t r10;
+    uint16_t r15;
+};
+
+static const __code struct tx_phy_band tx_phy_bands[4] = {
+    { 4625U,   0x01E0U, 0x0210U, 0x0000U },
+    { 9250U,   0x0140U, 0x0410U, 0x0005U },
+    { 18499U,  0x00A0U, 0x0410U, 0x000AU },
+    { 0xFFFFU, 0x0000U, 0x0210U, 0x000FU },
+};
+
+static const __code struct reg8_op tx_shell_init_seq[] = {
+    REG8_CLR(REG_HD_TX_MISC_RST, 0x03U),
+    REG8_SET(REG_HD_TX_VOL_CFG0, 0x01U),
+    REG8_SET(REG_HD_TX_SHELL_DC_DBG, 0x01U),
+    REG8_SET(REG_HD_TX_MISC_CLK, 0x05U),
+    REG8_SET(REG_HD_TX_AUDIO_RATE, 0x80U),
+};
+
 void hdmi_tx_stop(void)
 {
-    XBYTE[REG_HD_TX_SHELL_AVMUTE] |= 0x06U;
-    XBYTE[REG_HD_TX_MISC_CLK]     &= (uint8_t)~0x05U;
-    XBYTE[REG_HD_TX_MISC_RST]     &= (uint8_t)~0x03U;
+    reg_apply_seq(tx_stop_seq, REG_SEQ_LEN(tx_stop_seq));
     serm_mode_set(SERM_MODE_HOLD);
     tx_active = 0U;
 }
@@ -194,44 +252,7 @@ void hdmi_tx_init(void)
     sink_caps.is_hdmi = 1U;
     sink_caps.ycc = 0x30U;
     tx_active = 0U;
-
-    /* 1. TX PHY serial master timing (4.0 us / 4.7 us scaled by MS_CPU_MHZ). */
-    XBYTE[REG_SERM_CTRL]         &= (uint8_t)~0x08U;
-#if MS_CPU_MHZ == 48U
-    XBYTE[REG_SERM_TIMING_A]      = 0x00U;
-    XBYTE[REG_SERM_TIMING_A + 1U] = 0xC0U;
-    XBYTE[REG_SERM_TIMING_B]      = 0x00U;
-    XBYTE[REG_SERM_TIMING_B + 1U] = 0xE0U;
-
-    /* 2. HW DDC master timing (20.0 us / 23.5 us at 48 MHz). */
-    XBYTE[REG_DDC_CTRL]         &= (uint8_t)~0x08U;
-    XBYTE[REG_DDC_TIMING_A]      = 0x03U;
-    XBYTE[REG_DDC_TIMING_A + 1U] = 0xC0U;
-    XBYTE[REG_DDC_TIMING_B]      = 0x04U;
-    XBYTE[REG_DDC_TIMING_B + 1U] = 0x68U;
-#else
-    XBYTE[REG_SERM_TIMING_A]      = 0x00U;
-    XBYTE[REG_SERM_TIMING_A + 1U] = 0x60U;
-    XBYTE[REG_SERM_TIMING_B]      = 0x00U;
-    XBYTE[REG_SERM_TIMING_B + 1U] = 0x70U;
-
-    /* 2. HW DDC master timing (20.0 us / 23.5 us at 24 MHz). */
-    XBYTE[REG_DDC_CTRL]         &= (uint8_t)~0x08U;
-    XBYTE[REG_DDC_TIMING_A]      = 0x01U;
-    XBYTE[REG_DDC_TIMING_A + 1U] = 0xE0U;
-    XBYTE[REG_DDC_TIMING_B]      = 0x02U;
-    XBYTE[REG_DDC_TIMING_B + 1U] = 0x34U;
-#endif
-
-    XBYTE[REG_HD_TX_FD06]        = 0x55U;
-    XBYTE[REG_SERM_BASE]         = 0x55U;
-    XBYTE[REG_SERIAL_STATUS_EN]  = 0x0FU;
-    XBYTE[REG_DDC_PAD_F016]     |= 0x40U;
-
-    XBYTE[REG_HD_TX_MISC_ACLK] = (XBYTE[REG_HD_TX_MISC_ACLK] | 0x10U) & (uint8_t)~0x04U;
-    XBYTE[REG_HD_TX_FD05]     |= 0x0FU;
-    XBYTE[REG_SERM_MODE]      |= 0x04U;
-
+    reg_apply_seq(tx_init_seq, REG_SEQ_LEN(tx_init_seq));
     hdmi_tx_stop();
 }
 
@@ -267,9 +288,7 @@ void hdmi_tx_apply(void)
     uint8_t clamped = 0U;
     uint8_t shell_cs;
     uint16_t clk;
-    uint16_t r06;
-    uint16_t r10;
-    uint16_t r15;
+    uint8_t band;
 
     if (rx_state != RX_ST_LOCKED || (XBYTE[REG_HD_TX_SHELL_STATUS] & 0x01U) == 0U)
         return;
@@ -314,29 +333,20 @@ void hdmi_tx_apply(void)
     serm_write16(0x19U, 0x0003U);
 
     clk = (rx_info.video_clk != 0U) ? rx_info.video_clk : locked_tmds;
-    if (clk <= 4625U) {
-        r06 = 0x01E0U; r10 = 0x0210U; r15 = 0x0000U;
-    } else if (clk <= 9250U) {
-        r06 = 0x0140U; r10 = 0x0410U; r15 = 0x0005U;
-    } else if (clk < 18500U) {
-        r06 = 0x00A0U; r10 = 0x0410U; r15 = 0x000AU;
-    } else {
-        r06 = 0x0000U; r10 = 0x0210U; r15 = 0x000FU;
+    for (band = 0U; band < 3U; band++) {
+        if (clk <= tx_phy_bands[band].max_clk)
+            break;
     }
-    serm_write16(0x06U, r06);
-    serm_write16(0x10U, r10);
-    serm_write16(0x15U, r15);
+    serm_write16(0x06U, tx_phy_bands[band].r06);
+    serm_write16(0x10U, tx_phy_bands[band].r10);
+    serm_write16(0x15U, tx_phy_bands[band].r15);
 
     serm_mode_set(SERM_MODE_RUN0);
     delay_units(10U);
     serm_mode_set(SERM_MODE_RUN);
 
     /* 4. TX shell init under reset (0xFD01[1:0]). */
-    XBYTE[REG_HD_TX_MISC_RST]     &= (uint8_t)~0x03U;
-    XBYTE[REG_HD_TX_VOL_CFG0]     |= 0x01U;
-    XBYTE[REG_HD_TX_SHELL_DC_DBG] |= 0x01U;
-    XBYTE[REG_HD_TX_MISC_CLK]     |= 0x05U;
-    XBYTE[REG_HD_TX_AUDIO_RATE]   |= 0x80U;
+    reg_apply_seq(tx_shell_init_seq, REG_SEQ_LEN(tx_shell_init_seq));
 
     if (tx_hdmi != 0U)
         XBYTE[REG_HD_TX_SHELL_DVI] &= (uint8_t)~0x01U;
