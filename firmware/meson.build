@@ -71,6 +71,38 @@ if build_firmware
   mkimage_py = files('tools/mkimage.py')
   mkimage_path = meson.current_source_dir() / 'tools' / 'mkimage.py'
   check_static_path = meson.current_source_dir() / 'tools' / 'check_static.py'
+  gen_fw_data_py = files('tools/gen_fw_data.py')
+  gen_fw_data_path = meson.current_source_dir() / 'tools' / 'gen_fw_data.py'
+
+  fw_gen_usb = custom_target(
+    'fw-gen-usb-desc',
+    input: files('data/usb_descriptors.json'),
+    output: ['usb_desc_gen.h', 'uvc_tables_gen.h'],
+    depend_files: gen_fw_data_py,
+    command: [py3, '-B', gen_fw_data_path, 'usb_desc', '@INPUT@', '@OUTPUT0@', '@OUTPUT1@'],
+  )
+  fw_gen_edid = custom_target(
+    'fw-gen-edid',
+    input: files('data/edid_fallback.json'),
+    output: 'edid_fallback_gen.h',
+    depend_files: gen_fw_data_py,
+    command: [py3, '-B', gen_fw_data_path, 'edid', '@INPUT@', '@OUTPUT@'],
+  )
+  fw_gen_mjpeg = custom_target(
+    'fw-gen-mjpeg-qtab',
+    input: files('data/mjpeg_qtab.json'),
+    output: 'mjpeg_qtab_gen.h',
+    depend_files: gen_fw_data_py,
+    command: [py3, '-B', gen_fw_data_path, 'mjpeg', '@INPUT@', '@OUTPUT@'],
+  )
+  fw_gen_modes = custom_target(
+    'fw-gen-video-modes',
+    input: files('data/video_modes.json'),
+    output: 'video_modes_gen.h',
+    depend_files: gen_fw_data_py,
+    command: [py3, '-B', gen_fw_data_path, 'video_modes', '@INPUT@', '@OUTPUT@'],
+  )
+  fw_gen_hdrs = [fw_gen_usb, fw_gen_edid, fw_gen_mjpeg, fw_gen_modes]
 
   has_emu = false
   emu_bin = disabler()
@@ -452,6 +484,7 @@ if build_firmware
       '-DMS_PU_DEF_HUE=50',
       '-DMS_PU_DEF_SATURATION=50',
       '-I' + fw_inc_dir,
+      '-I' + fw_build_dir,
     ]
 
     crt_stem = v_banked ? 'crt_ms213xs' : 'crt_ms213x'
@@ -464,27 +497,27 @@ if build_firmware
 
     main_obj = custom_target(
       'fw-' + vname + '-main',
-      input: files('src/main.c'),
+      input: [files('src/main.c')] + fw_gen_hdrs,
       output: [v_prefix + 'main.rel', v_prefix + 'main.asm'],
       depend_files: fw_headers,
-      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT@'],
+      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
     )
     board_obj = custom_target(
       'fw-' + vname + '-board',
-      input: files('src/board.c'),
+      input: [files('src/board.c')] + fw_gen_hdrs,
       output: [v_prefix + 'board.rel', v_prefix + 'board.asm'],
       depend_files: fw_headers,
-      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT@'],
+      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
     )
 
     isr_rels = []
     foreach stem : fw_isr_srcs
       obj = custom_target(
         'fw-' + vname + '-' + stem,
-        input: files('src' / (stem + '.c')),
+        input: [files('src' / (stem + '.c'))] + fw_gen_hdrs,
         output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
         depend_files: fw_headers,
-        command: [sdcc] + v_cflags + ['--nooverlay', '-c', '-o', '@OUTPUT0@', '@INPUT@'],
+        command: [sdcc] + v_cflags + ['--nooverlay', '-c', '-o', '@OUTPUT0@', '@INPUT0@'],
       )
       isr_rels += [obj[0]]
     endforeach
@@ -501,10 +534,10 @@ if build_firmware
     foreach stem : bank0_srcs
       obj = custom_target(
         'fw-' + vname + '-' + stem,
-        input: files('src' / (stem + '.c')),
+        input: [files('src' / (stem + '.c'))] + fw_gen_hdrs,
         output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
         depend_files: fw_headers,
-        command: [sdcc] + v_cflags + bank0_flags + ['-c', '-o', '@OUTPUT0@', '@INPUT@'],
+        command: [sdcc] + v_cflags + bank0_flags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
       )
       bank0_rels += [obj[0]]
     endforeach
@@ -518,10 +551,10 @@ if build_firmware
     foreach stem : bank1_srcs
       obj = custom_target(
         'fw-' + vname + '-' + stem,
-        input: files('src' / (stem + '.c')),
+        input: [files('src' / (stem + '.c'))] + fw_gen_hdrs,
         output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
         depend_files: fw_headers,
-        command: [sdcc] + v_cflags + bank1_flags + ['-c', '-o', '@OUTPUT0@', '@INPUT@'],
+        command: [sdcc] + v_cflags + bank1_flags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
       )
       bank1_rels += [obj[0]]
     endforeach

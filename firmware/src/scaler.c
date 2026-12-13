@@ -20,19 +20,9 @@
 #define IN_WIN_CUSTOM           0x80U
 #define S_OTG_STROBE_POLLS      50U
 
-#if MS_IS_S_SERIES
-/* UVC bFrameIndex 1..8 -> video_modes[] index:
- * 1:1080p, 2:720p, 3:480p, 4:1600x1200, 5:800x600, 6:1440p, 7:4K, 8:DCI 4K */
 static const __code uint8_t uvc_frame_mode_idx[UVC_MAX_FRAMES] = {
-    2U, 7U, 12U, 3U, 9U, 1U, 0U, 14U
+    UVC_FRAME_MODE_IDX_INIT
 };
-#else
-/* UVC bFrameIndex 1..6 -> video_modes[] index:
- * 1:1080p, 2:720p, 3:480p, 4:1600x1200, 5:800x600, 6:1440p */
-static const __code uint8_t uvc_frame_mode_idx[UVC_MAX_FRAMES] = {
-    2U, 7U, 12U, 3U, 9U, 1U
-};
-#endif
 
 static __xdata uint16_t sc_src_w;
 static __xdata uint16_t sc_src_h;

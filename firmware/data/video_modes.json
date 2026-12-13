@@ -1,0 +1,103 @@
+{
+  "modes": [
+    {
+      "id": "VIDEO_MODE_3840X2160P30",
+      "polarity": 7, "htotal": 4360, "vtotal": 2250, "hactive": 3840, "vactive": 2160,
+      "pixclk": 29700, "vfreq": 3000, "hoffset": 100, "voffset": 82, "hsw": 10, "vsw": 5
+    },
+    {
+      "id": "VIDEO_MODE_2560X1440P30",
+      "polarity": 7, "htotal": 2636, "vtotal": 1518, "hactive": 2560, "vactive": 1440,
+      "pixclk": 12000, "vfreq": 3000, "hoffset": 60, "voffset": 10, "hsw": 10, "vsw": 5,
+      "s_series_override": {
+        "polarity": 7, "htotal": 3000, "vtotal": 1500, "hactive": 2560, "vactive": 1440,
+        "pixclk": 11980, "vfreq": 3000, "hoffset": 100, "voffset": 10, "hsw": 10, "vsw": 5
+      }
+    },
+    {
+      "id": "VIDEO_MODE_1920X1080P60",
+      "polarity": 7, "htotal": 2200, "vtotal": 1125, "hactive": 1920, "vactive": 1080,
+      "pixclk": 14850, "vfreq": 6000, "hoffset": 96, "voffset": 20, "hsw": 44, "vsw": 5
+    },
+    {
+      "id": "VIDEO_MODE_1600X1200P60",
+      "polarity": 7, "htotal": 2160, "vtotal": 1250, "hactive": 1600, "vactive": 1200,
+      "pixclk": 16200, "vfreq": 6000, "hoffset": 248, "voffset": 20, "hsw": 192, "vsw": 3
+    },
+    {
+      "id": "VIDEO_MODE_1360X768P60",
+      "polarity": 7, "htotal": 1792, "vtotal": 795, "hactive": 1360, "vactive": 768,
+      "pixclk": 8550, "vfreq": 6002, "hoffset": 184, "voffset": 13, "hsw": 112, "vsw": 6
+    },
+    {
+      "id": "VIDEO_MODE_1280X1024P60",
+      "polarity": 7, "htotal": 1688, "vtotal": 1066, "hactive": 1280, "vactive": 1024,
+      "pixclk": 10800, "vfreq": 6002, "hoffset": 180, "voffset": 20, "hsw": 112, "vsw": 3
+    },
+    {
+      "id": "VIDEO_MODE_1280X960P60",
+      "polarity": 7, "htotal": 1712, "vtotal": 994, "hactive": 1280, "vactive": 960,
+      "pixclk": 10200, "vfreq": 5994, "hoffset": 176, "voffset": 16, "hsw": 136, "vsw": 3
+    },
+    {
+      "id": "VIDEO_MODE_1280X720P60",
+      "polarity": 7, "htotal": 1650, "vtotal": 750, "hactive": 1280, "vactive": 720,
+      "pixclk": 7425, "vfreq": 6000, "hoffset": 130, "voffset": 15, "hsw": 40, "vsw": 5
+    },
+    {
+      "id": "VIDEO_MODE_1024X768P60",
+      "polarity": 7, "htotal": 1344, "vtotal": 806, "hactive": 1024, "vactive": 768,
+      "pixclk": 6500, "vfreq": 6000, "hoffset": 148, "voffset": 18, "hsw": 136, "vsw": 6
+    },
+    {
+      "id": "VIDEO_MODE_800X600P60",
+      "polarity": 7, "htotal": 1056, "vtotal": 628, "hactive": 800, "vactive": 600,
+      "pixclk": 4000, "vfreq": 6032, "hoffset": 108, "voffset": 14, "hsw": 128, "vsw": 4
+    },
+    {
+      "id": "VIDEO_MODE_720X576P50",
+      "polarity": 7, "htotal": 864, "vtotal": 625, "hactive": 720, "vactive": 576,
+      "pixclk": 2700, "vfreq": 5000, "hoffset": 64, "voffset": 24, "hsw": 64, "vsw": 5
+    },
+    {
+      "id": "VIDEO_MODE_720X480P60",
+      "polarity": 7, "htotal": 858, "vtotal": 525, "hactive": 720, "vactive": 480,
+      "pixclk": 2700, "vfreq": 6000, "hoffset": 60, "voffset": 20, "hsw": 62, "vsw": 6
+    },
+    {
+      "id": "VIDEO_MODE_640X480P60",
+      "polarity": 7, "htotal": 800, "vtotal": 525, "hactive": 640, "vactive": 480,
+      "pixclk": 2517, "vfreq": 5994, "hoffset": 64, "voffset": 20, "hsw": 96, "vsw": 2
+    },
+    {
+      "id": "VIDEO_MODE_160X120P60",
+      "polarity": 7, "htotal": 200, "vtotal": 140, "hactive": 160, "vactive": 120,
+      "pixclk": 1680, "vfreq": 6000, "hoffset": 20, "voffset": 10, "hsw": 10, "vsw": 2
+    },
+    {
+      "id": "VIDEO_MODE_4096X2160P30",
+      "polarity": 7, "htotal": 4360, "vtotal": 2250, "hactive": 4096, "vactive": 2160,
+      "pixclk": 29700, "vfreq": 3000, "hoffset": 100, "voffset": 82, "hsw": 10, "vsw": 5
+    }
+  ],
+  "uvc_frame_modes": {
+    "v2": [
+      "VIDEO_MODE_1920X1080P60",
+      "VIDEO_MODE_1280X720P60",
+      "VIDEO_MODE_640X480P60",
+      "VIDEO_MODE_1600X1200P60",
+      "VIDEO_MODE_800X600P60",
+      "VIDEO_MODE_2560X1440P30"
+    ],
+    "v3": [
+      "VIDEO_MODE_1920X1080P60",
+      "VIDEO_MODE_1280X720P60",
+      "VIDEO_MODE_640X480P60",
+      "VIDEO_MODE_1600X1200P60",
+      "VIDEO_MODE_800X600P60",
+      "VIDEO_MODE_2560X1440P30",
+      "VIDEO_MODE_3840X2160P30",
+      "VIDEO_MODE_4096X2160P30"
+    ]
+  }
+}

@@ -4,80 +4,12 @@
 #include "config.h"
 #include "cfg.h"
 #include "mjpeg.h"
+#include "mjpeg_qtab_gen.h"
 
-/* ITU-T T.81 Annex K tables K.1 (luma) and K.2 (chroma), IJG quality scaling. */
-#define QS(q)      ((q) < 50 ? (5000 / (q)) : (200 - 2 * (q)))
-#define QV(v, q)   (((v) * QS(q) + 50) / 100)
-#define Q(v, q)    ((uint8_t)(QV(v, q) < 1 ? 1 : (QV(v, q) > 255 ? 255 : QV(v, q))))
-
-#if MS_MJPEG_QTAB_ZIGZAG
-/* Zigzag layout (MS2130/MS2131/MS2131S): { luma[64], 0x01, chroma[0..62] }. */
-#define LUMA(q) \
-    Q(16,q), Q(11,q), Q(12,q), Q(14,q), Q(12,q), Q(10,q), Q(16,q), Q(14,q), \
-    Q(13,q), Q(14,q), Q(18,q), Q(17,q), Q(16,q), Q(19,q), Q(24,q), Q(40,q), \
-    Q(26,q), Q(24,q), Q(22,q), Q(22,q), Q(24,q), Q(49,q), Q(35,q), Q(37,q), \
-    Q(29,q), Q(40,q), Q(58,q), Q(51,q), Q(61,q), Q(60,q), Q(57,q), Q(51,q), \
-    Q(56,q), Q(55,q), Q(64,q), Q(72,q), Q(92,q), Q(78,q), Q(64,q), Q(68,q), \
-    Q(87,q), Q(69,q), Q(55,q), Q(56,q), Q(80,q), Q(109,q), Q(81,q), Q(87,q), \
-    Q(95,q), Q(98,q), Q(103,q), Q(104,q), Q(103,q), Q(62,q), Q(77,q), Q(113,q), \
-    Q(121,q), Q(112,q), Q(100,q), Q(120,q), Q(92,q), Q(101,q), Q(103,q), Q(99,q)
-
-#define CHROMA63(q) \
-    Q(17,q), Q(18,q), Q(18,q), Q(24,q), Q(21,q), Q(24,q), Q(47,q), Q(26,q), \
-    Q(26,q), Q(47,q), Q(99,q), Q(66,q), Q(56,q), Q(66,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q)
-
-#define QROW(q) { LUMA(q), 0x01U, CHROMA63(q) }
-
+/* ITU-T T.81 Annex K quantization tables generated from firmware/data/mjpeg_qtab.json. */
 const __code uint8_t mjpeg_qtab[MJPEG_QTAB_ROWS][MJPEG_QTAB_LEN] = {
-    QROW(75), QROW(55), QROW(35), QROW(25)
+    MJPEG_QTAB_INIT
 };
-#else
-/* Raster 64+64 layout (MS2130S silicon, NO 0x01 separator byte). */
-#define LUMA_ROW0 \
-     8U,  5U,  5U,  6U,  5U,  6U,  7U,  7U, \
-     7U,  7U,  7U,  7U,  9U,  8U,  9U,  9U, \
-     9U,  9U,  9U,  9U,  9U,  9U,  9U,  9U, \
-     9U, 10U, 10U, 10U, 11U, 11U, 11U, 10U, \
-    10U, 10U,  9U,  9U, 10U, 10U, 11U, 11U, \
-    11U, 11U, 12U, 13U, 12U, 12U, 12U, 11U, \
-    12U, 13U, 13U, 13U, 13U, 13U, 16U, 16U, \
-    16U, 16U, 19U, 19U, 20U, 24U, 24U, 29U
-
-#define LUMA_RASTER(q) \
-    Q(16,q), Q(11,q), Q(10,q), Q(16,q), Q(24,q), Q(40,q), Q(51,q), Q(61,q), \
-    Q(12,q), Q(12,q), Q(14,q), Q(19,q), Q(26,q), Q(58,q), Q(60,q), Q(55,q), \
-    Q(14,q), Q(13,q), Q(16,q), Q(24,q), Q(40,q), Q(57,q), Q(69,q), Q(56,q), \
-    Q(14,q), Q(17,q), Q(22,q), Q(29,q), Q(51,q), Q(87,q), Q(80,q), Q(62,q), \
-    Q(18,q), Q(22,q), Q(37,q), Q(56,q), Q(68,q), Q(109,q), Q(103,q), Q(77,q), \
-    Q(24,q), Q(35,q), Q(55,q), Q(64,q), Q(81,q), Q(104,q), Q(113,q), Q(92,q), \
-    Q(49,q), Q(64,q), Q(78,q), Q(87,q), Q(103,q), Q(121,q), Q(120,q), Q(101,q), \
-    Q(72,q), Q(92,q), Q(95,q), Q(98,q), Q(112,q), Q(100,q), Q(103,q), Q(99,q)
-
-#define CHROMA_RASTER(q) \
-    Q(17,q), Q(18,q), Q(24,q), Q(47,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(18,q), Q(21,q), Q(26,q), Q(66,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(24,q), Q(26,q), Q(56,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(47,q), Q(66,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), \
-    Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q), Q(99,q)
-
-#define QROW(q) { LUMA_RASTER(q), CHROMA_RASTER(q) }
-
-const __code uint8_t mjpeg_qtab[MJPEG_QTAB_ROWS][MJPEG_QTAB_LEN] = {
-    { LUMA_ROW0, CHROMA_RASTER(80) },
-    QROW(80),
-    QROW(65),
-    QROW(50)
-};
-#endif
 
 __xdata uint8_t mjpeg_qtab_row;
 volatile __xdata uint8_t mjpeg_enabled;

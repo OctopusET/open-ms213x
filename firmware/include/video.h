@@ -6,6 +6,7 @@
 
 #include "config.h"
 #include "hdmi_rx.h"
+#include "video_modes_gen.h"
 
 struct video_timing {
     uint8_t  polarity;
@@ -26,8 +27,7 @@ struct frame_size {
     uint16_t height;
 };
 
-#define VIDEO_NUM_MODES         15U
-#define VIDEO_MODE_1080P_IDX    2U
+#define VIDEO_MODE_1080P_IDX    VIDEO_MODE_1920X1080P60
 
 extern const __code struct video_timing video_modes[VIDEO_NUM_MODES];
 extern __xdata struct video_timing in_timing;

@@ -9,6 +9,7 @@
 #include "usb.h"
 #include "mjpeg.h"
 #include "uvc.h"
+#include "uvc_tables_gen.h"
 
 #define UVC_PU_MIN              0U
 #define UVC_PU_MAX              100U
@@ -20,56 +21,17 @@
 #define UVC_HDR_HALTED          0x00008C0CUL
 #define UVC_VIDEO_TRB_LEN       12UL
 
-#if MS_IS_S_SERIES
-#define IV_240FPS               41666UL
-#define IV_144FPS               69444UL
-#define IV_120FPS               83333UL
-#endif
-#define IV_60FPS                166666UL
-#define IV_50FPS                200000UL
-#define IV_30FPS                333333UL
-#define IV_25FPS                400000UL
-#define IV_10FPS                1000000UL
-#define IV_5FPS                 2000000UL
-
 /* Precomputed dwMaxVideoFrameSize (zero mul in usb_isr). */
-#if MS_IS_S_SERIES
 static const __code uint32_t vs_frame_size_tbl[UVC_MAX_FRAMES] = {
-    4147200UL,  /* 1: 1920x1080 (16 bpp) */
-    1843200UL,  /* 2: 1280x720  */
-    614400UL,   /* 3: 640x480   */
-    3840000UL,  /* 4: 1600x1200 */
-    960000UL,   /* 5: 800x600   */
-    7372800UL,  /* 6: 2560x1440 */
-    16588800UL, /* 7: 3840x2160 */
-    17694720UL  /* 8: 4096x2160 */
+    VS_FRAME_SIZE_TBL_INIT
 };
-
+#if MS_IS_S_SERIES
 static const __code uint32_t vs_frame_size_nv12[UVC_SS_FRAMES_NV12] = {
-    3110400UL,  /* 1: 1920x1080 (12 bpp) */
-    1382400UL,  /* 2: 1280x720  */
-    460800UL,   /* 3: 640x480   */
-    2880000UL,  /* 4: 1600x1200 */
-    720000UL,   /* 5: 800x600   */
-    5529600UL,  /* 6: 2560x1440 */
-    12441600UL  /* 7: 3840x2160 */
+    VS_FRAME_SIZE_NV12_INIT
 };
 
 static const __code uint32_t vs_frame_size_rgb24[UVC_SS_FRAMES_RGB24] = {
-    6220800UL, /* 1: 1920x1080 (24 bpp) */
-    2764800UL, /* 2: 1280x720  */
-    921600UL,  /* 3: 640x480   */
-    5760000UL, /* 4: 1600x1200 */
-    1440000UL  /* 5: 800x600   */
-};
-#else
-static const __code uint32_t vs_frame_size_tbl[UVC_MAX_FRAMES] = {
-    4147200UL, /* 1: 1920x1080 (16 bpp) */
-    1843200UL, /* 2: 1280x720  */
-    614400UL,  /* 3: 640x480   */
-    3840000UL, /* 4: 1600x1200 */
-    960000UL,  /* 5: 800x600   */
-    7372800UL  /* 6: 2560x1440 */
+    VS_FRAME_SIZE_RGB24_INIT
 };
 #endif
 

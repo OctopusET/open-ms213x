@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ms213x_proto::edid::{EDID_HEADER, block_checksum_valid};
+use serde::Deserialize;
 
 use crate::EmuError;
 
@@ -1004,114 +1005,229 @@ pub fn resolve_fw_dir(fw_dir: Option<&Path>) -> Option<PathBuf> {
     .find(|cand| cand.join("src/edid.c").is_file())
 }
 
+#[derive(Deserialize)]
+struct EdidFallbackSpec {
+    base: EdidBaseSpec,
+    cta861: EdidCtaSpec,
+}
+
+#[derive(Deserialize)]
+struct EdidDtdSpec {
+    pixclk_10k: u16,
+    hactive: u16,
+    hblank: u16,
+    vactive: u16,
+    vblank: u16,
+    hsync_ofs: u16,
+    hsync_w: u16,
+    vsync_ofs: u8,
+    vsync_w: u8,
+    hsize_mm: u16,
+    vsize_mm: u16,
+    hborder: u8,
+    vborder: u8,
+    flags: u8,
+}
+
+#[derive(Deserialize)]
+struct EdidRangeSpec {
+    v_min_hz: u8,
+    v_max_hz: u8,
+    h_min_khz: u8,
+    h_max_khz: u8,
+    max_pixclk_10mhz: u8,
+}
+
+#[derive(Deserialize)]
+struct EdidBaseSpec {
+    manufacturer: String,
+    product_code: u16,
+    serial: u32,
+    week: u8,
+    year: u16,
+    edid_version: [u8; 2],
+    video_input_def: u8,
+    max_h_cm: u8,
+    max_v_cm: u8,
+    gamma_raw: u8,
+    feature_support: u8,
+    chromaticity: [u8; 10],
+    established_timings: [u8; 3],
+    standard_timings: Vec<[u8; 2]>,
+    dtd_1080p60: EdidDtdSpec,
+    range_limits: EdidRangeSpec,
+    monitor_name: String,
+    extensions: u8,
+}
+
+#[derive(Deserialize)]
+struct EdidAudioSpec {
+    max_channels: u8,
+    sample_rates_mask: u8,
+    bit_depths_mask: u8,
+    speaker_alloc: u8,
+}
+
+#[derive(Deserialize)]
+struct EdidCtaSpec {
+    revision: u8,
+    flags: u8,
+    vics: Vec<u8>,
+    lpcm_audio_2ch: EdidAudioSpec,
+    hdmi14_vsdb: Vec<u8>,
+    extra_data_blocks: Vec<Vec<u8>>,
+    dtd_1440p60: EdidDtdSpec,
+}
+
+fn push_dtd(out: &mut Vec<u8>, d: &EdidDtdSpec) {
+    out.extend_from_slice(&[
+        (d.pixclk_10k & 0xFF) as u8,
+        (d.pixclk_10k >> 8) as u8,
+        (d.hactive & 0xFF) as u8,
+        (d.hblank & 0xFF) as u8,
+        (((d.hactive >> 8) as u8) << 4) | ((d.hblank >> 8) as u8 & 0x0F),
+        (d.vactive & 0xFF) as u8,
+        (d.vblank & 0xFF) as u8,
+        (((d.vactive >> 8) as u8) << 4) | ((d.vblank >> 8) as u8 & 0x0F),
+        (d.hsync_ofs & 0xFF) as u8,
+        (d.hsync_w & 0xFF) as u8,
+        ((d.vsync_ofs & 0x0F) << 4) | (d.vsync_w & 0x0F),
+        (((d.hsync_ofs >> 8) as u8) << 6)
+            | (((d.hsync_w >> 8) as u8 & 0x03) << 4)
+            | (((d.vsync_ofs >> 4) & 0x03) << 2)
+            | ((d.vsync_w >> 4) & 0x03),
+        (d.hsize_mm & 0xFF) as u8,
+        (d.vsize_mm & 0xFF) as u8,
+        (((d.hsize_mm >> 8) as u8) << 4) | ((d.vsize_mm >> 8) as u8 & 0x0F),
+        d.hborder,
+        d.vborder,
+        d.flags,
+    ]);
+}
+
+fn edid_checksum(blk127: &[u8]) -> u8 {
+    let sum: u8 = blk127.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    0u8.wrapping_sub(sum)
+}
+
 pub fn load_edid_ref(fw_dir: Option<&Path>) -> Result<Vec<u8>, EmuError> {
     let dir = resolve_fw_dir(fw_dir).ok_or_else(|| {
-        EmuError::Assertion("could not locate firmware/src/edid.c (pass --fw-dir)".into())
+        EmuError::Assertion(
+            "could not locate firmware/data/edid_fallback.json (pass --fw-dir)".into(),
+        )
     })?;
-    let path = dir.join("src/edid.c");
+    let path = dir.join("data/edid_fallback.json");
     let text = fs::read_to_string(&path).map_err(|source| EmuError::IoPath {
         path: path.clone(),
         source,
     })?;
+    let spec: EdidFallbackSpec = serde_json::from_str(&text)
+        .map_err(|e| EmuError::Assertion(format!("invalid {}: {e}", path.display())))?;
 
-    let pos = text.find("fallback_edid").ok_or_else(|| {
-        EmuError::Assertion(format!("fallback_edid not found in {}", path.display()))
-    })?;
-    let after = &text[pos..];
-    let brace_open = after
-        .find('{')
-        .ok_or_else(|| EmuError::Assertion("missing '{' in fallback_edid initializer".into()))?;
-    let after_open = &after[brace_open + 1..];
-    let brace_close = after_open
-        .find("};")
-        .ok_or_else(|| EmuError::Assertion("missing '};' in fallback_edid initializer".into()))?;
-    let raw_body = &after_open[..brace_close];
+    let mfg = spec.base.manufacturer.as_bytes();
+    if mfg.len() != 3 || !mfg.iter().all(u8::is_ascii_uppercase) {
+        return Err(EmuError::Assertion("invalid EDID manufacturer ID".into()));
+    }
+    let pnp = ((u16::from(mfg[0] - 0x40)) << 10)
+        | ((u16::from(mfg[1] - 0x40)) << 5)
+        | u16::from(mfg[2] - 0x40);
 
-    let mut cleaned = String::with_capacity(raw_body.len());
-    let bytes = raw_body.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else {
-            cleaned.push(bytes[i] as char);
-            i += 1;
-        }
+    let mut blk0 = Vec::with_capacity(128);
+    blk0.extend_from_slice(&EDID_HEADER);
+    blk0.extend_from_slice(&pnp.to_be_bytes());
+    blk0.extend_from_slice(&spec.base.product_code.to_le_bytes());
+    blk0.extend_from_slice(&spec.base.serial.to_le_bytes());
+    blk0.push(spec.base.week);
+    blk0.push((spec.base.year.saturating_sub(1990)) as u8);
+    blk0.extend_from_slice(&spec.base.edid_version);
+    blk0.extend_from_slice(&[
+        spec.base.video_input_def,
+        spec.base.max_h_cm,
+        spec.base.max_v_cm,
+        spec.base.gamma_raw,
+        spec.base.feature_support,
+    ]);
+    blk0.extend_from_slice(&spec.base.chromaticity);
+    blk0.extend_from_slice(&spec.base.established_timings);
+    for pair in &spec.base.standard_timings {
+        blk0.extend_from_slice(pair);
+    }
+    for _ in spec.base.standard_timings.len()..8 {
+        blk0.extend_from_slice(&[0x01, 0x01]);
+    }
+    push_dtd(&mut blk0, &spec.base.dtd_1080p60);
+    let rl = &spec.base.range_limits;
+    blk0.extend_from_slice(&[
+        0x00,
+        0x00,
+        0x00,
+        0xFD,
+        0x00,
+        rl.v_min_hz,
+        rl.v_max_hz,
+        rl.h_min_khz,
+        rl.h_max_khz,
+        rl.max_pixclk_10mhz,
+        0x00,
+        0x0A,
+        0x20,
+        0x20,
+        0x20,
+        0x20,
+        0x20,
+        0x20,
+    ]);
+    let name_bytes = spec.base.monitor_name.as_bytes();
+    blk0.extend_from_slice(&[0x00, 0x00, 0x00, 0xFC, 0x00]);
+    let mut name_pad = [b' '; 13];
+    let n = name_bytes.len().min(13);
+    name_pad[..n].copy_from_slice(&name_bytes[..n]);
+    if n < 13 {
+        name_pad[n] = 0x0A;
+    }
+    blk0.extend_from_slice(&name_pad);
+    blk0.extend_from_slice(&[0x00, 0x00, 0x00, 0x10]);
+    blk0.resize(blk0.len() + 14, 0x00);
+    blk0.push(spec.base.extensions);
+    blk0.push(edid_checksum(&blk0));
+
+    let cta = &spec.cta861;
+    let aud = &cta.lpcm_audio_2ch;
+    let mut dbc = Vec::new();
+    dbc.push((2u8 << 5) | (cta.vics.len() as u8));
+    dbc.extend_from_slice(&cta.vics);
+    let sad_b0 = (1u8 << 3) | ((aud.max_channels.saturating_sub(1)) & 0x07);
+    dbc.extend_from_slice(&[
+        (1u8 << 5) | 3,
+        sad_b0,
+        aud.sample_rates_mask,
+        aud.bit_depths_mask,
+    ]);
+    dbc.extend_from_slice(&[(4u8 << 5) | 3, aud.speaker_alloc, 0x00, 0x00]);
+    dbc.push((3u8 << 5) | ((1 + cta.hdmi14_vsdb.len()) as u8));
+    dbc.push(0x03);
+    dbc.extend_from_slice(&cta.hdmi14_vsdb);
+    for raw in &cta.extra_data_blocks {
+        dbc.extend_from_slice(raw);
     }
 
-    let mut filtered = String::with_capacity(cleaned.len());
-    let mut in_uac6ch_if = false;
-    let mut in_else = false;
-    for line in cleaned.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix('#') {
-            let dir = rest.trim();
-            if dir == "if MS_IS_S_SERIES && MS_UAC_6CH" && !in_uac6ch_if {
-                in_uac6ch_if = true;
-                in_else = false;
-            } else if dir == "else" && in_uac6ch_if && !in_else {
-                in_else = true;
-            } else if dir == "endif" && in_uac6ch_if {
-                in_uac6ch_if = false;
-                in_else = false;
-            } else {
-                return Err(EmuError::Assertion(format!(
-                    "unsupported preprocessor directive in fallback_edid: '{trimmed}'"
-                )));
-            }
-            continue;
-        }
-        if !in_uac6ch_if || in_else {
-            filtered.push_str(line);
-            filtered.push('\n');
-        }
-    }
-    if in_uac6ch_if {
-        return Err(EmuError::Assertion(
-            "unterminated #if in fallback_edid".into(),
-        ));
-    }
+    let mut blk1 = Vec::with_capacity(128);
+    blk1.extend_from_slice(&[0x02, cta.revision, (4 + dbc.len()) as u8, cta.flags]);
+    blk1.extend_from_slice(&dbc);
+    push_dtd(&mut blk1, &cta.dtd_1440p60);
+    blk1.resize(127, 0x00);
+    blk1.push(edid_checksum(&blk1));
 
     let mut vals = Vec::with_capacity(256);
-    for tok in filtered.split(',') {
-        let t = tok.trim().trim_end_matches(['u', 'U', 'l', 'L']);
-        if t.is_empty() {
-            continue;
-        }
-        let val = if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-            u32::from_str_radix(hex, 16)
-        } else {
-            t.parse::<u32>()
-        }
-        .map_err(|_| EmuError::Assertion(format!("bad fallback_edid token '{t}'")))?;
-        if val > 0xFF {
-            return Err(EmuError::Assertion(format!(
-                "fallback_edid byte out of range: {val}"
-            )));
-        }
-        vals.push(val as u8);
-    }
-
-    if vals.len() != 256 {
-        return Err(EmuError::Assertion(format!(
-            "invalid fallback_edid byte count: {} (expected 256)",
-            vals.len()
-        )));
-    }
-    if vals[..8] != EDID_HEADER {
-        return Err(EmuError::Assertion("bad fallback_edid header".into()));
-    }
-    if !block_checksum_valid(&vals[..128]) || !block_checksum_valid(&vals[128..256]) {
+    vals.extend_from_slice(&blk0);
+    vals.extend_from_slice(&blk1);
+    if vals.len() != 256
+        || vals[..8] != EDID_HEADER
+        || !block_checksum_valid(&vals[..128])
+        || !block_checksum_valid(&vals[128..256])
+    {
         return Err(EmuError::Assertion(
-            "fallback_edid block checksum invalid".into(),
+            "generated fallback EDID invalid".into(),
         ));
     }
     Ok(vals)
