@@ -2,8 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-//! Diagnostic, firmware inspection, offline MSCF patching, volatile config,
-//! and guarded SPI NOR flashing CLI (`ms213x`) for MacroSilicon MS213x devices.
+//! Control, inspect, configure, and flash MacroSilicon MS213x HDMI capture devices.
 
 mod cmd;
 mod output;
@@ -21,9 +20,142 @@ use ms213x_proto::cfg::{
 };
 use ms213x_proto::image::OsdFit;
 
-/// Diagnostic, offline firmware patcher, and open-firmware config CLI for MacroSilicon MS213x devices.
+const TOP_AFTER_HELP: &str = "\
+Examples:
+  ms213x doctor                              Check USB speed, permissions, firmware, and HDMI
+  ms213x config set nosig_mode hold_stream   Change a setting live in RAM (resets on unplug)
+  ms213x patch fw.bin -o custom.bin ...      Bake permanent defaults into a .bin before flashing";
+
+const LIST_AFTER_HELP: &str = "\
+Use --port, --serial, or --index on other commands when multiple devices are attached.";
+
+const STATUS_AFTER_HELP: &str = "\
+Uses lightweight telemetry on open firmware; pass --full for raw hardware registers.
+
+Examples:
+  ms213x status              One-shot live status
+  ms213x status -w           Refresh every 100 ms
+  ms213x status -w 250       Refresh every 250 ms
+  ms213x status --full       Full low-level register dump (when not capturing)";
+
+const CONFIG_AFTER_HELP: &str = "\
+Open firmware only. Changes take effect immediately in RAM and reset on unplug.
+For permanent defaults across replugs, use 'ms213x patch' and 'ms213x flash'.
+
+Examples:
+  ms213x config get                           Show all live settings
+  ms213x config set nosig_mode hold_stream    Hold last frame on signal loss (RAM only)
+  ms213x config diff                          Show settings changed from firmware defaults
+  ms213x config export -o profile.toml        Save current changes to a profile file
+  ms213x config reset                         Revert live RAM settings to firmware defaults
+
+Permanent workflow:
+  ms213x patch fw.bin -o custom.bin --profile profile.toml
+  ms213x flash --backup backup.bin --reboot custom.bin";
+
+const CONFIG_SET_AFTER_HELP: &str = "\
+Changes take effect immediately in RAM and reset on unplug (open firmware only).
+For permanent defaults across replugs, use 'ms213x patch' and 'ms213x flash'.
+
+Valid keys and values:
+  nosig_mode       colorbar | hold_stream
+                     Output when HDMI signal is lost: test bars or hold last frame
+  raw_bypass_mode  0 | 1 | 2 | 3
+                     0: normal pipeline (default)
+                     1: bypass color/sharpness (V2 no width throttle; V3 RGB24 bypass)
+                     2: V3 transparent RGB24 bypass (no 4:2:2 effect on V2)
+                     3: full raw bit-exact pass-through (e.g. for hsdaoh)
+  sharpness        true | false  (also: on/off, 1/0)
+                     Hardware sharpness filter (forced off in MJPEG and raw bypass)
+  mjpeg_q_default  auto | q75 | q55 | q35 | q25
+                     Default MJPEG quantization quality
+  mjpeg_vehc_mode  neutral | stock
+                     MJPEG color matrix: neutral (true colors) or stock (boosted)
+  spdif_out_mode   true | false  (also: on/off, 1/0)
+                     Enable SPDIF/I2S audio output (requires SPDIF-capable firmware)
+  edid_mode        auto | fallback
+                     EDID source: copy HDMI loop-out (auto) or use built-in (fallback)
+  pu_brightness    0..=100   Picture brightness default (neutral: 50)
+  pu_contrast      0..=100   Picture contrast default (neutral: 50)
+  pu_hue           0..=100   Picture hue default (neutral: 50)
+  pu_saturation    0..=100   Picture saturation default (neutral: 50)
+  pu_def           B,C,H,S   Set all four picture defaults at once (each 0..=100)
+  aspect_mode      stretch | aspect
+                     Scaling mode: stretch to fill or preserve ratio (non-S chips only)
+  deinterlace      auto | bypass
+                     Interlaced HDMI handling: hardware deinterlacer or raw pass-through
+
+Note: 'serial' is read-only at runtime; change it offline with 'ms213x patch --serial'.
+
+Examples:
+  ms213x config set nosig_mode hold_stream
+  ms213x config set raw_bypass_mode 3
+  ms213x config set pu_def 50,50,50,50";
+
+const EDID_AFTER_HELP: &str = "\
+Defaults to 'read' when no subcommand is given. Uploaded EDIDs live in RAM and
+reset on unplug; use 'ms213x patch --edid' or '--edid-preset' for a permanent EDID.
+
+Examples:
+  ms213x edid                               Show active EDID summary
+  ms213x edid read -o live.edid             Save active EDID to a binary file
+  ms213x edid presets                       List built-in EDID presets (offline)
+  ms213x edid write --preset 1080p60-2ch    Load a built-in preset in RAM and pulse HPD
+  ms213x edid write custom.edid             Load a 128- or 256-byte EDID file in RAM
+  ms213x edid restore                       Restore firmware default / loop-out EDID";
+
+const DUMP_AFTER_HELP: &str = "\
+Strictly read-only by default. Pass --recovery for a clean backup before flashing.
+
+Examples:
+  ms213x dump -o backup.bin --recovery    Recommended full flash backup before flashing
+  ms213x dump -o fw.bin --image-only      Save firmware image region only";
+
+const FLASH_AFTER_HELP: &str = "\
+Verifies live flash against --backup before erasing, erases only needed 4 KiB sectors,
+and verifies 100% of written bytes via SHA-256 readback.
+
+Examples:
+  ms213x dump -o backup.bin --recovery
+  ms213x flash --dry-run --backup backup.bin --reboot
+  ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
+  ms213x flash --in-recovery --no-backup-check --reboot backup.bin";
+
+const PATCH_AFTER_HELP: &str = "\
+Strictly offline (no USB access). Updates all firmware checksums automatically.
+
+Examples:
+  ms213x patch ms2131s.bin -o custom.bin --nosig hold_stream --edid-preset 1080p60-2ch
+  ms213x patch ms2131s-osd.bin -o branded.bin --splash logo.png --splash-dither
+  ms213x flash --backup backup.bin --reboot custom.bin";
+
+const INSPECT_AFTER_HELP: &str = "\
+Strictly offline (no USB access). Works on firmware .bin images and raw flash dumps.
+
+Examples:
+  ms213x inspect build/firmware/artifacts/ms2131s.bin
+  ms213x inspect backup.bin --extract-edid stock.edid";
+
+const READ_AFTER_HELP: &str = "\
+Examples:
+  ms213x read xdata 0xFF00 4    Read chip ID bytes
+  ms213x read sfr 0xC7          Read SPI config SFR";
+
+const WRITE_AFTER_HELP: &str = "\
+Dry-run by default: previews the change without writing until --apply is passed.
+
+Examples:
+  ms213x write xdata 0xF01D 0x00 --mask 0x0F          Dry-run preview
+  ms213x write xdata 0xF01D 0x00 --mask 0x0F --apply  Commit and read back";
+
+/// Control, inspect, configure, and flash MacroSilicon MS213x HDMI capture devices.
 #[derive(Debug, Parser)]
-#[command(name = "ms213x", version, about)]
+#[command(
+    name = "ms213x",
+    version,
+    about = "Control, inspect, configure, and flash MacroSilicon MS213x HDMI capture devices",
+    after_help = TOP_AFTER_HELP
+)]
 pub struct Cli {
     /// Emit machine-readable JSON on stdout (progress and diagnostics go to stderr).
     #[arg(long, global = true)]
@@ -35,28 +167,28 @@ pub struct Cli {
 
 #[derive(Debug, Args, Clone, Default)]
 pub struct DeviceArgs {
-    /// Filter by USB physical port (e.g. 1-2.3 or usb-0000:00:14.0-2.3).
-    #[arg(long, value_name = "PORT")]
+    /// Select device by USB physical port (e.g. 1-2.3 or usb-0000:00:14.0-2.3).
+    #[arg(long, value_name = "PORT", help_heading = "Device Selection")]
     pub port: Option<String>,
 
-    /// Filter by exact OS HID or USB device path (e.g. /dev/hidraw0 or /dev/bus/usb/001/005).
-    #[arg(long)]
+    /// Select device by exact OS device path (e.g. /dev/hidraw0 or /dev/bus/usb/001/005).
+    #[arg(long, help_heading = "Device Selection")]
     pub path: Option<String>,
 
-    /// Select device by zero-based index from `ms213x list`.
-    #[arg(long)]
+    /// Select device by 0-based index from 'ms213x list'.
+    #[arg(long, help_heading = "Device Selection")]
     pub index: Option<usize>,
 
     /// Filter by USB vendor ID in hex (e.g. 345f or 0x345f).
-    #[arg(long, value_parser = parse_u16_hex)]
+    #[arg(long, value_parser = parse_u16_hex, help_heading = "Device Selection")]
     pub vid: Option<u16>,
 
     /// Filter by USB product ID in hex (e.g. 2133 or 0x2133).
-    #[arg(long, value_parser = parse_u16_hex)]
+    #[arg(long, value_parser = parse_u16_hex, help_heading = "Device Selection")]
     pub pid: Option<u16>,
 
     /// Filter by USB serial string.
-    #[arg(long)]
+    #[arg(long, help_heading = "Device Selection")]
     pub serial: Option<String>,
 }
 
@@ -75,30 +207,26 @@ impl DeviceArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Enumerate attached MacroSilicon devices (zero USB writes).
+    /// List connected MS213x devices and USB ports (read-only).
+    #[command(after_help = LIST_AFTER_HELP)]
     List {
         #[command(flatten)]
         device: DeviceArgs,
     },
 
-    /// Probe connected device identity, silicon ID, info block, and framing.
+    /// Show chip model, firmware version, USB IDs, and capabilities.
     Info {
         #[command(flatten)]
         device: DeviceArgs,
     },
 
-    /// Run a one-shot read-only hardware and environment diagnostic (USB speed, permissions, firmware, EDID, HDMI RX, V4L2/ALSA).
-    Doctor {
-        #[command(flatten)]
-        device: DeviceArgs,
-    },
-
-    /// Read live status (uses safe 32-byte XRAM telemetry on open firmware; --full for raw MMIO).
+    /// Show live HDMI input, output format, audio rate, and fps (-w to watch).
+    #[command(after_help = STATUS_AFTER_HELP)]
     Status {
         #[command(flatten)]
         device: DeviceArgs,
 
-        /// Poll continuously every N milliseconds (default 100 ms; range 20..=60000 ms).
+        /// Refresh continuously every N milliseconds (default: 100; range: 20..=60000).
         #[arg(
             short = 'w',
             long,
@@ -113,12 +241,29 @@ pub enum Command {
         #[arg(long)]
         full: bool,
 
-        /// Allow --full register reads while video capture is active (may drop frames on V2).
+        /// Allow --full register reads while video capture is active (may drop frames on non-S chips).
         #[arg(short = 'f', long, requires = "full")]
         force: bool,
     },
 
-    /// Read, upload, or restore live EDID and pulse HPD (defaults to `read`).
+    /// Run full read-only diagnostics (USB speed, permissions, firmware, HDMI, V4L2/ALSA).
+    Doctor {
+        #[command(flatten)]
+        device: DeviceArgs,
+    },
+
+    /// Change open-firmware settings live in RAM (temporary; resets on unplug).
+    #[command(after_help = CONFIG_AFTER_HELP)]
+    Config {
+        #[command(flatten)]
+        device: DeviceArgs,
+
+        #[command(subcommand)]
+        action: ConfigCommand,
+    },
+
+    /// Read, test, or restore HDMI EDID and pulse HPD (temporary in RAM).
+    #[command(after_help = EDID_AFTER_HELP)]
     Edid {
         #[command(flatten)]
         device: DeviceArgs,
@@ -127,49 +272,67 @@ pub enum Command {
         action: Option<EdidCommand>,
     },
 
-    /// Dump SPI flash contents to a file (strictly zero-write by default).
+    /// Back up current SPI flash to a .bin file (read-only).
+    #[command(after_help = DUMP_AFTER_HELP)]
     Dump {
         #[command(flatten)]
         device: DeviceArgs,
 
-        /// Output file path.
+        /// Output .bin file path.
         #[arg(short = 'o', long = "out", value_name = "FILE")]
         out: PathBuf,
 
-        /// Starting flash byte offset (decimal or 0x hex; default 0).
+        /// Start offset in flash bytes (decimal or 0x hex; default: 0).
         #[arg(long, value_parser = parse_u32_auto)]
         offset: Option<u32>,
 
-        /// Number of bytes to dump (decimal or 0x hex).
+        /// Number of bytes to read (decimal or 0x hex; default: full flash).
         #[arg(long, value_parser = parse_u32_auto)]
         len: Option<u32>,
 
-        /// Dump only the firmware container (and V3b OSD slots if present) instead of full flash.
+        /// Save only the firmware image (and splash slots if present) instead of the whole flash chip.
         #[arg(long)]
         image_only: bool,
 
-        /// Enter HID-only recovery (0xFC 0x01) before dumping and exit afterward (unless --stay-in-recovery).
+        /// Switch to recovery mode for a clean read, then exit recovery when done.
         #[arg(long)]
         recovery: bool,
 
-        /// Keep the device in HID-only recovery after dumping (requires --recovery).
+        /// Leave the device in recovery mode after dumping (requires --recovery).
         #[arg(long, requires = "recovery")]
         stay_in_recovery: bool,
 
-        /// Seconds to wait for USB re-enumeration in recovery mode.
+        /// Seconds to wait for USB re-enumeration when switching modes.
         #[arg(long, default_value_t = 10.0, value_name = "SECS")]
         timeout: f64,
     },
 
-    /// Guarded SPI NOR flasher and dry-run verifier (sector erase, 100% SHA-256 readback).
+    /// Write a .bin firmware image to SPI flash (with backup check and SHA-256 verify).
+    #[command(after_help = FLASH_AFTER_HELP)]
     Flash(Box<FlashArgs>),
 
-    /// Read raw bytes from XDATA (0x0100..=0xFFFF), IDATA (0x00..=0xFF), or whitelisted SFR.
+    /// Customize a .bin image offline (permanent defaults, EDID, splash logo, USB names/serial).
+    #[command(after_help = PATCH_AFTER_HELP)]
+    Patch(Box<PatchArgs>),
+
+    /// Inspect an offline .bin firmware file (target, checksums, defaults, EDID, splash).
+    #[command(after_help = INSPECT_AFTER_HELP)]
+    Inspect {
+        /// Path to a firmware .bin image or SPI flash dump.
+        file: PathBuf,
+
+        /// Save the first embedded EDID block to this file.
+        #[arg(short = 'o', long, value_name = "FILE")]
+        extract_edid: Option<PathBuf>,
+    },
+
+    /// [debug] Read raw chip memory or registers (XDATA, IDATA, or SFR).
+    #[command(after_help = READ_AFTER_HELP)]
     Read {
         #[command(flatten)]
         device: DeviceArgs,
 
-        /// Memory space to read.
+        /// Memory space to read (xdata, sfr, or idata).
         space: ReadSpace,
 
         /// Start address (decimal or 0x hex).
@@ -181,7 +344,8 @@ pub enum Command {
         len: Option<usize>,
     },
 
-    /// Write a single volatile byte to XDATA (0x0100..=0xFFFF) or whitelisted SFR (dry-run by default; pass --apply to write).
+    /// [debug] Write one raw byte to chip memory/registers (dry-run by default; --apply to write).
+    #[command(after_help = WRITE_AFTER_HELP)]
     Write {
         #[command(flatten)]
         device: DeviceArgs,
@@ -197,59 +361,37 @@ pub enum Command {
         #[arg(value_parser = parse_u8_auto)]
         value: u8,
 
-        /// Optional read-modify-write bitmask: new = (old & !mask) | (value & mask).
+        /// Read-modify-write bitmask: new = (old & !mask) | (value & mask).
         #[arg(short = 'm', long, value_parser = parse_u8_auto)]
         mask: Option<u8>,
 
-        /// Actually write the register (without --apply, write performs a read-only dry-run).
+        /// Commit the write (without --apply, only previews what would change).
         #[arg(long)]
         apply: bool,
 
-        /// Allow hazardous register writes (e.g. PIN_MUX SPI disable, 0xE000..=0xEFFF, recovery mode).
+        /// Allow hazardous register writes (e.g. SPI pin mux, HDMI RX bank, recovery mode).
         #[arg(short = 'f', long)]
         force: bool,
-    },
-
-    /// Offline firmware container analyzer (V1/V2/V3/V3b, checksums, MSCF, EDID, OSD).
-    Inspect {
-        /// Path to firmware binary or raw SPI flash dump.
-        file: PathBuf,
-
-        /// Extract the first embedded EDID block to this file.
-        #[arg(short = 'o', long, value_name = "FILE")]
-        extract_edid: Option<PathBuf>,
-    },
-
-    /// Offline open-firmware MSCF, header, EDID, and V3b OSD splash patcher (zero USB access).
-    Patch(Box<PatchArgs>),
-
-    /// Volatile RAM open-firmware configuration over HID opcode 0xA0 (reverts on replug).
-    Config {
-        #[command(flatten)]
-        device: DeviceArgs,
-
-        #[command(subcommand)]
-        action: ConfigCommand,
     },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum EdidCommand {
-    /// Read live EDID from device RAM (default when no subcommand is given).
+    /// Read active EDID from device RAM (default when no subcommand is given).
     Read {
-        /// Write raw EDID binary to this file.
+        /// Save raw EDID bytes to this file.
         #[arg(short = 'o', long = "out", value_name = "FILE")]
         out: Option<PathBuf>,
     },
 
-    /// List built-in edid-decode-verified 256-byte EDID presets (offline; supports --json).
+    /// List built-in verified 256-byte EDID presets (offline).
     #[command(alias = "preset")]
     Presets,
 
-    /// Upload a 128-byte or 256-byte EDID binary or built-in preset to volatile RAM and pulse HPD (open firmware only).
+    /// Load a custom EDID file or built-in preset into RAM and pulse HPD (open firmware only).
     #[command(visible_alias = "upload")]
     Write {
-        /// Path to 128-byte or 256-byte EDID binary (mutually exclusive with --preset).
+        /// Path to 128-byte or 256-byte EDID binary (conflicts with --preset).
         #[arg(
             value_name = "FILE",
             required_unless_present = "preset",
@@ -257,7 +399,7 @@ pub enum EdidCommand {
         )]
         file: Option<PathBuf>,
 
-        /// Built-in EDID preset name (see `ms213x edid presets`; mutually exclusive with <FILE>).
+        /// Built-in EDID preset name from 'ms213x edid presets' (conflicts with <FILE>).
         #[arg(
             long,
             value_name = "NAME",
@@ -266,7 +408,7 @@ pub enum EdidCommand {
         )]
         preset: Option<String>,
 
-        /// HPD low hold duration in milliseconds (100..=1000).
+        /// How long to hold HDMI HPD low in milliseconds (100..=1000).
         #[arg(
             long,
             value_name = "MS",
@@ -276,9 +418,9 @@ pub enum EdidCommand {
         hold_ms: u16,
     },
 
-    /// Restore compiled fallback / auto-DDC EDID and pulse HPD (open firmware only).
+    /// Restore firmware default or loop-out EDID and pulse HPD (open firmware only).
     Restore {
-        /// HPD low hold duration in milliseconds (100..=1000).
+        /// How long to hold HDMI HPD low in milliseconds (100..=1000).
         #[arg(
             long,
             value_name = "MS",
@@ -288,9 +430,9 @@ pub enum EdidCommand {
         hold_ms: u16,
     },
 
-    /// Re-pulse HDMI RX HPD while keeping the active EDID (open firmware only).
+    /// Pulse HDMI HPD to make the source re-read the active EDID (open firmware only).
     Pulse {
-        /// HPD low hold duration in milliseconds (100..=1000).
+        /// How long to hold HDMI HPD low in milliseconds (100..=1000).
         #[arg(
             long,
             value_name = "MS",
@@ -306,47 +448,47 @@ pub struct FlashArgs {
     #[command(flatten)]
     pub device: DeviceArgs,
 
-    /// Firmware image (.bin) to flash (omit when using --dry-run).
+    /// Firmware .bin image to write (omit when using --dry-run).
     #[arg(value_name = "IMAGE")]
     pub image: Option<PathBuf>,
 
-    /// Enter recovery, read flash, and verify SHA-256 without erasing or writing.
+    /// Test recovery entry and flash readback without erasing or writing.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
-    /// Backup file required before live erase (in --dry-run: expected backup to verify).
+    /// Verified backup .bin required before erasing (in --dry-run: file to verify against).
     #[arg(long, value_name = "FILE")]
     pub backup: Option<PathBuf>,
 
-    /// In --dry-run: require live flash readback SHA-256 to match this 64-char hex digest.
+    /// In --dry-run: verify flash readback matches this 64-char hex SHA-256.
     #[arg(long, value_name = "HEX")]
     pub expect_sha256: Option<String>,
 
-    /// In --dry-run: save the readback bytes to this file path.
+    /// In --dry-run: save the readback bytes to this file.
     #[arg(long, value_name = "FILE")]
     pub save_dump: Option<PathBuf>,
 
-    /// In --dry-run: override readback length in bytes (decimal or 0x hex, e.g. 0x10000).
+    /// In --dry-run: number of bytes to read back (decimal or 0x hex, e.g. 0x10000).
     #[arg(long, value_name = "BYTES", value_parser = parse_u32_auto)]
     pub read_len: Option<u32>,
 
-    /// Allow erasing without verifying live flash against --backup (e.g. Mask ROM rescue).
+    /// Skip matching live flash against --backup before erasing (for rescue/recovery).
     #[arg(long)]
     pub no_backup_check: bool,
 
-    /// Override MSCF target_id mismatch (V2 vs V3 family mismatch remains unoverridable).
+    /// Allow flashing an image for another chip in the same family (non-S vs S-series mismatch is always blocked).
     #[arg(long)]
     pub force_target: bool,
 
-    /// Device is already in HID-only / Mask ROM recovery mode (skip sending 0xFC 0x01).
+    /// Device is already in recovery / Mask ROM mode (skip sending recovery command).
     #[arg(long)]
     pub in_recovery: bool,
 
-    /// After verified flash, atomic Mask ROM cold-boot on capable S-series open firmware (else soft re-enumerate).
+    /// Reboot into the new firmware after verification (automatic cold reboot on capable S-series open firmware; else prompts to replug).
     #[arg(long)]
     pub reboot: bool,
 
-    /// SPI flash programming transport mode (default: auto = Report 3 -> 0x34 -> 0xF6).
+    /// Flash write method (default: auto selects fastest supported mode).
     #[arg(long, value_enum, default_value_t = WriteModeArg::Auto)]
     pub write_mode: WriteModeArg,
 
@@ -354,155 +496,156 @@ pub struct FlashArgs {
     #[arg(long, default_value_t = 10.0, value_name = "SECS")]
     pub timeout: f64,
 
-    /// Skip interactive confirmation prompt (required for live flashing in non-TTY mode).
+    /// Skip confirmation prompt (required when running non-interactively).
     #[arg(short = 'y', long)]
     pub yes: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct PatchArgs {
-    /// Input V2/V3/V3b 3C C3 firmware binary.
+    /// Input firmware .bin file.
     pub input: PathBuf,
 
-    /// Output path for patched firmware binary.
+    /// Output path for the customized .bin file.
     #[arg(short = 'o', long = "out", value_name = "OUT")]
     pub out: PathBuf,
 
-    /// Allow overwriting the input file in place when -o points to <INPUT>.
+    /// Allow overwriting <INPUT> in place when -o points to the same file.
     #[arg(short = 'f', long)]
     pub force: bool,
 
-    /// Load base overrides from a JSON or TOML profile (CLI flags override profile values).
+    /// Load base settings from a JSON or TOML profile (CLI flags override profile values).
     #[arg(long, value_name = "FILE")]
     pub profile: Option<PathBuf>,
 
-    /// Replace embedded 256-byte fallback EDID from a validated EDID binary.
+    /// Replace built-in 256-byte fallback EDID with a validated EDID file.
     #[arg(long, value_name = "EDID.BIN", conflicts_with = "edid_preset")]
     pub edid: Option<PathBuf>,
 
-    /// Replace embedded 256-byte fallback EDID from a built-in preset (see `ms213x edid presets`).
+    /// Replace built-in 256-byte fallback EDID with a preset (see 'ms213x edid presets').
     #[arg(long, value_name = "NAME", conflicts_with = "edid")]
     pub edid_preset: Option<String>,
 
-    /// Override 3C C3 header USB vendor ID in hex (e.g. 345f or 0x345f).
+    /// Set USB vendor ID in hex (e.g. 345f or 0x345f).
     #[arg(long, value_parser = parse_u16_hex)]
     pub vid: Option<u16>,
 
-    /// Override 3C C3 header USB product ID in hex (e.g. 2133 or 0x2133).
+    /// Set USB product ID in hex (e.g. 2133 or 0x2133).
     #[arg(long, value_parser = parse_u16_hex)]
     pub pid: Option<u16>,
 
-    /// Override USB serial string (8-digit ASCII or "auto").
+    /// Set USB serial string (8 ASCII digits, or "auto" to use flash/chip serial).
     #[arg(long)]
     pub serial: Option<String>,
 
-    /// Override 3C C3 header USB video interface name (1..15 ASCII, or "" to unset).
+    /// Set USB video device name (1..15 ASCII chars, or "" to clear).
     #[arg(long, value_name = "STR")]
     pub video: Option<String>,
 
-    /// Override 3C C3 header USB audio interface name (1..15 ASCII, or "" to unset).
+    /// Set USB audio device name (1..15 ASCII chars, or "" to clear).
     #[arg(long, value_name = "STR")]
     pub audio: Option<String>,
 
-    /// Override no-signal mode (colorbar or hold_stream).
+    /// Default no-signal output: colorbar (test bars) or hold_stream (hold last frame).
     #[arg(long, value_parser = parse_nosig_arg)]
     pub nosig: Option<NosigMode>,
 
-    /// Override raw bypass bitmask (0..=3).
+    /// Default raw bypass mode: 0 (off), 1 (color/sharpness bypass), 2 (V3 RGB24 bypass), 3 (full raw pass-through).
     #[arg(long, value_parser = parse_raw_bypass_arg)]
     pub raw_bypass: Option<u8>,
 
-    /// Override sharpness filter (true/false, on/off, 1/0).
+    /// Default sharpness filter: true/false (or on/off, 1/0).
     #[arg(long, value_parser = parse_bool_arg)]
     pub sharpness: Option<bool>,
 
-    /// Override default MJPEG quantization (auto, q75, q55, q35, q25).
+    /// Default MJPEG quality: auto, q75, q55, q35, or q25.
     #[arg(long, value_parser = parse_mjpeg_q_arg)]
     pub mjpeg_q: Option<MjpegQDefault>,
 
-    /// Override MJPEG VEHC color matrix mode (neutral or stock).
+    /// Default MJPEG color matrix: neutral (true colors) or stock (boosted).
     #[arg(long, value_parser = parse_mjpeg_vehc_arg)]
     pub mjpeg_vehc: Option<MjpegVehcMode>,
 
-    /// Override SPDIF/I2S output mode (true/false, on/off, 1/0; requires CAP_SPDIF_OUT).
+    /// Default SPDIF/I2S output: true/false (or on/off, 1/0; requires SPDIF-capable firmware).
     #[arg(long, value_parser = parse_bool_arg)]
     pub spdif_out: Option<bool>,
 
-    /// Override EDID mode (auto or fallback).
+    /// Default EDID source: auto (copy HDMI loop-out) or fallback (use built-in EDID).
     #[arg(long, value_parser = parse_edid_mode_arg)]
     pub edid_mode: Option<EdidMode>,
 
-    /// Override PU defaults as B,C,H,S (4 values each 0..=100).
+    /// Default Brightness,Contrast,Hue,Saturation (4 values in 0..=100, e.g. 50,50,50,50).
     #[arg(long, value_name = "B,C,H,S", value_parser = parse_pu_def_arg)]
     pub pu_def: Option<[u8; 4]>,
 
-    /// Override hardware aspect-ratio mode (stretch or aspect; requires CAP_ASPECT_MODE).
+    /// Default scaling mode: stretch or aspect (preserve ratio; non-S chips only).
     #[arg(long, value_name = "MODE", value_parser = parse_aspect_mode_arg)]
     pub aspect_mode: Option<AspectMode>,
 
-    /// Override hardware deinterlacer mode (auto or bypass).
+    /// Default interlaced handling: auto (hardware deinterlacer) or bypass (raw pass-through).
     #[arg(long, value_name = "MODE", value_parser = parse_deinterlace_arg)]
     pub deinterlace: Option<DeinterlaceMode>,
 
-    /// Replace V3b OSD splash slot 0 (0x1A000..0x1C71A) from a PNG image (encoded to 260x77 4bpp).
+    /// Replace S-series no-signal splash logo from a PNG (encoded to 260x77 4bpp grayscale; requires -osd image).
     #[arg(long, value_name = "PNG", conflicts_with = "splash_raw")]
     pub splash: Option<PathBuf>,
 
-    /// Scaling mode for --splash when fitting into 260x77 (contain or stretch).
+    /// How --splash fits into 260x77: contain (letterbox) or stretch.
     #[arg(long, value_enum, default_value_t = OsdFitArg::Contain)]
     pub splash_fit: OsdFitArg,
 
-    /// Apply Floyd-Steinberg dithering when quantizing --splash to 4bpp grayscale.
+    /// Apply Floyd-Steinberg dithering when converting --splash PNG to 4bpp grayscale.
     #[arg(long)]
     pub splash_dither: bool,
 
-    /// Replace V3b OSD splash slot 0 (0x1A000..0x1C71A) from a raw 10,010-byte 4bpp bitmap.
+    /// Replace S-series no-signal splash logo from a raw 10,010-byte 4bpp bitmap.
     #[arg(long, value_name = "RAW", conflicts_with = "splash")]
     pub splash_raw: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
-    /// Read live volatile RAM config (all keys or one named key).
+    /// Show current live RAM settings (all keys or one key).
     Get {
-        /// Optional single key name (e.g. nosig_mode, raw_bypass_mode, aspect_mode, deinterlace, pu_brightness, pu_def, serial).
+        /// Optional key name (e.g. nosig_mode, raw_bypass_mode, aspect_mode, deinterlace, pu_brightness, pu_def, serial).
         key: Option<String>,
     },
 
-    /// Set one volatile RAM key via 0xA0 0x03 (reverts on replug; refused on stock firmware).
+    /// Change one setting live in RAM (temporary; resets on unplug).
+    #[command(after_help = CONFIG_SET_AFTER_HELP)]
     Set {
-        /// Key name (e.g. nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, aspect_mode, deinterlace, pu_brightness, pu_def).
+        /// Setting name (see valid keys below).
         key: String,
 
-        /// New value.
+        /// New value (see valid values below).
         value: String,
     },
 
-    /// Show only keys whose live volatile RAM value differs from compiled MSCF defaults.
+    /// Show only settings that differ from firmware defaults.
     Diff,
 
-    /// Export volatile RAM config diff (or --all) as JSON or TOML.
+    /// Save live settings (diff or --all) to a JSON or TOML profile.
     Export {
-        /// Optional output file (extension .json or .toml auto-selects format; defaults to stdout).
+        /// Output file path (.json or .toml picks format; defaults to stdout).
         #[arg(short = 'o', long = "out", value_name = "FILE")]
         out: Option<PathBuf>,
 
-        /// Explicit output format (json or toml).
+        /// Output format (json or toml).
         #[arg(long, value_enum)]
         format: Option<ExportFormat>,
 
-        /// Export all policy keys instead of only keys differing from compiled MSCF defaults.
+        /// Export all settings instead of only those changed from firmware defaults.
         #[arg(long)]
         all: bool,
     },
 
-    /// Validate and apply policy keys from a JSON or TOML profile to volatile RAM via 0xA0 0x03.
+    /// Load and apply settings from a JSON or TOML profile into RAM.
     Import {
         /// Path to JSON or TOML profile file.
         file: PathBuf,
     },
 
-    /// Reset volatile RAM config back to compiled MSCF defaults via 0xA0 0x04.
+    /// Reset live RAM settings back to firmware defaults.
     Reset,
 }
 

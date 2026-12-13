@@ -8,7 +8,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "../../../README.md"
-description = "Diagnostic, firmware inspection, offline MSCF patching, and volatile config CLI for MacroSilicon MS213x devices"
+description = "Control, inspect, configure, and flash MacroSilicon MS213x HDMI capture devices"
 keywords = ["ms2130", "ms2131", "ms213x", "macrosilicon", "firmware"]
 categories = ["command-line-utilities", "hardware-support", "multimedia::video"]
 

@@ -179,7 +179,9 @@ ms213x config import profile.toml
 ms213x config reset
 
 # Live EDID (stages 0x2100..0x21FF + 0xA0 0x05 + HPD pulse)
+ms213x edid presets
 ms213x edid read -o live_edid.bin && edid-decode --check live_edid.bin
+ms213x edid write --preset 1080p60-2ch --hold-ms 200
 ms213x edid write custom_edid.bin --hold-ms 200
 ms213x edid pulse --hold-ms 250
 ms213x edid restore

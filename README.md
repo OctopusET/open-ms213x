@@ -1,7 +1,7 @@
 # open-ms213x
 
-Open-source firmware and USB flasher for MacroSilicon MS2130, MS2131, MS2130S,
-and MS2131S HDMI capture chips. Back up SPI flash before flashing.
+Open-source firmware and host CLI (`ms213x`) for MacroSilicon MS2130, MS2131,
+MS2130S, and MS2131S HDMI capture devices. Always back up SPI flash before flashing.
 
 ## Build
 
@@ -35,15 +35,51 @@ sudo install -Dm644 udev/71-macrosilicon-ms213x.rules /etc/udev/rules.d/71-macro
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-Inspect, back up, and flash (images are in `build/firmware/artifacts/`):
+### Commands
+
+| Category | Command | Purpose |
+|---|---|---|
+| Inspect / Monitor | `ms213x list` / `info` | List attached devices or show chip, firmware, and capabilities |
+| | `ms213x status [-w]` | Live HDMI input, output format, audio rate, and fps (`-w` watches) |
+| | `ms213x doctor` | Full read-only check (USB speed, permissions, firmware, HDMI, V4L2/ALSA) |
+| | `ms213x inspect <fw.bin>` | Inspect an offline `.bin` image (target, checksums, defaults, EDID, splash) |
+| Temporary (RAM) | `ms213x config <get\|set\|diff\|export\|import\|reset>` | Change open-firmware settings live in RAM (resets on unplug) |
+| | `ms213x edid [read\|presets\|write\|restore\|pulse]` | Read, test, or restore HDMI EDID and pulse HPD in RAM |
+| Permanent / Flash | `ms213x patch <in.bin> -o <out.bin> ...` | Bake permanent defaults, EDID, splash logo, or USB names offline |
+| | `ms213x dump -o <backup.bin> --recovery` | Back up SPI flash to a `.bin` file (read-only) |
+| | `ms213x flash --backup <bak.bin> --reboot <fw.bin>` | Flash `.bin` to SPI flash with backup check and SHA-256 verify |
+| Debug | `ms213x read` / `write` | Low-level raw chip register access (`write` is dry-run without `--apply`) |
+
+Run `ms213x <command> --help` for full options and valid setting keys. Pass `--port`,
+`--serial`, or `--index` when multiple devices are attached, or `--json` for JSON output.
+
+### Examples
+
+Inspect and monitor:
 
 ```sh
 ms213x list
-ms213x info
 ms213x doctor
-ms213x status -w 100
+ms213x status -w
+```
+
+Test settings or EDID temporarily in RAM (open firmware; resets on unplug):
+
+```sh
+ms213x config get
+ms213x config set nosig_mode hold_stream
+ms213x edid presets
+ms213x edid write --preset 1080p60-2ch
+ms213x config reset
+```
+
+Back up, customize defaults permanently offline, and flash (images in `build/firmware/artifacts/`):
+
+```sh
 ms213x dump -o backup.bin --recovery
-ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
+ms213x patch build/firmware/artifacts/ms2131s.bin -o custom.bin \
+  --nosig hold_stream --edid-preset 1080p60-2ch
+ms213x flash --backup backup.bin --reboot custom.bin
 ```
 
 ### Recovery
