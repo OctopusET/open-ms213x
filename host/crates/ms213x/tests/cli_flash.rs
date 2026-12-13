@@ -117,6 +117,7 @@ fn cli_flash_and_dump_help_and_usage_validation() {
         "--no-backup-check",
         "--force-target",
         "--in-recovery",
+        "--wait-replug",
         "--reboot",
         "--write-mode",
         "--timeout",
@@ -167,6 +168,18 @@ fn cli_flash_and_dump_help_and_usage_validation() {
         .output()
         .unwrap();
     assert_eq!(bad_patch.status.code(), Some(2));
+
+    let conflict_replug_rec = Command::new(bin_path())
+        .args(["flash", "--wait-replug", "--in-recovery", "fw.bin"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict_replug_rec.status.code(), Some(2));
+
+    let conflict_replug_dry = Command::new(bin_path())
+        .args(["flash", "--wait-replug", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict_replug_dry.status.code(), Some(2));
 }
 
 #[test]

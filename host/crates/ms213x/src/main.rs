@@ -119,7 +119,8 @@ Examples:
   ms213x dump -o backup.bin --recovery
   ms213x flash --dry-run --backup backup.bin --reboot
   ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
-  ms213x flash --in-recovery --no-backup-check --reboot backup.bin";
+  ms213x flash --in-recovery --no-backup-check --reboot backup.bin
+  ms213x flash --wait-replug --port 4-2 --no-backup-check --reboot -y fw.bin";
 
 const PATCH_AFTER_HELP: &str = "\
 Strictly offline (no USB access). Updates all firmware checksums automatically.
@@ -484,6 +485,10 @@ pub struct FlashArgs {
     #[arg(long)]
     pub in_recovery: bool,
 
+    /// Wait for USB replug (5 ms poll), retry udev EACCES/EBUSY, and immediately catch into recovery mode.
+    #[arg(long, conflicts_with = "in_recovery")]
+    pub wait_replug: bool,
+
     /// Reboot into the new firmware after verification (automatic cold reboot on capable S-series open firmware; else prompts to replug).
     #[arg(long)]
     pub reboot: bool,
@@ -492,9 +497,9 @@ pub struct FlashArgs {
     #[arg(long, value_enum, default_value_t = WriteModeArg::Auto)]
     pub write_mode: WriteModeArg,
 
-    /// Seconds to wait for USB re-enumeration in recovery mode.
-    #[arg(long, default_value_t = 10.0, value_name = "SECS")]
-    pub timeout: f64,
+    /// Seconds to wait for USB replug / recovery re-enumeration (default: 10, or 60 with --wait-replug).
+    #[arg(long, value_name = "SECS")]
+    pub timeout: Option<f64>,
 
     /// Skip confirmation prompt (required when running non-interactively).
     #[arg(short = 'y', long)]
@@ -989,11 +994,13 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 no_backup_check,
                 force_target,
                 in_recovery,
+                wait_replug,
                 reboot,
                 write_mode,
                 timeout,
                 yes,
             } = *args;
+            let reenum_timeout = timeout.unwrap_or(if wait_replug { 60.0 } else { 10.0 });
             cmd::flash::run(
                 &device.to_selector(),
                 cmd::flash::FlashCliArgs {
@@ -1006,10 +1013,11 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                     force_skip_backup_check: no_backup_check,
                     allow_target_mismatch: force_target,
                     already_hid_only: in_recovery,
+                    wait_replug,
                     exit_hid_only: dry_run && reboot,
                     reboot: !dry_run && reboot,
                     write_mode: write_mode.into(),
-                    reenum_timeout: timeout,
+                    reenum_timeout,
                     yes,
                 },
                 cli.json,
@@ -1293,10 +1301,32 @@ mod tests {
                 assert!(!args.dry_run);
                 assert_eq!(args.backup, Some(PathBuf::from("backup.bin")));
                 assert_eq!(args.write_mode, WriteModeArg::Write4b);
-                assert!((args.timeout - 12.5).abs() < 1e-6);
+                assert!((args.timeout.expect("explicit --timeout") - 12.5).abs() < 1e-6);
                 assert!(args.in_recovery);
+                assert!(!args.wait_replug);
                 assert!(args.reboot);
                 assert!(args.yes);
+            }
+            other => panic!("expected Flash, got {other:?}"),
+        }
+
+        let replug_cli = Cli::try_parse_from([
+            "ms213x",
+            "flash",
+            "--port",
+            "4-2",
+            "--wait-replug",
+            "--no-backup-check",
+            "-y",
+            "fw.bin",
+        ])
+        .unwrap();
+        match replug_cli.command {
+            Command::Flash(args) => {
+                assert_eq!(args.device.port.as_deref(), Some("4-2"));
+                assert!(args.wait_replug);
+                assert!(!args.in_recovery);
+                assert_eq!(args.timeout, None);
             }
             other => panic!("expected Flash, got {other:?}"),
         }

@@ -774,27 +774,18 @@ fn has_sp_frame_op(code_part: &str) -> bool {
             && let Some(rest) = tokens.get(idx + 1..)
         {
             let joined: String = rest
-                .iter()
-                .copied()
-                .collect::<Vec<_>>()
-                .join("")
+                .concat()
                 .chars()
                 .filter(|c| !c.is_ascii_whitespace())
                 .collect();
             if joined.starts_with("a,sp")
-                && joined
-                    .as_bytes()
-                    .get(4)
-                    .is_none_or(|&b| !is_ident_char(b))
+                && joined.as_bytes().get(4).is_none_or(|&b| !is_ident_char(b))
             {
                 return true;
             }
             if tok == "mov"
                 && joined.starts_with("sp,a")
-                && joined
-                    .as_bytes()
-                    .get(4)
-                    .is_none_or(|&b| !is_ident_char(b))
+                && joined.as_bytes().get(4).is_none_or(|&b| !is_ident_char(b))
             {
                 return true;
             }
@@ -1623,7 +1614,11 @@ BSEG_BYTES                         00000020    00000003 =           3. bytes (RE
 
         let map_path = base.join("fw.map");
         let clean_asm = base.join("pfx__main.asm");
-        fs::write(&clean_asm, "\t.area CSEG (CODE)\n_main:\n\tmov a, r7\n\tret\n").unwrap();
+        fs::write(
+            &clean_asm,
+            "\t.area CSEG (CODE)\n_main:\n\tmov a, r7\n\tret\n",
+        )
+        .unwrap();
 
         let clean_map = "     00000070  __start__stack                     main\n";
         check_no_reentrant(

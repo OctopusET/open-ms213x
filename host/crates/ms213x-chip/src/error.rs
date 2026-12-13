@@ -114,6 +114,13 @@ pub enum ChipError {
         last_error: Option<String>,
     },
 
+    #[error("{}", format_replug_timeout(*timeout_secs, port_hint, last_error.as_deref()))]
+    ReplugTimeout {
+        timeout_secs: f64,
+        port_hint: String,
+        last_error: Option<String>,
+    },
+
     #[error("re-enumerated HID-only device family {actual} != original {expected}")]
     ReenumFamilyMismatch {
         expected: ChipFamily,
@@ -187,6 +194,19 @@ fn format_reenum_timeout(timeout_secs: f64, port_hint: &str, last_error: Option<
     format!(
         "timed out after {timeout_secs:.1}s waiting for HID-only device re-enumeration{port_part}{err_part}; if the running firmware does not support 0xFC, boot into Mask ROM by shorting SPI flash pin 1 (CS#) or pin 2 (MISO) during USB plug-in"
     )
+}
+
+fn format_replug_timeout(timeout_secs: f64, port_hint: &str, last_error: Option<&str>) -> String {
+    let port_part = if port_hint.is_empty() {
+        String::new()
+    } else {
+        format!(" matching {port_hint}")
+    };
+    let err_part = match last_error {
+        Some(e) if !e.is_empty() => format!(" (last error: {e})"),
+        _ => String::new(),
+    };
+    format!("timed out after {timeout_secs:.1}s waiting for USB replug{port_part}{err_part}")
 }
 
 fn format_readback_mismatch(

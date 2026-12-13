@@ -272,6 +272,7 @@ fn flash_all_four_chips_and_v3b_116k_osd() {
                 force_skip_backup_check: false,
                 allow_target_mismatch: false,
                 already_hid_only: false,
+                wait_replug: false,
                 reboot: false,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
@@ -330,6 +331,7 @@ fn flash_v2_preserves_sector_f000_per_unit_serial_with_64k_backup() {
             force_skip_backup_check: false,
             allow_target_mismatch: false,
             already_hid_only: false,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -393,6 +395,7 @@ fn flash_multi_device_excludes_preexisting_0001_and_enforces_same_port() {
             force_skip_backup_check: false,
             allow_target_mismatch: false,
             already_hid_only: false,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -430,6 +433,7 @@ fn flash_multi_device_excludes_preexisting_0001_and_enforces_same_port() {
             force_skip_backup_check: true,
             allow_target_mismatch: false,
             already_hid_only: false,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -468,6 +472,7 @@ fn flash_family_and_mscf_target_id_guards_refuse_before_0xfc() {
             force_skip_backup_check: true,
             allow_target_mismatch: true,
             already_hid_only: false,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -491,6 +496,7 @@ fn flash_family_and_mscf_target_id_guards_refuse_before_0xfc() {
             force_skip_backup_check: true,
             allow_target_mismatch: false,
             already_hid_only: false,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -520,6 +526,7 @@ fn flash_family_and_mscf_target_id_guards_refuse_before_0xfc() {
             force_skip_backup_check: true,
             allow_target_mismatch: true,
             already_hid_only: false,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -552,6 +559,7 @@ fn flash_family_and_mscf_target_id_guards_refuse_before_0xfc() {
             force_skip_backup_check: true,
             allow_target_mismatch: false,
             already_hid_only: true,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -592,6 +600,7 @@ fn flash_backup_guards_and_user_abort_never_erase() {
             force_skip_backup_check: false,
             allow_target_mismatch: false,
             already_hid_only: false,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -615,6 +624,7 @@ fn flash_backup_guards_and_user_abort_never_erase() {
             force_skip_backup_check: false,
             allow_target_mismatch: false,
             already_hid_only: false,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -645,6 +655,7 @@ fn flash_backup_guards_and_user_abort_never_erase() {
             force_skip_backup_check: false,
             allow_target_mismatch: false,
             already_hid_only: true,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -685,6 +696,7 @@ fn flash_write_fallback_chain_report3_to_0x34_to_0xf6() {
             force_skip_backup_check: true,
             allow_target_mismatch: false,
             already_hid_only: true,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -713,6 +725,7 @@ fn flash_write_fallback_chain_report3_to_0x34_to_0xf6() {
             force_skip_backup_check: true,
             allow_target_mismatch: false,
             already_hid_only: true,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -741,6 +754,7 @@ fn flash_write_fallback_chain_report3_to_0x34_to_0xf6() {
             force_skip_backup_check: true,
             allow_target_mismatch: false,
             already_hid_only: true,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Bulk,
@@ -772,6 +786,7 @@ fn flash_bit_flip_readback_mismatch_stays_parked_in_hid_only() {
             force_skip_backup_check: true,
             allow_target_mismatch: false,
             already_hid_only: false,
+            wait_replug: false,
             reboot: true,
             exit_hid_only: true,
             write_mode: WriteMode::Auto,
@@ -822,6 +837,7 @@ fn flash_readonly_stub_fails_spi_setup_or_sector0_witness() {
             force_skip_backup_check: true,
             allow_target_mismatch: false,
             already_hid_only: true,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -851,6 +867,7 @@ fn flash_readonly_stub_fails_spi_setup_or_sector0_witness() {
             force_skip_backup_check: true,
             allow_target_mismatch: false,
             already_hid_only: true,
+            wait_replug: false,
             reboot: false,
             exit_hid_only: false,
             write_mode: WriteMode::Auto,
@@ -992,6 +1009,7 @@ fn mask_rom_534d_2130_and_2131_rescue_and_dump_enter_hid_only() {
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: false,
+                wait_replug: false,
                 reboot: false,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
@@ -1483,6 +1501,7 @@ mod cold_reset_tests {
                 force_skip_backup_check: false,
                 allow_target_mismatch: false,
                 already_hid_only: false,
+                wait_replug: false,
                 reboot: true,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
@@ -1576,6 +1595,7 @@ mod cold_reset_tests {
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: true,
+                wait_replug: false,
                 reboot: true,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
@@ -1665,6 +1685,7 @@ mod cold_reset_tests {
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: true,
+                wait_replug: false,
                 reboot: true,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
@@ -1735,6 +1756,7 @@ mod cold_reset_tests {
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: false,
+                wait_replug: false,
                 reboot: true,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
@@ -1804,6 +1826,7 @@ mod cold_reset_tests {
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: false,
+                wait_replug: false,
                 reboot: true,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
@@ -1862,6 +1885,7 @@ mod cold_reset_tests {
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: true,
+                wait_replug: false,
                 reboot: true,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
@@ -1922,6 +1946,7 @@ mod cold_reset_tests {
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: false,
+                wait_replug: false,
                 reboot: true,
                 exit_hid_only: false,
                 write_mode: WriteMode::Auto,
@@ -1996,5 +2021,88 @@ mod cold_reset_tests {
             dump_backend.state(0).lock().unwrap().soft_reenum_cmds.len(),
             1
         );
+    }
+
+    #[test]
+    fn wait_replug_catches_v3_fast_and_still_enforces_family_guard() {
+        let v3_img = build_v3_image(0x31, false, Some((TARGET_MS2131S, CAP_S_SERIES)));
+        let v2_img = build_v2_image(0x2000, 0x19, Some((TARGET_MS2131, 0x00)));
+
+        // Wrong family (V2 image onto V3 chip) must still be refused after catching into 345f:0001
+        // with ZERO sectors erased.
+        let v3_dev_bad = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_topology(4, 2, "4-2", "usb-0000:c3:00.0-2")
+            .with_flash(vec![0xFFu8; 0x80000]);
+        let backend_bad = MockBackend::new(vec![v3_dev_bad]);
+        let err = run_flash(
+            &backend_bad,
+            &FlashOptions {
+                selector: DeviceSelector {
+                    port: Some("4-2".into()),
+                    ..Default::default()
+                },
+                image_bytes: v2_img,
+                image_label: "v2_wrong.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: true,
+                already_hid_only: false,
+                wait_replug: true,
+                reboot: false,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, ChipError::FamilyMismatch { .. }));
+        assert!(
+            backend_bad
+                .device(0)
+                .lock()
+                .unwrap()
+                .erased_sectors()
+                .is_empty()
+        );
+
+        // Valid V3 image onto V3 chip with --wait-replug fires 0xFC 0x01 first and flashes cleanly.
+        let v3_dev_ok = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_topology(4, 2, "4-2", "usb-0000:c3:00.0-2")
+            .with_flash(vec![0xFFu8; 0x80000]);
+        let backend_ok = MockBackend::new(vec![v3_dev_ok]);
+        let rep = run_flash(
+            &backend_ok,
+            &FlashOptions {
+                selector: DeviceSelector {
+                    port: Some("4-2".into()),
+                    ..Default::default()
+                },
+                image_bytes: v3_img.clone(),
+                image_label: "v3_good.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                wait_replug: true,
+                reboot: false,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(rep.image_sha256, rep.readback_sha256);
+        let dev_arc = backend_ok.device(0);
+        let guard = dev_arc.lock().unwrap();
+        let first_tx = guard.tx_log().first().expect("expected 0xFC 0x01 tx");
+        assert_eq!(first_tx[1], OP_HID_ONLY_SET);
+        assert_eq!(first_tx[2], 0x01);
+        assert_eq!(&guard.flash()[..v3_img.len()], v3_img.as_slice());
     }
 }

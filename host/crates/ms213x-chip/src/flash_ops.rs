@@ -192,6 +192,7 @@ pub struct FlashOptions {
     pub force_skip_backup_check: bool,
     pub allow_target_mismatch: bool,
     pub already_hid_only: bool,
+    pub wait_replug: bool,
     pub reboot: bool,
     pub exit_hid_only: bool,
     pub write_mode: WriteMode,
@@ -943,7 +944,304 @@ where
     })
 }
 
+const WAIT_REPLUG_POLL: Duration = Duration::from_millis(5);
+const REENUM_RECOVERY_POLL: Duration = Duration::from_millis(25);
 const COLD_RESET_MIN_TIMEOUT_SECS: f64 = 12.0;
+
+fn format_selector_hint(selector: &DeviceSelector) -> String {
+    let mut parts = Vec::new();
+    if let Some(ref p) = selector.port {
+        parts.push(format!("port={p}"));
+    }
+    if let Some(ref p) = selector.path {
+        parts.push(format!("path={p}"));
+    }
+    if let (Some(v), Some(p)) = (selector.vid, selector.pid) {
+        parts.push(format!("{v:04x}:{p:04x}"));
+    } else if let Some(v) = selector.vid {
+        parts.push(format!("vid={v:04x}"));
+    } else if let Some(p) = selector.pid {
+        parts.push(format!("pid={p:04x}"));
+    }
+    if let Some(ref s) = selector.serial {
+        parts.push(format!("serial={s}"));
+    }
+    parts.join(" ")
+}
+
+fn format_ambiguous_candidates(nodes: &[ms213x_hid::DeviceInfo]) -> String {
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            format!(
+                "  [{}] {:04x}:{:04x} {} ({}) port={} serial={} path={}",
+                i,
+                d.vid,
+                d.pid,
+                d.display_model(),
+                d.transport_kind,
+                d.usb_port.as_deref().unwrap_or("-"),
+                d.serial.as_deref().unwrap_or("-"),
+                d.path
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct CaughtRecoveryDevice<T: Transport> {
+    dev: Device<T>,
+    orig_phys_prefix: Option<String>,
+    orig_usb_port: Option<String>,
+}
+
+/// Poll every 5 ms for a matching device to appear on USB, cleanly retrying transient udev
+/// `EACCES` / `EBUSY` open errors, and immediately fire `0xFC 0x01` (with zero pre-probe
+/// round-trips) to catch unstable/crashing firmware into `345f:0001` recovery mode.
+fn wait_replug_and_catch_recovery<B, F>(
+    backend: &B,
+    selector: &DeviceSelector,
+    timeout_secs: f64,
+    on_event: &mut F,
+) -> Result<CaughtRecoveryDevice<B::Transport>, ChipError>
+where
+    B: DeviceBackend,
+    F: FnMut(FlashEvent),
+{
+    let pre_existing = backend.discover(&DeviceSelector::default(), true)?;
+    let excluded_paths: HashSet<String> = pre_existing.iter().map(|n| n.path.clone()).collect();
+    let excluded_phys: HashSet<String> = pre_existing
+        .iter()
+        .filter_map(|n| n.hid_phys.as_deref().map(phys_port_prefix))
+        .filter(|p| !p.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let excluded_usb_ports: HashSet<String> = pre_existing
+        .iter()
+        .filter_map(|n| n.usb_port.clone())
+        .filter(|p| !p.is_empty())
+        .collect();
+
+    let sel_hint = format_selector_hint(selector);
+    if sel_hint.is_empty() {
+        on_event(FlashEvent::Log(format!(
+            "Armed --wait-replug (5 ms poll, timeout {timeout_secs:.1}s). Unplug and replug MS213x now..."
+        )));
+    } else {
+        on_event(FlashEvent::Log(format!(
+            "Armed --wait-replug for {sel_hint} (5 ms poll, timeout {timeout_secs:.1}s). Unplug and replug MS213x now..."
+        )));
+    }
+
+    let deadline = backend.monotonic_secs() + timeout_secs;
+    let mut last_error: Option<String> = None;
+    let mut last_logged_err: Option<String> = None;
+
+    let (orig_phys_prefix, orig_usb_port, caught_path, caught_vid, caught_pid) = loop {
+        if backend.monotonic_secs() >= deadline {
+            return Err(ChipError::ReplugTimeout {
+                timeout_secs,
+                port_hint: sel_hint,
+                last_error,
+            });
+        }
+
+        let nodes = match backend.discover(selector, false) {
+            Ok(n) => n,
+            Err(e) => {
+                last_error = Some(e.to_string());
+                backend.sleep(WAIT_REPLUG_POLL);
+                continue;
+            }
+        };
+
+        if nodes.is_empty() {
+            backend.sleep(WAIT_REPLUG_POLL);
+            continue;
+        }
+        if nodes.len() > 1 {
+            return Err(ChipError::Transport(TransportError::AmbiguousDevice {
+                count: nodes.len(),
+                candidates: format_ambiguous_candidates(&nodes),
+            }));
+        }
+
+        let node = &nodes[0];
+        let mut transport = match backend.open_node(node) {
+            Ok(t) => t,
+            Err(err @ (TransportError::Proto(_) | TransportError::Lock { .. })) => {
+                return Err(ChipError::Transport(err));
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if last_logged_err.as_deref() != Some(msg.as_str()) {
+                    on_event(FlashEvent::Log(format!(
+                        "Device {} appeared; retrying open while udev/USB settles ({msg})...",
+                        node.path
+                    )));
+                    last_logged_err = Some(msg.clone());
+                }
+                last_error = Some(msg);
+                backend.sleep(WAIT_REPLUG_POLL);
+                continue;
+            }
+        };
+
+        let info = transport.device_info().clone();
+        let orig_phys = info
+            .hid_phys
+            .as_deref()
+            .map(phys_port_prefix)
+            .filter(|p| !p.is_empty())
+            .map(ToOwned::to_owned);
+        let orig_port = info
+            .usb_port
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(ToOwned::to_owned);
+
+        if info.is_hid_only || is_hid_only_pid(info.vid, info.pid) {
+            match Device::probe(transport) {
+                Ok(dev) => {
+                    on_event(FlashEvent::Log(format!(
+                        "Caught device already in HID-only/ROM mode: {} ({:04x}:{:04x}, chip_id={}, {})",
+                        dev.info().usb.path,
+                        dev.info().usb.vid,
+                        dev.info().usb.pid,
+                        dev.info().chip_id.primary_hex(),
+                        dev.info().family
+                    )));
+                    return Ok(CaughtRecoveryDevice {
+                        dev,
+                        orig_phys_prefix: orig_phys,
+                        orig_usb_port: orig_port,
+                    });
+                }
+                Err(ChipError::Transport(err @ TransportError::Proto(_))) => {
+                    return Err(ChipError::Transport(err));
+                }
+                Err(e) => {
+                    last_error = Some(e.to_string());
+                    backend.sleep(WAIT_REPLUG_POLL);
+                    continue;
+                }
+            }
+        }
+
+        // Fast path: fire 0xFC 0x01 immediately with ZERO pre-probe transfers so unstable
+        // firmware that disconnects < 1 s after enumeration is caught into 345f:0001.
+        let enter_rep =
+            encode_flash_report(FlashCmd::HidOnlySet { enabled: true }, transport.framing())?;
+        match transport.send_flash_cmd(&enter_rep) {
+            Ok(()) => {
+                on_event(FlashEvent::Log(format!(
+                    "Caught {} ({:04x}:{:04x}) and sent immediate 0xFC 0x01; waiting for 345f:0001 recovery...",
+                    info.path, info.vid, info.pid
+                )));
+            }
+            Err(TransportError::Hid(msg) | TransportError::Usb(msg)) => {
+                on_event(FlashEvent::Log(format!(
+                    "Caught {} ({:04x}:{:04x}); 0xFC 0x01 saw USB disconnect ({msg}); waiting for 345f:0001 recovery...",
+                    info.path, info.vid, info.pid
+                )));
+                last_error = Some(msg);
+            }
+            Err(e) => return Err(ChipError::Transport(e)),
+        }
+        drop(transport);
+        break (orig_phys, orig_port, info.path, info.vid, info.pid);
+    };
+
+    let reenum_wait_secs = timeout_secs.min(10.0);
+    let reenum_deadline = backend.monotonic_secs() + reenum_wait_secs;
+    while backend.monotonic_secs() < reenum_deadline {
+        backend.sleep(REENUM_RECOVERY_POLL);
+        let nodes = match backend.discover(&DeviceSelector::default(), true) {
+            Ok(n) => n,
+            Err(e) => {
+                last_error = Some(e.to_string());
+                continue;
+            }
+        };
+
+        let mut candidates = Vec::new();
+        for n in nodes {
+            if excluded_paths.contains(&n.path) {
+                continue;
+            }
+            if let Some(p) = n.hid_phys.as_deref().map(phys_port_prefix)
+                && !p.is_empty()
+                && excluded_phys.contains(p)
+            {
+                continue;
+            }
+            if let Some(ref up) = n.usb_port
+                && !up.is_empty()
+                && excluded_usb_ports.contains(up)
+            {
+                continue;
+            }
+            if let Some(ref want_phys) = orig_phys_prefix {
+                let got_phys = n.hid_phys.as_deref().map(phys_port_prefix);
+                if got_phys != Some(want_phys.as_str()) {
+                    continue;
+                }
+            } else if let Some(ref want_usb) = orig_usb_port
+                && n.usb_port.as_deref() != Some(want_usb.as_str())
+            {
+                continue;
+            }
+            candidates.push(n);
+        }
+
+        if candidates.len() == 1 {
+            let node = &candidates[0];
+            let transport = match backend.open_node(node) {
+                Ok(t) => t,
+                Err(err @ (TransportError::Proto(_) | TransportError::Lock { .. })) => {
+                    return Err(ChipError::Transport(err));
+                }
+                Err(e) => {
+                    last_error = Some(e.to_string());
+                    continue;
+                }
+            };
+            let new_dev = match Device::probe(transport) {
+                Ok(d) => d,
+                Err(e) => {
+                    last_error = Some(e.to_string());
+                    continue;
+                }
+            };
+            on_event(FlashEvent::Log(format!(
+                "Re-enumerated in HID-only mode from {} ({:04x}:{:04x}): {} ({:04x}:{:04x}, chip_id={}, {}, report3={}, unshifted_r1={})",
+                caught_path,
+                caught_vid,
+                caught_pid,
+                new_dev.info().usb.path,
+                new_dev.info().usb.vid,
+                new_dev.info().usb.pid,
+                new_dev.info().chip_id.primary_hex(),
+                new_dev.info().family,
+                new_dev.info().has_bulk_report3,
+                new_dev.info().unshifted_report1
+            )));
+            return Ok(CaughtRecoveryDevice {
+                dev: new_dev,
+                orig_phys_prefix,
+                orig_usb_port,
+            });
+        }
+    }
+
+    let port_hint = orig_phys_prefix.or(orig_usb_port).unwrap_or(sel_hint);
+    Err(ChipError::ReenumTimeout {
+        timeout_secs: reenum_wait_secs,
+        port_hint,
+        last_error,
+    })
+}
 
 struct ColdResetOutcome {
     re_enumerated: Option<(String, u16, u16)>,
@@ -1540,51 +1838,79 @@ where
         None
     };
 
-    let transport = backend.open_selector(&opts.selector)?;
-    let dev = Device::probe(transport)?;
-    if dev.info().family == ChipFamily::V1 {
-        return Err(ChipError::Unsupported(
-            "SPI flash programming is only supported on V2/V3 MS213x devices",
-        ));
-    }
-    on_event(FlashEvent::Log(format!(
-        "Found {}: {:04x}:{:04x}, chip_id={} ({})",
-        dev.info().usb.path,
-        dev.info().usb.vid,
-        dev.info().usb.pid,
-        dev.info().chip_id.primary_hex(),
-        dev.info().family
-    )));
-
     let mut warnings = Vec::new();
-    if let Some(warn) = check_target_id_match(&img_info, dev.info(), opts.allow_target_mismatch)? {
-        on_event(FlashEvent::Log(warn.clone()));
-        warnings.push(warn);
-    }
+    let (mut dev, orig_phys_prefix, orig_usb_port) = if opts.wait_replug {
+        let CaughtRecoveryDevice {
+            dev: caught_dev,
+            orig_phys_prefix: orig_phys,
+            orig_usb_port: orig_port,
+        } = wait_replug_and_catch_recovery(
+            backend,
+            &opts.selector,
+            opts.reenum_timeout_secs,
+            on_event,
+        )?;
+        if caught_dev.info().family == ChipFamily::V1 {
+            return Err(ChipError::Unsupported(
+                "SPI flash programming is only supported on V2/V3 MS213x devices",
+            ));
+        }
+        if let Some(warn) =
+            check_target_id_match(&img_info, caught_dev.info(), opts.allow_target_mismatch)?
+        {
+            on_event(FlashEvent::Log(warn.clone()));
+            warnings.push(warn);
+        }
+        (caught_dev, orig_phys, orig_port)
+    } else {
+        let transport = backend.open_selector(&opts.selector)?;
+        let dev = Device::probe(transport)?;
+        if dev.info().family == ChipFamily::V1 {
+            return Err(ChipError::Unsupported(
+                "SPI flash programming is only supported on V2/V3 MS213x devices",
+            ));
+        }
+        on_event(FlashEvent::Log(format!(
+            "Found {}: {:04x}:{:04x}, chip_id={} ({})",
+            dev.info().usb.path,
+            dev.info().usb.vid,
+            dev.info().usb.pid,
+            dev.info().chip_id.primary_hex(),
+            dev.info().family
+        )));
 
-    let orig_phys_prefix = dev
-        .info()
-        .usb
-        .hid_phys
-        .as_deref()
-        .map(phys_port_prefix)
-        .filter(|p| !p.is_empty())
-        .map(ToOwned::to_owned);
-    let orig_usb_port = dev
-        .info()
-        .usb
-        .usb_port
-        .as_deref()
-        .filter(|p| !p.is_empty())
-        .map(ToOwned::to_owned);
+        if let Some(warn) =
+            check_target_id_match(&img_info, dev.info(), opts.allow_target_mismatch)?
+        {
+            on_event(FlashEvent::Log(warn.clone()));
+            warnings.push(warn);
+        }
 
-    let (mut dev, _origin) = enter_hid_only(
-        backend,
-        dev,
-        opts.already_hid_only,
-        opts.reenum_timeout_secs,
-        on_event,
-    )?;
+        let orig_phys_prefix = dev
+            .info()
+            .usb
+            .hid_phys
+            .as_deref()
+            .map(phys_port_prefix)
+            .filter(|p| !p.is_empty())
+            .map(ToOwned::to_owned);
+        let orig_usb_port = dev
+            .info()
+            .usb
+            .usb_port
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(ToOwned::to_owned);
+
+        let (dev, _origin) = enter_hid_only(
+            backend,
+            dev,
+            opts.already_hid_only,
+            opts.reenum_timeout_secs,
+            on_event,
+        )?;
+        (dev, orig_phys_prefix, orig_usb_port)
+    };
     let (pin_mux, spim_cfg) = dev.ensure_spi_ready()?;
     let flash_size = dev.read_flash_size_unchecked()?;
     on_event(FlashEvent::Log(format!(

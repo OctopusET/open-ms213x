@@ -23,6 +23,7 @@ pub struct FlashCliArgs {
     pub force_skip_backup_check: bool,
     pub allow_target_mismatch: bool,
     pub already_hid_only: bool,
+    pub wait_replug: bool,
     pub exit_hid_only: bool,
     pub reboot: bool,
     pub write_mode: WriteMode,
@@ -158,6 +159,11 @@ where
                 "--force-target cannot be combined with --dry-run",
             ));
         }
+        if args.wait_replug {
+            return Err(CliError::usage(
+                "--wait-replug cannot be combined with --dry-run",
+            ));
+        }
         if args.read_len == Some(0) {
             return Err(CliError::usage("--read-len must be >= 1"));
         }
@@ -262,6 +268,7 @@ where
         force_skip_backup_check: args.force_skip_backup_check,
         allow_target_mismatch: args.allow_target_mismatch,
         already_hid_only: args.already_hid_only,
+        wait_replug: args.wait_replug,
         reboot: args.reboot,
         exit_hid_only: args.exit_hid_only,
         write_mode: args.write_mode,
@@ -400,6 +407,7 @@ mod tests {
                 force_skip_backup_check: false,
                 allow_target_mismatch: false,
                 already_hid_only: false,
+                wait_replug: false,
                 exit_hid_only: false,
                 reboot: false,
                 write_mode: WriteMode::Auto,
@@ -427,6 +435,7 @@ mod tests {
                 force_skip_backup_check: false,
                 allow_target_mismatch: false,
                 already_hid_only: true,
+                wait_replug: false,
                 exit_hid_only: false,
                 reboot: false,
                 write_mode: WriteMode::Auto,
@@ -453,6 +462,7 @@ mod tests {
                 force_skip_backup_check: false,
                 allow_target_mismatch: false,
                 already_hid_only: true,
+                wait_replug: false,
                 exit_hid_only: false,
                 reboot: false,
                 write_mode: WriteMode::Auto,
@@ -468,6 +478,225 @@ mod tests {
         assert_eq!(
             &backend.device(0).lock().unwrap().flash()[..new_img.len()],
             new_img.as_slice()
+        );
+    }
+
+    struct DelayedReplugBackend {
+        inner: MockBackend,
+        appear_after_polls: usize,
+        open_errors: Vec<String>,
+        discover_calls: std::sync::atomic::AtomicUsize,
+        open_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl DelayedReplugBackend {
+        fn new(inner: MockBackend, appear_after_polls: usize, open_errors: Vec<String>) -> Self {
+            Self {
+                inner,
+                appear_after_polls,
+                open_errors,
+                discover_calls: std::sync::atomic::AtomicUsize::new(0),
+                open_calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl DeviceBackend for DelayedReplugBackend {
+        type Transport = ms213x_hid::MockHandle;
+
+        fn discover(
+            &self,
+            selector: &DeviceSelector,
+            hid_only_only: bool,
+        ) -> Result<Vec<ms213x_hid::DeviceInfo>, ms213x_hid::TransportError> {
+            let call = self
+                .discover_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Call 0 is the pre-existing HID-only snapshot before waiting.
+            if call == 0 {
+                return Ok(Vec::new());
+            }
+            if call <= self.appear_after_polls {
+                return Ok(Vec::new());
+            }
+            self.inner.discover(selector, hid_only_only)
+        }
+
+        fn open_node(
+            &self,
+            node: &ms213x_hid::DeviceInfo,
+        ) -> Result<Self::Transport, ms213x_hid::TransportError> {
+            let call = self
+                .open_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(msg) = self.open_errors.get(call) {
+                return Err(ms213x_hid::TransportError::Hid(msg.clone()));
+            }
+            self.inner.open_node(node)
+        }
+
+        fn open_selector(
+            &self,
+            selector: &DeviceSelector,
+        ) -> Result<Self::Transport, ms213x_hid::TransportError> {
+            self.inner.open_selector(selector)
+        }
+
+        fn sleep(&self, dur: std::time::Duration) {
+            self.inner.sleep(dur);
+        }
+
+        fn monotonic_secs(&self) -> f64 {
+            self.inner.monotonic_secs()
+        }
+    }
+
+    #[test]
+    fn cli_flash_wait_replug_retries_udev_eacces_fires_immediate_0xfc_and_flashes() {
+        let dir_guard = TempDirGuard::new("ms213x_cmd_flash_wait_replug");
+        let dir = dir_guard.path();
+        let old_img = synth_v2_image(0x2000, 0x11);
+        let new_img = synth_v2_image(0x2000, 0x77);
+        let new_path = dir.join("new.bin");
+        std::fs::write(&new_path, &new_img).unwrap();
+
+        let mut flash = vec![0xFFu8; 0x10000];
+        flash[..old_img.len()].copy_from_slice(&old_img);
+        let dev = MockTransport::for_model(ChipModel::Ms2131)
+            .with_topology(4, 2, "4-2", "usb-0000:c3:00.0-2")
+            .with_flash(flash)
+            .with_unshifted_report1_in_hid_only(true);
+        let inner = MockBackend::new(vec![dev]);
+        let backend = DelayedReplugBackend::new(
+            inner,
+            3,
+            vec![
+                "failed to open /dev/hidraw7: Permission denied (EACCES)".into(),
+                "failed to open /dev/hidraw7: Device or resource busy (EBUSY)".into(),
+            ],
+        );
+
+        let sel = DeviceSelector {
+            port: Some("4-2".into()),
+            ..Default::default()
+        };
+        let rc = run_with_backend(
+            &backend,
+            &sel,
+            FlashCliArgs {
+                image: Some(new_path),
+                dry_run: false,
+                verify_backup: None,
+                expect_sha256: None,
+                save_dump: None,
+                read_len: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                wait_replug: true,
+                exit_hid_only: false,
+                reboot: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout: 5.0,
+                yes: true,
+            },
+            true,
+            false,
+            |_| Ok(false),
+        )
+        .unwrap();
+        assert_eq!(rc, 0);
+
+        let dev_arc = backend.inner.device(0);
+        let guard = dev_arc.lock().unwrap();
+        // The VERY FIRST packet sent on the wire must be 0xFC 0x01 (zero pre-probe delay).
+        let first_tx = guard.tx_log().first().expect("expected 0xFC 0x01 tx");
+        assert_eq!(first_tx[1], ms213x_proto::wire::OP_HID_ONLY_SET);
+        assert_eq!(first_tx[2], 0x01);
+        assert_eq!(&guard.flash()[..new_img.len()], new_img.as_slice());
+    }
+
+    #[test]
+    fn cli_flash_wait_replug_validates_image_before_waiting_and_times_out_cleanly() {
+        let dir_guard = TempDirGuard::new("ms213x_cmd_flash_wait_replug_err");
+        let dir = dir_guard.path();
+
+        // Corrupt image must fail immediately with 0 discover calls (never waits for replug).
+        let mut bad_img = synth_v2_image(0x2000, 0x33);
+        bad_img[HEADER_LEN + 8] ^= 0xFF;
+        let bad_path = dir.join("bad.bin");
+        std::fs::write(&bad_path, &bad_img).unwrap();
+
+        let empty_backend = DelayedReplugBackend::new(MockBackend::new(vec![]), 100, vec![]);
+        let err_bad = run_with_backend(
+            &empty_backend,
+            &DeviceSelector::default(),
+            FlashCliArgs {
+                image: Some(bad_path),
+                dry_run: false,
+                verify_backup: None,
+                expect_sha256: None,
+                save_dump: None,
+                read_len: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                wait_replug: true,
+                exit_hid_only: false,
+                reboot: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout: 1.0,
+                yes: true,
+            },
+            true,
+            false,
+            |_| Ok(false),
+        )
+        .unwrap_err();
+        assert!(err_bad.message.contains("checksum"));
+        assert_eq!(
+            empty_backend
+                .discover_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+
+        // Valid image with no device appearing times out cleanly.
+        let good_img = synth_v2_image(0x2000, 0x55);
+        let good_path = dir.join("good.bin");
+        std::fs::write(&good_path, &good_img).unwrap();
+        let err_to = run_with_backend(
+            &empty_backend,
+            &DeviceSelector {
+                port: Some("4-2".into()),
+                ..Default::default()
+            },
+            FlashCliArgs {
+                image: Some(good_path),
+                dry_run: false,
+                verify_backup: None,
+                expect_sha256: None,
+                save_dump: None,
+                read_len: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                wait_replug: true,
+                exit_hid_only: false,
+                reboot: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout: 0.05,
+                yes: true,
+            },
+            true,
+            false,
+            |_| Ok(false),
+        )
+        .unwrap_err();
+        assert!(
+            err_to.message.contains("waiting for USB replug"),
+            "unexpected timeout error: {}",
+            err_to.message
         );
     }
 }
