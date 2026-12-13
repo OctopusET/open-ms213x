@@ -8,6 +8,7 @@ pub mod flash;
 pub mod info;
 pub mod inspect;
 pub mod list;
+pub mod mixer;
 pub mod patch_fw;
 pub mod read;
 pub mod status;

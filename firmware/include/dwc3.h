@@ -34,13 +34,24 @@ enum dwc3_depcmd_off {
 #define DMA_VIDEO_A                     0x0000U
 #if MS_IS_S_SERIES
 /* S-series moves HID IN to 0xE400 (avoids AUD_IN_DMA 0xE800..0xEFFF) and
- * EP0 IN to 0xF000 (2048 B, fits 1240 B SS / 1150 B HS with 0 wraparound). */
+ * EP0 IN to 0xF000 (or 0xDC00 when UAC OUT uses 0xF000..0xF7FF). */
 #define DMA_VIDEO_B                     0x7400U
 #define DMA_HID_IN_BUF                  0xE400U
 #define DMA_AUD_IN_A                    0xE800U
 #define DMA_AUD_IN_B                    0xEC00U
 #define DMA_AUD_IN_RING_LEN             0x0800U
+#if MS_UAC_OUT
+#define DMA_EP0_IN_BUF                  0xDC00U
+#define DMA_AUD_OUT_A                   0xF000U
+#define DMA_AUD_OUT_B                   0xF400U
+#define DMA_AUD_OUT_RING_LEN            0x0800U
+#define DMA_AUD_OUT_PKT_LEN             0x00C0U
+#define DMA_EP4_TRB                     0xF890U
+#define DMA_EP4_TRB1                    0xF8A0U
+#define DMA_EP4_LINK_TRB                0xF8B0U
+#else
 #define DMA_EP0_IN_BUF                  0xF000U
+#endif
 #else
 #define DMA_VIDEO_B                     0x7800U
 #define DMA_HID_IN_BUF                  0xEC00U
@@ -86,10 +97,11 @@ enum dwc3_ep0_phase {
 };
 
 enum dwc3_ep_slot {
-    DWC3_MAX_EPS     = 10,
-    DWC3_EP_AUDIO_IN = 5,
-    DWC3_EP_VIDEO_IN = 7,
-    DWC3_EP_HID_IN   = 9,
+    DWC3_MAX_EPS      = 10,
+    DWC3_EP_AUDIO_OUT = 4,
+    DWC3_EP_AUDIO_IN  = 5,
+    DWC3_EP_VIDEO_IN  = 7,
+    DWC3_EP_HID_IN    = 9,
 };
 
 enum dwc3_ep_flag {
@@ -119,6 +131,7 @@ enum dwc3_ep_flag {
 #define DWC3_TRB_CTRL_NORMAL_NOIOC      0x00000011UL
 #define DWC3_TRB_CTRL_NORMAL            0x00000811UL
 #define DWC3_TRB_CTRL_ISOC_FIRST        0x00000461UL
+#define DWC3_TRB_CTRL_ISOC_OUT_FIRST    0x00000469UL
 #define DWC3_TRB_CTRL_LINK              0x00000081UL
 #define DWC3_TRB_CTRL_SETUP             0x00000C23UL
 #define DWC3_TRB_CTRL_STATUS2           0x00000C33UL
@@ -177,6 +190,9 @@ struct dwc3_state {
     uint8_t ep0_had_data_stage;
 #endif
     uint8_t aud_reconfig_pending;
+#if MS_IS_S_SERIES && MS_UAC_OUT
+    uint8_t aud_out_reconfig_pending;
+#endif
 };
 
 extern __xdata struct dwc3_state dwc;
@@ -203,6 +219,12 @@ void dwc3_audio_in_enable(void) MS_NONBANKED;
 void dwc3_audio_in_stop(void) MS_NONBANKED;
 void dwc3_audio_in_disable(void) MS_NONBANKED;
 void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED;
+#if MS_IS_S_SERIES && MS_UAC_OUT
+void dwc3_audio_out_enable(void) MS_NONBANKED;
+void dwc3_audio_out_stop(void) MS_NONBANKED;
+void dwc3_audio_out_disable(void) MS_NONBANKED;
+void dwc3_audio_out_start(uint16_t cur_uframe) MS_NONBANKED;
+#endif
 void dwc3_hid_in_enable(void) MS_NONBANKED;
 void dwc3_hid_in_disable(void) MS_NONBANKED;
 void dwc3_disconnect(void) MS_NONBANKED;

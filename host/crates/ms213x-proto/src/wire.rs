@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ProtoError;
+use crate::audio::MixerParam;
 use crate::cfg::{
     CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MscfCaps, MscfCaps2, MscfSource, MscfTarget,
     validate_cfg_key_value,
@@ -67,7 +68,7 @@ pub const COLD_RESET_PAYLOAD: [u8; PAYLOAD_LEN] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 
 pub const OP_ERASE_CHIP: u8 = 0xFE;
 pub const OP_ERASE_DEFER: u8 = 0xFF;
 
-// Open-firmware 0xA0 subcommands (volatile RAM / read-only info; flash-write subcommands >= 0x07 forbidden).
+// Open-firmware 0xA0 subcommands (volatile RAM / read-only info; flash-write subcommands >= 0x09 forbidden).
 pub const OPEN_CFG_SUB_GET_INFO: u8 = 0x00;
 pub const OPEN_CFG_SUB_GET_LIVE: u8 = 0x01;
 pub const OPEN_CFG_SUB_GET_DEFAULT: u8 = 0x02;
@@ -77,6 +78,10 @@ pub const OPEN_CFG_SUB_EDID_CMD: u8 = 0x05;
 pub const CFG_SUB_EDID_CMD: u8 = OPEN_CFG_SUB_EDID_CMD;
 pub const OPEN_CFG_SUB_GET_INFO2: u8 = 0x06;
 pub const CFG_SUB_GET_INFO2: u8 = OPEN_CFG_SUB_GET_INFO2;
+pub const OPEN_CFG_SUB_MIXER_GET: u8 = 0x07;
+pub const CFG_SUB_MIXER_GET: u8 = OPEN_CFG_SUB_MIXER_GET;
+pub const OPEN_CFG_SUB_MIXER_SET: u8 = 0x08;
+pub const CFG_SUB_MIXER_SET: u8 = OPEN_CFG_SUB_MIXER_SET;
 pub const OPEN_CFG_ACK_MASK: u8 = 0x80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -426,6 +431,7 @@ pub const fn is_strictly_readonly_report(report: &[u8; FEATURE_REPORT_LEN]) -> b
                 | OPEN_CFG_SUB_GET_LIVE
                 | OPEN_CFG_SUB_GET_DEFAULT
                 | OPEN_CFG_SUB_GET_INFO2
+                | OPEN_CFG_SUB_MIXER_GET
         );
     }
     true
@@ -470,6 +476,16 @@ pub fn validate_readonly_report(
                 if EdidRuntimeAction::from_raw(report[3]).is_none() {
                     return Err(ProtoError::InvalidEdidAction(report[3]));
                 }
+            }
+            OPEN_CFG_SUB_MIXER_GET => {
+                if report[3] > 1 {
+                    return Err(ProtoError::InvalidOpenCfgOffset(report[3]));
+                }
+            }
+            OPEN_CFG_SUB_MIXER_SET => {
+                let param = MixerParam::from_id(report[3])
+                    .ok_or(ProtoError::InvalidOpenCfgKey(report[3]))?;
+                param.validate_value(report[4])?;
             }
             other => return Err(ProtoError::ForbiddenOpenCfgSub(other)),
         }
@@ -1036,6 +1052,45 @@ pub const fn cfg_get_info2_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
     ]
 }
 
+pub fn cfg_mixer_get_req(
+    framing: Framing,
+    page: u8,
+) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    if page > 1 {
+        return Err(ProtoError::InvalidOpenCfgOffset(page));
+    }
+    Ok([
+        framing.report_id(),
+        OP_OPEN_CFG,
+        OPEN_CFG_SUB_MIXER_GET,
+        page,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ])
+}
+
+pub fn cfg_mixer_set_req(
+    framing: Framing,
+    param: MixerParam,
+    val: u8,
+) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    param.validate_value(val)?;
+    Ok([
+        framing.report_id(),
+        OP_OPEN_CFG,
+        OPEN_CFG_SUB_MIXER_SET,
+        param.id(),
+        val,
+        0,
+        0,
+        0,
+        0,
+    ])
+}
+
 pub const fn cold_reset_report() -> [u8; FEATURE_REPORT_LEN] {
     [
         Framing::NumberedReport1.report_id(),
@@ -1187,6 +1242,31 @@ pub fn decode_cfg_edid_cmd(
     if payload[0] != OP_OPEN_CFG || payload[1] != ack || payload[2] != exp_act {
         return Err(ProtoError::ReplyEchoMismatch {
             expected: format!("{:02X} {:02X} {:02X}", OP_OPEN_CFG, ack, exp_act),
+            actual: format!("{:02X} {:02X} {:02X}", payload[0], payload[1], payload[2]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    Ok(payload[3])
+}
+
+/// Decode `0xA0 0x07` (`MIXER_GET`) reply `[0xA0, 0x87, page, b0, b1, b2, b3, err]`.
+pub fn decode_cfg_mixer_get(
+    expected_page: u8,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<[u8; 4], ProtoError> {
+    decode_cfg_chunk(OPEN_CFG_SUB_MIXER_GET, expected_page, payload)
+}
+
+/// Decode `0xA0 0x08` (`MIXER_SET`) reply `[0xA0, 0x88, param_id, applied_val, 0, 0, 0, err]`.
+pub fn decode_cfg_mixer_set(
+    expected_param: MixerParam,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<u8, ProtoError> {
+    let ack = OPEN_CFG_SUB_MIXER_SET | OPEN_CFG_ACK_MASK;
+    let exp_id = expected_param.id();
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack || payload[2] != exp_id {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X} {:02X}", OP_OPEN_CFG, ack, exp_id),
             actual: format!("{:02X} {:02X} {:02X}", payload[0], payload[1], payload[2]),
         });
     }
@@ -1835,13 +1915,40 @@ mod tests {
             None
         );
 
-        for forbidden_sub in [0x07u8, 0x08, 0xFF] {
+        for forbidden_sub in [0x09u8, 0x0A, 0xFF] {
             let bad = [0x01, OP_OPEN_CFG, forbidden_sub, 0, 0, 0, 0, 0, 0];
             assert_eq!(
                 validate_xfer8_report(&bad, 0x345F, 0x2133, Framing::NumberedReport1),
                 Err(ProtoError::ForbiddenOpenCfgSub(forbidden_sub))
             );
         }
+
+        let mix_get0 = cfg_mixer_get_req(Framing::NumberedReport1, 0).unwrap();
+        assert_eq!(
+            mix_get0,
+            [0x01, OP_OPEN_CFG, CFG_SUB_MIXER_GET, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(is_strictly_readonly_report(&mix_get0));
+        validate_xfer8_report(&mix_get0, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+        assert!(cfg_mixer_get_req(Framing::NumberedReport1, 2).is_err());
+
+        let mix_set = cfg_mixer_set_req(Framing::NumberedReport1, MixerParam::MicGain, 40).unwrap();
+        assert_eq!(
+            mix_set,
+            [0x01, OP_OPEN_CFG, CFG_SUB_MIXER_SET, 3, 40, 0, 0, 0, 0]
+        );
+        assert!(!is_strictly_readonly_report(&mix_set));
+        validate_xfer8_report(&mix_set, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+        assert!(cfg_mixer_set_req(Framing::NumberedReport1, MixerParam::MicGain, 64).is_err());
+
+        assert_eq!(
+            decode_cfg_mixer_get(0, &[0xA0, 0x87, 0, 1, 2, 128, 0x0C, 0]).unwrap(),
+            [1, 2, 128, 0x0C]
+        );
+        assert_eq!(
+            decode_cfg_mixer_set(MixerParam::MicGain, &[0xA0, 0x88, 3, 40, 0, 0, 0, 0]).unwrap(),
+            40
+        );
         let bad_rep0 = cfg_get_info_req(Framing::UnnumberedReport0);
         assert_eq!(
             validate_xfer8_report(&bad_rep0, 0x345F, 0x2133, Framing::UnnumberedReport0),

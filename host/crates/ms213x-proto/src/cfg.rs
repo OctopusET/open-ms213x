@@ -14,7 +14,7 @@ use crate::image::{
     parse_image, sum16,
 };
 pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
-pub use crate::wire::{CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2};
+pub use crate::wire::{CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2, CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET};
 
 pub const MSCF_MAGIC: [u8; 4] = *b"MSCF";
 pub const MSCF_SCHEMA_VER: u8 = 1;
@@ -61,6 +61,8 @@ pub const CAP_ASPECT_MODE: u8 = 0x80;
 
 // Extended capability bitmask returned by HID `0xA0 0x06` (`GET_INFO2`, byte [2]).
 pub const CAP2_COLD_RESET: u8 = 0x01;
+pub const CAP2_AUDIO_MIXER: u8 = 0x02;
+pub const CAP2_UAC_OUT: u8 = 0x04;
 
 /// Compute CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, no reflect, xorout `0x0000`).
 pub fn crc16_ccitt_false(data: &[u8]) -> u16 {
@@ -214,6 +216,10 @@ impl fmt::Display for MscfCaps {
 pub struct MscfCaps2 {
     pub raw: u8,
     pub cold_reset: bool,
+    #[serde(default)]
+    pub audio_mixer: bool,
+    #[serde(default)]
+    pub uac_out: bool,
 }
 
 impl MscfCaps2 {
@@ -221,6 +227,8 @@ impl MscfCaps2 {
         Self {
             raw: bits,
             cold_reset: (bits & CAP2_COLD_RESET) != 0,
+            audio_mixer: (bits & CAP2_AUDIO_MIXER) != 0,
+            uac_out: (bits & CAP2_UAC_OUT) != 0,
         }
     }
 
@@ -232,6 +240,12 @@ impl MscfCaps2 {
         let mut names = Vec::new();
         if self.cold_reset {
             names.push("cold_reset");
+        }
+        if self.audio_mixer {
+            names.push("audio_mixer");
+        }
+        if self.uac_out {
+            names.push("uac_out");
         }
         names
     }
@@ -3389,6 +3403,16 @@ mod tests {
         let extra = MscfCaps2::from_bits(0x81);
         assert_eq!(extra.raw, 0x81);
         assert!(extra.cold_reset);
+        assert!(!extra.audio_mixer);
+        assert!(!extra.uac_out);
         assert_eq!(extra.labels(), vec!["cold_reset"]);
+
+        let full = MscfCaps2::from_bits(CAP2_COLD_RESET | CAP2_AUDIO_MIXER | CAP2_UAC_OUT);
+        assert_eq!(full.raw, 0x07);
+        assert!(full.cold_reset);
+        assert!(full.audio_mixer);
+        assert!(full.uac_out);
+        assert_eq!(full.labels(), vec!["cold_reset", "audio_mixer", "uac_out"]);
+        assert_eq!(full.to_string(), "cold_reset, audio_mixer, uac_out");
     }
 }

@@ -290,6 +290,12 @@ if build_firmware
       'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0, 'hud': 1,
       'default_policy': false, 'base_desc': false,
     },
+    'ms2131s-uac-out': {
+      'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
+      'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 0, 'osd': 0, 'uac_out': 1,
+      'default_policy': false, 'base_desc': false,
+    },
     'ms2130-xu-hold': {
       'target': 'ms2130', 'banked': 0, 's_series': 0, 'hdmi_tx': 0, 'ext_codec': 0,
       'pid': '0x2130U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
@@ -356,6 +362,7 @@ if build_firmware
     opt_spdif = get_option('spdif')
     opt_uac_6ch_24bit = get_option('uac_6ch_24bit')
     opt_uac_6ch = get_option('uac_6ch') or opt_uac_6ch_24bit
+    opt_uac_out = get_option('uac_out')
     opt_nosig = get_option('nosig')
     opt_hud = (opt_nosig == 'hud')
     opt_raw = get_option('raw_bypass')
@@ -375,6 +382,9 @@ if build_firmware
     endif
     if opt_uac_6ch and base['s_series'] == 0
       error('-Duac_6ch (6ch-only UAC Alt 1, composite UVC+UAC+HID) is only supported on S-series chips (ms2130s, ms2131s)')
+    endif
+    if opt_uac_out and (base['s_series'] == 0 or base['ext_codec'] == 0)
+      error('-Duac_out (UAC 1.0 Audio OUT EP 0x02) is only supported on ms2131s')
     endif
     if opt_spdif and base['hdmi_tx'] == 0
       error('-Dspdif (pin 73 SPDIFOUT) is only supported on LQFP-100 chips (ms2131, ms2131s)')
@@ -407,6 +417,9 @@ if build_firmware
       elif opt_uac_6ch
         composed_name += '-6ch'
       endif
+      if opt_uac_out
+        composed_name += '-uac-out'
+      endif
       if opt_nosig == 'hold_stream'
         composed_name += '-hold'
       elif opt_hud
@@ -435,19 +448,20 @@ if build_firmware
         'hud': opt_hud ? 1 : 0,
         'uac_6ch': opt_uac_6ch ? 1 : 0,
         'uac_6ch_24bit': opt_uac_6ch_24bit ? 1 : 0,
-        'default_policy': opt_nosig == 'colorbar' and opt_raw == 0 and not opt_spdif and not opt_uac_6ch,
-        'base_desc': not opt_xu and not opt_uac_6ch,
+        'uac_out': opt_uac_out ? 1 : 0,
+        'default_policy': opt_nosig == 'colorbar' and opt_raw == 0 and not opt_spdif and not opt_uac_6ch and not opt_uac_out,
+        'base_desc': not opt_xu and not opt_uac_6ch and not opt_uac_out,
         'splash': composed_splash,
       },
     }
     selected_variants = [composed_name]
   else
-    if get_option('xu') or get_option('osd') or get_option('spdif') or get_option('uac_6ch') or get_option('uac_6ch_24bit') or composed_splash != '' or get_option('nosig') != 'colorbar' or get_option('raw_bypass') != 0 or get_option('name') != ''
-      error('Feature options (-Dxu, -Dosd, -Dsplash, -Dspdif, -Duac_6ch, -Duac_6ch_24bit, -Dnosig, -Draw_bypass, -Dname) require -Dchip=<ms2130|ms2131|ms2130s|ms2131s>')
+    if get_option('xu') or get_option('osd') or get_option('spdif') or get_option('uac_6ch') or get_option('uac_6ch_24bit') or get_option('uac_out') or composed_splash != '' or get_option('nosig') != 'colorbar' or get_option('raw_bypass') != 0 or get_option('name') != ''
+      error('Feature options (-Dxu, -Dosd, -Dsplash, -Dspdif, -Duac_6ch, -Duac_6ch_24bit, -Duac_out, -Dnosig, -Draw_bypass, -Dname) require -Dchip=<ms2130|ms2131|ms2130s|ms2131s>')
     endif
     selected_variants = get_option('presets')
     if 'ms2131s' in selected_variants
-      foreach extra_v : ['ms2131s-6ch24', 'ms2131s-hud']
+      foreach extra_v : ['ms2131s-6ch24', 'ms2131s-hud', 'ms2131s-uac-out']
         if extra_v not in selected_variants
           selected_variants += [extra_v]
         endif
@@ -488,6 +502,7 @@ if build_firmware
       '-DMS_ENABLE_HUD=' + spec.get('hud', 0).to_string(),
       '-DMS_UAC_6CH=' + spec.get('uac_6ch', 0).to_string(),
       '-DMS_UAC_6CH_24BIT=' + spec.get('uac_6ch_24bit', 0).to_string(),
+      '-DMS_UAC_OUT=' + spec.get('uac_out', 0).to_string(),
       '-DMS_MJPEG_STOCK_VEHC=0',
       '-DMS_NOSIG_MODE_DEFAULT=' + spec['nosig'].to_string(),
       '-DMS_RAW_BYPASS_DEFAULT=' + spec['raw_bypass'].to_string(),

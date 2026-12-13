@@ -120,6 +120,15 @@
 #error "MS_UAC_6CH requires S-series target"
 #endif
 
+/* Optional S-series UAC 1.0 Audio OUT (EP 0x02 -> AUD_BUF -> MIX3/MUX5 -> CJC8988 DAC). */
+#ifndef MS_UAC_OUT
+#define MS_UAC_OUT              0
+#endif
+
+#if MS_UAC_OUT && (!MS_IS_S_SERIES || !MS_HAS_EXT_CODEC)
+#error "MS_UAC_OUT requires S-series target with external codec (ms2131s)"
+#endif
+
 #ifndef MS_FW_VER_MAJOR
 #define MS_FW_VER_MAJOR         0U
 #endif

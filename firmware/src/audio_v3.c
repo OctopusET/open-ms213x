@@ -81,7 +81,7 @@ void audio_s_apply_alt(void)
     }
 #if !MS_UAC_6CH && MS_HAS_EXT_CODEC
     else {
-        audio_s_in_route((mic_plugged != 0U) ? 11U : 6U);
+        audio_mixer_apply_route();
     }
 #endif
 
@@ -89,6 +89,31 @@ void audio_s_apply_alt(void)
     XBYTE[REG_AUD_CLK_F0B1] &= (uint8_t)~0x02U;
     XBYTE[REG_AUD_CTRL]     |= 0x09U;
 }
+
+#if MS_UAC_OUT
+/* Program ASP (0xD091..0xD096) for 48 kHz / 16-bit / 2ch UAC OUT playback and update MUX5/MIX3. */
+void audio_s_apply_out_alt(void)
+{
+    uint8_t saved_ea;
+
+    if (alt_aud_out != 0U) {
+        saved_ea = EA ? 1U : 0U;
+        EA = 0;
+        XBYTE[REG_SYS_F004]      |= 0x20U;
+        XBYTE[REG_ASP_D095]      &= (uint8_t)~0x20U;
+        XBYTE[REG_ASP_CTRL]       = (XBYTE[REG_ASP_CTRL] | 0x02U) & (uint8_t)~0x01U;
+        XBYTE[REG_ASP_D0AA]       = 0x01U;
+        reg_write_le16(REG_ASP_MCLK_BY_800, 0x3C00U);
+        XBYTE[REG_ASP_MCLK_RATIO] = (XBYTE[REG_ASP_MCLK_RATIO] & (uint8_t)~0x73U) | 0x20U;
+        XBYTE[REG_ASP_FORMAT]     = (XBYTE[REG_ASP_FORMAT] & (uint8_t)~0x77U) | 0x11U;
+        if (saved_ea != 0U)
+            EA = 1;
+    } else {
+        audio_spdif_i2s_apply(iec958_fs_code);
+    }
+    audio_mixer_apply_route();
+}
+#endif
 
 /* Crossbar 10 23 54 swaps CTA-861 LFE/FC into SMPTE 5.1 (FL,FR,FC,LFE,BL,BR) for 0x003F. */
 static const __code struct reg8_op aud_s_core_seq[] = {

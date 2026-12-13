@@ -22,7 +22,7 @@ use crate::fixtures::{
     expected_qtab_row, gd, hdmi_mode, hid_get, hid_set, make_flash_with_serial, make_vs_probe,
     make_vs_probe_q, parse_tlv, r16, r16_be, set_if_req, utf16_desc, uvc_get, uvc_set,
 };
-use crate::periph::{ChipModelConfig, HostStep, StepOutcome, WaitCond};
+use crate::periph::{ChipModelConfig, CodecI2cConfig, HostStep, StepOutcome, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
 
 #[derive(Debug, Clone, Args)]
@@ -212,6 +212,14 @@ fn uvc_set_step(
 ) -> HostStep {
     let (setup, data) = uvc_set(cs, entity, iface, payload, 0);
     HostStep::control_out(name, setup, data)
+}
+
+fn normal_hid_if(syms: &BTreeMap<String, u32>) -> u8 {
+    if syms.contains_key("_alt_aud_out") {
+        5
+    } else {
+        4
+    }
 }
 
 fn run_emu(
@@ -472,6 +480,7 @@ fn check_offline_patch_and_fallback(
     let patched_code = patched_bin[HEADER_LEN..HEADER_LEN + code_len].to_vec();
     let flash_bytes = make_flash_with_serial(v3);
     let numbered = v3;
+    let hid_if = normal_hid_if(syms);
     let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
     let iso_ctl: usize = if v3 { 0xF720 } else { 0xF120 };
     let iso_pkt: usize = if v3 { 0xF72A } else { 0xF12A };
@@ -495,20 +504,20 @@ fn check_offline_patch_and_fallback(
         "info",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     for ofs in (0..24u8).step_by(4) {
         script_ss.extend(hid_cfg_steps(
             &format!("live_{ofs}"),
             [0xA0, 0x01, ofs, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
         script_ss.extend(hid_cfg_steps(
             &format!("def_{ofs}"),
             [0xA0, 0x02, ofs, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
     }
     for (idx, &sel) in PU_SELECTORS.iter().enumerate() {
@@ -526,7 +535,7 @@ fn check_offline_patch_and_fallback(
         "raw0",
         [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script_ss.push(HostStep::wait(40_000));
     script_ss.push(HostStep::snapshot("after_raw0"));
@@ -535,14 +544,14 @@ fn check_offline_patch_and_fallback(
         "nosig0",
         [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     for k in 7..=10u8 {
         script_ss.extend(hid_cfg_steps(
             &format!("pu50_{k}"),
             [0xA0, 0x03, k, 50, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
     }
     script_ss.push(HostStep::wait(60_000));
@@ -726,45 +735,45 @@ fn check_offline_patch_and_fallback(
         "info0",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     for ofs in (0..24u8).step_by(4) {
         script_bad.extend(hid_cfg_steps(
             &format!("live_{ofs}"),
             [0xA0, 0x01, ofs, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
         script_bad.extend(hid_cfg_steps(
             &format!("def_{ofs}"),
             [0xA0, 0x02, ofs, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
     }
     script_bad.extend(hid_cfg_steps(
         "set0",
         [0xA0, 0x03, 0, 1, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script_bad.extend(hid_cfg_steps(
         "info1",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script_bad.extend(hid_cfg_steps(
         "rst",
         [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script_bad.extend(hid_cfg_steps(
         "info2",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
 
     let res_bad = run_emu(bad_code, &flash_bytes, script_bad, v3, 4, 0xFF, 8_000_000)?;
@@ -800,7 +809,10 @@ fn check_hid_0xa0_and_recovery(
 ) -> Result<(), EmuError> {
     let mscf_off = find_mscf(code, v3)?;
     let fw_patch = code[mscf_off + 10];
-    let exp_cap2: u8 = u8::from(v3);
+    let has_uac_out = syms.contains_key("_alt_aud_out");
+    let has_mixer = v3 && (cap_flags & 0x04) != 0;
+    let exp_cap2: u8 =
+        u8::from(v3) | if has_mixer { 0x02 } else { 0 } | if has_uac_out { 0x04 } else { 0 };
     let compiled_body: [u8; 24] = code[mscf_off + 22..mscf_off + 46]
         .try_into()
         .expect("24-byte body");
@@ -808,6 +820,7 @@ fn check_hid_0xa0_and_recovery(
     let has_spdif = (cap_flags & 0x02) != 0;
     let has_aspect = (cap_flags & 0x80) != 0;
     let numbered = v3;
+    let hid_if = normal_hid_if(syms);
     let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
     let flash_bytes = make_flash_with_serial(v3);
 
@@ -822,88 +835,88 @@ fn check_hid_0xa0_and_recovery(
         "info0",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "info2_0",
         [0xA0, 0x06, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     for ofs in (0..24u8).step_by(4) {
         script.extend(hid_cfg_steps(
             &format!("live0_{ofs}"),
             [0xA0, 0x01, ofs, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
         script.extend(hid_cfg_steps(
             &format!("def0_{ofs}"),
             [0xA0, 0x02, ofs, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
     }
     script.extend(hid_cfg_steps(
         "live_tail",
         [0xA0, 0x01, 22, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "live_oob",
         [0xA0, 0x01, 24, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "def_oob",
         [0xA0, 0x02, 24, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
 
     script.extend(hid_cfg_steps(
         "sub_bad",
-        [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+        [0xA0, 0x09, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "edid_bad_act",
         [0xA0, 0x05, 3, 15, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "sub_7f",
         [0xA0, 0x7F, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "key_11",
         [0xA0, 0x03, 11, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "key_18",
         [0xA0, 0x03, 18, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "key_21",
         [0xA0, 0x03, 21, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "key_ff",
         [0xA0, 0x03, 0xFF, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     for (k, bad_v) in [
         (0u8, 2u8),
@@ -922,44 +935,44 @@ fn check_hid_0xa0_and_recovery(
             &format!("oor_{k}"),
             [0xA0, 0x03, k, bad_v, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
     }
     script.extend(hid_cfg_steps(
         "deint_1",
         [0xA0, 0x03, 20, 1, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "deint_0",
         [0xA0, 0x03, 20, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "aspect_1",
         [0xA0, 0x03, 19, 1, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "aspect_0",
         [0xA0, 0x03, 19, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "spdif_1",
         [0xA0, 0x03, 5, 1, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "spdif_0",
         [0xA0, 0x03, 5, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     if has_spdif {
         script.push(HostStep::wait(40_000));
@@ -968,7 +981,7 @@ fn check_hid_0xa0_and_recovery(
             "spdif_on",
             [0xA0, 0x03, 5, 1, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
         script.push(HostStep::wait(40_000));
         script.push(HostStep::snapshot("spdif_on"));
@@ -978,31 +991,31 @@ fn check_hid_0xa0_and_recovery(
         "set_raw0",
         [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "set_sharp1",
         [0xA0, 0x03, 2, 1, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "set_mjpg3",
         [0xA0, 0x03, 3, 3, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "set_pu0_70",
         [0xA0, 0x03, 7, 70, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "set_nosig1",
         [0xA0, 0x03, 0, 1, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(60_000));
     script.push(HostStep::control_in(
@@ -1018,7 +1031,7 @@ fn check_hid_0xa0_and_recovery(
         "info_ram",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
 
     let edid_cap: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
@@ -1031,7 +1044,7 @@ fn check_hid_0xa0_and_recovery(
             "edid_auto",
             [0xA0, 0x03, 6, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
         script.push(HostStep::sink_hpd(
             true,
@@ -1058,7 +1071,7 @@ fn check_hid_0xa0_and_recovery(
             "edid_fb",
             [0xA0, 0x03, 6, 1, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
         script.push(HostStep::hdmi_wait_cond(
             "fb_back",
@@ -1083,7 +1096,7 @@ fn check_hid_0xa0_and_recovery(
         "reset",
         [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(80_000));
     script.push(HostStep::control_in(
@@ -1095,14 +1108,14 @@ fn check_hid_0xa0_and_recovery(
         "info_rst",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     for ofs in (0..24u8).step_by(4) {
         script.extend(hid_cfg_steps(
             &format!("live1_{ofs}"),
             [0xA0, 0x01, ofs, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
     }
 
@@ -1138,7 +1151,7 @@ fn check_hid_0xa0_and_recovery(
             ]
         || hid_cfg_reply(&res, "live_oob", numbered)? != [0xA0, 0x81, 24, 0, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "def_oob", numbered)? != [0xA0, 0x82, 24, 0, 0, 0, 0, 2]
-        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x87, 0, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x89, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "edid_bad_act", numbered)? != [0xA0, 0x85, 3, 15, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
@@ -1271,7 +1284,7 @@ fn check_hid_0xa0_and_recovery(
     } else {
         vec![0xFC, 0x01, 0, 0, 0, 0, 0, 0]
     };
-    let (fc_setup, fc_data) = hid_set(norm_wval, 4, &fc_payload);
+    let (fc_setup, fc_data) = hid_set(norm_wval, hid_if, &fc_payload);
     let mut script_rec = vec![
         HostStep::control_in("str3_boot", gd(3, 3, 255, 0x0409)),
         HostStep::control_in(
@@ -1327,6 +1340,12 @@ fn check_hid_0xa0_and_recovery(
         true,
         0,
     ));
+    script_rec.extend(hid_cfg_steps(
+        "mixer_set_rec",
+        [0xA0, 0x08, 0, 1, 0, 0, 0, 0],
+        true,
+        0,
+    ));
     script_rec.push(HostStep::snapshot("rec_a0_end"));
 
     let res_rec = run_flash_profile(
@@ -1358,6 +1377,8 @@ fn check_hid_0xa0_and_recovery(
         || hid_cfg_reply(&res_rec, "set0", true)? != [0xA0, 0x83, 0, 0, 0, 0, 0, 4]
         || hid_cfg_reply(&res_rec, "rst", true)? != [0xA0, 0x84, 0, 0, 0, 0, 0, 4]
         || hid_cfg_reply(&res_rec, "edid_rec", true)? != [0xA0, 0x85, 1, 15, 0, 0, 0, 4]
+        || hid_cfg_reply(&res_rec, "mixer_set_rec", true)?
+            != [0xA0, 0x88, 0, 0, 0, 0, 0, if has_mixer { 4 } else { 3 }]
     {
         return Err(EmuError::Assertion(
             "HID-only 0xA0 recovery reply mismatch".into(),
@@ -1401,6 +1422,7 @@ fn check_s_rgb24_bypass_regressions(
         })
     };
 
+    let hid_if = normal_hid_if(syms);
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -1410,19 +1432,19 @@ fn check_s_rgb24_bypass_regressions(
         "init_nosig0",
         [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "init_raw0",
         [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "init_sh0",
         [0xA0, 0x03, 2, 0, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(60_000));
     script.push(HostStep::ep7_in(500_000));
@@ -1451,13 +1473,13 @@ fn check_s_rgb24_bypass_regressions(
         "m1_sh1",
         [0xA0, 0x03, 2, 1, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "m1_vehc1",
         [0xA0, 0x03, 4, 1, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(80_000));
     script.push(HostStep::hdmi_wait_cond(
@@ -1470,7 +1492,7 @@ fn check_s_rgb24_bypass_regressions(
         "m1_pu60",
         [0xA0, 0x03, 7, 60, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(1_000_000));
     script.push(HostStep::snapshot("m1_pu_exit"));
@@ -1478,7 +1500,7 @@ fn check_s_rgb24_bypass_regressions(
         "m1_pu50",
         [0xA0, 0x03, 7, 50, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(1_000_000));
     script.push(HostStep::snapshot("m1_pu_reenter"));
@@ -1495,7 +1517,7 @@ fn check_s_rgb24_bypass_regressions(
         "m3_raw2",
         [0xA0, 0x03, 1, 2, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(500_000));
     script.push(HostStep::snapshot("m3_raw2"));
@@ -1503,7 +1525,7 @@ fn check_s_rgb24_bypass_regressions(
         "m3_raw0",
         [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(500_000));
     script.push(HostStep::snapshot("m3_raw0"));
@@ -1531,25 +1553,25 @@ fn check_s_rgb24_bypass_regressions(
         "m2b_sh0",
         [0xA0, 0x03, 2, 0, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "m2b_sh1",
         [0xA0, 0x03, 2, 1, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "m2b_pu60",
         [0xA0, 0x03, 7, 60, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "m2b_pu50",
         [0xA0, 0x03, 7, 50, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(120_000));
     script.push(HostStep::hdmi_wait_cond(
@@ -1574,25 +1596,25 @@ fn check_s_rgb24_bypass_regressions(
         "m2a_sh0",
         [0xA0, 0x03, 2, 0, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "m2a_sh1",
         [0xA0, 0x03, 2, 1, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "m2a_pu60",
         [0xA0, 0x03, 7, 60, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "m2a_pu50",
         [0xA0, 0x03, 7, 50, 0, 0, 0, 0],
         true,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(120_000));
     script.push(HostStep::hdmi_wait_cond(
@@ -1865,7 +1887,11 @@ fn is_v3_uac_6ch_cfg(cfg: &[u8]) -> bool {
     )
 }
 
-fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<V3UacMode, EmuError> {
+fn check_v3_uac_6ch_identity(
+    code: &[u8],
+    target: &str,
+    has_uac_out: bool,
+) -> Result<V3UacMode, EmuError> {
     let mut flash_5 = vec![0xFFu8; 0x2_0000];
     flash_5[0x018040..0x018050].copy_from_slice(b"2026112400002135");
     let res_ss_5 = run_emu(
@@ -1882,26 +1908,27 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<V3UacMode, Emu
         6_000_000,
     )?;
     let mode = detect_v3_uac_mode(res_ss_5.first_bytes("cfg")?, true)?;
+    let uac_out_bit: u16 = if has_uac_out { 0x0004 } else { 0x0000 };
     let (exp_bcd_ss, exp_bcd_hs, exp_ser_5, exp_ser_9, exp_fb_ss, exp_fb_hs) = match mode {
         V3UacMode::Standard3Alt => (
-            0x3100u16,
-            0x2100u16,
+            0x3100u16 | uac_out_bit,
+            0x2100u16 | uac_out_bit,
             "2026112400002135",
             "2026112400002139",
             "20210623",
             "32601202",
         ),
         V3UacMode::Uac6ch16 => (
-            0x3101u16,
-            0x2101u16,
+            0x3101u16 | uac_out_bit,
+            0x2101u16 | uac_out_bit,
             "2026112400002136",
             "2026112400002130",
             "20210624",
             "42601202",
         ),
         V3UacMode::Uac6ch24 => (
-            0x3102u16,
-            0x2102u16,
+            0x3102u16 | uac_out_bit,
+            0x2102u16 | uac_out_bit,
             "2026112400002137",
             "2026112400002131",
             "20210625",
@@ -2044,6 +2071,7 @@ fn check_uvc_xu(
     let has_spdif = (cap_flags & 0x02) != 0;
     let has_aspect = (cap_flags & 0x80) != 0;
     let numbered = v3;
+    let hid_if = normal_hid_if(syms);
     let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
     let buf_cap: usize = if v3 { 2048 } else { 768 };
 
@@ -2171,7 +2199,7 @@ fn check_uvc_xu(
         "info_after_xu",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
 
     script.push(uvc_set_step("set_cs2_3", 2, UVC_XU_ENTITY, 0, &[3]));
@@ -2293,7 +2321,7 @@ fn check_uvc_xu(
         "xu_reset",
         [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(50_000));
     for cs in 1..=8u8 {
@@ -2508,7 +2536,7 @@ fn check_uvc_xu(
     } else {
         vec![0xFC, 0x01, 0, 0, 0, 0, 0, 0]
     };
-    let (fc_setup, fc_data) = hid_set(norm_wval, 4, &fc_payload);
+    let (fc_setup, fc_data) = hid_set(norm_wval, hid_if, &fc_payload);
     let script_rec_xu = vec![
         HostStep::control_in("dev_b", gd(1, 0, 18, 0)),
         HostStep::control_in(
@@ -2910,12 +2938,13 @@ fn check_wave3a_edid_telemetry_interlace(
     ));
     script.push(HostStep::snapshot("tm_1080p"));
 
+    let hid_if = normal_hid_if(syms);
     script.push(HostStep::poke_xram_slice(0x2100, bad_edid));
     script.extend(hid_cfg_steps(
         "edid_bad",
         [0xA0, 0x05, 1, 15, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(120_000));
     script.push(HostStep::hdmi_wait_cond(
@@ -2937,14 +2966,14 @@ fn check_wave3a_edid_telemetry_interlace(
             0x2100 + idx as u16,
             custom_edid[idx],
             numbered,
-            4,
+            hid_if,
         ));
     }
     script.extend(hid_cfg_steps(
         "edid_commit",
         [0xA0, 0x05, 1, 15, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     {
         let es = Arc::clone(&edid_snaps);
@@ -2989,7 +3018,7 @@ fn check_wave3a_edid_telemetry_interlace(
         "edid_pulse",
         [0xA0, 0x05, 2, 12, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     {
         let hc = Arc::clone(&hpd_counts);
@@ -3026,7 +3055,7 @@ fn check_wave3a_edid_telemetry_interlace(
         "edid_restore",
         [0xA0, 0x05, 0, 12, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     {
         let hc = Arc::clone(&hpd_counts);
@@ -3307,6 +3336,7 @@ fn check_wave3b_hdr_and_deinterlace(
     let m_1080i = make_1080i_mode()?;
     let fmt_idx: u8 = if v3 { 3 } else { 1 }; // V3 NV12 (0x1F00==0x10 -> 0xF582 & 0xFE82), V2 YUY2
 
+    let hid_if = normal_hid_if(syms);
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -3316,13 +3346,13 @@ fn check_wave3b_hdr_and_deinterlace(
         "w3b_nosig0",
         [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.extend(hid_cfg_steps(
         "w3b_raw0",
         [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.push(uvc_set_step(
         "c_fmt",
@@ -3373,7 +3403,7 @@ fn check_wave3b_hdr_and_deinterlace(
         "deint_set1",
         [0xA0, 0x03, 20, 1, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(100_000));
     script.push(HostStep::snapshot("deint_bypass"));
@@ -3382,7 +3412,7 @@ fn check_wave3b_hdr_and_deinterlace(
         "deint_set0",
         [0xA0, 0x03, 20, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(100_000));
     script.push(HostStep::snapshot("deint_auto1"));
@@ -3391,7 +3421,7 @@ fn check_wave3b_hdr_and_deinterlace(
         "deint_oor2",
         [0xA0, 0x03, 20, 2, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
 
     let res = run_emu(code, &flash_bytes, script, v3, 4, 0xFF, 28_000_000)?;
@@ -3638,11 +3668,12 @@ fn check_wave4b_dwc3_ep7_hardening(
         HostStep::ep7_in(20_000),
         HostStep::snapshot("e1_nrdy"),
     ];
+    let hid_if = normal_hid_if(syms);
     script_e1.extend(hid_cfg_steps(
         "e1_nosig_cb",
         [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script_e1.push(HostStep::hdmi_wait_cond(
         "e1_wait_start",
@@ -4110,6 +4141,507 @@ fn check_hdcp_telemetry_and_hud(
     Ok(false)
 }
 
+fn check_audio_mixer_and_uac_out(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+    cap_flags: u8,
+) -> Result<(bool, bool), EmuError> {
+    let has_mixer = v3 && (cap_flags & 0x04) != 0;
+    let has_uac_out = syms.contains_key("_alt_aud_out");
+    let numbered = v3;
+    let hid_if = normal_hid_if(syms);
+    let flash_bytes = make_flash_with_serial(v3);
+
+    if !has_mixer {
+        let mut script = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::wait(40_000),
+        ];
+        script.extend(hid_cfg_steps(
+            "mix_get_unsup",
+            [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        script.extend(hid_cfg_steps(
+            "mix_set_unsup",
+            [0xA0, 0x08, 0, 1, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        let res = run_emu(code, &flash_bytes, script, v3, 4, 0xFF, 8_000_000)?;
+        if hid_cfg_reply(&res, "mix_get_unsup", numbered)? != [0xA0, 0x87, 0, 0, 0, 0, 0, 3]
+            || hid_cfg_reply(&res, "mix_set_unsup", numbered)? != [0xA0, 0x88, 0, 0, 0, 0, 0, 3]
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: expected CFG_ERR_UNSUPPORTED (3) for mixer cmds"
+            )));
+        }
+        return Ok((false, false));
+    }
+
+    let mut cfg = ChipModelConfig::v3(4);
+    cfg.codec_i2c = Some(CodecI2cConfig {
+        respond: true,
+        stuck_scl_low: false,
+    });
+    cfg.p0_val = Some(0xCB);
+    cfg.p2_pin_mask = 0xFF;
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("cfg", gd(2, 0, 2048, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(120_000),
+    ];
+    script.extend(hid_cfg_steps(
+        "get_p0_def",
+        [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "get_p1_def",
+        [0xA0, 0x07, 1, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "get_p2_oor",
+        [0xA0, 0x07, 2, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_bad_param",
+        [0xA0, 0x08, 8, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_cap_oor",
+        [0xA0, 0x08, 0, 4, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_gain_oor",
+        [0xA0, 0x08, 3, 64, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_cap_mic",
+        [0xA0, 0x08, 0, 2, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::snapshot("after_cap_mic"));
+
+    script.extend(hid_cfg_steps(
+        "set_cap_mix",
+        [0xA0, 0x08, 0, 3, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_bal_40",
+        [0xA0, 0x08, 2, 0x40, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::snapshot("after_cap_mix"));
+
+    script.extend(hid_cfg_steps(
+        "set_cap_hdmi",
+        [0xA0, 0x08, 0, 1, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_mon_mix",
+        [0xA0, 0x08, 1, 1, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::snapshot("after_cap_hdmi_mon_mix"));
+
+    script.extend(hid_cfg_steps(
+        "set_mic_gain",
+        [0xA0, 0x08, 3, 0x30, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_adc_vol",
+        [0xA0, 0x08, 5, 0x80, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_hp_vol",
+        [0xA0, 0x08, 6, 0xD0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_mic_mute1",
+        [0xA0, 0x08, 4, 1, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_hp_mute1",
+        [0xA0, 0x08, 7, 1, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.push(HostStep::wait(400_000));
+
+    script.extend(hid_cfg_steps(
+        "set_mic_mute0",
+        [0xA0, 0x08, 4, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_hp_mute0",
+        [0xA0, 0x08, 7, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.push(HostStep::wait(400_000));
+
+    script.extend(hid_cfg_steps(
+        "set_mon_usb",
+        [0xA0, 0x08, 1, 2, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.push(HostStep::wait(120_000));
+    script.push(HostStep::snapshot("after_mon_usb"));
+
+    script.extend(hid_cfg_steps(
+        "set_reset",
+        [0xA0, 0x08, 0xFF, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.push(HostStep::wait(400_000));
+    script.push(HostStep::snapshot("after_mixer_reset"));
+    script.extend(hid_cfg_steps(
+        "get_p0_rst",
+        [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "get_p1_rst",
+        [0xA0, 0x07, 1, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+
+    if has_uac_out {
+        script.push(HostStep::control_in("out_alt1", set_if_req(4, 1)));
+        // Fire XferNotReady immediately (before main loop clears aud_out_cfg_dirty)
+        // to ensure EP4 StartTransfer never drops an early host ISO OUT token.
+        script.push(HostStep::ep4_nrdy(0x1000));
+        script.push(HostStep::control_in(
+            "out_get_if1",
+            [0x81, 0x0A, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00],
+        ));
+        script.push(HostStep::wait(160_000));
+        script.push(HostStep::snapshot("uac_out_active"));
+        script.extend(hid_cfg_steps(
+            "get_p0_uac_on",
+            [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+        script.push(HostStep::control_in(
+            "fu5_mute_get0",
+            [0xA1, 0x81, 0x00, 0x01, 0x02, 0x05, 0x01, 0x00],
+        ));
+        script.push(HostStep::control_out(
+            "fu5_mute_set1",
+            [0x21, 0x01, 0x00, 0x01, 0x02, 0x05, 0x01, 0x00],
+            vec![1],
+        ));
+        script.push(HostStep::wait(120_000));
+        script.push(HostStep::control_in(
+            "fu5_mute_get1",
+            [0xA1, 0x81, 0x00, 0x01, 0x02, 0x05, 0x01, 0x00],
+        ));
+        script.push(HostStep::snapshot("uac_out_muted"));
+        script.push(HostStep::control_in("out_alt0", set_if_req(4, 0)));
+        script.push(HostStep::control_in(
+            "out_get_if0",
+            [0x81, 0x0A, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00],
+        ));
+        script.push(HostStep::wait(160_000));
+        script.push(HostStep::snapshot("uac_out_stopped"));
+        script.extend(hid_cfg_steps(
+            "get_p0_uac_off",
+            [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+    }
+
+    let opts = ProfileOptions {
+        cfg,
+        max_insns: Some(30_000_000),
+        x3f02_canary: true,
+        ..ProfileOptions::default()
+    };
+    let res = run_profile(code, &flash_bytes, script, opts)?;
+
+    if hid_cfg_reply(&res, "get_p0_def", true)? != [0xA0, 0x87, 0, 0, 0, 128, 0x08, 0]
+        || hid_cfg_reply(&res, "get_p1_def", true)? != [0xA0, 0x87, 1, 0x23, 0xC3, 0xE8, 0, 0]
+        || hid_cfg_reply(&res, "get_p2_oor", true)? != [0xA0, 0x87, 2, 0, 0, 0, 0, 2]
+        || hid_cfg_reply(&res, "set_bad_param", true)? != [0xA0, 0x88, 8, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "set_cap_oor", true)? != [0xA0, 0x88, 0, 0, 0, 0, 0, 2]
+        || hid_cfg_reply(&res, "set_gain_oor", true)? != [0xA0, 0x88, 3, 0, 0, 0, 0, 2]
+        || hid_cfg_reply(&res, "set_cap_mic", true)? != [0xA0, 0x88, 0, 2, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "set_cap_mix", true)? != [0xA0, 0x88, 0, 3, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "set_bal_40", true)? != [0xA0, 0x88, 2, 0x40, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "set_cap_hdmi", true)? != [0xA0, 0x88, 0, 1, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "set_mon_mix", true)? != [0xA0, 0x88, 1, 1, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "set_reset", true)? != [0xA0, 0x88, 0xFF, 0, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "get_p0_rst", true)? != [0xA0, 0x87, 0, 0, 0, 128, 0x08, 0]
+        || hid_cfg_reply(&res, "get_p1_rst", true)? != [0xA0, 0x87, 1, 0x23, 0xC3, 0xE8, 0, 0]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: HID 0xA0 mixer reply mismatch"
+        )));
+    }
+
+    let x_mic = &res.snapshot("after_cap_mic")?.x;
+    if x_mic[0xD284] != 0x08
+        || x_mic[0xD285] != 0xFF
+        || x_mic[0xD286] != 0x08
+        || x_mic[0xD287] != 0x00
+        || (x_mic[0xD28E] & 0x03) != 0x01
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: capture=mic regs mismatch: D284..D287={:02X?} D28E=0x{:02X}",
+            &x_mic[0xD284..0xD288],
+            x_mic[0xD28E]
+        )));
+    }
+
+    let x_mix = &res.snapshot("after_cap_mix")?.x;
+    if x_mix[0xD284] != 0x09
+        || x_mix[0xD286] != 0x08
+        || x_mix[0xD287] != 0x40
+        || (x_mix[0xD28E] & 0x03) != 0x01
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: capture=mix balance=0x40 regs mismatch: D284..D287={:02X?} D28E=0x{:02X}",
+            &x_mix[0xD284..0xD288],
+            x_mix[0xD28E]
+        )));
+    }
+
+    let x_hm = &res.snapshot("after_cap_hdmi_mon_mix")?.x;
+    if (x_hm[0xD28E] & 0x0F) != 0x06 || x_hm[0xD288] != 0x08 {
+        return Err(EmuError::Assertion(format!(
+            "{target}: capture=hdmi monitor=mix regs mismatch: D288=0x{:02X} D28E=0x{:02X}",
+            x_hm[0xD288], x_hm[0xD28E]
+        )));
+    }
+
+    let mon_usb_rep = hid_cfg_reply(&res, "set_mon_usb", true)?;
+    if has_uac_out {
+        if mon_usb_rep != [0xA0, 0x88, 1, 2, 0, 0, 0, 0] {
+            return Err(EmuError::Assertion(format!(
+                "{target}: monitor=usb_out failed: {}",
+                hex_str(mon_usb_rep)
+            )));
+        }
+        let x_mu = &res.snapshot("after_mon_usb")?.x;
+        if (x_mu[0xD28E] & 0x0C) != 0x08
+            || (x_mu[0xF01F] & 0x40) != 0x40
+            || (x_mu[0xF016] & 0x80) != 0x00
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: monitor=usb_out HW mismatch: D28E=0x{:02X} F01F=0x{:02X} F016=0x{:02X}",
+                x_mu[0xD28E], x_mu[0xF01F], x_mu[0xF016]
+            )));
+        }
+    } else if mon_usb_rep != [0xA0, 0x88, 1, 0, 0, 0, 0, 3] {
+        return Err(EmuError::Assertion(format!(
+            "{target}: monitor=usb_out must return unsupported without UAC OUT: {}",
+            hex_str(mon_usb_rep)
+        )));
+    }
+
+    let x_rst = &res.snapshot("after_mixer_reset")?.x;
+    if x_rst[0xD284..0xD28A] != [0x08, 0x00, 0x09, 0x00, 0x08, 0x00]
+        || (x_rst[0xD28E] & 0x0F) != 0x01
+        || (x_rst[0xF01F] & 0x40) != 0x00
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: mixer reset regs mismatch: D284..D289={:02X?} D28E=0x{:02X} F01F=0x{:02X}",
+            &x_rst[0xD284..0xD28A],
+            x_rst[0xD28E],
+            x_rst[0xF01F]
+        )));
+    }
+
+    let slave = res
+        .model
+        .codec_slave
+        .as_ref()
+        .ok_or_else(|| EmuError::Assertion("missing codec_slave in mixer test".into()))?;
+    for expected_pair in [
+        (0x01u8, 0xB0u8),
+        (0x03, 0xB0),
+        (0x2B, 0x00),
+        (0x2D, 0x00),
+        (0x0A, 0x08),
+        (0x01, 0x30),
+        (0x03, 0x30),
+        (0x2B, 0x80),
+        (0x2D, 0x80),
+        (0x0A, 0x00),
+        (0x15, 0xD0),
+        (0x17, 0xD0),
+    ] {
+        if !slave.writes.contains(&expected_pair) {
+            return Err(EmuError::Assertion(format!(
+                "{target}: missing CJC8988 mixer write {expected_pair:?}"
+            )));
+        }
+    }
+    if !slave.bad_pin_mux.is_empty() || !slave.unexpected_addrs.is_empty() {
+        return Err(EmuError::Assertion(format!(
+            "{target}: CJC8988 I2C bus hygiene violation during mixer sync"
+        )));
+    }
+
+    if has_uac_out {
+        let cfg_desc = res.first_bytes("cfg")?;
+        if cfg_desc.len() < 9 || cfg_desc[4] != 6 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: UAC OUT config descriptor bNumInterfaces != 6"
+            )));
+        }
+        let tlvs = parse_tlv(cfg_desc)?;
+        let mut saw_as_out_ep = false;
+        let mut saw_hid_if5 = false;
+        let mut cur_if = -1i16;
+        let mut cur_alt = 0u8;
+        for (_pos, d) in &tlvs {
+            if d.len() >= 9 && d[1] == 0x04 {
+                cur_if = i16::from(d[2]);
+                cur_alt = d[3];
+                if cur_if == 5 && d[5] == 0x03 {
+                    saw_hid_if5 = true;
+                }
+            } else if cur_if == 4
+                && cur_alt == 1
+                && d.len() >= 7
+                && d[1] == 0x05
+                && d[2] == 0x02
+                && d[3] == 0x09
+                && r16(d, 4) == 192
+            {
+                saw_as_out_ep = true;
+            }
+        }
+        if !saw_as_out_ep || !saw_hid_if5 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: UAC OUT descriptor missing EP 0x02 ({saw_as_out_ep}) or HID IF 5 ({saw_hid_if5})"
+            )));
+        }
+
+        if res.first_bytes("out_get_if1")? != [1]
+            || res.first_bytes("out_get_if0")? != [0]
+            || res.first_bytes("fu5_mute_get0")? != [0]
+            || res.first_bytes("fu5_mute_get1")? != [1]
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: UAC OUT GET_INTERFACE / FU 5 mute mismatch"
+            )));
+        }
+        if hid_cfg_reply(&res, "get_p0_uac_on", true)? != [0xA0, 0x87, 0, 0, 0, 128, 0x18, 0]
+            || hid_cfg_reply(&res, "get_p0_uac_off", true)? != [0xA0, 0x87, 0, 0, 0, 128, 0x08, 0]
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: MIXER_FLAG_UAC_OUT_ACTIVE toggle mismatch"
+            )));
+        }
+
+        let x_on = &res.snapshot("uac_out_active")?.x;
+        let x_mut = &res.snapshot("uac_out_muted")?.x;
+        let x_off = &res.snapshot("uac_out_stopped")?.x;
+        if (x_on[0xD090] & 0x03) != 0x02
+            || (x_on[0xD093] & 0x73) != 0x20
+            || (x_on[0xD095] & 0x20) != 0x00
+            || (x_on[0xD096] & 0x77) != 0x11
+            || (x_on[0xD09C] & 0x08) != 0x00
+            || x_on[0xD09D] != 0x00
+            || (x_on[0xF0B0] & 0x04) != 0x00
+            || x_on[0xD288] != 0x09
+            || (x_on[0xD28E] & 0x0C) != 0x04
+            || x_on[0xF740] != 0x0D
+            || x_on[0xF74B] != 0x8A
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: UAC OUT active HW mismatch: D090=0x{:02X} D093=0x{:02X} D095=0x{:02X} D096=0x{:02X} D09C=0x{:02X} D09D=0x{:02X} F0B0=0x{:02X} D288=0x{:02X} D28E=0x{:02X} F740=0x{:02X} F74B=0x{:02X}",
+                x_on[0xD090], x_on[0xD093], x_on[0xD095], x_on[0xD096], x_on[0xD09C], x_on[0xD09D], x_on[0xF0B0], x_on[0xD288], x_on[0xD28E], x_on[0xF740], x_on[0xF74B]
+            )));
+        }
+        if x_mut[0xD288] != 0x08 || x_mut[0xD09D] != 0x01 || x_off[0xF740] != 0x00 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: UAC OUT mute/stop HW mismatch: mut_D288=0x{:02X} mut_D09D=0x{:02X} off_F740=0x{:02X}",
+                x_mut[0xD288], x_mut[0xD09D], x_off[0xF740]
+            )));
+        }
+        let ep4_cfg = res
+            .model
+            .depcmd
+            .iter()
+            .any(|&(_, ep, cmd, _, par1, _)| ep == 4 && (cmd & 0x0F) == 1 && par1 == 0x0803_0600);
+        let ep4_start = res
+            .model
+            .depcmd
+            .iter()
+            .any(|&(_, ep, cmd, _, _, _)| ep == 4 && (cmd & 0x0F) == 6);
+        let ep4_end = res
+            .model
+            .depcmd
+            .iter()
+            .any(|&(_, ep, cmd, _, _, _)| ep == 4 && (cmd & 0x0F) == 8);
+        let trb0_ctrl = u32::from_le_bytes(res.model.bm[0xF89C..0xF8A0].try_into().expect("4B"));
+        let trb1_ctrl = u32::from_le_bytes(res.model.bm[0xF8AC..0xF8B0].try_into().expect("4B"));
+        if !ep4_cfg
+            || !ep4_start
+            || !ep4_end
+            || trb0_ctrl != 0x0000_0469
+            || trb1_ctrl != 0x0000_0469
+            || !res.model.dwc3_violations.is_empty()
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: EP4 DWC3 lifecycle mismatch: cfg={ep4_cfg} start={ep4_start} end={ep4_end} trb0=0x{trb0_ctrl:08X} trb1=0x{trb1_ctrl:08X} violations={:?}",
+                res.model.dwc3_violations
+            )));
+        }
+    }
+
+    Ok((true, has_uac_out))
+}
+
 pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     if crc16_ccitt_false(b"123456789") != 0x29B1 {
         return Err(EmuError::Assertion(
@@ -4143,9 +4675,11 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     check_wave3b_hdr_and_deinterlace(&code, &syms, &args.target, args.v3)?;
     check_wave4b_dwc3_ep7_hardening(&code, &syms, &args.target, args.v3)?;
     let hud_ok = check_hdcp_telemetry_and_hud(&code, &syms, &args.target, args.v3)?;
+    let (mixer_ok, uac_out_ok) =
+        check_audio_mixer_and_uac_out(&code, &syms, &args.target, args.v3, cap_flags)?;
     let mut v3_uac_mode = V3UacMode::Standard3Alt;
     if args.v3 {
-        v3_uac_mode = check_v3_uac_6ch_identity(&code, &args.target)?;
+        v3_uac_mode = check_v3_uac_6ch_identity(&code, &args.target, uac_out_ok)?;
         check_s_rgb24_bypass_regressions(&code, &syms, &args.target)?;
     } else {
         check_v2_aspect_ratio(&code, &syms, &args.target)?;
@@ -4178,6 +4712,12 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     } else {
         extra
             .push_str(", v2_aspect(pillar/letter/1080i/guards/toggle)=OK, v2_w3b(uw_wr+pr1_ar)=OK");
+    }
+    if mixer_ok {
+        extra.push_str(", mixer(0xA0_07/08+MIX1..3+CJC8988)=OK");
+    }
+    if uac_out_ok {
+        extra.push_str(", uac_out(IF4+EP02+FU5+0xF740+MUX5)=OK");
     }
     if xu_ok {
         extra.push_str(", uvc_xu(SS/HS+8reqs+8cs+HW+STALLs)=OK");

@@ -6,9 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ms213x_proto::ProtoError;
+use ms213x_proto::audio::{
+    MIXER_FLAG_CODEC_INITED, MIXER_FLAG_HP_MUTE, MIXER_FLAG_MIC_MUTE, MIXER_FLAG_MIC_PLUGGED,
+    MIXER_FLAG_UAC_OUT_ACTIVE, MixerCaptureSource, MixerMonitorSource, MixerParam, MixerState,
+};
 use ms213x_proto::cfg::{
-    CAP_ASPECT_MODE, CAP_SPDIF_OUT, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody,
-    validate_cfg_key_value,
+    CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_S_SERIES, CAP_SPDIF_OUT, CAP2_AUDIO_MIXER, CAP2_UAC_OUT,
+    MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, validate_cfg_key_value,
 };
 use ms213x_proto::chip::{
     ChipFamily, ChipModel, is_hid_only_pid, is_s_series_pid, lookup_known_device,
@@ -20,14 +24,14 @@ use ms213x_proto::regs::{
     XRAM_TELEMETRY_BASE,
 };
 use ms213x_proto::wire::{
-    BULK_CHUNK_MAX, BULK_REPORT_ID, BULK_REPORT_LEN, CFG_SUB_EDID_CMD, FEATURE_REPORT_LEN,
-    FLASH_BURST_MAX, Framing, OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR,
-    OP_FLASH_SIZE, OP_HID_ONLY_SET, OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8,
-    OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA, OP_WRITE_FLASH_1, OP_WRITE_FLASH_4,
-    OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT, OPEN_CFG_SUB_GET_INFO,
-    OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY, PAYLOAD_LEN, SECTOR_SIZE,
-    classify_report_descriptor, is_sfr_readable, is_sfr_writable, validate_bulk_arm_report,
-    validate_flash_report, validate_xfer8_report,
+    BULK_CHUNK_MAX, BULK_REPORT_ID, BULK_REPORT_LEN, CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2,
+    CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, FEATURE_REPORT_LEN, FLASH_BURST_MAX, Framing,
+    OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR, OP_FLASH_SIZE, OP_HID_ONLY_SET,
+    OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA,
+    OP_WRITE_FLASH_1, OP_WRITE_FLASH_4, OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT,
+    OPEN_CFG_SUB_GET_INFO, OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY,
+    PAYLOAD_LEN, SECTOR_SIZE, classify_report_descriptor, is_sfr_readable, is_sfr_writable,
+    validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
 };
 
 use crate::hid::{filter_candidates, select_single_device};
@@ -41,13 +45,15 @@ use crate::usbfs::{normalize_feature_reply, validate_raw_device_feature};
 pub const DOUBLE_READ_POISON: u8 = 0xEE;
 
 /// Optional open-firmware HID `0xA0` volatile RAM config responder state for `MockTransport`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MockOpenCfg {
     pub schema_ver: u8,
     pub target_id: u8,
     pub cap_flags: u8,
+    pub cap2_flags: Option<u8>,
     pub fw_major: u8,
     pub fw_minor: u8,
+    pub fw_patch: u8,
     pub recovery: bool,
     pub hard_fallback: bool,
     pub default_body: [u8; MSCF_BODY_LEN],
@@ -56,6 +62,7 @@ pub struct MockOpenCfg {
     pub last_edid_action: Option<(u8, u8)>,
     pub hpd_pulse_count: usize,
     pub fallback_edid: Option<[u8; XRAM_EDID_STAGE_LEN]>,
+    pub mixer: MixerState,
 }
 
 impl MockOpenCfg {
@@ -69,12 +76,18 @@ impl MockOpenCfg {
         let raw = default_body
             .to_bytes()
             .expect("valid default MscfBody for MockOpenCfg");
+        let mut mixer = MixerState::default();
+        if (cap_flags & (CAP_S_SERIES | CAP_EXT_CODEC)) == (CAP_S_SERIES | CAP_EXT_CODEC) {
+            mixer.codec_inited = true;
+        }
         Self {
             schema_ver: MSCF_SCHEMA_VER,
             target_id,
             cap_flags,
+            cap2_flags: None,
             fw_major,
             fw_minor,
+            fw_patch: 2,
             recovery: false,
             hard_fallback: false,
             default_body: raw,
@@ -83,7 +96,21 @@ impl MockOpenCfg {
             last_edid_action: None,
             hpd_pulse_count: 0,
             fallback_edid: None,
+            mixer,
         }
+    }
+
+    pub fn with_cap2(mut self, cap2_flags: u8) -> Self {
+        self.cap2_flags = Some(cap2_flags);
+        if (cap2_flags & CAP2_AUDIO_MIXER) != 0 {
+            self.mixer.codec_inited = true;
+        }
+        self
+    }
+
+    pub fn with_mixer(mut self, mixer: MixerState) -> Self {
+        self.mixer = mixer;
+        self
     }
 
     pub fn with_fallback_edid(mut self, edid: [u8; XRAM_EDID_STAGE_LEN]) -> Self {
@@ -951,6 +978,149 @@ impl Transport for MockTransport {
                                     cfg.hpd_pulse_count += 1;
                                 }
                                 _ => {}
+                            }
+                        }
+                    }
+                    CFG_SUB_GET_INFO2 => {
+                        if let Some(cap2) = cfg.cap2_flags {
+                            p = [
+                                OP_OPEN_CFG,
+                                CFG_SUB_GET_INFO2 | OPEN_CFG_ACK_MASK,
+                                cap2,
+                                cfg.fw_patch,
+                                0,
+                                0,
+                                0,
+                                0,
+                            ];
+                        } else {
+                            p = [
+                                OP_OPEN_CFG,
+                                CFG_SUB_GET_INFO2 | OPEN_CFG_ACK_MASK,
+                                0,
+                                0,
+                                0,
+                                0,
+                                0,
+                                1,
+                            ];
+                        }
+                    }
+                    CFG_SUB_MIXER_GET => {
+                        let page = p[2];
+                        let cap2 = cfg.cap2_flags.unwrap_or(0);
+                        p = [
+                            OP_OPEN_CFG,
+                            CFG_SUB_MIXER_GET | OPEN_CFG_ACK_MASK,
+                            page,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ];
+                        if (cap2 & CAP2_AUDIO_MIXER) == 0 {
+                            p[7] = 3; // unsupported
+                        } else if page == 0 {
+                            let mut flags = 0u8;
+                            if cfg.mixer.mic_mute {
+                                flags |= MIXER_FLAG_MIC_MUTE;
+                            }
+                            if cfg.mixer.hp_mute {
+                                flags |= MIXER_FLAG_HP_MUTE;
+                            }
+                            if cfg.mixer.mic_plugged {
+                                flags |= MIXER_FLAG_MIC_PLUGGED;
+                            }
+                            if cfg.mixer.codec_inited {
+                                flags |= MIXER_FLAG_CODEC_INITED;
+                            }
+                            if cfg.mixer.uac_out_active {
+                                flags |= MIXER_FLAG_UAC_OUT_ACTIVE;
+                            }
+                            p[3] = cfg.mixer.capture.to_raw();
+                            p[4] = cfg.mixer.monitor.to_raw();
+                            p[5] = cfg.mixer.balance;
+                            p[6] = flags;
+                        } else if page == 1 {
+                            p[3] = cfg.mixer.mic_gain;
+                            p[4] = cfg.mixer.adc_vol;
+                            p[5] = cfg.mixer.hp_vol;
+                        } else {
+                            p[7] = 2; // range
+                        }
+                    }
+                    CFG_SUB_MIXER_SET => {
+                        let param_id = p[2];
+                        let val = p[3];
+                        let cap2 = cfg.cap2_flags.unwrap_or(0);
+                        p = [
+                            OP_OPEN_CFG,
+                            CFG_SUB_MIXER_SET | OPEN_CFG_ACK_MASK,
+                            param_id,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ];
+                        if (cap2 & CAP2_AUDIO_MIXER) == 0 {
+                            p[7] = 3; // unsupported
+                        } else if cfg.recovery {
+                            p[7] = 4; // recovery
+                        } else {
+                            match MixerParam::from_id(param_id) {
+                                None => p[7] = 1, // bad_key
+                                Some(param) => {
+                                    if param.validate_value(val).is_err() {
+                                        p[7] = 2; // range
+                                    } else if param == MixerParam::Monitor
+                                        && val >= 2
+                                        && (cap2 & CAP2_UAC_OUT) == 0
+                                    {
+                                        p[7] = 3; // unsupported
+                                    } else {
+                                        match param {
+                                            MixerParam::Capture => {
+                                                cfg.mixer.capture =
+                                                    MixerCaptureSource::from_raw(val).unwrap();
+                                            }
+                                            MixerParam::Monitor => {
+                                                cfg.mixer.monitor =
+                                                    MixerMonitorSource::from_raw(val).unwrap();
+                                            }
+                                            MixerParam::Balance => cfg.mixer.balance = val,
+                                            MixerParam::MicGain => cfg.mixer.mic_gain = val,
+                                            MixerParam::MicMute => cfg.mixer.mic_mute = val != 0,
+                                            MixerParam::AdcVol => cfg.mixer.adc_vol = val,
+                                            MixerParam::HpVol => cfg.mixer.hp_vol = val,
+                                            MixerParam::HpMute => cfg.mixer.hp_mute = val != 0,
+                                            MixerParam::Reset => {
+                                                let plugged = cfg.mixer.mic_plugged;
+                                                let inited = cfg.mixer.codec_inited;
+                                                let out_act = cfg.mixer.uac_out_active;
+                                                cfg.mixer = MixerState::default();
+                                                cfg.mixer.mic_plugged = plugged;
+                                                cfg.mixer.codec_inited = inited;
+                                                cfg.mixer.uac_out_active = out_act;
+                                            }
+                                        }
+                                        cfg.mixer = MixerState::from_raw_fields(
+                                            cfg.mixer.capture,
+                                            cfg.mixer.monitor,
+                                            cfg.mixer.balance,
+                                            cfg.mixer.mic_gain,
+                                            cfg.mixer.mic_mute,
+                                            cfg.mixer.adc_vol,
+                                            cfg.mixer.hp_vol,
+                                            cfg.mixer.hp_mute,
+                                            cfg.mixer.mic_plugged,
+                                            cfg.mixer.codec_inited,
+                                            cfg.mixer.uac_out_active,
+                                        );
+                                        p[3] = val;
+                                    }
+                                }
                             }
                         }
                     }

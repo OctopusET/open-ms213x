@@ -57,12 +57,20 @@ static __xdata uint8_t serial_tmp[16];
 
 uint8_t usb_active_hid_if(void) MS_NONBANKED
 {
+#if MS_IS_S_SERIES && MS_UAC_OUT
+    return recovery_mode ? 0U : 5U;
+#else
     return recovery_mode ? 0U : 4U;
+#endif
 }
 
 uint8_t usb_active_num_if(void) MS_NONBANKED
 {
+#if MS_IS_S_SERIES && MS_UAC_OUT
+    return recovery_mode ? 1U : 6U;
+#else
     return recovery_mode ? 1U : 5U;
+#endif
 }
 
 uint8_t usb_disconnecting(void) MS_NONBANKED
@@ -543,6 +551,9 @@ static void handle_set_configuration(void) MS_NONBANKED
     dwc.lpm_u2 = 0U;
 
     if (setup.wValue == 0U) {
+#if MS_IS_S_SERIES && MS_UAC_OUT
+        dwc3_audio_out_disable();
+#endif
         dwc3_audio_in_disable();
         dwc3_video_in_disable();
         dwc3_hid_in_disable();
@@ -564,6 +575,10 @@ static void handle_set_configuration(void) MS_NONBANKED
         dwc3_video_in_enable();
         if (!(dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED))
             dwc3_audio_in_enable();
+#if MS_IS_S_SERIES && MS_UAC_OUT
+        if (!(dwc.eps[DWC3_EP_AUDIO_OUT].flags & DWC3_EP_ENABLED))
+            dwc3_audio_out_enable();
+#endif
         if (!recovery_mode) {
             uac_on_set_config(1U);
             uvc_on_set_config(1U);
@@ -608,7 +623,14 @@ void usb_setup_dispatch(void) MS_NONBANKED
                 || setup.wValue != 0U || setup.wIndex_hi != 0U
                 || setup.wIndex_lo >= usb_active_num_if() || setup.wLength == 0U)
                 goto stall;
-            ep0_scratch[0] = (!recovery_mode && setup.wIndex_lo == UAC_IF_AS) ? alt_aud : 0U;
+            if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS)
+                ep0_scratch[0] = alt_aud;
+#if MS_IS_S_SERIES && MS_UAC_OUT
+            else if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS_OUT)
+                ep0_scratch[0] = alt_aud_out;
+#endif
+            else
+                ep0_scratch[0] = 0U;
             ep0_send_xdata(ep0_scratch, 1U);
             return;
         case USB_REQ_SET_INTERFACE:
@@ -622,6 +644,14 @@ void usb_setup_dispatch(void) MS_NONBANKED
                 uac_on_set_interface(setup.wValue_lo);
                 return;
             }
+#if MS_IS_S_SERIES && MS_UAC_OUT
+            if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS_OUT) {
+                if (setup.wValue_hi != 0U || usb_disconnecting() != 0U)
+                    goto stall;
+                uac_on_set_interface_out(setup.wValue_lo);
+                return;
+            }
+#endif
             if (setup.wValue != 0U)
                 goto stall;
             return;

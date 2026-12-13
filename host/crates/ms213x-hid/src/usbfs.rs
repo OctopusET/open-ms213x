@@ -269,7 +269,7 @@ pub fn discover_usbfs_devices(
 
         let mut matched_ifaces: Vec<u8> = dev
             .interfaces()
-            .filter(|i| i.class() == USB_CLASS_HID && matches!(i.interface_number(), 0 | 4))
+            .filter(|i| i.class() == USB_CLASS_HID && matches!(i.interface_number(), 0 | 4 | 5))
             .map(|i| i.interface_number())
             .collect();
 

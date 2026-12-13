@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Open-firmware volatile RAM configuration over HID opcode `0xA0` (subcommands `0x00..=0x06`).
+//! Open-firmware volatile RAM configuration over HID opcode `0xA0` (subcommands `0x00..=0x08`).
 //!
 //! Safety invariant: EVERY mutating call (`set_cfg_key`, `reset_ram_cfg`, `apply_cfg_profile`,
-//! `upload_runtime_edid`, `restore_runtime_edid`, `pulse_hpd`) performs a mandatory read-only
-//! `probe_open_cfg()` (`0xA0 0x00`) pre-flight check and refuses with
-//! `ChipError::StockFirmwareConfigRefused` on stock firmware or `ChipError::OpenCfgRecoveryMode`
+//! `upload_runtime_edid`, `restore_runtime_edid`, `pulse_hpd`, `set_mixer_param`, `reset_mixer`)
+//! performs a mandatory read-only `probe_open_cfg()` (`0xA0 0x00`) pre-flight check and refuses
+//! with `ChipError::StockFirmwareConfigRefused` on stock firmware or `ChipError::OpenCfgRecoveryMode`
 //! in recovery mode BEFORE ever transmitting any mutating command.
 
 use serde::{Deserialize, Serialize};
 
 use ms213x_hid::{Transport, TransportError};
 use ms213x_proto::ProtoError;
+use ms213x_proto::audio::{MixerMonitorSource, MixerParam, MixerState};
 use ms213x_proto::cfg::{
     AspectMode, CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile,
     MscfSource, XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks, prepare_runtime_edid,
@@ -21,8 +22,9 @@ use ms213x_proto::chip::ChipFamily;
 use ms213x_proto::edid::EdidSummary;
 use ms213x_proto::wire::{
     OpenCfgInfo, OpenCfgInfo2, cfg_edid_cmd_req, cfg_get_default_req, cfg_get_info_req,
-    cfg_get_info2_req, cfg_get_live_req, cfg_reset_ram_req, cfg_set_key_req, decode_cfg_edid_cmd,
-    decode_cfg_get_default, decode_cfg_get_info, decode_cfg_get_info2, decode_cfg_get_live,
+    cfg_get_info2_req, cfg_get_live_req, cfg_mixer_get_req, cfg_mixer_set_req, cfg_reset_ram_req,
+    cfg_set_key_req, decode_cfg_edid_cmd, decode_cfg_get_default, decode_cfg_get_info,
+    decode_cfg_get_info2, decode_cfg_get_live, decode_cfg_mixer_get, decode_cfg_mixer_set,
     decode_cfg_reset_ram, decode_cfg_set_key, encode_edid_stage_write_report, reply_payload,
 };
 
@@ -335,5 +337,65 @@ impl<T: Transport> Device<T> {
             volatile: true,
             summary: None,
         })
+    }
+
+    fn require_audio_mixer_caps(
+        &mut self,
+        writable: bool,
+    ) -> Result<(OpenCfgInfo, OpenCfgInfo2), ChipError> {
+        let info = if writable {
+            self.require_open_cfg_writable()?
+        } else {
+            self.require_open_cfg_readable()?
+        };
+        let info2 = self
+            .probe_open_cfg2()?
+            .ok_or(ChipError::OpenCfgUnsupportedFeature(
+                "audio mixer requires open firmware advertising CAP2_AUDIO_MIXER via 0xA0 0x06",
+            ))?;
+        if !info.caps.ext_codec || !info2.caps2.audio_mixer {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "audio mixer requires MS2131S open firmware with CJC8988 codec (CAP2_AUDIO_MIXER)",
+            ));
+        }
+        Ok((info, info2))
+    }
+
+    /// Read live MS2131S hardware audio mixer and CJC8988 codec state via `0xA0 0x07` (`MIXER_GET`).
+    pub fn read_mixer(&mut self) -> Result<MixerState, ChipError> {
+        let _ = self.require_audio_mixer_caps(false)?;
+        let framing = self.info.framing;
+        let req0 = cfg_mixer_get_req(framing, 0)?;
+        let rep0 = self.transport.xfer8(&req0)?;
+        let page0 = decode_cfg_mixer_get(0, &reply_payload(&rep0))?;
+
+        let req1 = cfg_mixer_get_req(framing, 1)?;
+        let rep1 = self.transport.xfer8(&req1)?;
+        let page1 = decode_cfg_mixer_get(1, &reply_payload(&rep1))?;
+
+        Ok(MixerState::from_pages(page0, page1)?)
+    }
+
+    /// Update one live MS2131S audio mixer or CJC8988 codec parameter via `0xA0 0x08` (`MIXER_SET`).
+    pub fn set_mixer_param(&mut self, param: MixerParam, val: u8) -> Result<u8, ChipError> {
+        param.validate_value(val)?;
+        let (_, info2) = self.require_audio_mixer_caps(true)?;
+        if param == MixerParam::Monitor
+            && MixerMonitorSource::from_raw(val).is_some_and(MixerMonitorSource::requires_uac_out)
+            && !info2.caps2.uac_out
+        {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "monitor=usb_out/mix_usb requires firmware built with -Duac_out=true (CAP2_UAC_OUT)",
+            ));
+        }
+        let req = cfg_mixer_set_req(self.info.framing, param, val)?;
+        let rep = self.transport.xfer8(&req)?;
+        Ok(decode_cfg_mixer_set(param, &reply_payload(&rep))?)
+    }
+
+    /// Reset live MS2131S audio mixer and CJC8988 codec settings to boot defaults via `0xA0 0x08 0xFF`.
+    pub fn reset_mixer(&mut self) -> Result<(), ChipError> {
+        let _ = self.set_mixer_param(MixerParam::Reset, 0)?;
+        Ok(())
     }
 }

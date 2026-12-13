@@ -27,8 +27,8 @@ SBIT(P3_4, 0xB0, 4);
 
 volatile __xdata uint8_t codec_i2c_busy;
 __xdata uint8_t mic_plugged;
+__xdata uint8_t codec_inited;
 static __xdata uint8_t mic_low_cnt;
-static __xdata uint8_t codec_inited;
 static __xdata uint8_t codec_retry_ticks;
 static __xdata uint8_t codec_retry_left;
 
@@ -227,6 +227,50 @@ static uint8_t i2c_read_reg(uint8_t dev, uint8_t reg) MS_SAMEBANK
     return val;
 }
 
+static uint8_t codec_i2c_acquire(void) MS_SAMEBANK
+{
+    uint8_t saved_mux;
+    uint8_t saved_ea;
+
+    /* Release SPI/ALT mux (PIN_MUX bits 4 and 7) for GPIO I2C on P2.3/P2.4.
+     * Publish codec_i2c_busy atomically so usb_isr HID SPI ops never clobber PIN_MUX. */
+    saved_ea = EA ? 1U : 0U;
+    EA = 0;
+    codec_i2c_busy = 1U;
+    saved_mux = XBYTE[REG_PIN_MUX];
+    XBYTE[REG_PIN_MUX] = saved_mux & (uint8_t)~0x90U;
+    if (saved_ea != 0U)
+        EA = 1;
+
+    i2c_sda_high();
+    i2c_scl_high();
+    delay_units(I2C_HALF_UNITS);
+    return saved_mux;
+}
+
+static void codec_i2c_release(uint8_t saved_mux) MS_SAMEBANK
+{
+    uint8_t saved_ea;
+
+    saved_ea = EA ? 1U : 0U;
+    EA = 0;
+    XBYTE[REG_PIN_MUX] = saved_mux;
+    codec_i2c_busy = 0U;
+    if (saved_ea != 0U)
+        EA = 1;
+}
+
+static void audio_mix2_apply_balance(uint8_t bal) MS_SAMEBANK
+{
+    if (bal == MIXER_DEF_BALANCE) {
+        XBYTE[REG_AUD_MIX_D286] = 0x09U;
+        XBYTE[REG_AUD_MIX_D287] = 0x00U;
+    } else {
+        XBYTE[REG_AUD_MIX_D286] = 0x08U;
+        XBYTE[REG_AUD_MIX_D287] = bal;
+    }
+}
+
 void audio_s_in_route(uint8_t sel) MS_SAMEBANK
 {
     if (sel == 11U) {
@@ -244,6 +288,171 @@ void audio_s_in_route(uint8_t sel) MS_SAMEBANK
         XBYTE[REG_AUD_MIX_D286] = 0x09U;
     }
     XBYTE[REG_SYS_F00D] |= 0x20U;
+}
+
+void audio_mixer_apply_route(void) MS_SAMEBANK
+{
+    uint8_t cap;
+    uint8_t mon;
+    uint8_t bal;
+    uint8_t is_6ch;
+    uint8_t want_pin_mux6 = 0U;
+    uint8_t saved_ea;
+
+    saved_ea = EA ? 1U : 0U;
+    EA = 0;
+    cap = mixer_state.capture_src;
+    mon = mixer_state.monitor_src;
+    bal = mixer_state.balance;
+#if MS_UAC_OUT
+    if (mixer_state.monitor_user_set == 0U && alt_aud_out != 0U)
+        mon = MIXER_MON_MIX_USB;
+#endif
+    if (saved_ea != 0U)
+        EA = 1;
+
+#if MS_UAC_6CH
+    is_6ch = (alt_aud != 0U) ? 1U : 0U;
+#else
+    is_6ch = (alt_aud == 3U) ? 1U : 0U;
+#endif
+
+    if (is_6ch != 0U) {
+        /* 6ch UAC must bypass 2ch MIX2 via MUX4=2 (HDMI RX direct). */
+        XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x03U) | 0x02U;
+    } else if (cap == MIXER_CAP_HDMI) {
+        XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x03U) | 0x02U;
+    } else if (cap == MIXER_CAP_MIC) {
+        /* Pure CJC8988 mic (I2SIN1/SD0 -> MUX3 -> ASRC3 -> MIX1 B -> MIX2 A -> MUX4=1). */
+        XBYTE[REG_AUD_MIX_D28D] = (XBYTE[REG_AUD_MIX_D28D] & (uint8_t)~0x78U) | 0x08U;
+        XBYTE[REG_AUD_MIX_D284] = 0x08U;
+        XBYTE[REG_AUD_MIX_D285] = 0xFFU;
+        XBYTE[REG_AUD_MIX_D286] = 0x08U;
+        XBYTE[REG_AUD_MIX_D287] = 0x00U;
+        XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x03U) | 0x01U;
+    } else if (cap == MIXER_CAP_MIX) {
+        /* Explicit HDMI + mic (+ line-in) mix with configurable MIX2 balance. */
+        XBYTE[REG_AUD_MIX_D28D] = (XBYTE[REG_AUD_MIX_D28D] & (uint8_t)~0x78U) | 0x08U;
+        XBYTE[REG_AUD_MIX_D284] = 0x09U;
+        XBYTE[REG_AUD_MIX_D285] = 0x00U;
+        audio_mix2_apply_balance(bal);
+        XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x03U) | 0x01U;
+    } else {
+        /* Auto mode: P0.6 mic detect selects route 6 vs route 11 with MIX2 balance. */
+        if (mic_plugged != 0U) {
+            XBYTE[REG_AUD_MIX_D28D] = (XBYTE[REG_AUD_MIX_D28D] & (uint8_t)~0x78U) | 0x08U;
+            XBYTE[REG_AUD_MIX_D284] = 0x09U;
+        } else {
+            XBYTE[REG_AUD_MIX_D28D] = (XBYTE[REG_AUD_MIX_D28D] & (uint8_t)~0x18U) | 0x08U;
+            XBYTE[REG_AUD_MIX_D284] = 0x08U;
+            XBYTE[REG_AUD_MIX_D285] = 0x00U;
+        }
+        audio_mix2_apply_balance(bal);
+        XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x03U) | 0x01U;
+    }
+
+    /* Headphone monitor routing: MUX5 (0xD28E[3:2]) + MIX3 (0xD288..0xD289). */
+    if (mon == MIXER_MON_MIX) {
+        XBYTE[REG_AUD_MIX_D288] = 0x08U;
+        XBYTE[REG_AUD_MIX_D289] = 0x00U;
+        XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x0CU) | 0x04U;
+#if MS_UAC_OUT
+    } else if (mon == MIXER_MON_USB_OUT) {
+        want_pin_mux6 = 0x40U;
+        XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x0CU) | 0x08U;
+        XBYTE[REG_DDC_PAD_F016] &= (uint8_t)~0x80U;
+    } else if (mon == MIXER_MON_MIX_USB) {
+        XBYTE[REG_AUD_MIX_D288] = (host_aud_out_mute != 0U) ? 0x08U : 0x09U;
+        XBYTE[REG_AUD_MIX_D289] = 0x00U;
+        XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x0CU) | 0x04U;
+#endif
+    } else {
+        XBYTE[REG_AUD_MIX_D288] = 0x08U;
+        XBYTE[REG_AUD_MIX_D289] = 0x00U;
+        XBYTE[REG_AUD_MIX_D28E] &= (uint8_t)~0x0CU;
+    }
+
+    if ((XBYTE[REG_PIN_MUX] & 0x40U) != want_pin_mux6) {
+        saved_ea = EA ? 1U : 0U;
+        EA = 0;
+#if MS_UAC_OUT
+        if (want_pin_mux6 != 0U)
+            XBYTE[REG_PIN_MUX] |= 0x40U;
+        else
+            XBYTE[REG_PIN_MUX] &= (uint8_t)~0x40U;
+#else
+        XBYTE[REG_PIN_MUX] &= (uint8_t)~0x40U;
+#endif
+        if (saved_ea != 0U)
+            EA = 1;
+    }
+
+    XBYTE[REG_SYS_F00D] |= 0x20U;
+}
+
+static void codec_write_mic_regs(uint8_t gain, uint8_t mute, uint8_t adc_vol) MS_SAMEBANK
+{
+    uint8_t pga = gain & 0x3FU;
+    uint8_t adc = adc_vol;
+
+    if (mute != 0U) {
+        pga |= 0x80U;
+        adc = 0x00U;
+    }
+    (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x01U, pga); /* R0 LINVOL + IPVU */
+    (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x03U, pga); /* R1 RINVOL + IPVU */
+    (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x2BU, adc); /* R21 LADC + ADCVU */
+    (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x2DU, adc); /* R22 RADC + ADCVU */
+}
+
+static void codec_write_hp_regs(uint8_t vol, uint8_t mute) MS_SAMEBANK
+{
+    if (mute != 0U || vol == 0U) {
+        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x15U, 0x00U); /* R10 LDAC mute */
+        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x17U, 0x00U); /* R11 RDAC mute */
+        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x0AU, 0x08U); /* R5 DACMU=1 */
+    } else {
+        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x0AU, 0x00U); /* R5 DACMU=0 */
+        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x15U, vol);   /* R10 LDAC + DACVU */
+        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x17U, vol);   /* R11 RDAC + DACVU */
+    }
+}
+
+void audio_mixer_sync(void)
+{
+    uint8_t dirty;
+    uint8_t mic_gain;
+    uint8_t mic_mute;
+    uint8_t adc_vol;
+    uint8_t hp_vol;
+    uint8_t hp_mute;
+    uint8_t saved_mux;
+
+    EA = 0;
+    dirty = mixer_dirty;
+    mixer_dirty = 0U;
+    mic_gain = mixer_state.mic_gain;
+    mic_mute = mixer_state.mic_mute;
+    adc_vol = mixer_state.adc_vol;
+    hp_vol = mixer_state.hp_vol;
+    hp_mute = mixer_state.hp_mute;
+#if MS_UAC_OUT
+    if (mixer_state.monitor_src == MIXER_MON_USB_OUT && host_aud_out_mute != 0U)
+        hp_mute = 1U;
+#endif
+    EA = 1;
+
+    if ((dirty & MIXER_DIRTY_ROUTE) != 0U)
+        audio_mixer_apply_route();
+
+    if ((dirty & (MIXER_DIRTY_MIC | MIXER_DIRTY_HP)) != 0U && codec_inited != 0U) {
+        saved_mux = codec_i2c_acquire();
+        if ((dirty & MIXER_DIRTY_MIC) != 0U)
+            codec_write_mic_regs(mic_gain, mic_mute, adc_vol);
+        if ((dirty & MIXER_DIRTY_HP) != 0U)
+            codec_write_hp_regs(hp_vol, hp_mute);
+        codec_i2c_release(saved_mux);
+    }
 }
 
 void audio_codec_hw_init(void) MS_SAMEBANK
@@ -269,27 +478,14 @@ void audio_codec_hw_init(void) MS_SAMEBANK
 void audio_codec_init(void)
 {
     uint8_t saved_mux;
-    uint8_t saved_ea;
     uint8_t i;
     uint8_t acks = 0U;
     uint8_t vol;
 
     XBYTE[REG_AUD_MCLK_D2A1] &= (uint8_t)~0x04U;
 
-    /* Release SPI/ALT mux (PIN_MUX bits 4 and 7) for GPIO I2C on P2.3/P2.4.
-     * Caller must have run spi_init() first so SPI CS# (P2.2) is driven high.
-     * Publish codec_i2c_busy atomically so usb_isr HID SPI ops never clobber PIN_MUX. */
-    saved_ea = EA ? 1U : 0U;
-    EA = 0;
-    codec_i2c_busy = 1U;
-    saved_mux = XBYTE[REG_PIN_MUX];
-    XBYTE[REG_PIN_MUX] = saved_mux & (uint8_t)~0x90U;
-    if (saved_ea != 0U)
-        EA = 1;
-
-    i2c_sda_high();
-    i2c_scl_high();
-    delay_units(I2C_HALF_UNITS);
+    /* Caller must have run spi_init() first so SPI CS# (P2.2) is driven high. */
+    saved_mux = codec_i2c_acquire();
 
     i2c_bus_clear();
     for (i = 0U; i < 30U; i++) {
@@ -317,14 +513,16 @@ void audio_codec_init(void)
             (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x17U, vol);
             delay_units(1U);
         }
+        /* Re-apply any runtime mixer overrides set before delayed CJC8988 POR. */
+        if (mixer_state.mic_gain != MIXER_DEF_MIC_GAIN
+            || mixer_state.mic_mute != 0U
+            || mixer_state.adc_vol != MIXER_DEF_ADC_VOL)
+            mixer_dirty |= MIXER_DIRTY_MIC;
+        if (mixer_state.hp_vol != MIXER_DEF_HP_VOL || mixer_state.hp_mute != 0U)
+            mixer_dirty |= MIXER_DIRTY_HP;
     }
 
-    saved_ea = EA ? 1U : 0U;
-    EA = 0;
-    XBYTE[REG_PIN_MUX] = saved_mux;
-    codec_i2c_busy = 0U;
-    if (saved_ea != 0U)
-        EA = 1;
+    codec_i2c_release(saved_mux);
 }
 
 void audio_codec_poll(void)
@@ -343,26 +541,30 @@ void audio_codec_poll(void)
             mic_low_cnt++;
             if (mic_low_cnt >= MIC_PLUG_DEBOUNCE) {
                 mic_plugged = 1U;
+                if (mixer_state.capture_src == MIXER_CAP_AUTO) {
 #if MS_UAC_6CH
-                if (alt_aud == 0U)
-                    audio_s_in_route(11U);
+                    if (alt_aud == 0U)
+                        audio_mixer_apply_route();
 #else
-                if (alt_aud != 3U)
-                    audio_s_in_route(11U);
+                    if (alt_aud != 3U)
+                        audio_mixer_apply_route();
 #endif
+                }
             }
         }
     } else {
         mic_low_cnt = 0U;
         if (mic_plugged != 0U) {
             mic_plugged = 0U;
+            if (mixer_state.capture_src == MIXER_CAP_AUTO) {
 #if MS_UAC_6CH
-            if (alt_aud == 0U)
-                audio_s_in_route(6U);
+                if (alt_aud == 0U)
+                    audio_mixer_apply_route();
 #else
-            if (alt_aud != 3U)
-                audio_s_in_route(6U);
+                if (alt_aud != 3U)
+                    audio_mixer_apply_route();
 #endif
+            }
         }
     }
 }

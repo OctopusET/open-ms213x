@@ -51,9 +51,68 @@ void audio_spdif_i2s_sync(void);
 #endif
 
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+enum mixer_capture_src {
+    MIXER_CAP_AUTO = 0,
+    MIXER_CAP_HDMI = 1,
+    MIXER_CAP_MIC  = 2,
+    MIXER_CAP_MIX  = 3,
+};
+
+enum mixer_monitor_src {
+    MIXER_MON_HDMI    = 0,
+    MIXER_MON_MIX     = 1,
+    MIXER_MON_USB_OUT = 2,
+    MIXER_MON_MIX_USB = 3,
+};
+
+enum mixer_param_id {
+    MIXER_PARAM_CAPTURE  = 0,
+    MIXER_PARAM_MONITOR  = 1,
+    MIXER_PARAM_BALANCE  = 2,
+    MIXER_PARAM_MIC_GAIN = 3,
+    MIXER_PARAM_MIC_MUTE = 4,
+    MIXER_PARAM_ADC_VOL  = 5,
+    MIXER_PARAM_HP_VOL   = 6,
+    MIXER_PARAM_HP_MUTE  = 7,
+    MIXER_PARAM_RESET    = 0xFF,
+};
+
+enum mixer_dirty_flag {
+    MIXER_DIRTY_ROUTE = 0x01,
+    MIXER_DIRTY_MIC   = 0x02,
+    MIXER_DIRTY_HP    = 0x04,
+};
+
+#define MIXER_DEF_BALANCE       128U
+#define MIXER_DEF_MIC_GAIN      0x23U   /* CJC8988 R0/R1: +9.00 dB PGA */
+#define MIXER_DEF_ADC_VOL       0xC3U   /* CJC8988 R21/R22: 0.0 dB ADC */
+#define MIXER_DEF_HP_VOL        0xE8U   /* CJC8988 R10/R11: -11.5 dB DAC */
+
+struct audio_mixer_state {
+    uint8_t capture_src;
+    uint8_t monitor_src;
+    uint8_t balance;
+    uint8_t mic_gain;
+    uint8_t mic_mute;
+    uint8_t adc_vol;
+    uint8_t hp_vol;
+    uint8_t hp_mute;
+    uint8_t monitor_user_set;
+};
+
+extern __xdata struct audio_mixer_state mixer_state;
+extern volatile __xdata uint8_t mixer_dirty;
+extern __xdata uint8_t mic_plugged;
+extern __xdata uint8_t codec_inited;
 extern volatile __xdata uint8_t codec_i2c_busy;
+
 void audio_codec_init(void);
 void audio_codec_poll(void);
+void audio_mixer_sync(void);
+#endif
+
+#if MS_IS_S_SERIES && MS_UAC_OUT
+void audio_s_apply_out_alt(void);
 #endif
 
 #endif /* AUDIO_H */
