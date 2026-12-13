@@ -1,0 +1,534 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "ms213x.h"
+#include "reg_sys.h"
+#include "reg_video.h"
+#include "config.h"
+#include "cfg.h"
+#include "irq.h"
+#include "board.h"
+#include "dwc3.h"
+#include "uvc.h"
+#include "uac.h"
+#include "video.h"
+#include "video_internal.h"
+#include "mjpeg.h"
+#include "scaler.h"
+#include "audio.h"
+#if MS_HAS_HDMI_TX
+#include "hdmi_tx.h"
+#include "edid_filter.h"
+#endif
+#include "nosig_overlay.h"
+
+/* Full 15-entry progressive mode table (315 B in CONST, 0 B XRAM) */
+const __code struct video_timing video_modes[VIDEO_NUM_MODES] = {
+    VIDEO_MODES_INIT
+};
+
+__xdata struct video_timing in_timing;
+__xdata struct video_timing out_timing;
+__xdata uint16_t in_vfreq_x100;
+__xdata uint8_t in_predec_4k;
+static __xdata uint32_t vid_pclk32;
+static __xdata uint8_t usb_was_asleep;
+
+void copy_timing_code(__xdata struct video_timing *dst,
+                      const __code struct video_timing *src)
+{
+    dst->polarity   = src->polarity;
+    dst->htotal     = src->htotal;
+    dst->vtotal     = src->vtotal;
+    dst->hactive    = src->hactive;
+    dst->vactive    = src->vactive;
+    dst->pixclk     = src->pixclk;
+    dst->vfreq      = src->vfreq;
+    dst->hoffset    = src->hoffset;
+    dst->voffset    = src->voffset;
+    dst->hsyncwidth = src->hsyncwidth;
+    dst->vsyncwidth = src->vsyncwidth;
+}
+
+void video_reset_in_timing_1080p(void)
+{
+    copy_timing_code(&in_timing, &video_modes[VIDEO_MODE_1080P_IDX]);
+}
+
+void f5ed_f5cf_enable(uint8_t on)
+{
+    if (on != 0U) {
+        XBYTE[REG_RX_F5ED] |= 0x01U;
+        delay_units(200U);
+        XBYTE[REG_RX_F5CF] &= (uint8_t)~0x20U;
+    } else {
+        XBYTE[REG_RX_F5CF] |= 0x20U;
+        XBYTE[REG_RX_F5ED] &= (uint8_t)~0x01U;
+    }
+}
+
+void scale_in_pixclk_dc(uint8_t cd) MS_SAMEBANK
+{
+    if (cd == 1U) {
+        vid_pclk32 = (uint32_t)in_timing.pixclk << 2;
+        in_timing.pixclk = (uint16_t)(vid_pclk32 / 5UL);
+    } else if (cd == 2U) {
+        vid_pclk32 = (uint32_t)in_timing.pixclk << 1;
+        in_timing.pixclk = (uint16_t)(vid_pclk32 / 3UL);
+    } else if (cd >= 3U) {
+        in_timing.pixclk >>= 1;
+    }
+}
+
+uint8_t clamp_settle_ms(uint16_t fps, uint8_t max_ms) MS_SAMEBANK
+{
+    uint16_t ms;
+
+    if (fps == 0U)
+        return max_ms;
+    ms = 1000U / fps;
+    if (ms < 1U)
+        return 1U;
+    if (ms > max_ms)
+        return max_ms;
+    return (uint8_t)ms;
+}
+
+/* Stock peaking control (REG_SHARPNESS[0]): off in MJPEG, raw bypass, or RGB24 bypass. */
+void sharpness_apply(void)
+{
+    uint8_t on = 0U;
+
+    if (cfg_live.sharpness != 0U
+        && cur_format != UVC_FMT_MJPEG
+        && (raw_bypass_mode & RAW_BYPASS_VEHC_BIT) == 0U
+#if MS_IS_S_SERIES
+        && s_rgb24_bypass_active() == 0U
+#endif
+    ) {
+        on = 1U;
+    }
+    if (on != 0U)
+        XBYTE[REG_SHARPNESS] |= 0x01U;
+    else
+        XBYTE[REG_SHARPNESS] &= (uint8_t)~0x01U;
+}
+
+/* Clean VEHC bypass and sharpness policy:
+ * - Sharpness driven by cfg_live.sharpness (off by default, eliminates stock ringing halos).
+ * - Always bypass VEHC (LUMA_PROC/CHROMA_PROC = 0x11) in raw_bypass_mode, S-series
+ *   transparent RGB24 bypass, or whenever PU sliders are neutral and stock MJPEG VEHC
+ *   midpoint mode is off (avoids neutral VEHC -1 LSB chroma loss on YCbCr/limited video).
+ * - Engage VEHC (0x00) only when any PU slider moves off 50 or stock MJPEG VEHC mode is on. */
+void vehc_range_apply(void)
+{
+    uint8_t pu_neutral;
+
+    sharpness_apply();
+    if ((raw_bypass_mode & RAW_BYPASS_VEHC_BIT) != 0U
+#if MS_IS_S_SERIES
+        || s_rgb24_bypass_active() != 0U
+#endif
+    ) {
+#if !MS_IS_S_SERIES
+        XBYTE[REG_SCALER_STROBE] |= 0x80U;
+#endif
+        XBYTE[REG_LUMA_PROC]      = 0x11U;
+        XBYTE[REG_CHROMA_PROC]    = 0x11U;
+        return;
+    }
+#if !MS_IS_S_SERIES
+    XBYTE[REG_SCALER_STROBE] &= (uint8_t)~0x80U;
+#endif
+
+    pu_neutral = (pu_val[0] == 50U && pu_val[1] == 50U
+               && pu_val[2] == 50U && pu_val[3] == 50U) ? 1U : 0U;
+    if (pu_neutral == 0U
+        || (cfg_live.mjpeg_vehc_mode != 0U && cur_format == UVC_FMT_MJPEG)) {
+        XBYTE[REG_LUMA_PROC]   = 0x00U;
+        XBYTE[REG_CHROMA_PROC] = 0x00U;
+    } else {
+        XBYTE[REG_LUMA_PROC]   = 0x11U;
+        XBYTE[REG_CHROMA_PROC] = 0x11U;
+    }
+}
+
+static uint8_t vehc_scale_pu(uint8_t v, uint8_t bias) MS_SAMEBANK
+{
+    uint16_t num;
+
+    if (v < 50U) {
+        num = (uint16_t)v * 128U + 25U;
+    } else {
+        num = (uint16_t)(v - 50U) * 127U + 25U;
+        bias ^= 0x80U;
+    }
+    return (uint8_t)((uint8_t)(num / 50U) + bias);
+}
+
+void vehc_apply_pu(uint8_t dirty_mask, uint8_t brt, uint8_t con, uint8_t hue, uint8_t sat)
+{
+    if (cfg_live.mjpeg_vehc_mode != 0U
+        && cur_format == UVC_FMT_MJPEG
+        && brt == 50U && con == 50U && hue == 50U && sat == 50U) {
+        if (dirty_mask & 0x01U) XBYTE[REG_BRIGHTNESS] = (uint8_t)(256U - 11U);
+        if (dirty_mask & 0x02U) XBYTE[REG_CONTRAST]   = 148U;
+        if (dirty_mask & 0x04U) XBYTE[REG_HUE]        = 0U;
+        if (dirty_mask & 0x08U) XBYTE[REG_SATURATION] = 180U;
+        return;
+    }
+    /* Neutral calibration gains: brightness=0, contrast=128, saturation=128, hue=0. */
+    if (dirty_mask & 0x01U) XBYTE[REG_BRIGHTNESS] = vehc_scale_pu(brt, 0x80U);
+    if (dirty_mask & 0x02U) XBYTE[REG_CONTRAST]   = vehc_scale_pu(con, 0x00U);
+    if (dirty_mask & 0x04U) XBYTE[REG_HUE]        = vehc_scale_pu(hue, 0x80U);
+    if (dirty_mask & 0x08U) XBYTE[REG_SATURATION] = vehc_scale_pu(sat, 0x00U);
+}
+
+void video_init(void)
+{
+    video_hw_pre_rx_init();
+    hdmirx_init((uint32_t)MS_CPU_MHZ * 1000000UL);
+    video_hw_post_rx_init();
+
+    XBYTE[REG_PIC_F6B5]   &= (uint8_t)~0x02U;
+    XBYTE[REG_PIC_F6B4]    = 0x7AU;
+    pu_val[0] = cfg_live.pu_def[0];
+    pu_val[1] = cfg_live.pu_def[1];
+    pu_val[2] = cfg_live.pu_def[2];
+    pu_val[3] = cfg_live.pu_def[3];
+    XBYTE[REG_SHARPNESS]   = 0x00U;
+    vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
+    vehc_range_apply();
+    XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+    XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
+
+    in_predec_4k = 0U;
+    usb_was_asleep = 0U;
+    mjpeg_init();
+    audio_init();
+#if MS_HAS_HDMI_TX
+    hdmi_tx_init();
+    edid_filter_init();
+#endif
+    video_reset_in_timing_1080p();
+    copy_timing_code(&out_timing, &video_modes[VIDEO_MODE_1080P_IDX]);
+    in_vfreq_x100 = 6000U;
+    stream_fps = 60U;
+    scaler_window_apply();
+    out_timing_apply(&out_timing);
+
+    video_hw_idle_park();
+    edid_init();
+
+#if MS_IS_S_SERIES
+    XBYTE[REG_CAPTURE_CTL] &= 0x0CU;
+#else
+    XBYTE[REG_CAPTURE_CTL] = 0x00U;
+#endif
+    video_running = 0U;
+    EX1 = 1;
+}
+
+void video_restart_finish(uint8_t saved_st)
+{
+    (void)saved_st;
+#if MS_HAS_OVERLAY
+    if (overlay_ready() != 0U) {
+        video_mute_set(0U);
+    } else
+#endif
+    if (signal_present == 0U || av_muted != 0U) {
+        XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+        video_mute_set(1U);
+    } else {
+        video_mute_set(0U);
+    }
+
+    {
+        uint8_t saved_ea = EA ? 1U : 0U;
+        EA = 0;
+        frame_count = 0U;
+        if (saved_ea != 0U)
+            EA = 1;
+    }
+}
+
+uint8_t video_capture_pause(void)
+{
+    if (video_running == 0U || (XBYTE[REG_SYS_F004] & 0x01U) == 0U)
+        return 0U;
+    video_capture_pause_hw();
+    return 1U;
+}
+
+/* Main-loop stream/PU/UAC sync (placed in BANK0 to preserve HOME headroom). */
+void stream_state_sync(void)
+{
+    uint8_t want;
+    uint8_t live;
+    uint8_t dirty;
+#if MS_IS_S_SERIES
+    uint8_t vrun;
+    uint8_t stop_pend;
+#endif
+    uint8_t b, c, h, s;
+    uint8_t saved_st;
+    uint8_t asleep;
+    __xdata uint8_t settle_ms;
+
+    EA = 0;
+    asleep = dwc.dev_asleep;
+    EA = 1;
+    if (asleep != 0U) {
+        if (usb_was_asleep == 0U) {
+            usb_was_asleep = 1U;
+            audio_mute_update();
+            if (video_running != 0U) {
+                video_running = 0U;
+                video_path_stop();
+            }
+        }
+        return;
+    }
+    if (usb_was_asleep != 0U) {
+        usb_was_asleep = 0U;
+        EA = 0;
+        aud_mute_dirty = 1U;
+#if MS_IS_S_SERIES
+        aud_cfg_dirty = 1U;
+#endif
+        vs_dirty = 1U;
+        EA = 1;
+    }
+
+#if MS_IS_S_SERIES
+    /* Apply S-series UAC alt rate/channel/bitwidth updates outside EA=0, keeping
+     * aud_cfg_dirty set until hardware setup completes so ISO IN never starts early. */
+    if (aud_cfg_dirty != 0U) {
+        uint8_t applied_alt;
+        EA = 0;
+        applied_alt = alt_aud;
+        EA = 1;
+        audio_s_apply_alt();
+        EA = 0;
+        if (alt_aud == applied_alt)
+            aud_cfg_dirty = 0U;
+        EA = 1;
+    }
+#endif
+
+    if (aud_mute_dirty != 0U) {
+        EA = 0;
+        aud_mute_dirty = 0U;
+        EA = 1;
+        audio_mute_update();
+    }
+
+    /* Apply PU VEHC updates in main loop; exit/enter auto RGB24 bypass on neutrality edge. */
+    if (pu_dirty != 0U) {
+        EA = 0;
+        dirty = pu_dirty;
+        pu_dirty = 0U;
+        b = pu_val[0];
+        c = pu_val[1];
+        h = pu_val[2];
+        s = pu_val[3];
+        EA = 1;
+        vehc_apply_pu(dirty, b, c, h, s);
+        vehc_range_apply();
+#if MS_IS_S_SERIES
+        s_rgb24_bypass_sync_pu(b, c, h, s);
+#endif
+    }
+
+    /* Keep EA=0 strictly around shared DWC3/EP7 handoffs, never across PLL/video spins. */
+    want = uvc_want_stream();
+    EA = 0;
+    if (want != 0U) {
+        if (dwc.usb_state == USB_STATE_CONFIGURED
+            && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_ENABLED)
+            && !(dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED)) {
+            uvc_stream_start(0U);
+        }
+    } else {
+        if ((dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED)
+            || stream_live != 0U) {
+            uvc_stream_stop_ep7();
+        }
+    }
+    live = stream_live;
+    dirty = vs_dirty;
+#if MS_IS_S_SERIES
+    vrun = video_running;
+    stop_pend = video_stop_pending;
+    if (stop_pend != 0U)
+        video_stop_pending = 0U;
+    if (dirty != 0U && vrun == 0U && live != 0U && want != 0U)
+        vs_dirty = 0U;
+#else
+    if (dirty != 0U && video_running == 0U && live != 0U && want != 0U)
+        vs_dirty = 0U;
+#endif
+    EA = 1;
+
+#if MS_IS_S_SERIES
+    if ((vrun != 0U || stop_pend != 0U) && (live == 0U || want == 0U)) {
+        video_running = 0U;
+        video_path_stop();
+        return;
+    }
+    if (vrun == 0U && live != 0U && want != 0U) {
+        if (stop_pend != 0U)
+            video_path_stop();
+        overlay_prepare();
+        if (OVERLAY_OR_ACTIVE(dirty != 0U || stop_pend != 0U))
+            frame_rate_apply();
+#else
+    if (video_running != 0U && (live == 0U || want == 0U)) {
+        video_running = 0U;
+        video_path_stop();
+        return;
+    }
+    if (video_running == 0U && live != 0U && want != 0U) {
+        if (dirty != 0U)
+            frame_rate_apply();
+#endif
+        saved_st = video_restart_begin(&settle_ms);
+        video_running = 1U;
+        /* Keep USB INT0 and timers responsive across the frame settle delay. */
+        while (settle_ms != 0U) {
+            if (stream_live == 0U || uvc_want_stream() == 0U || vs_dirty != 0U
+#if MS_IS_S_SERIES
+                || video_stop_pending != 0U
+#endif
+                )
+                break;
+            spin2(1U);
+            settle_ms--;
+        }
+        want = uvc_want_stream();
+        EA = 0;
+        live = stream_live;
+        dirty = vs_dirty;
+#if MS_IS_S_SERIES
+        stop_pend = video_stop_pending;
+        if (live == 0U || want == 0U || dirty != 0U || stop_pend != 0U)
+            video_stop_pending = 0U;
+#endif
+        EA = 1;
+#if MS_IS_S_SERIES
+        if (live != 0U && want != 0U && dirty == 0U && stop_pend == 0U) {
+#else
+        if (live != 0U && want != 0U && dirty == 0U) {
+#endif
+            video_restart_finish(saved_st);
+        } else {
+            video_running = 0U;
+            video_path_stop();
+        }
+        return;
+    }
+#if MS_IS_S_SERIES
+    if (dirty != 0U && vrun != 0U && live != 0U && want != 0U) {
+#else
+    if (dirty != 0U && video_running != 0U && live != 0U && want != 0U) {
+#endif
+        video_running = 0U;
+        video_path_stop();
+    }
+}
+
+/* Main-loop config consumer body (BANK0): applies snapshot claimed under EA=0 in cfg.c. */
+void cfg_apply_claimed(void)
+{
+    uint8_t dirty = cfg_claim.dirty;
+    uint8_t dirty2 = cfg_claim.dirty2;
+    uint8_t pu_mask = cfg_claim.pu_mask;
+    uint8_t b, c, h, s;
+    uint8_t q_def;
+    uint8_t row;
+
+    if (dirty & CFG_DIRTY_NOSIG) {
+        nosig_mode = cfg_live.nosig_mode;
+        if (signal_present == 0U && video_running != 0U)
+            uvc_mark_vs_dirty();
+    }
+
+    if (dirty & CFG_DIRTY_PU) {
+        b = cfg_live.pu_def[0];
+        c = cfg_live.pu_def[1];
+        h = cfg_live.pu_def[2];
+        s = cfg_live.pu_def[3];
+        EA = 0;
+        if (pu_mask & 0x01U) pu_val[0] = b;
+        if (pu_mask & 0x02U) pu_val[1] = c;
+        if (pu_mask & 0x04U) pu_val[2] = h;
+        if (pu_mask & 0x08U) pu_val[3] = s;
+        EA = 1;
+    }
+
+    if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC | CFG_DIRTY_SHARPNESS)) {
+        EA = 0;
+        b = pu_val[0];
+        c = pu_val[1];
+        h = pu_val[2];
+        s = pu_val[3];
+        EA = 1;
+    } else {
+        b = 50U;
+        c = 50U;
+        h = 50U;
+        s = 50U;
+    }
+
+    if (dirty & CFG_DIRTY_RAW_BYPASS) {
+        raw_bypass_mode = cfg_live.raw_bypass_mode;
+        hdmi_rx_reapply_raw_bypass();
+    }
+
+    if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
+        uint8_t apply_mask = (dirty & CFG_DIRTY_MJPEG_VEHC) ? 0x0FU : pu_mask;
+        if (apply_mask != 0U)
+            vehc_apply_pu(apply_mask, b, c, h, s);
+    }
+
+    if (dirty & (CFG_DIRTY_SHARPNESS | CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
+        vehc_range_apply();
+#if MS_IS_S_SERIES
+        if ((dirty & CFG_DIRTY_PU) != 0U)
+            s_rgb24_bypass_sync_pu(b, c, h, s);
+#endif
+    }
+
+    if (dirty & CFG_DIRTY_MJPEG_Q) {
+        q_def = cfg_live.mjpeg_q_default;
+        row = (q_def >= 1U && q_def <= MJPEG_QTAB_ROWS)
+            ? (uint8_t)(q_def - 1U)
+            : uvc_qtab_req;
+        if (row != mjpeg_qtab_row)
+            mjpeg_qtab_load(row);
+    }
+
+#if MS_SPDIF_CAPABLE
+    if (dirty & CFG_DIRTY_SPDIF)
+        audio_spdif_i2s_sync();
+#endif
+
+#if MS_HAS_HDMI_TX
+    if (dirty & CFG_DIRTY_EDID)
+        edid_filter_on_mode_change();
+#endif
+
+    if (dirty2 & CFG_DIRTY2_EDID_CMD)
+        edid_apply_runtime_cmd(cfg_claim.edid_act, cfg_claim.edid_hold);
+
+#if MS_ASPECT_CAPABLE
+    if (dirty2 & CFG_DIRTY2_ASPECT) {
+        video_aspect_reapply();
+    } else
+#endif
+    if (dirty2 & CFG_DIRTY2_DEINT) {
+        uint8_t cap_active = video_capture_pause();
+        scaler_window_apply();
+        if (cap_active != 0U)
+            video_capture_resume();
+    }
+}

@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef VIDEO_INTERNAL_H
+#define VIDEO_INTERNAL_H
+
+#include <stdint.h>
+#include "ms213x.h"
+#include "config.h"
+
+/* BANK0-internal helpers shared between video_common.c and video_v2.c / video_v3.c. */
+void scale_in_pixclk_dc(uint8_t cd) MS_SAMEBANK;
+uint8_t clamp_settle_ms(uint16_t fps, uint8_t max_ms) MS_SAMEBANK;
+void video_hw_pre_rx_init(void) MS_SAMEBANK;
+void video_hw_post_rx_init(void) MS_SAMEBANK;
+void video_hw_idle_park(void) MS_SAMEBANK;
+
+#if MS_IS_S_SERIES
+uint8_t s_rgb24_bypass_active(void) MS_SAMEBANK;
+void s_rgb24_bypass_sync_pu(uint8_t b, uint8_t c, uint8_t h, uint8_t s) MS_SAMEBANK;
+#endif
+
+#endif /* VIDEO_INTERNAL_H */

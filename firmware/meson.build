@@ -137,6 +137,7 @@ if build_firmware
 
   fw_headers = files(
     'include/audio.h',
+    'include/audio_internal.h',
     'include/board.h',
     'include/cfg.h',
     'include/config.h',
@@ -164,14 +165,17 @@ if build_firmware
     'include/usb_desc.h',
     'include/uvc.h',
     'include/video.h',
+    'include/video_internal.h',
   )
 
   fw_isr_srcs = [
     'irq', 'sfr_win', 'spi', 'dwc3', 'usb', 'usb_desc',
     'cfg_blob', 'cfg', 'hid', 'uvc', 'uac',
   ]
-  fw_bank0_srcs = ['video', 'scaler', 'mjpeg']
-  fw_bank1_base_srcs = ['hdmi_rx', 'edid', 'audio']
+  fw_bank0_v2_srcs = ['video_common', 'video_v2', 'scaler_v2', 'mjpeg']
+  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3', 'mjpeg']
+  fw_bank1_v2_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v2']
+  fw_bank1_v3_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v3']
 
   if build_host
     ms213x_test_env = {'MS213X': ms213x_bin_path}
@@ -451,6 +455,7 @@ if build_firmware
   foreach vname : selected_variants
     spec = variant_specs[vname]
     v_banked = spec['banked'] == 1
+    v_s_series = spec['s_series'] == 1
     v_target = spec['target']
     v_prefix = vname + '__'
 
@@ -530,7 +535,7 @@ if build_firmware
       isr_rels += [obj[0]]
     endforeach
 
-    bank0_srcs = fw_bank0_srcs
+    bank0_srcs = v_s_series ? fw_bank0_v3_srcs : fw_bank0_v2_srcs
     if spec['osd'] == 1
       bank0_srcs += ['osd']
     endif
@@ -550,7 +555,10 @@ if build_firmware
       bank0_rels += [obj[0]]
     endforeach
 
-    bank1_srcs = fw_bank1_base_srcs
+    bank1_srcs = v_s_series ? fw_bank1_v3_srcs : fw_bank1_v2_srcs
+    if v_s_series and spec['ext_codec'] == 1
+      bank1_srcs += ['codec_cjc8988']
+    endif
     if spec['hdmi_tx'] == 1
       bank1_srcs += ['hdmi_tx', 'edid_filter']
     endif

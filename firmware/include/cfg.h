@@ -167,7 +167,7 @@ struct ms_cfg_blob {
 /* Defined in isolated TU src/cfg_blob.c; read ONLY via volatile __code pointer in cfg.c. */
 extern const __code struct ms_cfg_blob ms_cfg_default;
 
-/* Atomic main-loop claim snapshot handed from cfg.c (HOME) to video.c (BANK0). */
+/* Atomic main-loop claim snapshot handed from cfg.c (HOME) to video_common.c (BANK0). */
 struct ms_cfg_claim {
     uint8_t dirty;
     uint8_t dirty2;
