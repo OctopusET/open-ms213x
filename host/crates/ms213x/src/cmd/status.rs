@@ -198,7 +198,6 @@ mod tests {
             );
         }
 
-        // Open firmware warns below 50 ms, silent at >= 50 ms.
         assert!(watch_interval_warning(None, false).is_none());
         let open_warn = watch_interval_warning(Some(49), false).expect("open warn");
         assert!(open_warn.contains("open firmware"));
@@ -206,7 +205,6 @@ mod tests {
         assert!(watch_interval_warning(Some(50), false).is_none());
         assert!(watch_interval_warning(Some(100), false).is_none());
 
-        // Stock firmware warns below 200 ms, silent at >= 200 ms.
         assert!(watch_interval_warning(None, true).is_none());
         let stock_warn = watch_interval_warning(Some(100), true).expect("stock warn");
         assert!(stock_warn.contains("stock firmware"));

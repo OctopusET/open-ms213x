@@ -38,7 +38,6 @@ use crate::error::ChipError;
 
 const MAX_TORN_READ_RETRIES: u8 = 3;
 
-/// Result of a strictly read-only live EDID read attempt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum EdidReadResult {
@@ -56,7 +55,6 @@ pub enum EdidReadResult {
     },
 }
 
-/// Complete live telemetry snapshot from a connected MS213x / MS213xS device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveStatus {
     pub family: ChipFamily,
@@ -112,7 +110,6 @@ impl<T: Transport> Device<T> {
             }
         }
 
-        // If hardware EDID_GATE (0xF062 bit 7) is already open, read 0xF900..0xFAFF without writing.
         if (edid_gate & EDID_GATE_OPEN_BIT) != 0 {
             let hw_edid = self.read_xdata(0xF900, 512)?;
             if let Some(best) = scan_edids(&hw_edid).into_iter().next() {
@@ -154,7 +151,6 @@ impl<T: Transport> Device<T> {
         let md_val = self.read_xdata_u32_le(REG_MD_VAL)?;
         let md_vtl = self.read_xdata_u32_le(REG_MD_VTL)?;
 
-        // Contiguous 32-byte timing porch block 0xE180..0xE19F (8 aligned reads).
         let porch = self.read_xdata(REG_MD_STS, 32)?;
         let p_u32 = |addr: u16| -> u32 {
             let off = usize::from(addr - REG_MD_STS);
@@ -252,7 +248,6 @@ impl<T: Transport> Device<T> {
         Ok((md_sts_before, hdmi_regs, audio_regs, md_sts_after))
     }
 
-    /// Read live HDMI RX, audio, scaler/OTG, picture controls, MJPEG, TX loop-out, and OSD telemetry.
     pub fn read_status(&mut self) -> Result<LiveStatus, ChipError> {
         if self.info.family == ChipFamily::V1 {
             return Err(ChipError::Unsupported(

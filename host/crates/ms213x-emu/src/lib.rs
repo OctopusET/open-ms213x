@@ -2,9 +2,6 @@
 
 #![forbid(unsafe_code)]
 
-//! 8051 CPU core, unified MS213x/MS213xS peripheral models, USB host harness,
-//! `ucsim_51` cross-checkers, and offline firmware regression test suites.
-
 pub mod cpu;
 pub mod fixtures;
 pub mod periph;
@@ -17,7 +14,6 @@ use ms213x_fwtool::FwtoolError;
 use ms213x_proto::ProtoError;
 use thiserror::Error;
 
-/// Errors returned by `ms213x-emu` core, runners, and regression suites.
 #[derive(Debug, Error)]
 pub enum EmuError {
     #[error("I/O error on {path}: {source}")]

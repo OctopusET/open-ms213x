@@ -1056,7 +1056,6 @@ mod tests {
             other => panic!("expected Patch, got {other:?}"),
         }
 
-        // Offline commands reject USB device selectors at parse time.
         assert!(
             Cli::try_parse_from([
                 "ms213x", "patch", "--port", "1-2", "in.bin", "-o", "out.bin"
@@ -1283,7 +1282,6 @@ mod tests {
             }
         ));
 
-        // Mutually exclusive <FILE> and --preset, and at least one is required.
         assert!(
             Cli::try_parse_from([
                 "ms213x",
@@ -1371,7 +1369,6 @@ mod tests {
             }
         ));
 
-        // Bare --watch and -w default to 100 ms.
         let bare_watch = Cli::try_parse_from(["ms213x", "status", "--watch"]).unwrap();
         assert!(matches!(
             bare_watch.command,
@@ -1421,7 +1418,6 @@ mod tests {
             }
         ));
 
-        // Reject out-of-range --watch values with actionable message.
         for bad in ["0", "19", "60001"] {
             let err = Cli::try_parse_from(["ms213x", "status", "--watch", bad]).unwrap_err();
             let rendered = err.to_string();
@@ -1432,7 +1428,6 @@ mod tests {
             );
         }
 
-        // --force requires --full
         assert!(Cli::try_parse_from(["ms213x", "status", "--force"]).is_err());
     }
 
@@ -1549,7 +1544,6 @@ mod tests {
             other => panic!("expected Write, got {other:?}"),
         }
 
-        // idata is not a valid WriteSpace
         assert!(Cli::try_parse_from(["ms213x", "write", "idata", "0x10", "0x01"]).is_err());
     }
 }

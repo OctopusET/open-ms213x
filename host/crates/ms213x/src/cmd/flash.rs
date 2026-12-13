@@ -12,7 +12,6 @@ use ms213x_proto::image::validate_flash_image;
 
 use crate::{CliError, output};
 
-/// CLI arguments for `ms213x flash`.
 #[derive(Debug, Clone)]
 pub struct FlashCliArgs {
     pub image: Option<PathBuf>,
@@ -213,8 +212,6 @@ where
         return Ok(if report.matched == Some(false) { 1 } else { 0 });
     }
 
-    // Live flash mode: validate arguments, backup requirement, offline image integrity,
-    // and non-TTY confirmation gate BEFORE touching USB.
     let Some(image_path) = args.image else {
         return Err(CliError::usage(
             "IMAGE path is required unless --dry-run is specified",
@@ -390,7 +387,6 @@ mod tests {
             .with_unshifted_report1_in_hid_only(true);
         let backend = MockBackend::new(vec![dev]);
 
-        // Dry-run matches backup and saves dump.
         let rc = run_with_backend(
             &backend,
             &DeviceSelector::default(),
@@ -418,7 +414,6 @@ mod tests {
         assert_eq!(rc, 0);
         assert_eq!(std::fs::read(&dump_path).unwrap(), old_img);
 
-        // Live flash without --yes in non-TTY fails cleanly before touching USB.
         let err_tty = run_with_backend(
             &backend,
             &DeviceSelector::default(),
@@ -445,7 +440,6 @@ mod tests {
         .unwrap_err();
         assert!(err_tty.message.contains("--yes"));
 
-        // Live flash with --yes succeeds and verifies 100% SHA-256.
         let rc_flash = run_with_backend(
             &backend,
             &DeviceSelector::default(),

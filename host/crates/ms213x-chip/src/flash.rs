@@ -20,7 +20,6 @@ use ms213x_proto::wire::{
 use crate::device::Device;
 use crate::error::ChipError;
 
-/// Scope of a firmware dump when no explicit offset/length override is supplied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DumpScope {
@@ -30,7 +29,6 @@ pub enum DumpScope {
     ImageOnly,
 }
 
-/// Wire method used to read SPI flash bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlashReadMethod {
@@ -55,7 +53,6 @@ impl FlashReadMethod {
     }
 }
 
-/// Result of dumping SPI flash / firmware from a device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FirmwareDump {
     pub offset: u32,
@@ -107,8 +104,6 @@ impl<T: Transport> Device<T> {
     }
 
     /// Query SPI NOR flash size in bytes via `0xF4` (handles V2 vs V3 1-byte reply shift).
-    ///
-    /// Checks `PIN_MUX` (`0xF01F`) and `SPIM_CFG` (`SFR 0xC7`) before sending `0xF4`.
     pub fn read_flash_size(&mut self) -> Result<u32, ChipError> {
         let _ = self.check_spi_ready()?;
         self.read_flash_size_unchecked()
@@ -132,8 +127,6 @@ impl<T: Transport> Device<T> {
     }
 
     /// Read 8 bytes directly from SPI flash using `0xF5`.
-    ///
-    /// Checks `PIN_MUX` (`0xF01F`) and `SPIM_CFG` (`SFR 0xC7`) before sending `0xF5`.
     pub fn read_flash_8(&mut self, offset: u32) -> Result<[u8; 8], ChipError> {
         let _ = self.check_spi_ready()?;
         self.read_flash_8_unchecked(offset)

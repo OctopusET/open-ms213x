@@ -124,7 +124,6 @@ fn assert_no_chip_erase(dev: &MockTransport) {
 
 #[test]
 fn dry_run_v3_and_v2_unshifted_report1_with_prefix_backup_and_fallback() {
-    // 1. V3 MS2130S starting with SPIM_CFG=0x10, PIN_MUX=0x00, P3=0xFF.
     let v3_img = build_v3_image(0x33, false, None);
     let mut v3_flash = vec![0xFFu8; 0x20000];
     v3_flash[..v3_img.len()].copy_from_slice(&v3_img);
@@ -164,7 +163,6 @@ fn dry_run_v3_and_v2_unshifted_report1_with_prefix_backup_and_fallback() {
             .is_empty()
     );
 
-    // 2. Stock V2 MS2131 with unshifted Report 1 in 345f:0001 + P3=0xFF + Report 3 read disabled.
     let v2_img = build_v2_image(0x4200, 0x21, None);
     let mut v2_flash = vec![0xFFu8; 0x10000];
     v2_flash[..v2_img.len()].copy_from_slice(&v2_img);
@@ -194,7 +192,6 @@ fn dry_run_v3_and_v2_unshifted_report1_with_prefix_backup_and_fallback() {
     assert_eq!(v2_report.read_method, FlashReadMethod::UnshiftedE7Report1);
     assert_eq!(v2_report.bytes, v2_img);
 
-    // Must NEVER issue 0xF5 or 0xF7 once unshifted Report 1 is detected.
     let dev_guard = v2_backend.device(0);
     let dev = dev_guard.lock().unwrap();
     for rep in dev.tx_log() {
@@ -407,13 +404,11 @@ fn flash_multi_device_excludes_preexisting_0001_and_enforces_same_port() {
     .unwrap();
     assert_eq!(report.readback_sha256, sha256_hex(&new_v3));
 
-    // Sibling 345f:0001 on port 1-2.2 must be completely untouched.
     let sib_arc = backend.device(1);
     let sib = sib_arc.lock().unwrap();
     assert!(sib.erased_sectors().is_empty());
     assert_eq!(sib.flash(), sibling_flash.as_slice());
 
-    // Now verify that when target ignores 0xFC, re-enum times out instead of hijacking sibling.
     let stuck_target = MockTransport::for_model(ChipModel::Ms2131s)
         .with_topology(1, 4, "1-2.1", "usb-0000:00:14.0-2.1")
         .with_flash(vec![0xFFu8; 0x40000])
@@ -460,7 +455,6 @@ fn flash_family_and_mscf_target_id_guards_refuse_before_0xfc() {
     let v2_img = build_v2_image(0x4200, 0x11, Some((TARGET_MS2131, CAP_HDMI_TX)));
     let v3_30s_img = build_v3_image(0x22, false, Some((TARGET_MS2130S, CAP_S_SERIES)));
 
-    // 1. V2 image on V3 silicon is unoverridable (refused even with allow_target_mismatch=true).
     let v3_mock = MockTransport::for_model(ChipModel::Ms2131s).with_flash(vec![0xFF; 0x40000]);
     let backend_v3 = MockBackend::new(vec![v3_mock]);
     let err = run_flash(
@@ -486,7 +480,6 @@ fn flash_family_and_mscf_target_id_guards_refuse_before_0xfc() {
     assert!(matches!(err, ChipError::FamilyMismatch { .. }));
     assert_eq!(backend_v3.device(0).lock().unwrap().reenum_count(), 0);
 
-    // 2. MS2130S image on MS2131S PID refuses BEFORE 0xFC 0x01 unless overridden.
     let err_tid = run_flash(
         &backend_v3,
         &FlashOptions {
@@ -516,7 +509,6 @@ fn flash_family_and_mscf_target_id_guards_refuse_before_0xfc() {
     ));
     assert_eq!(backend_v3.device(0).lock().unwrap().reenum_count(), 0);
 
-    // Overriding with allow_target_mismatch=true emits a warning and succeeds.
     let ok = run_flash(
         &backend_v3,
         &FlashOptions {
@@ -543,7 +535,6 @@ fn flash_family_and_mscf_target_id_guards_refuse_before_0xfc() {
             .any(|w| w.contains("--allow-target-mismatch"))
     );
 
-    // 3. open_cfg.target_id mismatch on 345f:0001 (where PID gives no target_id) still refuses!
     let open_cfg_31 = MockOpenCfg::new(TARGET_MS2131, CAP_HDMI_TX, 1, 0, &MscfBody::default());
     let rec_v2 = MockTransport::new(0x345F, 0x0001, ChipFamily::V2, Framing::NumberedReport1)
         .with_open_cfg(open_cfg_31)
@@ -590,7 +581,6 @@ fn flash_backup_guards_and_user_abort_never_erase() {
     let mock = MockTransport::for_model(ChipModel::Ms2131s).with_flash(flash.clone());
     let backend = MockBackend::new(vec![mock]);
 
-    // Missing backup without force flag.
     let err_req = run_flash(
         &backend,
         &FlashOptions {
@@ -614,7 +604,6 @@ fn flash_backup_guards_and_user_abort_never_erase() {
     assert!(matches!(err_req, ChipError::BackupRequired));
     assert_eq!(backend.device(0).lock().unwrap().reenum_count(), 0);
 
-    // Wrong backup SHA-256 refuses before erasing.
     let err_mis = run_flash(
         &backend,
         &FlashOptions {
@@ -645,7 +634,6 @@ fn flash_backup_guards_and_user_abort_never_erase() {
             .is_empty()
     );
 
-    // User abort in confirm_fn refuses before erasing.
     let err_abort = run_flash(
         &backend,
         &FlashOptions {
@@ -682,7 +670,6 @@ fn flash_backup_guards_and_user_abort_never_erase() {
 fn flash_write_fallback_chain_report3_to_0x34_to_0xf6() {
     let img = build_v2_image(0x2003, 0x55, None); // non-multiple of 4 tests trailing 1B writes too
 
-    // 1. Report 3 write fails -> auto falls back to 0x34 4-byte writes (+ trailing 0xF6).
     let dev_4b = MockTransport::new(0x345F, 0x0001, ChipFamily::V2, Framing::NumberedReport1)
         .with_flash(vec![0xFF; 0x10000])
         .with_fail_bulk_write(true);
@@ -710,7 +697,6 @@ fn flash_write_fallback_chain_report3_to_0x34_to_0xf6() {
     assert_eq!(rep_4b.write_method, FlashWriteMethod::Write4B);
     assert_eq!(rep_4b.readback_sha256, sha256_hex(&img));
 
-    // 2. Both Report 3 and 0x34 fail -> auto falls back to 0xF6 1-byte writes.
     let dev_1b = MockTransport::new(0x345F, 0x0001, ChipFamily::V2, Framing::NumberedReport1)
         .with_flash(vec![0xFF; 0x10000])
         .with_fail_bulk_write(true)
@@ -739,7 +725,6 @@ fn flash_write_fallback_chain_report3_to_0x34_to_0xf6() {
     assert_eq!(rep_1b.write_method, FlashWriteMethod::Write1B);
     assert_eq!(rep_1b.readback_sha256, sha256_hex(&img));
 
-    // 3. Explicit WriteMode::Bulk fails loudly when Report 3 write is broken.
     let dev_bulk_fail =
         MockTransport::new(0x345F, 0x0001, ChipFamily::V2, Framing::NumberedReport1)
             .with_flash(vec![0xFF; 0x10000])
@@ -812,7 +797,6 @@ fn flash_bit_flip_readback_mismatch_stays_parked_in_hid_only() {
         other => panic!("expected ReadbackMismatch, got {other:?}"),
     }
 
-    // Must remain parked in 345f:0001 HID-only mode even though reboot=true was requested!
     let dev_arc = backend.device(0);
     let d = dev_arc.lock().unwrap();
     assert!(d.is_hid_only());
@@ -823,7 +807,6 @@ fn flash_bit_flip_readback_mismatch_stays_parked_in_hid_only() {
 fn flash_readonly_stub_fails_spi_setup_or_sector0_witness() {
     let img = build_v2_image(0x2000, 0x11, None);
 
-    // 1. Read-only stub with PIN_MUX clear fails at SpiSetupFailed before any SPI opcodes.
     let gated = MockTransport::new(0x345F, 0x0001, ChipFamily::V2, Framing::NumberedReport1)
         .with_flash(vec![0xAA; 0x10000])
         .with_readonly_stub(true);
@@ -850,7 +833,6 @@ fn flash_readonly_stub_fails_spi_setup_or_sector0_witness() {
     .unwrap_err();
     assert!(matches!(err_gated, ChipError::SpiSetupFailed { .. }));
 
-    // 2. Read-only stub with SPI already open fails at Sector0EraseFailed witness check.
     let mut open_ro = MockTransport::new(0x345F, 0x0001, ChipFamily::V2, Framing::NumberedReport1)
         .with_flash(vec![0xAA; 0x10000])
         .with_sfr(SFR_SPIM_CFG, 0xD0)
@@ -968,12 +950,10 @@ fn stock_v3_stream_live_unstick_and_stock_ram_exit_restore() {
         .unwrap();
 
     let t = dev_v2.transport();
-    // Verify volatile descriptors and if_hid restored.
     assert_eq!(&t.xdata()[0x1BE7 + 4..0x1BE7 + 7], &[0xEF, 0x02, 0x01]);
     assert_eq!(&t.xdata()[0x1BE7 + 10..0x1BE7 + 12], &[0x31, 0x21]);
     assert_eq!(&t.xdata()[0x1BF9 + 10..0x1BF9 + 12], &[0x31, 0x21]);
     assert_eq!(t.xdata()[0x119A], 4);
-    // Verify final REG_PIN_MUX restore and SoftReenum sent via RECIP_DEVICE 0x20 wIndex=4 Report 0.
     let raw = t.raw_device_writes();
     assert_eq!(raw.len(), 2);
     assert_eq!(raw[0].0, 0x20);
@@ -1033,7 +1013,6 @@ fn mask_rom_534d_2130_and_2131_rescue_and_dump_enter_hid_only() {
         assert_eq!(&dev.flash()[..img.len()], img.as_slice());
     }
 
-    // Fresh-boot MS2130S (SPIM_CFG=0x10, PIN_MUX=0x00): default dump refuses, --enter-hid-only succeeds.
     let v3_img = build_v3_image(0x55, false, None);
     let mut v3_flash = vec![0xFFu8; 0x20000];
     v3_flash[..v3_img.len()].copy_from_slice(&v3_img);
@@ -1070,8 +1049,6 @@ fn mask_rom_534d_2130_and_2131_rescue_and_dump_enter_hid_only() {
 
 #[test]
 fn enter_hid_only_tolerates_immediate_disconnect_eproto_and_preserves_timeout_error() {
-    // 1. Stock V2 MS2130 drops USB before SET_FEATURE status finishes, returning EPROTO while
-    //    successfully re-enumerating into 345f:0001.
     let v2_img = build_v2_image(0x4000, 0x42, None);
     let mut v2_flash = vec![0xFFu8; 0x10000];
     v2_flash[..v2_img.len()].copy_from_slice(&v2_img);
@@ -1101,8 +1078,6 @@ fn enter_hid_only_tolerates_immediate_disconnect_eproto_and_preserves_timeout_er
     assert_eq!(dry.matched, Some(true));
     assert!(logs.iter().any(|l| l.contains("EPROTO")));
 
-    // 2. If 0xFC fails with EPROTO and the device never re-enumerates, ReenumTimeout still fires
-    //    and reports the underlying transport error.
     let stuck = MockTransport::for_model(ChipModel::Ms2130)
         .with_topology(8, 35, "8-1.4", "usb-0000:c3:00.4-1.4")
         .with_flash(v2_flash)
@@ -1727,7 +1702,6 @@ mod cold_reset_tests {
             Some((TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES)),
         );
 
-        // 1. V2 open FW (even if info2 returned cap2=0x01!) must NEVER send cold reset.
         let v2_cfg = MockOpenCfg::new(TARGET_MS2131, CAP_HDMI_TX, 0, 5, &MscfBody::default());
         let v2_dev = MockTransport::for_model(ChipModel::Ms2131)
             .with_topology(1, 2, "1-1", "usb-0000:00:14.0-1")
@@ -1795,7 +1769,6 @@ mod cold_reset_tests {
                 .any(|l| l.contains("Atomic cold reset unavailable") && l.contains("0xFC 0x00"))
         );
 
-        // 2. V3 older open FW (<= 0.4.x returning CFG_ERR_BAD_KEY on 0xA0 0x06) falls back cleanly.
         let v3_old_cfg = MockOpenCfg::new(
             TARGET_MS2131S,
             CAP_HDMI_TX | CAP_S_SERIES,
@@ -1861,7 +1834,6 @@ mod cold_reset_tests {
             1
         );
 
-        // 3. V3 already in unknown 345f:0001 recovery mode (stock/Mask ROM) falls back cleanly.
         let v3_stock_rec =
             MockTransport::new(0x345F, 0x0001, ChipFamily::V3, Framing::NumberedReport1)
                 .with_topology(1, 5, "1-3", "usb-0000:00:14.0-3")
@@ -1911,7 +1883,6 @@ mod cold_reset_tests {
                 .is_empty()
         );
 
-        // 4. V3 + CAP2_COLD_RESET with SHA-256 readback mismatch NEVER sends cold reset.
         let v3_bad_cfg = MockOpenCfg::new(
             TARGET_MS2131S,
             CAP_HDMI_TX | CAP_S_SERIES,
@@ -1971,7 +1942,6 @@ mod cold_reset_tests {
         );
         assert!(v3_bad_backend.device(0).lock().unwrap().is_hid_only());
 
-        // 5. `ms213x dump --recovery` NEVER cold-resets even on V3 + CAP2_COLD_RESET.
         let mut dump_flash = vec![0xFFu8; 0x40000];
         dump_flash[..v3_img.len()].copy_from_slice(&v3_img);
         let dump_cfg = MockOpenCfg::new(

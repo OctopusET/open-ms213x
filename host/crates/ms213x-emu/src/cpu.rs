@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! 256-opcode 8051 CPU core with `SFR 0xFF` code banking, timers, and 4-vector IRQ controller.
-
 use std::collections::BTreeMap;
 
 use crate::EmuError;
 
-/// Instruction cycle counts for 8051 opcodes `0x00..=0xFF`.
 const fn build_op_cycles() -> [u8; 256] {
     let mut c = [1u8; 256];
     let cyc2: &[u8] = &[
@@ -36,10 +33,8 @@ const fn build_op_cycles() -> [u8; 256] {
     c
 }
 
-/// Cycle count lookup table for all 256 8051 opcodes.
 pub const OP_CYCLES: [u8; 256] = build_op_cycles();
 
-/// Byte length lookup table for all 256 MCS-51 opcodes.
 #[rustfmt::skip]
 pub const INSN_LEN: [u8; 256] = [
     1, 2, 3, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -60,14 +55,11 @@ pub const INSN_LEN: [u8; 256] = [
     1, 2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 ];
 
-/// Returns true for core CPU SFRs that are never routed through peripheral hooks
-/// (`SP`, `DPL`, `DPH`, `PSW`, `ACC`, `B`).
 #[inline]
 pub const fn is_std_sfr(addr: u8) -> bool {
     matches!(addr, 0x81 | 0x82 | 0x83 | 0xD0 | 0xE0 | 0xF0)
 }
 
-/// Bus hook interface for XDATA, SFR, and optional MOVC accesses from [`C51`].
 pub trait Bus {
     fn xread(&mut self, cpu: &mut C51, addr: u16) -> u8 {
         cpu.x[usize::from(addr)]
@@ -77,7 +69,6 @@ pub trait Bus {
         cpu.x[usize::from(addr)] = val;
     }
 
-    /// Return `Some(val)` to override an SFR read; `None` falls back to `cpu.sfr[addr]`.
     fn sfr_read(&mut self, cpu: &mut C51, addr: u8) -> Option<u8> {
         let _ = (cpu, addr);
         None
@@ -88,19 +79,16 @@ pub trait Bus {
         let _ = (cpu, addr, val);
     }
 
-    /// Optional hook for `MOVC A, @A+PC` / `MOVC A, @A+DPTR` telemetry (`run --movc`).
     fn on_movc(&mut self, cpu: &C51, addr: u16) {
         let _ = (cpu, addr);
     }
 }
 
-/// Default no-op bus implementing plain 64 KiB XDATA and SFR latches.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PlainBus;
 
 impl Bus for PlainBus {}
 
-/// Minimal 8051 core state (flat 64 KiB or `SFR 0xFF`-banked 32 KiB chunks).
 #[derive(Debug, Clone)]
 pub struct C51 {
     common: Box<[u8; 0x8000]>,
@@ -122,7 +110,6 @@ pub struct C51 {
 }
 
 impl C51 {
-    /// Construct a reset 8051 CPU loaded with a flat (`<= 64 KiB`) or banked (`> 64 KiB`) image.
     pub fn new(code: &[u8]) -> Self {
         let mut common = Box::new([0xFFu8; 0x8000]);
         let mut upper = Box::new([0xFFu8; 0x8000]);
@@ -175,24 +162,20 @@ impl C51 {
         }
     }
 
-    /// True if loaded with a banked (`> 64 KiB`) code image.
     #[inline]
     pub fn is_banked(&self) -> bool {
         self.banks.is_some()
     }
 
-    /// Number of 32 KiB upper banks (0 for flat images).
     #[inline]
     pub fn bank_count(&self) -> usize {
         self.banks.as_ref().map_or(0, Vec::len)
     }
 
-    /// Access the raw 32 KiB slice for bank `idx` (if banked and in range).
     pub fn bank_slice(&self, idx: usize) -> Option<&[u8; 0x8000]> {
         self.banks.as_ref().and_then(|b| b.get(idx)).map(|b| &**b)
     }
 
-    /// Read one byte from the active 64 KiB CODE view (common `0x0000..0x7FFF` or active bank).
     #[inline]
     pub fn read_code(&self, addr: u16) -> u8 {
         if addr < 0x8000 {
@@ -206,14 +189,12 @@ impl C51 {
         }
     }
 
-    /// Switch the active upper code bank (`SFR 0xFF` write).
     #[inline]
     pub fn set_bank(&mut self, v: u8) {
         *self.bank_writes.entry(v).or_insert(0) += 1;
         self.bank = v;
     }
 
-    /// Offset of `pc` in the linear code image under the current bank.
     #[inline]
     pub fn lin(&self, pc: u16) -> u32 {
         if pc < 0x8000 || self.banks.is_none() {
@@ -223,7 +204,6 @@ impl C51 {
         }
     }
 
-    /// Recompute `PSW.P` (`0xD0` bit 0) from `ACC` (`0xE0`).
     #[inline]
     pub fn parity(&mut self) {
         let p = (self.sfr[0xE0].count_ones() & 1) as u8;
@@ -390,7 +370,6 @@ impl C51 {
         }
     }
 
-    /// Advance Timer 0 and Timer 1 (modes 0/1/2) by `n` ticks.
     pub fn tick_timers(&mut self, n: u64) {
         let tcon = self.sfr[0x88];
         if (tcon & 0x10) != 0 {
@@ -449,7 +428,6 @@ impl C51 {
         }
     }
 
-    /// Check and vector any pending 8051 interrupt (INT0, T0, INT1, T1) respecting `IP` priority.
     pub fn check_irq(&mut self) {
         const IRQS: [(u8, u8, u16); 4] = [
             (0, 0x02, 0x0003),
@@ -488,7 +466,6 @@ impl C51 {
         }
     }
 
-    /// Execute one 8051 instruction, update cycle/timer counters, and check pending IRQs.
     pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<(), EmuError> {
         let pc = self.pc;
         self.cur_pc = pc;
@@ -821,7 +798,6 @@ impl C51 {
                 self.sfr[0x83] = (v >> 8) as u8;
                 self.sfr[0x82] = v as u8;
             }
-            // Undefined opcode 0xA5
             0xA5 => {
                 return Err(EmuError::UndefinedOpcode { pc });
             }
@@ -1034,12 +1010,6 @@ mod tests {
 
     #[test]
     fn alu_flags_daa_mul_div_and_xchd() {
-        // Program:
-        // MOV A,#0x7F; ADD A,#0x01 (OV=1, AC=1, C=0, A=0x80)
-        // SUBB A,#0x01 (C=0, AC=1, OV=1, A=0x7F)
-        // MOV A,#0x99; ADD A,#0x01; DA A (A=0x00, C=1)
-        // MOV A,#0x14; MOV B,#0x10; MUL AB (A=0x40, B=0x01, OV=1, C=0)
-        // MOV A,#0x25; MOV B,#0x07; DIV AB (A=0x05, B=0x02, OV=0, C=0)
         let prog: &[u8] = &[
             0x74, 0x7F, 0x24, 0x01, // ADD 0x7F+1 -> 0x80
             0x94, 0x01, // SUBB 0x80-1 -> 0x7F

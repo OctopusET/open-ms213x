@@ -7,10 +7,8 @@ use serde::Serialize;
 
 use crate::edid::EDID_BLOCK_SIZE;
 
-/// Length of every built-in EDID preset in bytes (Base block + CTA-861 Rev 3 extension).
 pub const EDID_PRESET_SIZE: usize = EDID_BLOCK_SIZE * 2;
 
-/// Metadata and raw 256-byte payload for a built-in EDID preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdidPreset {
     pub name: &'static str,
@@ -21,7 +19,6 @@ pub struct EdidPreset {
     pub bytes: &'static [u8; EDID_PRESET_SIZE],
 }
 
-/// Machine-readable summary of a built-in EDID preset (for `ms213x edid presets --json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EdidPresetInfo {
     pub name: &'static str,
@@ -161,7 +158,6 @@ pub const EDID_FOSDEM_1080P60: [u8; EDID_PRESET_SIZE] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xEB,
 ];
 
-/// All built-in `edid-decode --check`-verified 256-byte EDID presets.
 pub const EDID_PRESETS: &[EdidPreset] = &[
     EdidPreset {
         name: "1080p60-2ch",
@@ -205,12 +201,10 @@ pub const EDID_PRESETS: &[EdidPreset] = &[
     },
 ];
 
-/// Return all built-in EDID presets in canonical display order.
 pub const fn list_presets() -> &'static [EdidPreset] {
     EDID_PRESETS
 }
 
-/// Look up a built-in EDID preset by name (ASCII case-insensitive, trimmed).
 pub fn find_preset(name: &str) -> Option<&'static EdidPreset> {
     let key = name.trim();
     EDID_PRESETS
@@ -218,7 +212,6 @@ pub fn find_preset(name: &str) -> Option<&'static EdidPreset> {
         .find(|p| p.name.eq_ignore_ascii_case(key))
 }
 
-/// Return a comma-separated list of all valid preset names (for error messages).
 pub fn preset_names_csv() -> String {
     EDID_PRESETS
         .iter()
@@ -274,7 +267,6 @@ mod tests {
                 preset.name
             );
 
-            // Both offline patch validation and runtime 0xA0 0x05 staging must accept it.
             validate_replacement_edid(preset.bytes).expect("validate_replacement_edid");
             let (staged, _) = prepare_runtime_edid(preset.bytes).expect("prepare_runtime_edid");
             assert_eq!(&staged, preset.bytes);

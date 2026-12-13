@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Flat MS2130/MS2131 MJPEG, scaler, UAC/ACR/AUPLL, HDMI TX/DDC, and bring-up suite.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +21,6 @@ use crate::fixtures::{
 use crate::periph::{ChipModel, HostStep, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
 
-/// CLI arguments for `ms213x-emu m3`.
 #[derive(Debug, Clone, Args)]
 pub struct M3Args {
     #[arg(long, default_value = "ms2131", value_parser = ["ms2130", "ms2131"])]
@@ -95,7 +92,6 @@ fn uac_set_step(name: &str, cs: u8, entity: u8, payload: &[u8], iface: u8, ch: u
     HostStep::control_out(name, setup, data)
 }
 
-// Checks 1 & 2: SS & HS descriptor audit and dual-target PID/strings.
 fn check1_2_descriptors_and_regression(
     code: &[u8],
     flash_bytes: &[u8],
@@ -217,7 +213,6 @@ fn check1_2_descriptors_and_regression(
         "HS blank str4 mismatch"
     );
 
-    // Structural TLV audit of SS and HS config descriptors
     for (label, cfg, exp_len, exp_vs_len) in [
         ("SS", ss_cfg, 720usize, 0x01DBu16),
         ("HS", hs_cfg, 652usize, 0x01A9u16),
@@ -326,7 +321,6 @@ fn check1_2_descriptors_and_regression(
     Ok(())
 }
 
-// Checks 3 & 4: MJPEG VS_PROBE/VS_COMMIT, Annex K Q-tables, and HS YUY2 vs MJPEG.
 fn check3_4_mjpeg_and_hs_clamping(
     code: &[u8],
     flash_bytes: &[u8],
@@ -478,7 +472,6 @@ fn check3_4_mjpeg_and_hs_clamping(
         );
     }
 
-    // Check 4 (HS): YUY2 bandwidth-capped vs MJPEG 60 fps
     let script_hs = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -534,7 +527,6 @@ fn check3_4_mjpeg_and_hs_clamping(
     Ok(())
 }
 
-// Check 5: Full scaler matrix, 4K->720p crop fix (ustreamer #282), 2560x1440, and even-width.
 fn check5_scaler_matrix(
     code: &[u8],
     flash_bytes: &[u8],
@@ -573,7 +565,6 @@ fn check5_scaler_matrix(
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         uvc_set_step("c_1080p60", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
         HostStep::ep7_in(700_000),
-        // 1. 1080p -> 1080p / 720p / 480p / 1600x1200
         HostStep::hdmi_mode("1080p60_rgb", false),
         HostStep::hdmi_wait_cond("l_1080", is_locked.clone(), 2_000_000),
         HostStep::snapshot("1080_to_1080"),
@@ -586,7 +577,6 @@ fn check5_scaler_matrix(
         uvc_set_step("c_1600", 2, 0, 1, &make_vs_probe(1, 4, 166_666, 0)),
         HostStep::wait(150_000),
         HostStep::snapshot("1080_to_1600x1200"),
-        // 2. 720p -> 1080p
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u1", is_unplugged.clone(), 1_000_000),
         uvc_set_step("c_1080b", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
@@ -594,13 +584,11 @@ fn check5_scaler_matrix(
         HostStep::hdmi_mode("720p60_dvi", false),
         HostStep::hdmi_wait_cond("l_720", is_locked.clone(), 2_000_000),
         HostStep::snapshot("720_to_1080"),
-        // 3. 480p -> 1080p
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u2", is_unplugged.clone(), 1_000_000),
         HostStep::hdmi_raw_mode("480p60_rgb", m_480p),
         HostStep::hdmi_wait_cond("l_480", is_locked.clone(), 2_000_000),
         HostStep::snapshot("480_to_1080"),
-        // 4. ustreamer #282: 4K30 Y444 -> 720p60
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u3", is_unplugged.clone(), 1_000_000),
         uvc_set_step("c_720b", 2, 0, 1, &make_vs_probe(1, 2, 166_666, 0)),
@@ -608,7 +596,6 @@ fn check5_scaler_matrix(
         HostStep::hdmi_mode("4k30_y444", false),
         HostStep::hdmi_wait_cond("l_4k30", is_locked.clone(), 2_000_000),
         HostStep::snapshot("4k30_to_720"),
-        // 5. 4K60 Y420 -> 480p60
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u4", is_unplugged.clone(), 1_000_000),
         uvc_set_step("c_480b", 2, 0, 1, &make_vs_probe(1, 3, 166_666, 0)),
@@ -616,7 +603,6 @@ fn check5_scaler_matrix(
         HostStep::hdmi_mode("4k60_y420", false),
         HostStep::hdmi_wait_cond("l_4k60", is_locked.clone(), 2_000_000),
         HostStep::snapshot("4k60_to_480"),
-        // 6. 2560x1440@60 -> 1920x1080@60
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u5", is_unplugged.clone(), 1_000_000),
         uvc_set_step("c_1080c", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
@@ -624,7 +610,6 @@ fn check5_scaler_matrix(
         HostStep::hdmi_raw_mode("1440p60_rgb", m_1440p),
         HostStep::hdmi_wait_cond("l_1440", is_locked.clone(), 2_000_000),
         HostStep::snapshot("1440_to_1080"),
-        // 7. 1366x768@60 hi_clk -> even width 682; raw_bypass preserves 0xF600[7]
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u6", is_unplugged, 1_000_000),
         HostStep::hdmi_raw_mode("1366x768_hi", m_1366),
@@ -805,7 +790,6 @@ fn check5_scaler_matrix(
     Ok(())
 }
 
-// Checks 6, 7 & 8: UAC EP 5, BUS_EXPIRY, FU mute, ACR/AUPLL, AFIFO, watchdog, and hysteresis.
 fn check6_7_8_uac_and_acr_aupll(
     code: &[u8],
     flash_bytes: &[u8],
@@ -948,7 +932,6 @@ fn check6_7_8_uac_and_acr_aupll(
     let res = run_profile(code, flash_bytes, script, opts)?;
     let m = &res.model;
 
-    // Verify Check 6
     ensure!(expect_data(&res, "get_if3_0")? == [0x00], "get_if3_0 != 0");
     expect_stall(&res, "set_if3_bad")?;
     ensure!(expect_data(&res, "get_if3_1")? == [0x01], "get_if3_1 != 1");
@@ -1070,7 +1053,6 @@ fn check6_7_8_uac_and_acr_aupll(
         "0xF100 left running after 20 BUS_EXPIRY!"
     );
 
-    // Defect 5C: USBRST clears host_aud_mute back to 0
     let script_rst = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -1100,7 +1082,6 @@ fn check6_7_8_uac_and_acr_aupll(
         );
     }
 
-    // Verify Check 7: FU Master Mute + composed mute
     ensure!(
         expect_data(&res, "fu_cur0")? == [0x00]
             && expect_data(&res, "fu_min")? == [0x00]
@@ -1136,7 +1117,6 @@ fn check6_7_8_uac_and_acr_aupll(
         );
     }
 
-    // Verify Check 8A..8F
     ensure!(
         m.fc01_bit4_writes.is_empty(),
         "0xFC01[4] set (unlocks AUPLL on silicon): {:?}",
@@ -1200,7 +1180,6 @@ fn check6_7_8_uac_and_acr_aupll(
         ensure!(m.tx_writes.is_empty(), "ms2130 UAC/ACR touched TX regs");
     }
 
-    // Check 8G: ACR CTS 2% hysteresis edge cases
     let fsm_addr = syms.get("_edid_fsm_state").map(|&a| a as usize);
     let tx_act_addr = syms.get("_tx_active").map(|&a| a as usize);
     let is_ms2131 = target == "ms2131";
@@ -1219,21 +1198,17 @@ fn check6_7_8_uac_and_acr_aupll(
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::sink_hpd(true, Some(build_dirty_hdmi20_edid_256())),
-        // Case 5: Cold-boot silent lock
         HostStep::hdmi_acr(0x00, 0x00, 148_500, 6144, 0),
         HostStep::hdmi_mode("1080p60_rgb", false),
         HostStep::hdmi_wait_cond("h_lock0", is_hyst_ready.clone(), 3_500_000),
         HostStep::wait(200_000),
         HostStep::snapshot("h_silent_lock"),
-        // Silent -> silent CTS-only no-op
         HostStep::hdmi_acr(0x00, 0x00, 148_520, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_silent_noop"),
-        // Delayed 48 kHz audio start with CTS-only
         HostStep::hdmi_acr(0x80, 0x01, 148_500, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_live_48k"),
-        // Case 1: <=2% CTS-only jitter suppression
         HostStep::hdmi_acr(0x80, 0x01, 148_540, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::hdmi_acr(0x80, 0x01, 148_460, 6144, CTS_ONLY),
@@ -1243,27 +1218,22 @@ fn check6_7_8_uac_and_acr_aupll(
         HostStep::hdmi_acr(0x80, 0x01, 151_200, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_jitter_suppressed"),
-        // Concurrent suppressed CTS jitter + AFIFO error
         HostStep::hdmi_acr(0x80, 0x01, 148_520, 6144, CTS_ONLY),
         HostStep::hdmi_afifo_err(0x18),
         HostStep::wait(40_000),
         HostStep::snapshot("h_jitter_afifo"),
-        // Case 2: >2% CTS-only jump without N change
         HostStep::hdmi_acr(0x80, 0x01, 144_500, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_cts_gt2pct"),
-        // Same-N rate switch (48 -> 96 kHz)
         HostStep::hdmi_acr(0x80, 0x01, 74_250, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_cts_96k"),
-        // Case 3: ACR_N_CHG_ISTS at identical 48 kHz rate forces reconfigure
         HostStep::hdmi_acr(0x80, 0x01, 148_500, 6144, CTS_AND_N),
         HostStep::wait(40_000),
         HostStep::snapshot("h_pre_nchg"),
         HostStep::hdmi_acr(0x80, 0x01, 297_000, 12288, N_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_nchg_same_rate"),
-        // Case 4: cts == 0 -> stale-ACR fallback; cts == 1 clamp -> CTS-only recovery
         HostStep::hdmi_acr(0x80, 0x01, 0, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_cts_zero"),
@@ -1273,7 +1243,6 @@ fn check6_7_8_uac_and_acr_aupll(
         HostStep::hdmi_acr(0x80, 0x01, 148_500, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_cts_clamp_rec"),
-        // Case 6: 1->0->1 hotplug resets anchor and suppresses subsequent jitter
         HostStep::hdmi_unplug(),
         HostStep::wait(100_000),
         HostStep::hdmi_acr(0x80, 0x01, 148_500, 6144, 0),
@@ -1303,7 +1272,6 @@ fn check6_7_8_uac_and_acr_aupll(
         &mh.fc01_bit4_writes[..mh.fc01_bit4_writes.len().min(4)]
     );
 
-    // Case 5
     let xsl = &res_h.snapshot("h_silent_lock")?.x[..];
     ensure!(
         xsl[0xFC05] == 4
@@ -1343,7 +1311,6 @@ fn check6_7_8_uac_and_acr_aupll(
         "8G live 48k regs mismatch"
     );
 
-    // Case 1
     ensure!(
         win_cnt(&mh.aud_fifo_reset_ics, "h_live_48k", "h_jitter_suppressed")? == 0,
         "8G jitter fifo reset"
@@ -1374,7 +1341,6 @@ fn check6_7_8_uac_and_acr_aupll(
         "8G jitter+afifo flags not cleared"
     );
 
-    // Case 2
     ensure!(
         win_cnt(&mh.aud_fifo_reset_ics, "h_jitter_afifo", "h_cts_gt2pct")? == 1,
         "8G >2% fifo reset"
@@ -1404,7 +1370,6 @@ fn check6_7_8_uac_and_acr_aupll(
         );
     }
 
-    // Case 3
     ensure!(
         win_cnt(&mh.aud_fifo_reset_ics, "h_pre_nchg", "h_nchg_same_rate")? == 1,
         "8G nchg fifo reset"
@@ -1419,7 +1384,6 @@ fn check6_7_8_uac_and_acr_aupll(
         "8G nchg regs mismatch"
     );
 
-    // Case 4
     ensure!(
         win_cnt(&mh.aud_fifo_reset_ics, "h_nchg_same_rate", "h_cts_zero")? == 1,
         "8G cts0 fifo reset"
@@ -1459,7 +1423,6 @@ fn check6_7_8_uac_and_acr_aupll(
         "8G cts1 rec mismatch"
     );
 
-    // Case 6
     ensure!(
         win_cnt(&mh.aud_fifo_reset_ics, "h_cts_clamp_rec", "h_replug_locked")? >= 1,
         "8G replug fifo reset"
@@ -1496,7 +1459,6 @@ fn check6_7_8_uac_and_acr_aupll(
     Ok(())
 }
 
-// Checks 9, 10, 11 & 12: HDMI TX 4-band PLL/InfoFrames, live DDC hotplug, and edid-decode.
 fn verify_fracpll_pulses(
     mod_ref: &ChipModel,
     ic_lo: u64,
@@ -1608,7 +1570,6 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
     let m_4k30_vsif = hdmi_mode("4k30_y444_vsif")
         .ok_or_else(|| EmuError::Assertion("missing 4k30_y444_vsif fixture".into()))?;
 
-    // Check 9: 4-band octave TX PLL + AVI/Audio/VSIF InfoFrames + idle fracpll_pulse_on
     let script_tx = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -1725,7 +1686,6 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
         );
     }
 
-    // Check 9B: Multi-channel Audio InfoFrame pass-through (PDEC_AIF_PB0) & AVI VIC 64->1, 79->4
     let script_mc = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -1761,7 +1721,6 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
         mc_avi[3]
     );
 
-    // Checks 10, 11 & 12: Live DDC hotplug FSM
     let edid_capture: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
     let cap_and_check = |tag: &'static str, pred: Arc<dyn Fn(&C51) -> bool + Send + Sync>| {
         let cap = Arc::clone(&edid_capture);
@@ -1789,7 +1748,6 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
         HostStep::hdmi_mode("1080p60_rgb", false),
         HostStep::hdmi_wait_cond("src_lock", is_locked_wc, 2_000_000),
         HostStep::snapshot("src_locked_no_sink"),
-        // 10A: dirty 4K60 HDMI 2.0 sink
         HostStep::sink_hpd(true, Some(dirty_256)),
         HostStep::hdmi_wait_cond(
             "hp_hdmi20",
@@ -1797,7 +1755,6 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
             2_000_000,
         ),
         HostStep::snapshot("hp_hdmi20"),
-        // Unplug -> 200 ms debounce + fallback restore
         HostStep::sink_hpd(false, None),
         HostStep::wait(80_000),
         HostStep::snapshot("unplug_debounce_mid"),
@@ -1807,7 +1764,6 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
             2_000_000,
         ),
         HostStep::snapshot("unplug_1"),
-        // 10B: 384 B E-DDC Block-Map sink
         HostStep::sink_hpd(true, Some(eddc_384)),
         HostStep::hdmi_wait_cond(
             "hp_eddc",
@@ -1820,15 +1776,12 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
             WaitCond::new(move |c: &C51, _m: &ChipModel| is_fallback_done(c)),
             2_000_000,
         ),
-        // 11: 128 B DVI sink -> synthesized CTA + TX DVI RGB mode
         HostStep::sink_hpd(true, Some(dvi_128)),
         HostStep::hdmi_wait_cond("hp_dvi", cap_and_check("dvi_128", pred_sink_tx), 2_000_000),
         HostStep::snapshot("hp_dvi"),
-        // 12A: Unplug DVI -> TX stop + fallback restore
         HostStep::sink_hpd(false, None),
         HostStep::hdmi_wait_cond("unplug_3", cap_and_check("fallback_2", pred_fb), 2_000_000),
         HostStep::snapshot("unplug_3"),
-        // 12B: Corrupt checksum sink -> stays on fallback
         HostStep::sink_hpd(true, Some(corrupt_256)),
         HostStep::wait(300_000),
         HostStep::snapshot("corrupt_sink"),
@@ -1961,7 +1914,6 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
     Ok(())
 }
 
-// Check 13: P2.1 == 0 boots normal; 0xFC 0x01 HID-only zero-write isolation.
 fn check13_recovery_isolation(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let script = vec![
         HostStep::control_in("dev_boot", gd(1, 0, 18, 0)),
@@ -2050,7 +2002,6 @@ fn check13_recovery_isolation(code: &[u8], flash_bytes: &[u8]) -> Result<(), Emu
     Ok(())
 }
 
-// Check 14: Optional MS_ENABLE_SPDIF_I2S_OUT=1 hook audit.
 fn check14_spdif_i2s_hook(
     flash_bytes: &[u8],
     spdif_raw: Option<&Path>,
@@ -2142,7 +2093,6 @@ fn check14_spdif_i2s_hook(
     Ok(())
 }
 
-// Check 15: Adversarial EDID filter fuzz regressions.
 fn parse_rst_labels(text: &str) -> BTreeMap<String, u32> {
     let mut syms = BTreeMap::new();
     for line in text.lines() {
@@ -2216,7 +2166,6 @@ fn check15_edid_filter_fuzz_regressions(
         out
     };
 
-    // 1. Defect 1 exploit: repeated 0x80 + multi-SAD LPCM ADB
     let mut c_oob = [0u8; 128];
     c_oob[0..4].copy_from_slice(&[0x02, 0x03, 0x00, 0xC0]);
     let mut pos = 4usize;
@@ -2231,13 +2180,11 @@ fn check15_edid_filter_fuzz_regressions(
     c_oob[2] = pos as u8;
     let pay_exploit_oob = mk_256(c_oob);
 
-    // 2. Defect 3: dtd_start = 0 with non-zero garbage bytes at offset 4..126
     let mut c_dtd0 = [0u8; 128];
     c_dtd0[0..4].copy_from_slice(&[0x02, 0x03, 0x00, 0xC0]);
     c_dtd0[4..127].fill(0x5A);
     let pay_dtd0_nz = mk_256(c_dtd0);
 
-    // 3. Defect 3: malformed dtd_start = 3, 128, 255
     let mut malformed_cases: Vec<(String, Vec<u8>)> = Vec::new();
     for ds in [3u8, 128, 255] {
         let mut cm = [0u8; 128];
@@ -2246,14 +2193,12 @@ fn check15_edid_filter_fuzz_regressions(
         malformed_cases.push((format!("dtd_start_{ds}"), mk_256(cm)));
     }
 
-    // 4. Defect 4: tag len overflowing dtd_start
     let mut c_over = [0u8; 128];
     c_over[0..4].copy_from_slice(&[0x02, 0x03, 124, 0xC0]);
     c_over[4..6].copy_from_slice(&[0x41, 16]);
     c_over[120] = 0x5F;
     malformed_cases.push(("tag_len31_at120".to_string(), mk_256(c_over)));
 
-    // 5. Defect 4: zero-len tags
     let mut c_ztag = [0u8; 128];
     c_ztag[0..4].copy_from_slice(&[0x02, 0x03, 0x00, 0xC0]);
     let zbody = [0x00u8, 0xE0, 0x62, 0x01, 0x02, 0x42, 16, 4];
@@ -2261,7 +2206,6 @@ fn check15_edid_filter_fuzz_regressions(
     c_ztag[2] = (4 + zbody.len()) as u8;
     let pay_zero_tags = mk_256(c_ztag);
 
-    // 6. Defect 4: duplicate VICs across two separate VDBs
     let mut c_mvdb = [0u8; 128];
     c_mvdb[0..4].copy_from_slice(&[0x02, 0x03, 0x00, 0xC0]);
     let mvbody = [0x43u8, 16, 4, 97, 0x43, 16, 4, 97];
@@ -2269,7 +2213,6 @@ fn check15_edid_filter_fuzz_regressions(
     c_mvdb[2] = (4 + mvbody.len()) as u8;
     let pay_multi_vdb = mk_256(c_mvdb);
 
-    // 7. Defect 4: dirty 650 MHz DTD + Dolby/DTS + HF-VSDB
     let b0_650 = build_base_edid_block0(BaseEdidParams {
         ext_count: 1,
         dtd_clk_10khz: 65000,
@@ -2298,7 +2241,6 @@ fn check15_edid_filter_fuzz_regressions(
     pay_dirty_650.extend_from_slice(&b0_650);
     pay_dirty_650.extend_from_slice(&c_650);
 
-    // 8. 3440x1440@60 (319.75 MHz <= 340 MHz) DTD preserved without halving
     let b0_uw = build_base_edid_block0(BaseEdidParams {
         ext_count: 1,
         dtd_clk_10khz: 31975,
@@ -2326,7 +2268,6 @@ fn check15_edid_filter_fuzz_regressions(
     pay_uw_3440.extend_from_slice(&b0_uw);
     pay_uw_3440.extend_from_slice(&c_uw);
 
-    // 9. Narrow CTA DTD HBlank (80 px CVT-RB2) widened to 110 px and edid-decode clean
     let b0_nhb = build_base_edid_block0(BaseEdidParams {
         ext_count: 1,
         dtd_clk_10khz: 14850,
@@ -2480,7 +2421,6 @@ fn check15_edid_filter_fuzz_regressions(
     Ok(())
 }
 
-// Check 16: Real-silicon bring-up regressions.
 fn check16_bringup_regressions(
     code: &[u8],
     flash_bytes: &[u8],
@@ -2518,7 +2458,6 @@ fn check16_bringup_regressions(
     let res = run_profile(code, flash_bytes, script_ss, opts)?;
     let m = &res.model;
 
-    // EP 0x83 SS Companion bMaxBurst == 0x0F
     let tlvs = parse_tlv(expect_data(&res, "cfg")?)?;
     let ep83_i = tlvs
         .iter()
@@ -2529,12 +2468,10 @@ fn check16_bringup_regressions(
         "C1 bMaxBurst mismatch"
     );
 
-    // VS_COMMIT GET_MIN/GET_MAX/GET_DEF return 26 bytes
     for k in ["vs_commit_min", "vs_commit_max", "vs_commit_def"] {
         ensure!(expect_data(&res, k)?.len() == 26, "{k} not 26 bytes");
     }
 
-    // Boot/idle audio gates, video mute, and no-signal VEHC bypass
     let xi = &res.snapshot("idle_pre_live")?.x[..];
     ensure!((xi[0xF050] & 0x01) == 0x00, "H4: 0xF050 held at boot/idle");
     ensure!(
@@ -2550,7 +2487,6 @@ fn check16_bringup_regressions(
         xi[0xF6BF]
     );
 
-    // EP7 zero-TRB0 STARTTRANSFER, SET_INTERFACE no-op, and CLEAR_FEATURE(HALT) teardown order
     let idle_cnt = res.snapshot("idle_pre_live")?.ep7_cmd_count;
     let post_pre_cnt = res.snapshot("post_pre_live_halt")?.ep7_cmd_count;
     let mjpg_live_cnt = res.snapshot("mjpg_live")?.ep7_cmd_count;
@@ -2620,7 +2556,6 @@ fn check16_bringup_regressions(
         "Fix (a): STARTTRANSFER missing LINK_TRB"
     );
 
-    // Streaming 0xF600 and 0xF620 strobes have clocks ON
     let live_ic_lo = res.snapshot("post_pre_live_halt")?.ic;
     let live_ic_hi = res.snapshot("mjpg_live")?.ic;
     let f600_live: Vec<_> = m
@@ -2651,7 +2586,6 @@ fn check16_bringup_regressions(
         );
     }
 
-    // MJPEG Q-table reloaded after encoder reset pulse
     let rst_ics: Vec<u64> = m
         .mjpeg_ctrl_writes
         .iter()
@@ -2666,7 +2600,6 @@ fn check16_bringup_regressions(
         "C3: Q-table not reloaded after reset pulse"
     );
 
-    // Stop preserves 0xF007 bit 4 and disables MJPEG/capture
     let xh2 = &res.snapshot("stopped_h2")?.x[..];
     ensure!(
         (xh2[0xF007] & 0x13) == 0x10,
@@ -2678,7 +2611,6 @@ fn check16_bringup_regressions(
         "V2 MJPG stop leak"
     );
 
-    // 16B: Housekeeping watchdog fires capture_restart() when 0xF620[0] stays latched & 0xF041 == 0
     let mut opts_wd = ProfileOptions::v2(4);
     opts_wd.cfg.force_otg_stall = true;
     opts_wd.cfg.irq_stress_period = 2_000;
@@ -2707,7 +2639,6 @@ fn check16_bringup_regressions(
         res_wd.model.f620_writes.len()
     );
 
-    // 16C: USB 2.0 HS UPDATETRANSFER inside XferInProgress must NOT write GUSB2PHYCFG0 (0xC200)
     let mut opts_hs = ProfileOptions::v2(0);
     opts_hs.max_insns = Some(6_000_000);
     let res_hs = run_profile(
@@ -2753,9 +2684,6 @@ fn check16_bringup_regressions(
     Ok(())
 }
 
-// Check 17: Native V2 2560x1440@30 YUY2 (PLL2 210 MHz, dual-rate cached 0xF5C1 taps,
-// single-buffer FRC window, dynamic pitch 1280, OTG hoffset=60/htotal=2636/vtotal=1518,
-// 0xF006=3, <=2048 horizontal shrink cap, and clean 1080p60 restore).
 fn check17_native_1440p30(
     code: &[u8],
     flash_bytes: &[u8],
@@ -2790,29 +2718,23 @@ fn check17_native_1440p30(
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        // Probe YUY2 frame 6 requesting 60 fps -> must snap to 30 fps (333333) & 7,372,800 B
         uvc_set_step("p_1440", 1, 0, 1, &make_vs_probe(1, 6, 166_666, 0)),
         HostStep::control_in("gp_1440", uvc_get(0x81, 1, 0, 1, 26, 0)),
-        // Probe MJPEG frame 6 -> must clamp to frame 1
         uvc_set_step("p_mj6", 1, 0, 1, &make_vs_probe(2, 6, 166_666, 0)),
         HostStep::control_in("gp_mj6", uvc_get(0x81, 1, 0, 1, 26, 0)),
-        // Commit 2560x1440@30 YUY2 and start streaming with 1440p60 input
         uvc_set_step("c_1440", 2, 0, 1, &make_vs_probe(1, 6, 333_333, 0)),
         HostStep::ep7_in(700_000),
         HostStep::hdmi_raw_mode("1440p60_rgb", m_1440p),
         HostStep::hdmi_wait_cond("l_1440", is_locked.clone(), 2_500_000),
         HostStep::snapshot("s_1440_1to1"),
-        // Switch input to 3440x1440 -> verify <=2048 horizontal pre-scaler shrink cap
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u_1440", is_unplugged, 1_500_000),
         HostStep::hdmi_raw_mode("3440x1440_60", m_3440p),
         HostStep::hdmi_wait_cond("l_3440", is_locked, 2_500_000),
         HostStep::snapshot("s_3440_to_1440"),
-        // Switch output back to 1920x1080@60 -> must restore 180 MHz, 0x0FFFFF, pitch 960, 0xF006=2, cached tap 14
         uvc_set_step("c_1080", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
         HostStep::wait(500_000),
         HostStep::snapshot("s_back_1080"),
-        // Switch output to 2560x1440@30 a second time -> must restore cached tap 25 with zero re-sweep
         uvc_set_step("c_1440_again", 2, 0, 1, &make_vs_probe(1, 6, 333_333, 0)),
         HostStep::wait(500_000),
         HostStep::snapshot("s_1440_cached"),
@@ -2844,7 +2766,6 @@ fn check17_native_1440p30(
         gpmj6[3]
     );
 
-    // Verify 1:1 2560x1440@30 YUY2 hardware state
     let x14 = &res.snapshot("s_1440_1to1")?.x[..];
     ensure!(
         x14[0xD121] == 3 && x14[0xD122] == 1 && x14[0xD123] == 69 && (x14[0xD124] & 0x07) == 3,
@@ -2919,7 +2840,6 @@ fn check17_native_1440p30(
         x14[0xF601]
     );
 
-    // Verify <=2048 horizontal pre-scaler shrink cap on 3440x1440 -> 2560x1440
     let x34 = &res.snapshot("s_3440_to_1440")?.x[..];
     ensure!(
         r16(x34, 0xF604) == 3440
@@ -2933,7 +2853,6 @@ fn check17_native_1440p30(
         r16(x34, 0xF65B)
     );
 
-    // Verify clean restore to 1920x1080@60 (180 MHz, double-buffer 0x0FFFFF, pitch 960, 0xF006=2, cached tap 14)
     let x10 = &res.snapshot("s_back_1080")?.x[..];
     ensure!(
         x10[0xD121] == 3 && x10[0xD122] == 1 && x10[0xD123] == 0x4A && (x10[0xD124] & 0x07) == 4,
@@ -2971,7 +2890,6 @@ fn check17_native_1440p30(
         x10[0xF5C1] & 0x1F
     );
 
-    // Verify second 1440p switch restores cached 210 MHz tap 25 without re-sweeping
     let x14c = &res.snapshot("s_1440_cached")?.x[..];
     ensure!(
         (x14c[0xF5C1] & 0x1F) == 25 && x14c[0xD123] == 69 && (x14c[0xD124] & 0x07) == 3,
@@ -2988,7 +2906,6 @@ fn check17_native_1440p30(
         res.model.eq_sweep_taps.len()
     );
 
-    // Verify HS clamps frame 6 to frame 1
     let res_hs = run_profile(
         code,
         flash_bytes,
@@ -3016,7 +2933,6 @@ fn check17_native_1440p30(
     Ok(())
 }
 
-/// Run the M3 flat MS2130/MS2131 regression suite.
 pub fn run(args: &M3Args) -> Result<(), EmuError> {
     let code = fs::read(&args.raw).map_err(|source| EmuError::IoPath {
         path: args.raw.clone(),

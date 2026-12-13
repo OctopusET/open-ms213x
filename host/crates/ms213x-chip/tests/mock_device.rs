@@ -208,7 +208,6 @@ fn replay_synthetic_ms2130s_xdata_dump() {
     assert_eq!(uac.mixer_coeff_d2a2, Some(0x09));
     assert_eq!(uac.mixer_6ch_passthrough, Some(false));
 
-    // Strict zero-write: MS2130S has no XDATA EDID buffer and 0xF062 bit 7 is closed.
     let edid = dev.read_edid().unwrap();
     assert!(matches!(
         edid,
@@ -287,7 +286,6 @@ fn replay_synthetic_ms2131_1080p60_and_edid_scan() {
 
 #[test]
 fn replay_synthetic_nosig_ram_dumps() {
-    // Non-loop-out MS2130 with EDID_GATE closed: strictly zero-write -> Unavailable.
     let mut d2130 = vec![0u8; 0x10000];
     d2130[0xFF00..0xFF03].copy_from_slice(&[0xA7, 0x13, 0x0A]);
     d2130[usize::from(REG_EDID_GATE)] = 0x00;
@@ -299,7 +297,6 @@ fn replay_synthetic_nosig_ram_dumps() {
         EdidReadResult::Unavailable { .. }
     ));
 
-    // Loop-out MS2131 with PIN_MUX=0x10 and cached 256 B OMS EDID at XDATA 0x22F0.
     let mut d2131 = vec![0u8; 0x10000];
     d2131[0xFF00..0xFF03].copy_from_slice(&[0xA7, 0x13, 0x0A]);
     d2131[usize::from(REG_PIN_MUX)] = 0x10;
@@ -326,7 +323,6 @@ fn replay_synthetic_nosig_ram_dumps() {
 fn dump_synthetic_v3_bulk_and_fallbacks() {
     let fw = make_synth_v3_flash(0x40000, false);
 
-    // 1. V3 HS/SS happy path: 0xE7 + Report 3 auto-probe verified against 0xF5.
     let mut mock = MockTransport::for_model(ChipModel::Ms2131s)
         .with_sfr(SFR_SPIM_CFG, 0xD0)
         .with_enforce_spim_cfg(true)
@@ -344,7 +340,6 @@ fn dump_synthetic_v3_bulk_and_fallbacks() {
     assert!(img.header_checksum_ok && img.code_checksum_ok);
     assert_all_logged_opcodes_readonly(dev.transport());
 
-    // 2. Report 3 OS failure -> disarms with 0xFD and falls back transparently to 0xF7 burst.
     let mut mock_fail = MockTransport::for_model(ChipModel::Ms2131s)
         .with_sfr(SFR_SPIM_CFG, 0xD0)
         .with_enforce_spim_cfg(true)
@@ -360,7 +355,6 @@ fn dump_synthetic_v3_bulk_and_fallbacks() {
     assert!(!dump_fail.warnings.is_empty());
     assert_all_logged_opcodes_readonly(dev_fail.transport());
 
-    // 3. Report 3 data mismatch vs 0xF5 -> falls back automatically to 0xF7 burst.
     let mut mock_corrupt = MockTransport::for_model(ChipModel::Ms2131s)
         .with_sfr(SFR_SPIM_CFG, 0xD0)
         .with_enforce_spim_cfg(true)
@@ -380,7 +374,6 @@ fn dump_synthetic_v3_bulk_and_fallbacks() {
 fn dump_synthetic_v3_pin_mux_gate_and_v3b_image_only() {
     let v3_flash = make_synth_v3_flash(0x40000, false);
 
-    // Closed PIN_MUX with enabled SPIM_CFG refuses with SpiGated BEFORE sending 0xF4.
     let mut closed = MockTransport::for_model(ChipModel::Ms2130s)
         .with_sfr(SFR_SPIM_CFG, 0xD0)
         .with_flash(v3_flash.clone())
@@ -399,7 +392,6 @@ fn dump_synthetic_v3_pin_mux_gate_and_v3b_image_only() {
         }
     ));
 
-    // Open PIN_MUX + enabled SPIM_CFG succeeds byte-exact.
     let mut open = MockTransport::for_model(ChipModel::Ms2130s)
         .with_sfr(SFR_SPIM_CFG, 0xD0)
         .with_flash(v3_flash.clone())
@@ -466,7 +458,6 @@ fn dump_synthetic_v2_flash_handles_f4_shift_and_serial() {
 
 #[test]
 fn double_read_windows_unaligned_exxx_idata_and_sfr_guards() {
-    // V2 double-read window 0xF800..0xF83F + unaligned 0xE181..0xE187.
     let mut mock_v2 = MockTransport::for_model(ChipModel::Ms2131)
         .with_idata(&[0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80])
         .with_sfr(0x80, 0xCB)
@@ -477,11 +468,8 @@ fn double_read_windows_unaligned_exxx_idata_and_sfr_guards() {
     mock_v2.xdata_mut()[0xE180..0xE18C].copy_from_slice(&pattern_e1);
 
     let mut dev_v2 = Device::probe(mock_v2).unwrap();
-    // Crosses boundary from normal XDATA (0xF7FC..0xF7FF) into V2 double-read window (0xF800..0xF80B).
     assert_eq!(dev_v2.read_xdata(0xF7FC, 16).unwrap(), pattern_f8);
-    // Unaligned read inside 0xE000..0xEFFF rounds to aligned 32-bit word reads.
     assert_eq!(dev_v2.read_xdata(0xE181, 7).unwrap(), pattern_e1[1..8]);
-    // XDATA < 0x0100 rejected; IDATA works.
     assert!(matches!(
         dev_v2.read_xdata(0x0040, 4),
         Err(ChipError::Proto(ProtoError::XdataLowRange(0x0040)))
@@ -490,7 +478,6 @@ fn double_read_windows_unaligned_exxx_idata_and_sfr_guards() {
         dev_v2.read_idata(0x00, 8).unwrap(),
         &[0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80]
     );
-    // SFR whitelist on V2: 0x80 allowed, 0xFC (V3-only) rejected.
     assert_eq!(dev_v2.read_sfr(0x80).unwrap(), 0xCB);
     assert!(matches!(
         dev_v2.read_sfr(0xFC),
@@ -500,7 +487,6 @@ fn double_read_windows_unaligned_exxx_idata_and_sfr_guards() {
         })
     ));
 
-    // V3 double-read window 0xFE00..0xFE6F + V3 SFR 0xFC allowed, 0xFF rejected.
     let mut mock_v3 = MockTransport::for_model(ChipModel::Ms2131s).with_sfr(0xFC, 0x42);
     let pattern_fe: Vec<u8> = (0..20u8).map(|i| 0x50 + i).collect();
     mock_v3.xdata_mut()[0xFDFE..0xFE12].copy_from_slice(&pattern_fe);
@@ -519,7 +505,6 @@ fn double_read_windows_unaligned_exxx_idata_and_sfr_guards() {
 #[test]
 fn negative_safety_report_id_0_refused_on_s_series_pids() {
     for pid in [0x2132u16, 0x2133, 0x0001] {
-        // 1. Report descriptor guard refuses 23-byte unnumbered descriptor on S-series PIDs.
         let desc_err =
             MockTransport::open_with_descriptor(0x345F, pid, ChipFamily::V3, &HID_REPORT_ALT)
                 .unwrap_err();
@@ -528,7 +513,6 @@ fn negative_safety_report_id_0_refused_on_s_series_pids() {
             TransportError::Proto(ProtoError::UnsupportedFullSpeedS { vid: 0x345F, pid: p }) if p == pid
         ));
 
-        // 2. Runtime xfer8 guard refuses Report ID 0 even on a constructed S-series transport.
         let mut mock = MockTransport::new(0x345F, pid, ChipFamily::V3, Framing::UnnumberedReport0);
         let rep0 = encode_feature_report(
             ReadOnlyCmd::ReadData { addr: 0xFF00 },
@@ -543,7 +527,6 @@ fn negative_safety_report_id_0_refused_on_s_series_pids() {
         assert!(mock.tx_log().is_empty());
     }
 
-    // 3. 0xE7 bulk arm must be rejected by xfer8 (never followed by GET_REPORT(1)).
     let mut s_mock = MockTransport::for_model(ChipModel::Ms2131s);
     let arm = encode_feature_report(
         ReadOnlyCmd::BulkFlashArm {
@@ -643,7 +626,6 @@ fn spi_guard_blocks_all_spi_opcodes_when_spim_cfg_disabled() {
                 spim_cfg
             }) if spim_cfg == bad_cfg
         ));
-        // Even with explicit --len, SPIM_CFG disabled MUST refuse before any SPI opcode.
         assert!(matches!(
             dev.dump_firmware(DumpScope::FullFlash, Some(0), Some(4095), |_, _| {}),
             Err(ChipError::SpiGated {
@@ -783,7 +765,6 @@ fn v2_mjpeg_f800_pipeline_lag_double_request_decodes_true_enc_size() {
     let got = dev.read_xdata(0xF820, 6).unwrap();
     assert_eq!(got, idle_f820);
 
-    // Verify 6 addresses produced exactly 12 back-to-back paired 0xB5 requests.
     let f8_reqs = &dev.transport().tx_log()[before_log..];
     assert_eq!(f8_reqs.len(), 12);
     for (idx, addr) in (0xF820u16..=0xF825).enumerate() {
@@ -803,7 +784,6 @@ fn v2_mjpeg_f800_pipeline_lag_double_request_decodes_true_enc_size() {
     assert_eq!(mj.enc_width, 720);
     assert_eq!(mj.enc_height, 240);
 
-    // 3. Active MJPEG block on MS2130 decodes head, frame size, ctrl, and enc size without shift.
     let mut active_mock = MockTransport::for_model(ChipModel::Ms2130);
     active_mock.xdata_mut()[0xF800..0xF804].copy_from_slice(&[0x00, 0x00, 0x00, 0x01]);
     active_mock.xdata_mut()[0xF804..0xF806].copy_from_slice(&1080u16.to_be_bytes());
@@ -820,7 +800,6 @@ fn v2_mjpeg_f800_pipeline_lag_double_request_decodes_true_enc_size() {
     assert_eq!(active_mj.enc_width, 1920);
     assert_eq!(active_mj.enc_height, 1080);
 
-    // 4. V2 0xF300..=0xF4FF and V3 0xFE00..=0xFE6F have zero lag and issue only 1 transfer/byte.
     let mut f3_mock = MockTransport::for_model(ChipModel::Ms2130);
     f3_mock.xdata_mut()[0xF300..0xF304].copy_from_slice(&[0xCD, 0x64, 0x1D, 0xA2]);
     let mut f3_dev = Device::probe(f3_mock).unwrap();
@@ -1039,7 +1018,6 @@ fn open_cfg_crud_lifecycle_v2_and_v3() {
         assert_eq!(live.serial_override.as_deref(), Some("20260105"));
         assert_eq!(dev.read_default_cfg().unwrap(), def);
 
-        // Reset restores compiled defaults and cfg_source returns to CodeDefault.
         dev.reset_ram_cfg().unwrap();
         assert_eq!(dev.read_live_cfg().unwrap(), def);
         assert_eq!(
@@ -1087,7 +1065,6 @@ fn open_cfg_refuses_stock_echo_stock_stall_and_recovery_before_mutating() {
         assert_all_logged_opcodes_readonly(dev.transport());
     }
 
-    // Recovery mode open firmware rejects SET_KEY / RESET_RAM / apply_cfg_profile before sending 0x03/0x04.
     let rec_cfg = MockOpenCfg::new(TARGET_MS2131S, CAP_S_SERIES, 0, 3, &MscfBody::default())
         .with_recovery(true);
     let mut rec_dev =
@@ -1106,8 +1083,6 @@ fn open_cfg_refuses_stock_echo_stock_stall_and_recovery_before_mutating() {
     ));
     assert_all_logged_opcodes_readonly(rec_dev.transport());
 
-    // Device lacking CAP_SPDIF_OUT accepts spdif_out_mode=false (err=0), refuses
-    // spdif_out_mode=true (unsupported), and roundtrips exported `--all` profiles cleanly.
     let no_spdif_cfg = MockOpenCfg::new(TARGET_MS2130, 0x00, 0, 3, &MscfBody::default());
     let mut no_spdif_dev =
         Device::probe(MockTransport::for_model(ChipModel::Ms2130).with_open_cfg(no_spdif_cfg))
@@ -1134,8 +1109,6 @@ fn open_cfg_refuses_stock_echo_stock_stall_and_recovery_before_mutating() {
             .any(|k| k.key == "aspect_mode" && k.raw_value == 0)
     );
 
-    // Device lacking CAP_ASPECT_MODE (e.g. V3 S-series) allows aspect_mode=stretch (0)
-    // and rejects aspect_mode=aspect (1) via both set_cfg_field and apply_cfg_profile.
     let v3_no_aspect = MockOpenCfg::new(
         TARGET_MS2131S,
         CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_S_SERIES | CAP_OSD,
@@ -1160,7 +1133,6 @@ fn open_cfg_refuses_stock_echo_stock_stall_and_recovery_before_mutating() {
         Err(ChipError::OpenCfgUnsupportedFeature(_))
     ));
 
-    // V2 device with CAP_ASPECT_MODE allows setting/reading/resetting key 19 (aspect_mode).
     let v2_aspect = MockOpenCfg::new(
         TARGET_MS2131,
         CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_ASPECT_MODE,
@@ -1183,7 +1155,6 @@ fn open_cfg_refuses_stock_echo_stock_stall_and_recovery_before_mutating() {
         AspectMode::Stretch
     );
 
-    // Key 20 (deinterlace) works on BOTH V2 and V3 without any capability flag.
     use ms213x_proto::cfg::DeinterlaceMode;
     assert_eq!(v3_dev.set_cfg_field(CfgKey::Deinterlace, 1).unwrap(), 1);
     assert_eq!(
@@ -1212,7 +1183,6 @@ fn open_cfg_refuses_stock_echo_stock_stall_and_recovery_before_mutating() {
 
 #[test]
 fn open_cfg_reports_cap_uvc_xu_and_cap_osd_and_dumps_v3b_mscf_image_only() {
-    // V2 device with CAP_UVC_XU (0x08) and without CAP_OSD (0x40).
     let v2_caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_UVC_XU;
     let v2_mock = MockTransport::for_model(ChipModel::Ms2131).with_open_cfg(MockOpenCfg::new(
         TARGET_MS2131,
@@ -1231,7 +1201,6 @@ fn open_cfg_reports_cap_uvc_xu_and_cap_osd_and_dumps_v3b_mscf_image_only() {
         vec!["hdmi_tx", "spdif_out", "uvc_xu"]
     );
 
-    // Build canonical 116,736 B (0x1C800) V3b+MSCF image with CAP_UVC_XU + CAP_OSD inside 512 KiB flash.
     let v3_caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_UVC_XU | CAP_S_SERIES | CAP_OSD;
     let mscf_blob = MscfBlob {
         schema_ver: MSCF_SCHEMA_VER,
@@ -1341,7 +1310,6 @@ fn read_edid_reads_open_fw_xdata_shadow_on_ms2130_and_ms2130s_only() {
         xdata[usize::from(REG_EDID_GATE)] = 0x00;
         xdata[0x2000..0x2000 + OPEN_OMS_EDID.len()].copy_from_slice(&OPEN_OMS_EDID);
 
-        // Open firmware on MS2130 / MS2130S mirrors the active 256 B EDID at XDATA 0x2000.
         let open_mock = MockTransport::for_model(model)
             .with_xdata_slice(0, &xdata)
             .with_open_cfg(MockOpenCfg::new(
@@ -1370,7 +1338,6 @@ fn read_edid_reads_open_fw_xdata_shadow_on_ms2130_and_ms2130s_only() {
         }
         assert_all_logged_opcodes_readonly(open_dev.transport());
 
-        // Stock non-loop-out MS2130 / MS2130S (open_cfg = None) must stay strictly unchanged.
         let stock_mock = MockTransport::for_model(model).with_xdata_slice(0, &xdata);
         let mut stock_dev = Device::probe(stock_mock).unwrap();
         assert!(stock_dev.info().open_cfg.is_none());
@@ -1391,7 +1358,6 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
     };
     use ms213x_proto::wire::{CFG_SUB_EDID_CMD, OP_OPEN_CFG, OP_WRITE_DATA};
 
-    // 1. Stock firmware MUST refuse upload/restore/hpd_pulse before sending any 0xB6 or 0xA0 0x05.
     let mut stock_dev = Device::probe(MockTransport::for_model(ChipModel::Ms2131s)).unwrap();
     assert!(matches!(
         stock_dev.upload_runtime_edid(&OPEN_OMS_EDID, 150),
@@ -1407,7 +1373,6 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
     ));
     assert_all_logged_opcodes_readonly(stock_dev.transport());
 
-    // 2. Recovery mode MUST refuse upload/restore/hpd_pulse before sending any 0xB6 or 0xA0 0x05.
     let rec_cfg = MockOpenCfg::new(TARGET_MS2131S, CAP_S_SERIES, 0, 5, &MscfBody::default())
         .with_recovery(true);
     let mut rec_dev =
@@ -1426,8 +1391,6 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
     ));
     assert_all_logged_opcodes_readonly(rec_dev.transport());
 
-    // 3. Open firmware: upload 256 B EDID, HPD pulse, upload 128 B base-only EDID (zero-padded
-    //    Block 1), then restore fallback, verifying XRAM stage/shadow/HW RAM and telemetry mirror.
     let mut fallback = OPEN_OMS_EDID;
     fallback[10] = 0x99;
     let fb_sum = fallback[0..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
@@ -1457,7 +1420,6 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
     }
     let mut dev = Device::probe(mock).unwrap();
 
-    // Invalid EDID & invalid hold_ms rejected locally before sending any mutating command.
     assert!(matches!(
         dev.upload_runtime_edid(&[0u8; 64], 150),
         Err(ChipError::Proto(ProtoError::InvalidEdid(_)))
@@ -1472,7 +1434,6 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
     ));
     assert_all_logged_opcodes_readonly(dev.transport());
 
-    // Upload 256-byte EDID with 250 ms hold.
     let rep256 = dev.upload_runtime_edid(&OPEN_OMS_EDID, 250).unwrap();
     assert_eq!(rep256.action, EdidRuntimeAction::Commit);
     assert_eq!(rep256.hold_ms, 250);
@@ -1499,7 +1460,6 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
         Some((1, 25))
     );
 
-    // Confirm telemetry mirror reflects edid_override=true and VSYNC fields.
     let st_after_upload = dev.read_status().unwrap();
     let tm = st_after_upload
         .telemetry
@@ -1510,7 +1470,6 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
     assert_eq!(tm.edid_fsm, 2);
     assert_eq!(tm.hdr_eotf_name(), "none");
 
-    // Verify only XRAM_EDID_STAGE addresses were written by 0xB6.
     let stage_writes: Vec<u16> = dev
         .transport()
         .tx_log()
@@ -1521,7 +1480,6 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
     assert_eq!(stage_writes.len(), 256);
     assert!(stage_writes.iter().all(|&a| (0x2100..=0x21FF).contains(&a)));
 
-    // Upload 128-byte base-only EDID -> pads Block 1 with zeros.
     let mut base128 = [0u8; 128];
     base128.copy_from_slice(&OPEN_OMS_EDID[0..128]);
     base128[126] = 0;
@@ -1541,14 +1499,12 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
         &[0u8; 128]
     );
 
-    // HPD re-pulse keeps runtime override active.
     let rep_pulse = dev.pulse_hpd(300).unwrap();
     assert_eq!(rep_pulse.action, EdidRuntimeAction::HpdPulse);
     assert_eq!(rep_pulse.hold_ticks, 30);
     assert_eq!(rep_pulse.bytes_staged, 0);
     assert!(dev.transport().open_cfg().unwrap().edid_runtime_override);
 
-    // Restore fallback clears runtime override and restores fallback EDID.
     let rep_rst = dev.restore_runtime_edid(100).unwrap();
     assert_eq!(rep_rst.action, EdidRuntimeAction::Restore);
     assert_eq!(rep_rst.hold_ticks, 10);
@@ -1561,7 +1517,6 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
     let st_after_restore = dev.read_status().unwrap();
     assert!(!st_after_restore.telemetry.unwrap().edid_override);
 
-    // Confirm 0xA0 0x05 packets were transmitted 4 times (commit256, commit128, pulse, restore).
     let edid_cmds: Vec<(u8, u8)> = dev
         .transport()
         .tx_log()
@@ -1576,13 +1531,11 @@ fn runtime_edid_upload_restore_hpd_pulse_and_guards() {
 fn read_status_decodes_telemetry_mirror_and_stays_readonly_on_stock_and_open() {
     use ms213x_proto::regs::{TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_BASE};
 
-    // Stock FW: telemetry is None and all opcodes are strictly read-only.
     let mut stock_dev = Device::probe(MockTransport::for_model(ChipModel::Ms2130)).unwrap();
     let stock_st = stock_dev.read_status().unwrap();
     assert_eq!(stock_st.telemetry, None);
     assert_all_logged_opcodes_readonly(stock_dev.transport());
 
-    // Open FW with populated 32-byte telemetry mirror at 0x1F20..0x1F3F.
     let mut mock = MockTransport::for_model(ChipModel::Ms2131);
     {
         let x = mock.xdata_mut();
@@ -1637,7 +1590,6 @@ fn read_status_decodes_hdr_drm_infoframe_when_locked_only() {
         x[off..off + 4].copy_from_slice(&val.to_le_bytes());
     };
 
-    // 1. Unlocked device does not decode HDR even if stale DRM bytes exist in 0xE4C0..0xE4DF.
     let mut unlocked = MockTransport::for_model(ChipModel::Ms2130);
     unlocked.xdata_mut()[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + 6]
         .copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
@@ -1647,7 +1599,6 @@ fn read_status_decodes_hdr_drm_infoframe_when_locked_only() {
     assert_eq!(unlocked_st.hdr, None);
     assert_all_logged_opcodes_readonly(unlocked_dev.transport());
 
-    // 2. Locked device reads 0xE4C0..0xE4DF (8 x 4 B) and decodes exact silicon HDR10 capture.
     let mut locked = MockTransport::for_model(ChipModel::Ms2130);
     {
         let x = locked.xdata_mut();
@@ -1708,7 +1659,6 @@ fn read_status_gates_stale_hdr_on_open_fw_telemetry_mirror() {
         mock
     };
 
-    // 1. Open FW (telemetry = Some, hdr_valid = false) + stale PQ packet -> hdr == None.
     let mut sdr_open_dev = Device::probe(make_locked_pq_mock(Some((false, 0xFF)))).unwrap();
     let sdr_open_st = sdr_open_dev.read_status().unwrap();
     assert!(sdr_open_st.hdmi_rx.timing_locked);
@@ -1718,7 +1668,6 @@ fn read_status_gates_stale_hdr_on_open_fw_telemetry_mirror() {
     assert_eq!(sdr_open_st.hdr, None);
     assert_all_logged_opcodes_readonly(sdr_open_dev.transport());
 
-    // 2. Open FW (telemetry = Some, hdr_valid = true) + PQ packet -> hdr == Some(PQ).
     let mut hdr_open_dev = Device::probe(make_locked_pq_mock(Some((true, 2)))).unwrap();
     let hdr_open_st = hdr_open_dev.read_status().unwrap();
     assert!(hdr_open_st.hdmi_rx.timing_locked);
@@ -1731,7 +1680,6 @@ fn read_status_gates_stale_hdr_on_open_fw_telemetry_mirror() {
     );
     assert_all_logged_opcodes_readonly(hdr_open_dev.transport());
 
-    // 3. Stock FW (telemetry = None) + PQ packet -> hdr == Some(PQ).
     let mut stock_dev = Device::probe(make_locked_pq_mock(None)).unwrap();
     let stock_st = stock_dev.read_status().unwrap();
     assert!(stock_st.hdmi_rx.timing_locked);
@@ -1816,7 +1764,6 @@ fn read_telemetry_fast_issues_exact_8_b5_transfers_and_rejects_stock() {
         assert_all_logged_opcodes_readonly(dev.transport());
     }
 
-    // Stock FW (zeroed 0x1F20..0x1F3F) fails cleanly with actionable error and still only 8 reads.
     let mut stock_dev = Device::probe(MockTransport::for_model(ChipModel::Ms2130)).unwrap();
     let before_stock = stock_dev.transport().tx_log().len();
     let err = stock_dev.read_telemetry_fast().unwrap_err();
@@ -1827,7 +1774,6 @@ fn read_telemetry_fast_issues_exact_8_b5_transfers_and_rejects_stock() {
     assert!(msg.contains("telemetry mirror"));
     assert_all_logged_opcodes_readonly(stock_dev.transport());
 
-    // Unsupported mirror version (e.g. ver=2) is also rejected cleanly.
     let mut bad_ver_mock = MockTransport::for_model(ChipModel::Ms2130);
     {
         let x = bad_ver_mock.xdata_mut();

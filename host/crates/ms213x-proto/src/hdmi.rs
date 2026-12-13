@@ -23,7 +23,6 @@ pub const MD_STS_ILACE_BIT: u32 = 0x0008;
 pub const HDMI_XTAL_HZ: u64 = 24_000_000;
 pub const MDT_HT_CLK_HZ: u64 = 16 * HDMI_XTAL_HZ;
 
-/// Raw snapshot of HDMI RX 32-bit LE registers needed to decode input video status.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HdmiRxRegs {
     pub src_detect: Option<u8>,
@@ -178,7 +177,6 @@ impl HdmiColorSpace {
     }
 }
 
-/// Decoded AVI InfoFrame fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AviInfoFrame {
     pub vic: u8,
@@ -192,7 +190,6 @@ pub struct AviInfoFrame {
     pub it_content: u8,
 }
 
-/// HDMI Vendor-Specific InfoFrame video format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VsiVideoFormat {
@@ -328,7 +325,6 @@ pub fn decode_drm_infoframe(raw: &[u8; PDEC_DRM_LEN]) -> Option<HdrStaticMetadat
     })
 }
 
-/// Decoded HDMI RX video timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HdmiTiming {
     pub h_active: u16,
@@ -351,7 +347,6 @@ pub struct HdmiTiming {
     pub coherent: bool,
 }
 
-/// Complete decoded HDMI RX status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HdmiRxStatus {
     pub source_detected: Option<bool>,
@@ -371,7 +366,6 @@ pub struct HdmiRxStatus {
     pub vsi: VsiInfo,
 }
 
-/// Decode HDMI RX registers into structured status.
 pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
     let source_detected = regs.src_detect.map(|v| (v & SRC_DETECT_BIT) != 0);
 
@@ -625,7 +619,6 @@ mod tests {
         assert_eq!(t.v_freq_mhz, 60_000);
         assert!(t.coherent);
 
-        // 4:2:0 doubling test (AVI Y=3 -> horizontal doubled).
         let mut regs_420 = regs;
         regs_420.pdec_avi_pb = (3u32 << 5) | (97u32 << 24);
         let st_420 = decode_hdmi_rx(&regs_420);
@@ -748,7 +741,6 @@ mod tests {
         assert_eq!(t_240p.v_total, 262);
         assert!(t_240p.coherent);
 
-        // YCbCr 4:2:0 doubling takes precedence over pixel_repetition.
         let mut regs_420_pr = regs_240p;
         regs_420_pr.pdec_avi_pb = (3u32 << 5) | (97u32 << 24);
         let t_420_pr = decode_hdmi_rx(&regs_420_pr).timing.unwrap();
@@ -818,7 +810,6 @@ mod tests {
         assert_eq!(dec_full.max_cll, 1000);
         assert_eq!(dec_full.max_fall, 400);
 
-        // HLG / SDR / HDR Gamma / Unknown EOTF variants decode cleanly.
         for (code, expected) in [
             (0u8, HdrEotf::Sdr),
             (1, HdrEotf::HdrGamma),
@@ -841,7 +832,6 @@ mod tests {
             assert_eq!(d.eotf.to_raw(), code);
         }
 
-        // All-zero, wrong version, wrong length, and corrupted checksum return None.
         assert_eq!(decode_drm_infoframe(&[0u8; PDEC_DRM_LEN]), None);
         let mut bad_ver = raw;
         bad_ver[0] = 0x02;
@@ -902,7 +892,6 @@ mod tests {
         assert_eq!(t_10b.v_total, 1125);
         assert!(t_10b.coherent);
 
-        // Exact 5/4 scaling (2400+350) is coherent; out-of-tolerance torn read (2405+345) is not.
         let mut regs_10b_exact = regs_10b;
         regs_10b_exact.md_htiming1 = (350u32 << 16) | 2400;
         assert!(regs_10b_exact.timing_is_coherent());
@@ -911,7 +900,6 @@ mod tests {
         regs_10b_torn.md_htiming1 = (345u32 << 16) | 2405;
         assert!(!regs_10b_torn.timing_is_coherent());
 
-        // 12-bit Deep Color (3/2 TMDS clock scaling: 2880+420 = 3300, LL = 1920+280).
         let regs_12b = HdmiRxRegs {
             hdmi_sts: 0x6200_0752,
             pdec_gcp_avmute: 0x0000_0061,
@@ -932,7 +920,6 @@ mod tests {
         assert_eq!(t_12b.v_active, 1080);
         assert!(t_12b.coherent);
 
-        // 16-bit Deep Color (2x TMDS clock scaling: 3840+560 = 4400, LL = 1920+280).
         let regs_16b = HdmiRxRegs {
             hdmi_sts: 0x7200_0752,
             pdec_gcp_avmute: 0x0000_0071,
@@ -944,7 +931,6 @@ mod tests {
         assert_eq!(regs_16b.color_depth_bpc(), 16);
         assert!(regs_16b.timing_is_coherent());
 
-        // 8 bpc preserves exact h_act_1 == h_act_ll coherence check (1-pixel skew rejected).
         let regs_8b_skew = HdmiRxRegs {
             hdmi_sts: 0x4200_0752,
             pdec_gcp_avmute: 0,
@@ -956,7 +942,6 @@ mod tests {
         assert_eq!(regs_8b_skew.color_depth_bpc(), 8);
         assert!(!regs_8b_skew.timing_is_coherent());
 
-        // Legacy synthetic fixture fallback: when 0xE198 == 0, decode from 0xE184/0xE188.
         let regs_legacy = HdmiRxRegs {
             hdmi_sts: 0x4200_0752,
             pdec_gcp_avmute: 0,

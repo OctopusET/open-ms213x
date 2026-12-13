@@ -156,7 +156,6 @@ pub fn stamp_mscf_with_map(
     Ok(Some(off))
 }
 
-/// Pack a flat V2 `3C C3` container from a raw binary file, optionally stamping MSCF.
 pub fn pack_v2_file(
     input_raw: &Path,
     output_bin: &Path,
@@ -174,7 +173,6 @@ pub fn pack_v2_file(
     Ok(packed)
 }
 
-/// Pack a banked V3/V3b `3C C3` container from a banked Intel HEX file, optionally stamping MSCF.
 pub fn pack_v3_file(
     input_ihx: &Path,
     output_bin: &Path,
@@ -200,7 +198,6 @@ pub fn pack_v3_file(
     Ok(packed)
 }
 
-/// Unpack, repack, and verify a V2/V3/V3b `3C C3` container file byte-for-byte.
 pub fn roundtrip_verify_file(path: &Path) -> Result<RoundtripReport, FwtoolError> {
     let data = read_bytes(path)?;
     Ok(roundtrip_verify(&data)?)
@@ -216,7 +213,6 @@ fn kind_label(kind: ContainerKind) -> &'static str {
     }
 }
 
-/// Execute `mkimage` subcommand.
 pub fn run_cli(args: MkimageArgs) -> Result<(), FwtoolError> {
     debug_assert_eq!(crc16_ccitt_false(b"123456789"), 0x29B1);
 

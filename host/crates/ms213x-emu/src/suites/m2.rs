@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Flat MS2131 HDMI RX, EDID, `ms213x-proto` decoder compat, and preemption suite.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +22,6 @@ use crate::fixtures::{
 use crate::periph::{BusOp, ChipModel, HostStep, PreemptKind, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
 
-/// CLI arguments for `ms213x-emu m2`.
 #[derive(Debug, Clone, Args)]
 pub struct M2Args {
     #[arg(long)]
@@ -59,7 +56,6 @@ fn uvc_set_step(name: &str, cs: u8, entity: u8, iface: u8, payload: &[u8]) -> Ho
     HostStep::control_out(name, setup, data)
 }
 
-// Suite 1: Boot, 232-byte PHY IREG write parity, EQ sweep, EDID, and zero-HDCP check.
 fn suite1_boot_ireg_parity(
     code: &[u8],
     flash_bytes: &[u8],
@@ -134,7 +130,6 @@ fn suite1_boot_ireg_parity(
         "expected 20 HDMI_ICLR=0x70000000, got {iclr_writes}"
     );
 
-    // Zero writes to HDCP key / encryption registers (0xE0C0, 0xE0CC..0xE0DF)
     let hdcp_writes: Vec<_> = m
         .hdmi_writes
         .iter()
@@ -145,7 +140,6 @@ fn suite1_boot_ireg_parity(
         "strict zero-HDCP violated: {hdcp_writes:?}"
     );
 
-    // Analog EQ sweep probed 0..31, settled on circular midpoint 14, held 14 across output_recycle_twice
     let expected_taps: Vec<u8> = (0u8..32u8).collect();
     ensure!(
         m.eq_sweep_taps.len() >= 34 && m.eq_sweep_taps[..32] == expected_taps[..],
@@ -169,7 +163,6 @@ fn suite1_boot_ireg_parity(
         m.eq_reset_pulses
     );
 
-    // Captured EDID RAM equals fallback_edid in firmware/src/edid.c byte-for-byte
     let edid_ref = load_edid_ref(fw_dir)?;
     ensure!(
         m.edid_writes.len() == 256,
@@ -204,7 +197,6 @@ fn suite1_boot_ireg_parity(
     Ok(())
 }
 
-// Suite 2: Embedded EDID extraction and edid-decode --check gate.
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
@@ -310,7 +302,6 @@ fn suite2_edid_extract_and_decode(
     Ok(())
 }
 
-// Suite 3: 4-mode matrix, DVI fix, color-range, and raw/bypass mode.
 fn suite3_four_mode_matrix(
     code: &[u8],
     flash_bytes: &[u8],
@@ -341,24 +332,20 @@ fn suite3_four_mode_matrix(
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         uvc_set_step("commit_1080p60", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
         HostStep::ep7_in(700_000),
-        // 1. 1080p60 RGB (Q=2 full range)
         HostStep::hdmi_mode("1080p60_rgb", false),
         HostStep::hdmi_wait_cond("lock_1080p60", is_locked_unmuted.clone(), 2_000_000),
         HostStep::snapshot("m_1080p60_rgb"),
-        // PU Brightness 75 -> VEHC auto-engages, then 50 -> auto-bypasses
         uvc_set_step("pu_brt_75", 0x02, 2, 0, &75u16.to_le_bytes()),
         HostStep::wait(20_000),
         HostStep::snapshot("m_1080p60_pu75"),
         uvc_set_step("pu_brt_50", 0x02, 2, 0, &50u16.to_le_bytes()),
         HostStep::wait(20_000),
         HostStep::snapshot("m_1080p60_pu50"),
-        // Raw/Bypass mode (raw_bypass_mode = 3)
         HostStep::poke_xram(raw_addr, 3),
         HostStep::wait(60_000),
         HostStep::snapshot("m_1080p60_raw"),
         HostStep::poke_xram(raw_addr, 0),
         HostStep::wait(60_000),
-        // 2. 720p60 DVI (stale AVI Y=2) with UVC 1280x720@60
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("unplug_1", is_unplugged.clone(), 1_000_000),
         uvc_set_step("commit_720p60", 2, 0, 1, &make_vs_probe(1, 2, 166_666, 0)),
@@ -366,7 +353,6 @@ fn suite3_four_mode_matrix(
         HostStep::hdmi_mode("720p60_dvi", false),
         HostStep::hdmi_wait_cond("lock_720p60_dvi", is_locked_unmuted.clone(), 2_000_000),
         HostStep::snapshot("m_720p60_dvi"),
-        // 3. 4K30 YCbCr 4:4:4 with UVC 1920x1080@30
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("unplug_2", is_unplugged.clone(), 1_000_000),
         uvc_set_step("commit_1080p30", 2, 0, 1, &make_vs_probe(1, 1, 333_333, 0)),
@@ -374,7 +360,6 @@ fn suite3_four_mode_matrix(
         HostStep::hdmi_mode("4k30_y444", false),
         HostStep::hdmi_wait_cond("lock_4k30_y444", is_locked_unmuted.clone(), 2_000_000),
         HostStep::snapshot("m_4k30_y444"),
-        // 4. 4K60 YCbCr 4:2:0 with UVC 1920x1080@60
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("unplug_3", is_unplugged, 1_000_000),
         uvc_set_step(
@@ -394,7 +379,6 @@ fn suite3_four_mode_matrix(
     opts.max_insns = Some(25_000_000);
     let res = run_profile(code, flash_bytes, script, opts)?;
 
-    // Verify 1080p60 RGB (Q=2 full range)
     let x = &res.snapshot("m_1080p60_rgb")?.x[..];
     ensure!(x[sig_addr] == 1, "1080p60 sig_addr != 1");
     ensure!(
@@ -432,7 +416,6 @@ fn suite3_four_mode_matrix(
         "1080p60 VEHC/mute mismatch"
     );
 
-    // PU Brightness 75 -> VEHC auto-engage, then 50 -> auto-bypass
     let x75 = &res.snapshot("m_1080p60_pu75")?.x[..];
     ensure!(
         x75[0xF6BE] == 0x00 && x75[0xF6BF] == 0x00 && x75[0xF6C0] == 0x40,
@@ -444,7 +427,6 @@ fn suite3_four_mode_matrix(
         "PU50 VEHC did not auto-bypass"
     );
 
-    // Raw/Bypass Mode (raw_bypass_mode = 3)
     let xr = &res.snapshot("m_1080p60_raw")?.x[..];
     ensure!(
         xr[0xF6B0] == 0x00 && xr[0xF6BE] == 0x11 && xr[0xF6BF] == 0x11,
@@ -460,7 +442,6 @@ fn suite3_four_mode_matrix(
         "raw mode F030/F039 mismatch"
     );
 
-    // 720p60 DVI (stale AVI Y=2 forced to RGB)
     let xd = &res.snapshot("m_720p60_dvi")?.x[..];
     ensure!(
         (xd[0xF038] & 0x02) == 0 && xd[0xF039] == 0xB4,
@@ -488,7 +469,6 @@ fn suite3_four_mode_matrix(
         "720p60 DVI VEHC/mute mismatch"
     );
 
-    // 4K30 YCbCr 4:4:4
     let x4k30 = &res.snapshot("m_4k30_y444")?.x[..];
     ensure!(
         x4k30[0xF030] == 0x11 && x4k30[0xF038] == 0x02 && x4k30[0xF039] == 0xA5,
@@ -512,7 +492,6 @@ fn suite3_four_mode_matrix(
         "4K30 Y444 VEHC/mute mismatch"
     );
 
-    // 4K60 YCbCr 4:2:0
     let x4k60 = &res.snapshot("m_4k60_y420")?.x[..];
     ensure!(
         x4k60[0xF030] == 0x31 && x4k60[0xF038] == 0x22 && x4k60[0xF039] == 0xA5,
@@ -549,7 +528,6 @@ fn suite3_four_mode_matrix(
     Ok(out)
 }
 
-// Suite 4: 50x unplug/replug, warm-boot glitch (tiliqua #180), and SCDC PHY reinit stress.
 fn suite4_50x_plug_glitch_stress(
     code: &[u8],
     flash_bytes: &[u8],
@@ -636,7 +614,6 @@ fn suite4_50x_plug_glitch_stress(
     Ok(())
 }
 
-// Suite 5: MS_NOSIG_HOLD_STREAM active-HDMI transition.
 fn suite5_hold_stream_active_hdmi(
     code: &[u8],
     flash_bytes: &[u8],
@@ -745,7 +722,6 @@ fn suite5_hold_stream_active_hdmi(
     Ok(())
 }
 
-// Suite 6: ms213x-proto decoder compatibility.
 fn suite6_ms213x_decoder_compat(
     mode_snaps: &BTreeMap<String, Box<[u8; 65536]>>,
 ) -> Result<(), EmuError> {
@@ -906,7 +882,6 @@ fn suite6_ms213x_decoder_compat(
     Ok(())
 }
 
-// Suite 7: P2.1 == 0 boots normal; 0xFC 0x01 HID-only performs zero HDMI RX/PHY/EDID writes.
 fn suite7_recovery_zero_hdmi(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let script = vec![
         HostStep::control_in("dev_boot", gd(1, 0, 18, 0)),
@@ -992,7 +967,6 @@ fn suite7_recovery_zero_hdmi(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuE
     Ok(())
 }
 
-// Suite 8: Preemption, atomic 32-bit HDMI quartet, timing overflow bounds, and colorbar teardown.
 fn make_corrupt_mode(overrides: &[(u16, u32)]) -> Result<HdmiModeSpec, EmuError> {
     let mut spec = hdmi_mode("1080p60_rgb")
         .ok_or_else(|| EmuError::Assertion("missing 1080p60_rgb fixture".into()))?;
@@ -1085,7 +1059,6 @@ fn suite8_verifier_regressions(
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         uvc_set_step("commit_1080p60", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
         HostStep::ep7_in(700_000),
-        // 8A: Preempt inside _hdmi_rx_read32 and __divulong during lock
         HostStep::hdmi_mode("1080p60_rgb", false),
         HostStep::hdmi_preempt(
             "preempt_rd32",
@@ -1103,7 +1076,6 @@ fn suite8_verifier_regressions(
         ),
         HostStep::hdmi_wait_cond("lock_8a", is_locked_unmuted.clone(), 2_500_000),
         HostStep::snapshot("locked_8a"),
-        // 8B: Trigger HID 0xB5 (0xE090) mid-quartet during MAIN read32 and write32
         HostStep::arm_quartet_hid(BusOp::Read),
         hid_set_step("s_b5_r", 0x0300, 4, &[0xB5, 0xE0, 0x90, 0, 0, 0, 0, 0]),
         HostStep::control_in("g_b5_r", hid_get(0x0300, 4, 8)),
@@ -1112,7 +1084,6 @@ fn suite8_verifier_regressions(
         HostStep::control_in("g_b5_w", hid_get(0x0300, 4, 8)),
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("unplug_8b", is_unplugged.clone(), 1_000_000),
-        // 8C: Corrupt / overflow timing vectors (2E, 2F, 2G, 2H)
         HostStep::hdmi_raw_mode("2E", corrupt_2e),
         HostStep::wait(400_000),
         HostStep::snapshot("rej_2e"),
@@ -1133,7 +1104,6 @@ fn suite8_verifier_regressions(
         HostStep::snapshot("rej_2h"),
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("unplug_2h", is_unplugged.clone(), 1_000_000),
-        // 8D: Colorbar return teardown after 720p60_dvi, 4k60_y420, and 1080i60
         HostStep::hdmi_mode("720p60_dvi", false),
         HostStep::hdmi_wait_cond("lock_720p_cb", is_locked_unmuted.clone(), 2_000_000),
         HostStep::hdmi_unplug(),
@@ -1159,7 +1129,6 @@ fn suite8_verifier_regressions(
     let res = run_profile(code, flash_bytes, script, opts)?;
     let m = &res.model;
 
-    // 8A
     ensure!(
         m.preempt_hits.len() == 2,
         "expected 2 preempt hits, got {:?}",
@@ -1182,7 +1151,6 @@ fn suite8_verifier_regressions(
         "8A scaler mismatch"
     );
 
-    // 8B
     ensure!(
         m.quartet_irq_hits.len() == 2,
         "expected 2 mid-quartet IRQ hits, got {:?}",
@@ -1234,7 +1202,6 @@ fn suite8_verifier_regressions(
         "expected >= 10 ISR 0xE000..0xEFFF accesses, got {isr_accesses}"
     );
 
-    // 8C
     for tag in ["rej_2e", "rej_2f", "rej_2g", "rej_2h"] {
         let xc = &res.snapshot(tag)?.x[..];
         ensure!(
@@ -1251,7 +1218,6 @@ fn suite8_verifier_regressions(
         );
     }
 
-    // 8D
     let x1080i = &res.snapshot("locked_1080i")?.x[..];
     ensure!(
         (x1080i[0xF582] & 0x40) == 0x40 && (x1080i[0xF5A4] & 0x04) == 0x04,
@@ -1295,7 +1261,6 @@ fn suite8_verifier_regressions(
     Ok(())
 }
 
-// Suite 9: V2 RGB Full/Limited CSC, Deep Color 10b/4K10b + pure-GCP, and audio FIFO wedge recovery.
 fn suite9_rgb_csc_deep_color_and_afifo_wedge(
     code: &[u8],
     flash_bytes: &[u8],
@@ -1330,19 +1295,16 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
     let is_unplugged =
         WaitCond::new(move |c: &C51, _m: &ChipModel| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
 
-    // 9A modes: Limited RGB (Q=1, VIC=16), CE default RGB (Q=0, VIC=16), IT default RGB (Q=0, VIC=0)
     let mode_rgb_q1 = make_corrupt_mode(&[(0xE3A4, 0x1004_A800)])?;
     let mode_rgb_ce_q0 = make_corrupt_mode(&[(0xE3A4, 0x1000_A800)])?;
     let mode_rgb_it_q0 = make_corrupt_mode(&[(0xE3A4, 0x0000_A800)])?;
 
-    // 9B mode: 1080p60 10-bit deep color (TMDS 185.68 MHz > 170 MHz -> scaled pixclk 148.54 MHz)
     let mode_1080p_10b = make_corrupt_mode(&[
         (0xE09C, 0x0002_7BC2),
         (0xE0BC, 0x5000_0300),
         (0xE380, 0x0000_0050),
     ])?;
 
-    // 9C mode: 4K30 Y444 10-bit deep color starting with pre-divider Hact=4800 (> 4096)
     let mode_4k30_10b_pre = hdmi_mode("4k30_y444")
         .ok_or_else(|| EmuError::Assertion("missing 4k30_y444 fixture".into()))?
         .with_overrides(
@@ -1386,7 +1348,6 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         uvc_set_step("commit_1080p60", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
         HostStep::ep7_in(700_000),
-        // 9A: Limited RGB (Q=1) and CE default (Q=0, VIC=16) -> 0xF039 == 0xA4; IT (Q=0, VIC=0) -> 0xB4
         HostStep::hdmi_raw_mode("rgb_q1", mode_rgb_q1),
         HostStep::hdmi_wait_cond("lock_rgb_q1", is_locked_unmuted.clone(), 2_000_000),
         HostStep::snapshot("rgb_q1"),
@@ -1402,7 +1363,6 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         HostStep::snapshot("rgb_it_q0"),
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u_it", is_unplugged.clone(), 1_000_000),
-        // 9B: 1080p60 10-bit deep color lock & pixclk scaling + pure-GCP 10b -> 12b transition
         HostStep::hdmi_raw_mode("1080p_10b", mode_1080p_10b),
         HostStep::hdmi_wait_cond("lock_1080p_10b", is_locked_unmuted.clone(), 2_000_000),
         HostStep::snapshot("dc_1080p_10b"),
@@ -1420,7 +1380,6 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         HostStep::snapshot("dc_gcp_12b"),
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u_dc10", is_unplugged, 1_000_000),
-        // 9C: 4K30 10-bit deep color with pre-divider Hact=4800 (> 4096)
         HostStep::hdmi_raw_mode("4k30_10b_pre", mode_4k30_10b_pre),
         HostStep::hdmi_wait_cond(
             "phy_cd1_before_timing",
@@ -1438,17 +1397,13 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         HostStep::poke_xram(0xE14F, 0x11),
         HostStep::hdmi_wait_cond("lock_4k30_10b", is_locked_unmuted, 2_500_000),
         HostStep::snapshot("dc_4k30_10b"),
-        // 9D: Audio FIFO wedge recovery (0xE27C = 0x1D)
-        // First with CTS=0, N=0 (no audio clock) -> must NOT trigger recovery
         HostStep::hdmi_wait_cond("mark_zero_acr", mark_aud("before_zero_acr"), 50_000),
         HostStep::hdmi_acr(0x00, 0x1D, 0, 0, 0),
         HostStep::wait(400_000),
         HostStep::hdmi_wait_cond("mark_before_wedge", mark_aud("before_wedge"), 50_000),
-        // Now inject valid ACR (CTS=148500, N=6144, trig_mask=0) with wedged FIFO 0x1D
         HostStep::hdmi_acr(0x00, 0x1D, 148_500, 6_144, 0),
         HostStep::hdmi_wait_cond("afifo_wedge_recov", wait_aud_reset, 2_000_000),
         HostStep::hdmi_wait_cond("mark_after_wedge", mark_aud("after_wedge"), 50_000),
-        // Hold 0xE27C=0x1D during 1.0 s cooldown -> must NOT re-trigger immediately
         HostStep::wait(400_000),
         HostStep::hdmi_wait_cond("mark_after_cd", mark_aud("after_cd"), 50_000),
     ];
@@ -1458,7 +1413,6 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
     let res = run_profile(code, flash_bytes, script, opts)?;
     let m = &res.model;
 
-    // Verify 9A
     let x_q1 = &res.snapshot("rgb_q1")?.x[..];
     ensure!(
         x_q1[0xF038] == 0x00 && x_q1[0xF039] == 0xA4 && x_q1[0xF030] == 0x10,
@@ -1478,7 +1432,6 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         x_it[0xF039]
     );
 
-    // Verify 9B: 1080p60 10b pixclk scaling (not falsely halved) + pure-GCP 10b -> 12b
     let x10 = &res.snapshot("dc_1080p_10b")?.x[..];
     let pclk_10b = r16(x10, in_timing_addr + 9);
     let tmds_10b = r16(x10, locked_tmds_addr);
@@ -1506,7 +1459,6 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         x12[rx_info_addr + 8]
     );
 
-    // Verify 9C: 4K30 10b lock
     let x4k10 = &res.snapshot("dc_4k30_10b")?.x[..];
     ensure!(
         x4k10[sig_addr] == 1
@@ -1520,7 +1472,6 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         r16(x4k10, 0xF60C)
     );
 
-    // Verify 9D: 0xE27C=0x1D audio FIFO wedge recovery & cooldown
     let mk = marks.lock().expect("lock");
     let (rst0, ireg0) = mk["before_zero_acr"];
     let (rst1, ireg1) = mk["before_wedge"];
@@ -1563,7 +1514,6 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
     Ok(())
 }
 
-/// Run the M2 HDMI RX / EDID verification suite.
 pub fn run(args: &M2Args) -> Result<(), EmuError> {
     let code = fs::read(&args.raw).map_err(|source| EmuError::IoPath {
         path: args.raw.clone(),

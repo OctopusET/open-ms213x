@@ -29,7 +29,6 @@ pub use regs::{
 
 use thiserror::Error;
 
-/// Protocol, wire-framing, container, and decoder errors.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtoError {
     #[error(

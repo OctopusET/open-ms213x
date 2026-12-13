@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Composable MS213x / MS213xS peripheral models covering `Model1`..`Model7`, `ModelS`,
-//! `ModelM4`, `FlashModel`, `CodecModel`, `Model6Preempt`, `StallModel`, `RegModel`,
-//! `MidDataResetModel`, and `OobModel`.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
@@ -11,18 +7,14 @@ use std::sync::Arc;
 use crate::cpu::{Bus, C51};
 use crate::fixtures::{HdmiModeSpec, JEDEC_1M, SplitMix64, get_le32, hdmi_mode, put_le32};
 
-/// DWC3 event buffer location and ring length in Window B byte memory.
 pub const EVBUF: usize = 0xFA00;
 pub const EVLEN: usize = 0x100;
 
-/// DWC3 `GHWPARAMS3` constant (`10 endpoints`).
 pub const GHWPARAMS3: u32 = 0x0514_A085;
 
-/// CJC8988 8-bit I2C write/read addresses.
 pub const CJC8988_WR_ADDR: u8 = 0x34;
 pub const CJC8988_RD_ADDR: u8 = 0x35;
 
-/// Abstraction level matching Python `model1`..`model4` or the unified `Full` test model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModelLevel {
     Model1,
@@ -33,24 +25,20 @@ pub enum ModelLevel {
     Full,
 }
 
-/// Bus operation kind for HDMI RX quartet auditing (`R` or `W`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusOp {
     Read,
     Write,
 }
 
-/// Preemption PC matcher for `emu_m2` Suite 8 (`Model6Preempt`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreemptKind {
     Rd32,
     DivUlong,
 }
 
-/// Predicate callback type for [`WaitCond`].
 pub type WaitCondFn = dyn Fn(&C51, &ChipModel) -> bool + Send + Sync;
 
-/// Dynamic condition closure for `__hdmi_wait_cond__` synthetic host steps.
 #[derive(Clone)]
 pub struct WaitCond(pub Arc<WaitCondFn>);
 
@@ -69,7 +57,6 @@ impl fmt::Debug for WaitCond {
     }
 }
 
-/// Outcome recorded for each completed [`HostStep`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepOutcome {
     Ok,
@@ -95,7 +82,6 @@ impl StepOutcome {
     }
 }
 
-/// One recorded host step execution result `(name, setup8, outcome, icount)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepResult {
     pub name: String,
@@ -104,7 +90,6 @@ pub struct StepResult {
     pub icount: u64,
 }
 
-/// Action performed by one entry in the scripted host schedule.
 #[derive(Debug, Clone)]
 pub enum HostAction {
     Control {
@@ -186,7 +171,6 @@ pub enum HostAction {
     DisableErase(Vec<u8>),
 }
 
-/// Named step in a scripted host session.
 #[derive(Debug, Clone)]
 pub struct HostStep {
     pub name: String,
@@ -440,7 +424,6 @@ impl HostStep {
     }
 }
 
-/// Observable event along the S-series Mask ROM cold-reset path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColdResetEventKind {
     Dwc3Disconnect,
@@ -450,7 +433,6 @@ pub enum ColdResetEventKind {
     SfrWrite { addr: u8, val: u8 },
 }
 
-/// Timestamped cold-reset trace entry with CPU execution context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColdResetEvent {
     pub icount: u64,
@@ -461,7 +443,6 @@ pub struct ColdResetEvent {
     pub kind: ColdResetEventKind,
 }
 
-/// Hardware streamer and DWC3 state captured when `DCTL.RUN_STOP` clears to 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisconnectSnapshot {
     pub icount: u64,
@@ -478,7 +459,6 @@ pub struct DisconnectSnapshot {
     pub sblk_fifo_dirty: bool,
 }
 
-/// Recorded DWC3 EP7 (`0xC87C`) command and streamer state.
 #[derive(Debug, Clone)]
 pub struct Ep7CmdRec {
     pub ic: u64,
@@ -500,7 +480,6 @@ pub struct Ep7CmdRec {
     pub iso_pkt_s: u8,
 }
 
-/// Recorded DWC3 EP5 (`0xC85C`) command and audio streamer state.
 #[derive(Debug, Clone)]
 pub struct Ep5CmdRec {
     pub ic: u64,
@@ -518,7 +497,6 @@ pub struct Ep5CmdRec {
     pub status: u8,
 }
 
-/// Recorded DWC3 EP9 (`0xC89C`) command and TRB0 state.
 #[derive(Debug, Clone)]
 pub struct Ep9CmdRec {
     pub ic: u64,
@@ -529,7 +507,6 @@ pub struct Ep9CmdRec {
     pub trb0: [u8; 16],
 }
 
-/// Recorded S-series 32-bit SDRAM solid-fill DMA (`0xF120..0xF12A`) trigger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdramFillRec {
     pub ic: u64,
@@ -539,7 +516,6 @@ pub struct SdramFillRec {
     pub bytes: [u8; 4],
 }
 
-/// Captured machine & peripheral snapshot (`__snapshot__`).
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub ic: u64,
@@ -570,7 +546,6 @@ pub struct Snapshot {
     pub bank_writes: BTreeMap<u8, u64>,
 }
 
-/// Configuration for the CJC8988 bit-banged I2C slave (`emu_codec`).
 #[derive(Debug, Clone, Copy)]
 pub struct CodecI2cConfig {
     pub respond: bool,
@@ -590,7 +565,6 @@ enum I2cState {
     Nacked,
 }
 
-/// Open-drain bit-banged I2C slave responder for CJC8988 (`0x34`) on `P2.3`/`P2.4`.
 #[derive(Debug, Clone)]
 pub struct Cjc8988I2cSlave {
     pub respond: bool,
@@ -684,7 +658,6 @@ impl Cjc8988I2cSlave {
             return;
         }
 
-        // START / Repeated START: SDA falls while SCL is high.
         if p_scl == 1 && mscl == 1 && p_sda == 1 && msda == 0 {
             self.state = I2cState::Addr;
             self.bit_cnt = 0;
@@ -694,7 +667,6 @@ impl Cjc8988I2cSlave {
             return;
         }
 
-        // STOP: SDA rises while SCL is high.
         if p_scl == 1 && mscl == 1 && p_sda == 0 && msda == 1 {
             self.state = I2cState::Idle;
             self.slave_sda = 1;
@@ -702,7 +674,6 @@ impl Cjc8988I2cSlave {
             return;
         }
 
-        // SCL rising edge.
         if p_scl == 0 && mscl == 1 {
             if !self.seen_codec_addr && msda == 1 {
                 self.bus_clear_clocks += 1;
@@ -765,7 +736,6 @@ impl Cjc8988I2cSlave {
             return;
         }
 
-        // SCL falling edge.
         if p_scl == 1 && mscl == 0 {
             match self.state {
                 I2cState::WaitAckFall => {
@@ -808,7 +778,6 @@ impl Cjc8988I2cSlave {
     }
 }
 
-/// Peripheral model selection and runtime configuration for [`ChipModel`].
 #[derive(Debug, Clone)]
 pub struct ChipModelConfig {
     pub level: ModelLevel,
@@ -873,7 +842,6 @@ impl Default for ChipModelConfig {
 }
 
 impl ChipModelConfig {
-    /// Default full V2 test configuration (`Model5`/`Model6`/`Model7`).
     pub fn v2(speed: u8) -> Self {
         Self {
             speed,
@@ -881,7 +849,6 @@ impl ChipModelConfig {
         }
     }
 
-    /// Default full S-series V3 test configuration (`ModelS`).
     pub fn v3(speed: u8) -> Self {
         Self {
             is_s_series: true,
@@ -896,7 +863,6 @@ impl ChipModelConfig {
         }
     }
 
-    /// Default flat V2 SuperSpeed host configuration.
     pub fn host1() -> Self {
         Self {
             level: ModelLevel::Model4,
@@ -906,7 +872,6 @@ impl ChipModelConfig {
         }
     }
 
-    /// Default banked S-series SuperSpeed host configuration.
     pub fn host_s() -> Self {
         Self {
             level: ModelLevel::Model4,
@@ -919,7 +884,6 @@ impl ChipModelConfig {
     }
 }
 
-/// Active EP0 control transfer being driven by the scripted USB host.
 #[derive(Debug, Clone)]
 struct ActiveTransfer {
     name: String,
@@ -929,7 +893,6 @@ struct ActiveTransfer {
     stalled: bool,
 }
 
-/// Pending cycle-exact PC preemption target (`Model6Preempt`).
 #[derive(Debug, Clone)]
 struct PreemptTarget {
     label: String,
@@ -939,17 +902,14 @@ struct PreemptTarget {
     deadline: u64,
 }
 
-/// Unified, composable MS213x / MS213xS peripheral model implementing [`Bus`].
 #[derive(Debug, Clone)]
 pub struct ChipModel {
     pub cfg: ChipModelConfig,
     pub error: Option<String>,
 
-    // Model1: IREG indirect port + fixed register masks
     pub ireg: BTreeMap<u8, u16>,
     pub ireg_log: Vec<(char, u8, u16)>,
 
-    // Model2 / FlashModel: SPI NOR + Window A/B
     pub flash: Vec<u8>,
     spi_rxq: VecDeque<u8>,
     spi_cmd: Vec<u8>,
@@ -970,11 +930,9 @@ pub struct ChipModel {
     b_wr: [u8; 4],
     b_rd: [u8; 4],
 
-    // Model3: DWC3 command state
     pub depcmd: Vec<(u64, u8, u32, u32, u32, u32)>,
     csft: bool,
 
-    // Model4: Window B byte memory + scripted EP0 USB host
     pub bm: Box<[u8; 65536]>,
     pub script: Vec<HostStep>,
     pub evq: VecDeque<Vec<u32>>,
@@ -989,7 +947,6 @@ pub struct ChipModel {
     pub unarmed: usize,
     pub pending_nrdy: bool,
 
-    // Model5: EP7, OTG, IRQ stress, snapshots, RegModel, MidDataResetModel
     pub ep7_cmds: Vec<Ep7CmdRec>,
     pub ep7_xfer_active: bool,
     pub ep7_nrdy_pending: bool,
@@ -1017,7 +974,6 @@ pub struct ChipModel {
     pub ep9_buf_on_start: Vec<Vec<u8>>,
     pub aborted_once: bool,
 
-    // Model6: HDMI RX EDID, EQ sweep, SCDC, glitch, wait_cond
     pub edid_ram: [u8; 256],
     pub edid_writes: Vec<(u64, u16, u8)>,
     pub eq_pass_taps: BTreeSet<u8>,
@@ -1034,7 +990,6 @@ pub struct ChipModel {
     wait_deadline: Option<u64>,
     last_scdc_cfg_bit1: u8,
 
-    // Model6Preempt & ModelM4 concurrency auditors
     pub hdmi_bus_log: Vec<(bool, BusOp, u16, u8)>,
     last_main_rd32_b3_ic: i64,
     preempt_target: Option<PreemptTarget>,
@@ -1043,7 +998,6 @@ pub struct ChipModel {
     pub out_stage_armed: bool,
     pub quartet_irq_hits: Vec<(BusOp, u16, u64)>,
 
-    // Model7: MJPEG, EP5, AUPLL/AFIFO, HDMI TX/SERM/DDC, OOB watch
     qtab_cur: Vec<u8>,
     pub mjpeg_qtabs: Vec<Vec<u8>>,
     pub mjpeg_qtab_ics: Vec<u64>,
@@ -1077,7 +1031,6 @@ pub struct ChipModel {
     pub ddc_nacks: usize,
     pub oob_hits: Vec<(u64, u16, u16, u8)>,
 
-    // ModelS: S-series PLLs, MJPEG, streamer, EP0/EP9, SDRAM fill & paged window, OSD audit
     pub f620_strobes: usize,
     pub s_mjpeg_qtabs: Vec<Vec<u8>>,
     pub s_mjpeg_qtab_ics: Vec<u64>,
@@ -1116,7 +1069,6 @@ pub struct ChipModel {
     pub osd_last_p2: u8,
     pub osd_bad_p2_writes: Vec<(u64, u16, u8, u8)>,
 
-    // ModelM4 stress & bus concurrency
     pub cap_disables: Vec<u64>,
     pub cap_enables: Vec<u64>,
     cap_path_on: bool,
@@ -1129,7 +1081,6 @@ pub struct ChipModel {
     rand_irq_next: u64,
     pub rand_irq_counts: [usize; 4], // [t0, int1, t1, ie0]
 
-    // FlashModel soft-reenum & EP0 OUT TRB tracking
     pub disconnect_count: usize,
     pub disconnect_snapshots: Vec<DisconnectSnapshot>,
     pub reconnect_count: usize,
@@ -1142,23 +1093,19 @@ pub struct ChipModel {
     pub f21e_writes: Vec<u8>,
     pub reenum_flag_writes: Vec<u8>,
 
-    // CodecModel
     pub codec_slave: Option<Cjc8988I2cSlave>,
     pub audio_reg_writes: Vec<(u64, u16, u8)>,
 
-    // Generic runner logs
     pub xdata_writes: Vec<(u64, u16, u8)>,
     pub sfr_writes: Vec<(u64, u8, u8)>,
     pub spim_data_writes: Vec<(u64, u8)>,
 }
 
 impl ChipModel {
-    /// Construct a new [`ChipModel`], initializing CPU registers and boot ROM header mirror.
     pub fn new(cpu: &mut C51, cfg: ChipModelConfig, flash: Vec<u8>, script: Vec<HostStep>) -> Self {
         let mut ireg = BTreeMap::new();
         ireg.insert(0x72, 0x4440);
 
-        // Model1 fixed register defaults applied to CPU XDATA.
         cpu.x[0xF054] = 0x01;
         cpu.x[0xF900..0xFA00].fill(0x00);
         cpu.x[0xE0D8..0xE0E0].fill(0x00);
@@ -1166,7 +1113,6 @@ impl ChipModel {
             cpu.x[0xF620] &= 0xFE;
         }
 
-        // Model2 SPI ready bit.
         if cfg.level != ModelLevel::Model1 {
             cpu.sfr[0xC8] = 0x80;
         }
@@ -1185,13 +1131,12 @@ impl ChipModel {
         }
 
         if cfg.level == ModelLevel::Full {
-            // Model7 default AUPLL silicon reset & lock status.
+            // AUPLL silicon reset and lock defaults.
             cpu.x[0xFC01] = 0x44;
             cpu.x[0xFC16] = 0x03;
             if cfg.is_s_series {
-                // ModelS power-on 0xF007 bit 3 high.
+                // Power-on 0xF007[3] high and V3 Mask ROM boot SFR defaults.
                 cpu.x[0xF007] = 0x08;
-                // V3 S-series boot/reset SFR defaults after Mask ROM CODE SRAM load.
                 cpu.sfr[0xFA] = 0x01;
                 cpu.sfr[0xFC] = 0x00;
                 cpu.sfr[0xFD] = 0x02;
@@ -1429,12 +1374,10 @@ impl ChipModel {
         }
     }
 
-    /// Enqueue one batch of DWC3 events for delayed release by [`Self::tick`].
     pub fn push_events(&mut self, evs: Vec<u32>) {
         self.evq.push_back(evs);
     }
 
-    /// Write DWC3 events immediately into the event ring and advance `next_at`.
     pub fn deliver_events_now(&mut self, cpu: &C51, evs: &[u32], wait_after: u64) {
         for &e in evs {
             put_le32(&mut *self.bm, EVBUF + self.wpos, e);
@@ -1487,7 +1430,6 @@ impl ChipModel {
         }
     }
 
-    /// Inject a raw synthetic HDMI RX mode into `cpu.x`.
     pub fn inject_raw_mode(
         &mut self,
         cpu: &mut C51,
@@ -1518,7 +1460,6 @@ impl ChipModel {
         }
     }
 
-    /// Inject a named synthetic HDMI RX mode (`1080p60_rgb`, `720p60_dvi`, ...).
     pub fn inject_hdmi_mode(
         &mut self,
         cpu: &mut C51,
@@ -1533,7 +1474,6 @@ impl ChipModel {
         }
     }
 
-    /// Inject a clock glitch followed by silent settle (reproduces tiliqua #180).
     pub fn inject_clock_glitch(&mut self, cpu: &mut C51, mode_name: &str, sticky_scdc_err: bool) {
         cpu.x[0xF024] = 0x01;
         put_le32(&mut *cpu.x, 0xE09C, 0x0002_4000);
@@ -1545,7 +1485,6 @@ impl ChipModel {
         self.glitch_switch_at = Some(cpu.icount + 18_000);
     }
 
-    /// Unplug synthetic HDMI source (`SRC_DETECT = 0`, `CLK_CHANGE_ISTS`).
     pub fn unplug(&mut self, cpu: &mut C51) {
         self.scdc_sticky_err = false;
         self.glitch_target_mode = None;
@@ -1561,7 +1500,6 @@ impl ChipModel {
         put_le32(&mut *cpu.x, 0xEFE0, v);
     }
 
-    /// Capture a named snapshot of CPU XDATA/SFR and DMA/streamer state.
     pub fn snapshot_now(&mut self, cpu: &C51, label: String) {
         let mut trb0 = [0u8; 16];
         let mut trb1 = [0u8; 16];
@@ -1724,7 +1662,6 @@ impl ChipModel {
             return;
         }
 
-        // Full-level pre-hooks.
         let mut is_ep0_out_data = false;
         if self.cfg.level == ModelLevel::Full {
             if ad == 0xC704 {
@@ -1736,7 +1673,6 @@ impl ChipModel {
             if self.cfg.ep9_poison_ec00 && ad == 0xC89C && (val & 0x400) != 0 && (val & 0xF) == 6 {
                 self.ep9_buf_on_start.push(self.bm[0xEC00..0xEC40].to_vec());
             }
-            // MidDataResetModel hook (emu_m1 Suite 5D)
             if !self.aborted_once
                 && ad == 0xC81C
                 && (val & 0x400) != 0
@@ -1758,7 +1694,6 @@ impl ChipModel {
                 return;
             }
 
-            // FlashModel DCTL soft disconnect/reconnect & EP0 OUT TRB tracking.
             if self.cfg.writable_flash {
                 if ad == 0xC704 {
                     let prev_run = (self.rega_read(0xC704) & 0x8000_0000) != 0;
@@ -1826,7 +1761,6 @@ impl ChipModel {
                 }
             }
 
-            // Quartet IRQ pre-check (Model6Preempt / ModelM4)
             if self.hold_out_op.is_some()
                 && ad == 0xC80C
                 && (val & 0x400) != 0
@@ -1838,7 +1772,6 @@ impl ChipModel {
                 is_ep0_out_data = ctl == 5;
             }
 
-            // EP0 IN TRB tracking (ModelS / ModelM4)
             if ad == 0xC81C && (val & 0x400) != 0 && (val & 0x0F) == 6 {
                 let trb_ad = (self.rega_read(0xC814) & 0xFFFF) as usize;
                 let bpl = get_le32(&*self.bm, trb_ad);
@@ -1848,7 +1781,6 @@ impl ChipModel {
                 }
             }
 
-            // EP9 command tracking (ModelS)
             if ad == 0xC89C {
                 let mut trb0 = [0u8; 16];
                 trb0.copy_from_slice(&self.bm[0xF950..0xF960]);
@@ -1862,7 +1794,6 @@ impl ChipModel {
                 });
             }
 
-            // EP5 command tracking & BUS_EXPIRY / ENDTRANSFER (Model7 / ModelS)
             if ad == 0xC85C {
                 let mut trb0 = [0u8; 16];
                 let mut trb1 = [0u8; 16];
@@ -1922,7 +1853,6 @@ impl ChipModel {
                 return;
             }
 
-            // EP7 command tracking & DWC3 protocol auditing (Model5 / ModelS)
             if ad == 0xC87C {
                 let mut trb0 = [0u8; 16];
                 let mut trb1 = [0u8; 16];
@@ -2017,7 +1947,6 @@ impl ChipModel {
             }
         }
 
-        // Model4 EP0 control transfer command handling.
         if matches!(self.cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
             if (0xC800..0xC820).contains(&ad) && (ad & 0xF) == 0xC && (val & 0x400) != 0 {
                 let ep = ((ad - 0xC800) >> 4) as u32;
@@ -2090,10 +2019,9 @@ impl ChipModel {
             }
         }
 
-        // Model3 self-clearing bits & resource index.
         self.rega_write_model3(cpu, ad, val);
 
-        // Model5 override: EP7 STARTTRANSFER returns resource index 1.
+        // EP7 STARTTRANSFER returns resource index 1.
         if self.cfg.level == ModelLevel::Full
             && ad == 0xC87C
             && (val & 0x400) != 0
@@ -2103,7 +2031,6 @@ impl ChipModel {
             self.rega.insert(0xC87C, v);
         }
 
-        // Quartet IRQ post-arm (Model6Preempt / ModelM4)
         if is_ep0_out_data {
             self.out_stage_armed = true;
             self.next_at = Some(cpu.icount + 4_000_000);
@@ -2175,13 +2102,11 @@ impl ChipModel {
         }
     }
 
-    /// Advance host event ring, synthetic steps, IRQ stress, and timers once per CPU step.
     pub fn tick(&mut self, cpu: &mut C51) {
         if !matches!(self.cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
             return;
         }
 
-        // Full-level continuous monitors (OSD audit, randomized IRQs, periodic IRQ stress, glitch).
         if self.cfg.level == ModelLevel::Full {
             if self.osd_audit_active {
                 if !cpu.insvc.is_empty() && cpu.pc >= 0x8000 {
@@ -2280,7 +2205,6 @@ impl ChipModel {
                 self.inject_hdmi_mode(cpu, &target, false, sticky);
             }
 
-            // FlashModel soft re-enumeration wait barrier.
             if let Some(target_reconn) = self.wait_reenum_target {
                 let cnt = self.rega_read(0xC40C) & 0xFFFC;
                 if self.reconnect_count >= target_reconn
@@ -2300,7 +2224,6 @@ impl ChipModel {
                 }
             }
 
-            // FlashModel S-series cold-reset wait barrier.
             if self.wait_cold_reset {
                 if self.cold_reset_triggered.is_some() {
                     self.wait_cold_reset = false;
@@ -2313,7 +2236,6 @@ impl ChipModel {
                 }
             }
 
-            // Model6Preempt cycle-exact PC preemption barrier.
             if self.preempt_target.is_some() {
                 let cnt = self.rega_read(0xC40C) & 0xFFFC;
                 if cnt != 0 {
@@ -2363,7 +2285,6 @@ impl ChipModel {
                 return;
             }
 
-            // Model6 wait_cond polling barrier.
             if let Some((label, cond)) = self.wait_cond.clone() {
                 if (cond.0)(cpu, self) {
                     self.wait_cond = None;
@@ -2427,7 +2348,6 @@ impl ChipModel {
             return;
         }
 
-        // Dispatch synthetic step immediately if next step is non-Control.
         if !matches!(self.script[self.idx].action, HostAction::Control { .. }) {
             let step = self.script[self.idx].clone();
             self.idx += 1;
@@ -2435,7 +2355,6 @@ impl ChipModel {
             return;
         }
 
-        // Otherwise launch an EP0 Control transfer when TRB is armed (or unarmed S-series rule).
         let can_send = self.setup_trb.is_some() || (self.idle && self.cfg.unarmed_setup.is_some());
         if !can_send {
             return;
@@ -2737,7 +2656,6 @@ impl ChipModel {
         }
     }
 
-    /// True if all scripted steps have finished and no transfer/event/reenum wait is pending.
     pub fn is_script_idle(&self) -> bool {
         self.idx >= self.script.len()
             && self.cur.is_none()
@@ -2844,7 +2762,6 @@ impl Bus for ChipModel {
         let mut handled = false;
 
         if self.cfg.level == ModelLevel::Full {
-            // CodecModel fast hooks
             if self.cfg.codec_i2c.is_some() {
                 if addr == 0xF01F {
                     self.pin_mux_writes_detailed
@@ -2855,12 +2772,10 @@ impl Bus for ChipModel {
                 }
             }
             {
-                // FlashModel 0xF21E log
                 if self.cfg.writable_flash && addr == 0xF21E {
                     self.f21e_writes.push(val);
                 }
 
-                // ModelM4 capture path enable/disable & F620 strobe
                 if addr == 0xF04C {
                     let now_on = (val & 0x01) != 0;
                     if self.cap_path_on && !now_on {
@@ -2874,7 +2789,6 @@ impl Bus for ChipModel {
                     self.m4_f620_strobes += 1;
                 }
 
-                // ModelS hooks
                 if self.cfg.is_s_series {
                     if addr == 0xF007 && (val & 0x08) == 0 {
                         self.f007_bit3_cleared.push((cpu.icount, val));
@@ -2916,7 +2830,6 @@ impl Bus for ChipModel {
                             }
                         }
                     }
-                    // S-series 32-bit SDRAM solid-fill DMA (0xF120..0xF12A)
                     if addr == 0xF120 {
                         if (val & 0x03) == 0x03 {
                             let cnt = u32::from(cpu.x[0xF121])
@@ -2949,7 +2862,6 @@ impl Bus for ChipModel {
                             self.sdram_fill_disable_ics.push(cpu.icount);
                         }
                     }
-                    // Paged SDRAM word window (0xF057/0xF058 -> 0x8000..0x8FFF)
                     if addr == 0xF058 && val == 0x00 {
                         self.sdram_win_closes += 1;
                     } else if (0x8000..=0x8FFF).contains(&addr) {
@@ -2989,7 +2901,6 @@ impl Bus for ChipModel {
                             }
                         }
                     }
-                    // S-series 8-slice MJPEG capture (0xFE00..0xFE67)
                     if addr == 0xFE26 {
                         if val == 0 {
                             self.s_qtab_cur.clear();
@@ -3014,7 +2925,6 @@ impl Bus for ChipModel {
                     }
                 }
 
-                // Model7 hooks (when not already handled by S SDRAM fill)
                 if !handled {
                     if let Some((pc_lo, pc_hi, x_lo, x_hi)) = self.cfg.oob_watch
                         && pc >= pc_lo
@@ -3063,7 +2973,6 @@ impl Bus for ChipModel {
                 }
 
                 if !handled {
-                    // V2 MJPEG capture (0xF800..0xF827)
                     if addr == 0xF826 {
                         if val == 0 {
                             self.qtab_cur.clear();
@@ -3080,7 +2989,6 @@ impl Bus for ChipModel {
                         self.mjpeg_head_writes.push((cpu.icount, addr, val));
                     }
 
-                    // HDMI TX & Serial/DDC Master
                     if (0xFB00..=0xFB7F).contains(&addr) || (0xFD00..=0xFDFF).contains(&addr) {
                         self.tx_writes.push((cpu.icount, addr, val));
                     }
@@ -3140,7 +3048,6 @@ impl Bus for ChipModel {
                         }
                     }
 
-                    // Model6 HDMI RX hooks
                     if (0xE000..=0xEFFF).contains(&addr) {
                         self.hdmi_writes.push((cpu.icount, addr, val));
                     }
@@ -3206,7 +3113,6 @@ impl Bus for ChipModel {
                         }
                     }
 
-                    // Model5 hooks
                     if !handled {
                         if addr == 0xF120 {
                             self.iso_ctl_writes.push((cpu.icount, val));
@@ -3269,7 +3175,6 @@ impl Bus for ChipModel {
             }
         }
 
-        // Model1 base hooks (IREG command, HDMI_ICLR, FIXED masks).
         if !handled {
             if addr == 0xE2D7 {
                 let cmd = cpu.x[0xE2D4];
@@ -3302,7 +3207,6 @@ impl Bus for ChipModel {
             cpu.x[usize::from(addr)] = val;
         }
 
-        // Post-write HDMI bus / F0B0 concurrency audit (Model6Preempt / ModelM4).
         if self.cfg.level == ModelLevel::Full && (self.audit_bus || self.cfg.track_hdmi_bus_always)
         {
             let in_isr = !cpu.insvc.is_empty();
@@ -3529,12 +3433,10 @@ impl Bus for ChipModel {
 }
 
 impl ChipModel {
-    /// True if an EP0 control transfer is currently in flight.
     pub fn has_active_transfer(&self) -> bool {
         self.cur.is_some()
     }
 
-    /// Hook for the stuck-poll detector in `run`.
     pub fn allow_poll(&self, _pc: u16, _addr: u16) -> bool {
         false
     }
@@ -3563,27 +3465,22 @@ mod tests {
         let flash = vec![0xFFu8; 0x2000];
         let mut m = ChipModel::new(&mut cpu, cfg, flash, Vec::new());
 
-        // JEDEC 0x9F returns EF 40 14
         let id = spi_frame(&mut m, &mut cpu, &[0x9F, 0, 0, 0]);
         assert_eq!(&id[1..4], &JEDEC_1M);
 
-        // WREN (0x06) + PP (0x02) at 0x001000
         spi_frame(&mut m, &mut cpu, &[0x06]);
         spi_frame(&mut m, &mut cpu, &[0x02, 0x00, 0x10, 0x00, 0xAA, 0x55]);
         assert_eq!(m.pp_count, 1);
         assert_eq!(&m.flash[0x1000..0x1002], &[0xAA, 0x55]);
 
-        // Poll WIP until clear
         assert_eq!(spi_frame(&mut m, &mut cpu, &[0x05, 0x00])[1] & 1, 1);
         assert_eq!(spi_frame(&mut m, &mut cpu, &[0x05, 0x00])[1] & 1, 1);
         assert_eq!(spi_frame(&mut m, &mut cpu, &[0x05, 0x00])[1] & 1, 0);
 
-        // Second PP without erase AND-masks bits
         spi_frame(&mut m, &mut cpu, &[0x06]);
         spi_frame(&mut m, &mut cpu, &[0x02, 0x00, 0x10, 0x00, 0x0F, 0xF0]);
         assert_eq!(&m.flash[0x1000..0x1002], &[0x0A, 0x50]);
 
-        // Drain WIP, then 4K sector erase (0x20) restores 0xFF
         for _ in 0..3 {
             spi_frame(&mut m, &mut cpu, &[0x05, 0x00]);
         }
@@ -3606,12 +3503,10 @@ mod tests {
         assert_eq!(cpu.sfr[0xFD], 0x02);
         assert_eq!(cpu.sfr[0xFE], 0x00);
 
-        // SFR 0xFD stays read-only 0x02 on V3.
         cpu.sfr[0xFD] = 0x55;
         m.sfr_write(&mut cpu, 0xFD, 0x55);
         assert_eq!(cpu.sfr[0xFD], 0x02);
 
-        // Simulate atomic cold-reset trace: EA=1 -> disconnect -> EA=0 -> PIN_MUX[4]=1 -> FC=0 -> FA=0 -> FE=1.
         cpu.sfr[0xA8] = 0x80;
         m.sfr_write(&mut cpu, 0xA8, 0x80);
         m.rega_write(&mut cpu, 0xC704, 0x8000_0000);

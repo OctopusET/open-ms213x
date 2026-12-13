@@ -20,7 +20,6 @@ use ms213x_proto::wire::{
 
 use crate::error::ChipError;
 
-/// Static and probed identity of a connected MacroSilicon device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChipInfo {
     pub usb: DeviceInfo,
@@ -49,7 +48,6 @@ impl ChipInfo {
     }
 }
 
-/// High-level strictly read-only MS213x device handle.
 #[derive(Debug)]
 pub struct Device<T: Transport> {
     pub(crate) transport: T,
@@ -254,12 +252,10 @@ impl<T: Transport> Device<T> {
         Ok(out)
     }
 
-    /// Read a single XDATA byte (`addr >= 0x0100`).
     pub fn read_xdata_u8(&mut self, addr: u16) -> Result<u8, ChipError> {
         Ok(self.read_xdata(addr, 1)?[0])
     }
 
-    /// Read a 32-bit little-endian register from XDATA.
     pub fn read_xdata_u32_le(&mut self, addr: u16) -> Result<u32, ChipError> {
         let b = self.read_xdata(addr, 4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -301,7 +297,6 @@ impl<T: Transport> Device<T> {
         Ok(decode_read_sfr(sfr, &payload)?)
     }
 
-    /// Convenience wrapper over `read_xdata` for inclusive register ranges.
     pub fn dump_reg_block(&mut self, range: RangeInclusive<u16>) -> Result<Vec<u8>, ChipError> {
         let start = *range.start();
         let end = *range.end();

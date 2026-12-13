@@ -1283,7 +1283,6 @@ fn run_v3(
     Ok(())
 }
 
-/// Execute `check-static` subcommand.
 pub fn run_cli(args: CheckStaticArgs) -> Result<(), FwtoolError> {
     let asm_prefix = args.asm_prefix.as_deref();
     if args.v3 && args.paths.len() == 3 {

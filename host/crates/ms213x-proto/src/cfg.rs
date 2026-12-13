@@ -16,35 +16,23 @@ use crate::image::{
 pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
 pub use crate::wire::{CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2};
 
-/// 4-byte ASCII magic identifying the in-`CODE` open-firmware config struct.
 pub const MSCF_MAGIC: [u8; 4] = *b"MSCF";
-/// Current canonical `MSCF` schema version.
 pub const MSCF_SCHEMA_VER: u8 = 1;
-/// Fixed serialized length of `struct ms_cfg_blob` in bytes.
 pub const MSCF_BLOB_LEN: usize = 48;
 /// Byte offset of `body` inside `struct ms_cfg_blob`.
 pub const MSCF_POLICY_OFFSET: u8 = 22;
-/// Length of `struct ms_cfg_body` in bytes.
 pub const MSCF_BODY_LEN: usize = 24;
-/// Fixed length of `meta_reserved` in `struct ms_cfg_blob`.
 pub const MSCF_META_RESERVED_LEN: usize = 6;
-/// Fixed length of `serial_override` inside `struct ms_cfg_body`.
 pub const MSCF_SERIAL_LEN: usize = 8;
-/// Fixed length of `reserved` inside `struct ms_cfg_body`.
 pub const MSCF_BODY_RESERVED_LEN: usize = 3;
-/// Expected embedded EDID slot length in bytes.
 pub const MSCF_EDID_LEN: u16 = 256;
-/// Default HPD low hold duration in milliseconds for runtime EDID commands (`0xA0 0x05`).
+
+// Runtime EDID HPD low hold limits (ms and 10 ms firmware ticks).
 pub const EDID_HPD_HOLD_DEFAULT_MS: u16 = 300;
-/// Minimum allowed HPD low hold duration in milliseconds.
 pub const EDID_HPD_HOLD_MIN_MS: u16 = 100;
-/// Maximum allowed HPD low hold duration in milliseconds.
 pub const EDID_HPD_HOLD_MAX_MS: u16 = 1000;
-/// Default HPD low hold duration in 10 ms firmware ticks (`30` = 300 ms).
 pub const EDID_HPD_HOLD_DEFAULT_TICKS: u8 = 30;
-/// Minimum allowed HPD low hold duration in 10 ms firmware ticks (`10` = 100 ms).
 pub const EDID_HPD_HOLD_MIN_TICKS: u8 = 10;
-/// Maximum allowed HPD low hold duration in 10 ms firmware ticks (`100` = 1000 ms).
 pub const EDID_HPD_HOLD_MAX_TICKS: u8 = 100;
 /// Highest runtime-writable `SET_KEY` ID (non-contiguous: `0..=10`, `19`, and `20`; validate with `CfgKey::from_id`).
 pub const MSCF_MAX_SET_KEY: u8 = 20;
@@ -1046,7 +1034,6 @@ impl Default for MscfBody {
     }
 }
 
-/// One key that differs between live volatile RAM config and compiled `MSCF` defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CfgDiffEntry {
     pub key: String,
@@ -1111,7 +1098,6 @@ impl MscfBody {
         })
     }
 
-    /// Validate all fields in `self`.
     pub fn validate(&self) -> Result<(), ProtoError> {
         CfgKey::RawBypassMode.validate_raw_value(self.raw_bypass_mode)?;
         for (idx, &v) in self.pu_def.iter().enumerate() {
@@ -1124,7 +1110,6 @@ impl MscfBody {
         Ok(())
     }
 
-    /// Pack into the canonical 24-byte wire / `__code` layout.
     pub fn to_bytes(&self) -> Result<[u8; MSCF_BODY_LEN], ProtoError> {
         self.validate()?;
         let mut out = [0u8; MSCF_BODY_LEN];
@@ -1147,7 +1132,6 @@ impl MscfBody {
         Ok(out)
     }
 
-    /// Export every policy key (plus `serial`) into an `MscfProfile`.
     pub fn to_full_profile(&self) -> MscfProfile {
         MscfProfile {
             vid: None,
@@ -1205,7 +1189,6 @@ impl MscfBody {
         }
     }
 
-    /// Human-readable list of individual keys differing from `default`.
     pub fn diff_entries(&self, default: &Self) -> Vec<CfgDiffEntry> {
         let mut out = Vec::new();
         for key in CfgKey::ALL {
@@ -1236,7 +1219,6 @@ impl MscfBody {
     }
 }
 
-/// Decoded 48-byte `MSCF` `__code` configuration block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MscfBlob {
     pub schema_ver: u8,
@@ -1659,7 +1641,6 @@ pub struct MscfProfile {
     pub deinterlace: Option<DeinterlaceMode>,
 }
 
-/// Supported profile text serialization formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileFormat {
     Json,
@@ -1744,7 +1725,6 @@ impl MscfProfile {
             .map_err(|e| ProtoError::ProfileParse(format!("TOML serialize: {e}")))
     }
 
-    /// Parse a profile from text using an optional file extension hint (`"json"` / `"toml"`).
     pub fn parse_auto(content: &str, ext: Option<&str>) -> Result<Self, ProtoError> {
         if let Some(fmt) = ext.and_then(ProfileFormat::from_extension) {
             return match fmt {
@@ -1766,7 +1746,6 @@ impl MscfProfile {
         }
     }
 
-    /// Validate every present field in the profile locally before touching any file or device.
     pub fn validate(&self) -> Result<(), ProtoError> {
         if let Some(ref v) = self.video_name {
             let _ = encode_string_slot(v)?;
@@ -1789,7 +1768,6 @@ impl MscfProfile {
         Ok(())
     }
 
-    /// Overlay non-`None` fields from `overrides` onto `self`.
     pub fn merge_override(&mut self, overrides: &Self) {
         if overrides.vid.is_some() {
             self.vid = overrides.vid;
@@ -1994,14 +1972,12 @@ pub fn prepare_runtime_edid(
     Ok((staged, summary))
 }
 
-/// Offline firmware patch specification for `patch_firmware_image`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PatchRequest {
     pub profile: MscfProfile,
     pub edid: Option<Vec<u8>>,
 }
 
-/// Single field mutation recorded by `patch_firmware_image`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchChange {
     pub field: String,
@@ -2009,7 +1985,6 @@ pub struct PatchChange {
     pub after: String,
 }
 
-/// Result of offline `patch_firmware_image`, including patched bytes and verified metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatchOutput {
     pub container_kind: ContainerKind,
@@ -2124,7 +2099,6 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
     let mut out = data.to_vec();
     let mut changes = Vec::new();
 
-    // 1. Optional 3C C3 header updates (0x04..0x08 VID/PID, 0x10..0x30 string slots).
     if let Some(vid) = req.profile.vid {
         let new_opt = (vid != 0xFFFF).then_some(vid);
         if before_report.header.vid != new_opt {
@@ -2172,7 +2146,6 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
         out[0x20..0x30].copy_from_slice(&slot);
     }
 
-    // 2. MSCF policy body updates.
     let before_body = mscf.body.clone();
     if let Some(v) = req.profile.nosig_mode {
         if before_body.nosig_mode != v {
@@ -2294,7 +2267,6 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
     let mscf_file_off = HEADER_LEN + mscf_code_off;
     out[mscf_file_off..mscf_file_off + MSCF_BLOB_LEN].copy_from_slice(&mscf_bytes);
 
-    // 3. Optional 256-byte embedded EDID replacement at 0x30 + edid_code_addr.
     let mut edid_file_offset = None;
     if let (Some(edid_raw), Some(code_off), Some(summary)) =
         (req.edid.as_deref(), edid_code_off, edid_summary)
@@ -2316,7 +2288,6 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
         edid_file_offset = Some(file_off);
     }
 
-    // 4. V3 banked mirror invariant: sync B0:FFD0..FFFF from C:7FD0..7FFF before csum16.
     if is_v3 {
         let src_start = HEADER_LEN + V3_COMMON_MIRROR_SRC;
         let dst_start = HEADER_LEN + V3_BANK0_MIRROR_DST;
@@ -2325,7 +2296,6 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
         out[dst_start..dst_start + V3_MIRROR_LEN].copy_from_slice(&mirror);
     }
 
-    // 5. Recompute container hsum16 (including byte 0x0B) and csum16; preserve all tail bytes.
     let mut hdr = [0u8; HEADER_LEN];
     hdr.copy_from_slice(&out[0..HEADER_LEN]);
     let header_sum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
@@ -2334,7 +2304,6 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
     out[trailer..trailer + 2].copy_from_slice(&header_sum.to_be_bytes());
     out[trailer + 2..trailer + 4].copy_from_slice(&code_sum.to_be_bytes());
 
-    // 6. Self-verify patched output via parse_image + find_mscf_in_code.
     let after_report = parse_image(&out)?;
     if !after_report.header_checksum_ok || !after_report.code_checksum_ok {
         return Err(ProtoError::InvalidMscf(
@@ -2549,7 +2518,6 @@ mod tests {
         assert_eq!(parsed.body, blob.body);
         assert_eq!(parsed.meta_reserved, blob.meta_reserved);
 
-        // Single occurrence passes; duplicate occurrence rejected; corrupted CRC rejected.
         let mut code = vec![0x00u8; 512];
         code[64..64 + MSCF_BLOB_LEN].copy_from_slice(&raw);
         let (off, found) = find_mscf_in_code(&code).unwrap().unwrap();
@@ -2599,7 +2567,6 @@ mod tests {
         let from_toml = MscfProfile::from_toml_str(&toml_text).unwrap();
         assert_eq!(from_toml, profile);
 
-        // Integer VID/PID in JSON and hex integer VID/PID in TOML both deserialize cleanly.
         let json_int =
             r#"{"vid": 13407, "pid": "2133", "serial": "auto", "mjpeg_q_default": "q25"}"#;
         let p_int = MscfProfile::from_json_str(json_int).unwrap();
@@ -2716,7 +2683,6 @@ mod tests {
         assert_eq!(new_common, new_b0_mirror);
         assert_ne!(new_b0_mirror, orig_mirror.as_slice());
         assert_eq!(new_b0_mirror, &new_edid[0xD0..0x100]);
-        // V3b OSD tail bytes past 0x18034 must remain byte-for-byte identical.
         assert_eq!(&patched.bytes[V3_TRAILER_END..], orig_tail.as_slice());
         assert!(patched.report.header_checksum_ok && patched.report.code_checksum_ok);
         assert_eq!(patched.report.osd_slots.len(), 1);
@@ -2728,7 +2694,6 @@ mod tests {
         let blob = make_sample_blob(TARGET_MS2130, 0x00, 0x0400);
         let img = pack_synthetic_v2(0x1000, 0x0200, 0x0400, &blob, &orig_edid);
 
-        // Bad EDID length
         assert!(matches!(
             patch_firmware_image(
                 &img,
@@ -2740,7 +2705,6 @@ mod tests {
             Err(ProtoError::InvalidEdid(_))
         ));
 
-        // Bad EDID header
         let mut bad_hdr = orig_edid.clone();
         bad_hdr[0] = 0xAA;
         assert!(matches!(
@@ -2754,7 +2718,6 @@ mod tests {
             Err(ProtoError::InvalidEdid(_))
         ));
 
-        // Bad EDID base block checksum
         let mut bad_base = orig_edid.clone();
         bad_base[127] ^= 0x01;
         assert!(matches!(
@@ -2768,7 +2731,6 @@ mod tests {
             Err(ProtoError::InvalidEdid(_))
         ));
 
-        // Bad EDID CTA-861 extension checksum
         let mut bad_ext = orig_edid.clone();
         bad_ext[255] ^= 0x01;
         assert!(matches!(
@@ -2782,7 +2744,6 @@ mod tests {
             Err(ProtoError::InvalidEdid(_))
         ));
 
-        // Unsupported spdif_out_mode when CAP_SPDIF_OUT is absent
         assert!(matches!(
             patch_firmware_image(
                 &img,
@@ -2797,7 +2758,6 @@ mod tests {
             Err(ProtoError::InvalidMscf(_))
         ));
 
-        // Unsupported aspect_mode=aspect when CAP_ASPECT_MODE is absent (V2 without cap and V3 S-series)
         assert!(matches!(
             patch_firmware_image(
                 &img,
@@ -2831,7 +2791,6 @@ mod tests {
             ),
             Err(ProtoError::InvalidMscf(ref m)) if m.contains("CAP_ASPECT_MODE")
         ));
-        // Setting aspect_mode=stretch remains permitted without CAP_ASPECT_MODE.
         let v3_stretch = patch_firmware_image(
             &v3_img,
             &PatchRequest {
@@ -2854,8 +2813,6 @@ mod tests {
         let orig_edid = make_valid_edid_256(0x21, 0x57, 0x4001);
         let new_edid = make_valid_edid_256(0x38, 0xA3, 0x4002);
 
-        // 1. MSCF placed directly in C:7FD0..7FFF and mirrored into B0:FFD0..FFFF must
-        //    resolve uniquely to 0x7FD0 and patch + re-mirror cleanly.
         let blob_in_mirror = make_sample_blob(TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES, 0x0400);
         let img_mirror = pack_synthetic_v3(
             V3_COMMON_MIRROR_SRC,
@@ -2891,7 +2848,6 @@ mod tests {
             NosigMode::HoldStream
         );
 
-        // A real second MSCF outside B0:FFD0..FFFF (e.g. Bank 0 0x8100) is still rejected.
         let mut dup_code = code_mirror.to_vec();
         let raw_blob = blob_in_mirror.to_bytes().unwrap();
         dup_code[0x8100..0x8100 + MSCF_BLOB_LEN].copy_from_slice(&raw_blob);
@@ -2900,7 +2856,6 @@ mod tests {
             Err(ProtoError::MscfDuplicate { count: 2 })
         );
 
-        // 2. V3 banked images MUST enforce edid_code_addr + edid_len <= 0x8000 (HOME space).
         for bad_addr in [0x7F01u16, 0x8000, 0x9000] {
             let blob_bad_edid =
                 make_sample_blob(TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES, bad_addr);
@@ -3056,7 +3011,6 @@ mod tests {
         img[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
         img[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
 
-        // Inspect before patching: verifies ContainerKind::V3bBankedOsd, OSD slot 0, and MSCF caps.
         let before = parse_image(&img).unwrap();
         assert_eq!(before.file_size, 116_736);
         assert_eq!(before.container_kind, ContainerKind::V3bBankedOsd);
@@ -3085,7 +3039,6 @@ mod tests {
         let orig_tail = img[V3_TRAILER_END..OSD_SLOT0_PADDED_END].to_vec();
         assert_eq!(orig_tail.len(), 116_736 - V3_TRAILER_END);
 
-        // Patch header + MSCF + EDID + V3 B0:FFD0..FFFF mirror and verify tail byte-for-byte.
         let req = PatchRequest {
             profile: MscfProfile {
                 vid: Some(0x345F),
@@ -3123,7 +3076,6 @@ mod tests {
                 ..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN],
             &new_edid[0xD0..0x100]
         );
-        // Entire V3b OSD tail (0x18034..0x1C7FF) must be preserved byte-for-byte.
         assert_eq!(
             &patched.bytes[V3_TRAILER_END..OSD_SLOT0_PADDED_END],
             orig_tail.as_slice()
@@ -3188,9 +3140,7 @@ mod tests {
         assert_eq!(blob.edid_code_addr, edid_off as u16);
         assert!(blob.crc_ok);
 
-        // Wrong expected symbol address rejected.
         assert!(stamp_mscf_in_code(&mut code, edid_off as u16, Some(mscf_off + 2), false).is_err());
-        // Bad EDID header rejected.
         code[edid_off] = 0xAA;
         assert!(stamp_mscf_in_code(&mut code, edid_off as u16, Some(mscf_off), false).is_err());
     }
@@ -3328,7 +3278,6 @@ mod tests {
             vec![(CfgKey::Deinterlace, 1)]
         );
 
-        // Supported on BOTH V2 and V3 without requiring any capability flag.
         let edid = make_valid_edid_256(0x21, 0x57, 0x6001);
         let v2_blob = make_sample_blob(TARGET_MS2130, 0x00, 0x0400);
         let v2_img = pack_synthetic_v2(0x1000, 0x0200, 0x0400, &v2_blob, &edid);
@@ -3387,13 +3336,11 @@ mod tests {
             Err(ProtoError::InvalidEdidHoldMs(1001))
         );
 
-        // 256-byte EDID with CTA extension passes intact.
         let (staged256, sum256) = prepare_runtime_edid(&crate::edid::OPEN_OMS_EDID).unwrap();
         assert_eq!(staged256, crate::edid::OPEN_OMS_EDID);
         assert_eq!(sum256.size_bytes, 256);
         assert!(sum256.checksums_valid);
 
-        // 128-byte base-only EDID (ext_count=0) pads Block 1 with zeros.
         let mut blk0 = [0u8; 128];
         blk0.copy_from_slice(&crate::edid::OPEN_OMS_EDID[0..128]);
         blk0[126] = 0;
@@ -3405,10 +3352,8 @@ mod tests {
         assert_eq!(sum128.size_bytes, 128);
         assert!(sum128.checksums_valid);
 
-        // 128-byte EDID declaring ext_count=1 is rejected.
         assert!(prepare_runtime_edid(&crate::edid::OPEN_OMS_EDID[0..128]).is_err());
 
-        // Bad length, bad header, and bad Block 0/1 checksums are rejected.
         assert!(prepare_runtime_edid(&[0u8; 64]).is_err());
         let mut bad_hdr = blk0;
         bad_hdr[0] = 0xFF;
@@ -3441,7 +3386,6 @@ mod tests {
         assert_eq!(cr.labels(), vec!["cold_reset"]);
         assert_eq!(cr.to_string(), "cold_reset");
 
-        // Unknown higher bits are preserved in raw while known bits still decode.
         let extra = MscfCaps2::from_bits(0x81);
         assert_eq!(extra.raw, 0x81);
         assert!(extra.cold_reset);

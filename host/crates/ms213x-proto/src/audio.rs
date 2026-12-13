@@ -63,7 +63,6 @@ pub const fn snap_iec958_rate(fs_100hz: u32) -> (u32, u8) {
     }
 }
 
-/// Raw audio register snapshot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioRegs {
     pub tmds_clock_hz: u32,
@@ -141,7 +140,6 @@ pub struct UacCaptureStatus {
     pub rate_triplet_raw: [u8; 3],
 }
 
-/// Decoded HDMI and UAC audio status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioStatus {
     pub acr_cts: u32,
@@ -163,7 +161,6 @@ pub struct AudioStatus {
     pub hw_rate_sts_v2: Option<u8>,
 }
 
-/// Decode audio registers into structured telemetry.
 pub fn decode_audio(regs: &AudioRegs) -> AudioStatus {
     let acr_cts = regs.acr_cts & 0x000F_FFFF;
     let acr_n = regs.acr_n & 0x000F_FFFF;
@@ -312,7 +309,6 @@ mod tests {
 
     #[test]
     fn decode_synthetic_44k1_and_48k_xdata_slices() {
-        // 148.54 MHz TMDS (0x0003_6301 -> 148_542_124 Hz), Audio InfoFrame CC=1 (2ch).
         let d44 = make_hdmi_audio_xdata_e000(0x0003_6301, 6272, 165_000, 0x0000_0101);
         let d48 = make_hdmi_audio_xdata_e000(0x0003_6301, 6144, 148_500, 0x0000_0301);
 
@@ -337,8 +333,6 @@ mod tests {
 
     #[test]
     fn stale_acr_gated_by_pdec_aud_sts_and_fifo_status() {
-        // Post-audio silence at 640x480 (TMDS 25.21 MHz) and 2560x1440 (TMDS 241.75 MHz):
-        // ACR N=6144/CTS=148502 stay latched while E27C=0x00 and E364=0x01 (bit 7=0).
         for tmds in [25_207_326u32, 241_752_000] {
             let stale = AudioRegs {
                 tmds_clock_hz: tmds,
@@ -358,7 +352,6 @@ mod tests {
             assert_eq!(st.iec958_fs_code, None);
         }
 
-        // Out-of-range ACR (8147 Hz) stays rejected even if status bit is set.
         let bogus_range = AudioRegs {
             tmds_clock_hz: 25_207_326,
             acr_cts: 148_502,
@@ -371,7 +364,6 @@ mod tests {
         assert_eq!(st_bogus.measured_rate_hz, None);
         assert_eq!(st_bogus.snapped_rate_hz, None);
 
-        // Live 1080p60 48 kHz PCM: E364=0x81, E27C=0x06 -> 48009 Hz snapped to 48000 Hz.
         let live = AudioRegs {
             tmds_clock_hz: 148_530_402,
             acr_cts: 148_500,

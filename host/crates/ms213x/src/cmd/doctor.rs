@@ -16,7 +16,6 @@ use crate::{CliError, output};
 
 const UDEV_HINT: &str = "install udev/71-macrosilicon-ms213x.rules, run 'sudo udevadm control --reload-rules && sudo udevadm trigger', and re-plug the device";
 
-/// Severity of an individual diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
@@ -43,7 +42,6 @@ impl CheckStatus {
     }
 }
 
-/// One diagnostic check result line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorCheck {
     pub name: String,
@@ -90,7 +88,6 @@ impl DoctorCheck {
     }
 }
 
-/// Read-only Linux sysfs USB metadata for one attached device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SysfsUsbDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,7 +100,6 @@ pub struct SysfsUsbDetails {
     pub alsa_devices: Vec<String>,
 }
 
-/// Diagnostic report for a single matched MacroSilicon device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceDoctorReport {
     pub path: String,
@@ -125,7 +121,6 @@ pub struct DeviceDoctorReport {
     pub checks: Vec<DoctorCheck>,
 }
 
-/// Top-level diagnostic report emitted by `ms213x doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorReport {
     pub overall: CheckStatus,
@@ -169,7 +164,6 @@ impl DoctorReport {
     }
 }
 
-/// Classify a USB link speed reported by sysfs (in Mbps).
 pub fn evaluate_usb_speed(speed_mbps: Option<u32>) -> Option<DoctorCheck> {
     let mbps = speed_mbps?;
     if mbps >= 5000 {
@@ -198,7 +192,6 @@ pub fn evaluate_usb_speed(speed_mbps: Option<u32>) -> Option<DoctorCheck> {
     }
 }
 
-/// Classify a transport open or descriptor error into a `permissions` check with udev guidance.
 pub fn evaluate_access_error(path: &str, err_msg: &str) -> DoctorCheck {
     let lower = err_msg.to_ascii_lowercase();
     let is_perm = lower.contains("permission denied")
@@ -220,7 +213,6 @@ pub fn evaluate_access_error(path: &str, err_msg: &str) -> DoctorCheck {
     }
 }
 
-/// Evaluate mapped Linux V4L2 and ALSA capture nodes for one device.
 pub fn evaluate_media_nodes(
     is_hid_only: bool,
     sysfs: Option<&SysfsUsbDetails>,
@@ -319,7 +311,6 @@ fn find_usb_dev_dir(
     None
 }
 
-/// Strictly read-only sysfs walk under `<sysfs_usb_devices>` (usually `/sys/bus/usb/devices`).
 pub fn read_sysfs_usb_details_from(
     sysfs_usb_devices: &Path,
     usb_port: Option<&str>,
@@ -415,7 +406,6 @@ fn read_sysfs_usb_details(_info: &DeviceInfo) -> Option<SysfsUsbDetails> {
     None
 }
 
-/// Run all strictly read-only checks against an already-probed `Device<T>`.
 pub fn diagnose_probed_device<T: Transport>(
     dev: &mut Device<T>,
     sysfs: Option<&SysfsUsbDetails>,
@@ -496,7 +486,6 @@ pub fn diagnose_probed_device<T: Transport>(
         (Some("stock".to_string()), Some(build.to_string()))
     };
 
-    // SPI / mirrored header sanity check.
     match info.info_block.as_ref() {
         Some(ib) => match ib.mirrored_header.as_ref() {
             Some(hdr) if hdr.magic == [0x3C, 0xC3] || hdr.magic == [0xA5, 0x5A] => {
@@ -538,14 +527,12 @@ pub fn diagnose_probed_device<T: Transport>(
         }
     }
 
-    // Fast telemetry mirror (preferred on open firmware; zero heavy MMIO reads).
     let fast_tm = match dev.read_telemetry_fast() {
         Ok(tm) => Some(tm),
         Err(ChipError::Unsupported(_)) => None,
         Err(_) => None,
     };
 
-    // EDID sanity check.
     let runtime_override_str = match fast_tm {
         Some(tm) => tm.edid_override.to_string(),
         None => "n/a".to_string(),
@@ -600,7 +587,6 @@ pub fn diagnose_probed_device<T: Transport>(
         }
     }
 
-    // HDMI RX lock state check.
     if info.usb.is_hid_only {
         checks.push(DoctorCheck::ok(
             "hdmi_rx",
@@ -691,7 +677,6 @@ pub fn diagnose_probed_device<T: Transport>(
     }
 }
 
-/// Build a diagnostic report entry for a device whose HID/USB transport failed to open or probe.
 pub fn diagnose_inaccessible_device(
     info: &DeviceInfo,
     sysfs: Option<&SysfsUsbDetails>,
@@ -992,7 +977,6 @@ mod tests {
         assert_eq!(sysfs.video_nodes, vec!["/dev/video2", "/dev/video10"]);
         assert_eq!(sysfs.alsa_devices, vec!["hw:4,0"]);
 
-        // Also works via (busnum, devnum) fallback when usb_port is None.
         let by_bus =
             read_sysfs_usb_details_from(&base, None, Some(8), Some(5)).expect("sysfs by bus/dev");
         assert_eq!(by_bus.usb_port.as_deref(), Some("8-1.3"));

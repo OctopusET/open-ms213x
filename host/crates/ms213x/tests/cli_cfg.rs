@@ -166,7 +166,6 @@ fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
     )
     .unwrap();
 
-    // 1. Patch with TOML profile + CLI override (--serial + --edid) + --json output.
     let patch_out = Command::new(bin_path())
         .arg("--json")
         .arg("patch")
@@ -193,7 +192,6 @@ fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
     assert_eq!(patch_json["mscf"]["body"]["nosig_mode"], "hold_stream");
     assert_eq!(patch_json["mscf"]["body"]["serial_override"], "20260105");
 
-    // 2. Inspect patched binary (human + JSON).
     let inspect_human = Command::new(bin_path())
         .arg("inspect")
         .arg(&out_path)
@@ -206,7 +204,6 @@ fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
     assert!(stdout.contains("Serial Ovr: 20260105"));
     assert!(stdout.contains("Video Slot:   \"FOSDEM Cam 1\""));
 
-    // 3. Patch again using a JSON profile clearing serial to "auto".
     let out2_path = dir.join("ms2131_out2.bin");
     std::fs::write(
         &json_path,
@@ -256,7 +253,6 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
     std::fs::write(&edid_ok, &new_edid).unwrap();
     std::fs::write(&edid_bad, &bad_edid).unwrap();
 
-    // 1. Rejects overwriting <IN> without --force (exit code 2).
     let no_force = Command::new(bin_path())
         .arg("patch")
         .arg(&in_path)
@@ -268,7 +264,6 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
     assert_eq!(no_force.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&no_force.stderr).contains("--force"));
 
-    // 2. Rejects bad EDID without creating output file (exit code 1).
     let _ = std::fs::remove_file(&bad_out);
     let bad_edid_res = Command::new(bin_path())
         .arg("patch")
@@ -282,7 +277,6 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
     assert_eq!(bad_edid_res.status.code(), Some(1));
     assert!(!bad_out.exists(), "output must not be created on bad EDID");
 
-    // 3. Rejects device selector --path on strictly offline patch-fw (exit code 2).
     let offline_guard = Command::new(bin_path())
         .args(["--path", "/dev/hidraw0", "patch"])
         .arg(&in_path)
@@ -292,7 +286,6 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
         .expect("run patch-fw with --path");
     assert_eq!(offline_guard.status.code(), Some(2));
 
-    // 4. Valid V3b patch syncs B0:FFD0..FFFF mirror and preserves OSD tail.
     let ok = Command::new(bin_path())
         .arg("patch")
         .arg(&in_path)
@@ -317,7 +310,6 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
     );
     assert_eq!(&patched[V3_TRAILER_END..], &orig_img[V3_TRAILER_END..]);
 
-    // 5. In-place overwrite succeeds when --force is explicitly supplied.
     let forced = Command::new(bin_path())
         .arg("patch")
         .arg(&out_path)
@@ -356,7 +348,6 @@ fn cli_inspect_corrupt_mscf_crc_and_config_local_validation() {
     assert_eq!(val["code_checksum_ok"], true);
     assert_eq!(val["mscf"]["crc_ok"], false);
 
-    // Local validation on `config set` and `config import` fails fast without opening USB!
     let bad_key = Command::new(bin_path())
         .args(["config", "set", "nonexistent_key", "1"])
         .output()
@@ -393,7 +384,6 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
     let new_edid = make_edid_256(0x38, 0xA3, 0x6002);
     let cap_flags = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_UVC_XU | CAP_S_SERIES | CAP_OSD;
 
-    // Canonical 116,736 B (0x1C800) V3b image with MSCF + CAP_OSD + CAP_UVC_XU + OSD slot 0.
     let mut orig_img = vec![0xFFu8; OSD_SLOT0_PADDED_END];
     assert_eq!(orig_img.len(), 116_736);
     orig_img[0..16].copy_from_slice(&[
@@ -434,7 +424,6 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
     std::fs::write(&in_path, &orig_img).unwrap();
     std::fs::write(&edid_path, &new_edid).unwrap();
 
-    // 1. Human inspect displays V3b container, MSCF caps (uvc_xu + osd), and OSD slot 0.
     let inspect_human = Command::new(bin_path())
         .arg("inspect")
         .arg(&in_path)
@@ -454,7 +443,6 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
         "OSD Slot 0:   0x1A000..0x1C71A (260x77 4bpp, 10010 B, 25.0% non-blank, pad_clean=true,"
     ));
 
-    // 2. JSON inspect decodes V3b, OSD slot 0 metadata, and MSCF cap flags.
     let inspect_json = Command::new(bin_path())
         .arg("--json")
         .arg("inspect")
@@ -482,7 +470,6 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
         64
     );
 
-    // 3. Patch header + MSCF + EDID via CLI (--json) and verify byte-exact OSD tail preservation.
     let patch_json_out = Command::new(bin_path())
         .arg("--json")
         .arg("patch")
@@ -554,7 +541,6 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
         &orig_img[V3_TRAILER_END..OSD_SLOT0_PADDED_END]
     );
 
-    // 4. Re-inspect patched V3b binary via JSON and verify OSD slot 0 & MSCF caps match.
     let inspect_after = Command::new(bin_path())
         .arg("--json")
         .arg("inspect")
@@ -570,7 +556,6 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
     assert_eq!(after_val["mscf"]["caps"], before_val["mscf"]["caps"]);
     assert_eq!(after_val["osd_slots"], before_val["osd_slots"]);
 
-    // 5. Human patch-fw summary also displays V3b container + uvc_xu + osd caps cleanly.
     let patch_human = Command::new(bin_path())
         .arg("patch")
         .arg(&out_path)
@@ -597,7 +582,6 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
     let dir = tmp_dir("aspect_mode");
     let edid = make_edid_256(0x21, 0x57, 0x7001);
 
-    // Build V2 image with CAP_ASPECT_MODE (0x80).
     let code_len = 0x1000usize;
     let mut v2_img = vec![0xFFu8; HEADER_LEN + code_len + TRAILER_LEN];
     v2_img[0..16].copy_from_slice(&[
@@ -626,7 +610,6 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
     std::fs::write(&v3_in, build_v3b_image(&edid)).unwrap();
     let _ = std::fs::remove_file(&v3_out);
 
-    // 1. V2 image with CAP_ASPECT_MODE patches cleanly with --aspect-mode aspect.
     let patch_v2 = Command::new(bin_path())
         .arg("--json")
         .arg("patch")
@@ -651,7 +634,6 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
     let rep = parse_image(&std::fs::read(&v2_out).unwrap()).unwrap();
     assert_eq!(rep.mscf.unwrap().body.aspect_mode, AspectMode::Aspect);
 
-    // 2. Human inspect displays aspect_mode in both Caps and Policy lines.
     let inspect_v2 = Command::new(bin_path())
         .arg("inspect")
         .arg(&v2_out)
@@ -662,7 +644,6 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
     assert!(inspect_stdout.contains("  Caps:       0x83 (hdmi_tx, spdif_out, aspect_mode)"));
     assert!(inspect_stdout.contains("aspect_mode=aspect"));
 
-    // 3. V3 image without CAP_ASPECT_MODE rejects --aspect-mode aspect cleanly.
     let reject_v3 = Command::new(bin_path())
         .arg("patch")
         .arg(&v3_in)
@@ -678,15 +659,12 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
         "output must not be created when CAP_ASPECT_MODE is missing"
     );
 
-    // 4. Local validation on `config set aspect_mode <invalid>` fails fast (exit code 2).
     let bad_val = Command::new(bin_path())
         .args(["config", "set", "aspect_mode", "bogus"])
         .output()
         .expect("run config set aspect_mode bogus");
     assert_eq!(bad_val.status.code(), Some(2));
 
-    // 5. `--deinterlace bypass` succeeds on BOTH V2 and V3, shows in inspect human & JSON,
-    //    and `config set deinterlace <invalid>` fails fast (exit code 2).
     let v2_deint_out = dir.join("v2_deint_out.bin");
     let v3_deint_out = dir.join("v3_deint_out.bin");
     for (in_path, out_path) in [(&v2_in, &v2_deint_out), (&v3_in, &v3_deint_out)] {
@@ -742,7 +720,6 @@ fn cli_edid_write_validates_file_and_flags_before_usb() {
     let bad_edid_path = dir.join("bad_edid.bin");
     std::fs::write(&bad_edid_path, [0xAAu8; 128]).unwrap();
 
-    // Corrupt EDID file must fail locally with exit code 1 before touching USB.
     let bad_edid = Command::new(bin_path())
         .args(["edid", "write"])
         .arg(&bad_edid_path)
@@ -751,7 +728,6 @@ fn cli_edid_write_validates_file_and_flags_before_usb() {
     assert_eq!(bad_edid.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&bad_edid.stderr).contains("EDID"));
 
-    // Out-of-range --hold-ms and unknown flag must fail with clap exit code 2.
     let bad_hold = Command::new(bin_path())
         .args(["edid", "pulse", "--hold-ms", "50"])
         .output()
@@ -767,7 +743,6 @@ fn cli_edid_write_validates_file_and_flags_before_usb() {
 
 #[test]
 fn cli_edid_presets_patch_preset_and_status_watch_bounds() {
-    // `ms213x edid presets --json` works completely offline and lists all 5 presets.
     let presets_out = Command::new(bin_path())
         .args(["edid", "presets", "--json"])
         .output()
@@ -780,7 +755,6 @@ fn cli_edid_presets_patch_preset_and_status_watch_bounds() {
     assert_eq!(arr[4]["name"], "fosdem-1080p60");
     assert_eq!(arr[4]["size_bytes"], 256);
 
-    // `ms213x edid upload --preset bogus` fails locally with exit code 2 before touching USB.
     let bad_preset = Command::new(bin_path())
         .args(["edid", "upload", "--preset", "bogus"])
         .output()
@@ -792,7 +766,6 @@ fn cli_edid_presets_patch_preset_and_status_watch_bounds() {
         String::from_utf8_lossy(&bad_preset.stderr)
     );
 
-    // `ms213x patch --edid-preset fosdem-1080p60` patches an offline image with the exact 256 B preset.
     let dir = tmp_dir("edid_preset_patch");
     let input = dir.join("in_v2.bin");
     let output_path = dir.join("out_fosdem.bin");
@@ -825,7 +798,6 @@ fn cli_edid_presets_patch_preset_and_status_watch_bounds() {
         ms213x_proto::edid_presets::EDID_FOSDEM_1080P60.as_slice()
     );
 
-    // `ms213x status --watch 0` and `--watch 60001` reject with exit code 2 and exact guidance.
     for bad in ["0", "19", "60001"] {
         let out = Command::new(bin_path())
             .args(["status", "--watch", bad])

@@ -21,7 +21,6 @@ pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
 
 /// hidapi feature report buffer length for 8-byte vendor commands: `[report_id, payload[0..8]]`.
 pub const FEATURE_REPORT_LEN: usize = 9;
-/// Vendor command payload length in bytes.
 pub const PAYLOAD_LEN: usize = 8;
 /// HID Report ID 3 bulk flash transfer constants.
 ///
@@ -36,12 +35,9 @@ pub const BULK_REPORT3_PAYLOAD_LEN_4096: usize = 4096;
 pub const BULK_REPORT_MAX_LEN: usize = BULK_REPORT3_PAYLOAD_LEN_4096 + 1;
 /// Firmware `buf[]` size for `0xF7` buffered flash read stream.
 pub const FLASH_BURST_MAX: u16 = 4096;
-/// SPI NOR 4 KiB erase sector size used by `0xFB`.
 pub const SECTOR_SIZE: usize = 4096;
-/// Maximum HID report descriptor length accepted by USB HID / Linux hidraw.
 pub const HID_MAX_DESCRIPTOR_SIZE: usize = 4096;
 
-/// Known HID report descriptor lengths in MS213x firmware.
 pub const HID_REPORT_DESC_ALT_LEN: usize = 23;
 pub const HID_REPORT_DESC_VS_LEN: usize = 54;
 
@@ -66,7 +62,6 @@ pub const OP_ERASE_SECTOR: u8 = 0xFB;
 pub const OP_HID_ONLY_SET: u8 = 0xFC;
 /// 4-byte magic prefix for S-series recovery-only atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`).
 pub const COLD_RESET_MAGIC: [u8; 4] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 0x3C];
-/// Full 8-byte HID payload for S-series recovery-only atomic Mask ROM cold reset.
 pub const COLD_RESET_PAYLOAD: [u8; PAYLOAD_LEN] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0];
 // Permanently banned chip-erase opcodes; always use sector-by-sector 0xFB erase.
 pub const OP_ERASE_CHIP: u8 = 0xFE;
@@ -84,7 +79,6 @@ pub const OPEN_CFG_SUB_GET_INFO2: u8 = 0x06;
 pub const CFG_SUB_GET_INFO2: u8 = OPEN_CFG_SUB_GET_INFO2;
 pub const OPEN_CFG_ACK_MASK: u8 = 0x80;
 
-/// Typed enumeration of permitted HID vendor opcodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Opcode {
@@ -118,7 +112,6 @@ impl Opcode {
     }
 }
 
-/// Decoded `0xA0 0x00` (`GET_INFO`) reply from open firmware.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenCfgInfo {
     pub schema_ver: u8,
@@ -131,7 +124,6 @@ pub struct OpenCfgInfo {
     pub fw_minor: u8,
 }
 
-/// Decoded `0xA0 0x06` (`GET_INFO2`) extended capability reply from open firmware.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenCfgInfo2 {
     pub caps2: MscfCaps2,
@@ -210,7 +202,6 @@ impl fmt::Display for Framing {
     }
 }
 
-/// Result of inspecting a device's HID report descriptor prior to issuing any command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DescriptorInfo {
     pub len: usize,
@@ -231,8 +222,6 @@ impl DescriptorInfo {
     }
 }
 
-/// Return `Some(payload_len)` iff `len` is a supported Report ID 3 payload length
-/// (`4095` or `4096` bytes).
 pub const fn supported_report3_payload_len(len: u32) -> Option<usize> {
     match len {
         4095 => Some(BULK_REPORT3_PAYLOAD_LEN_4095),
@@ -241,8 +230,6 @@ pub const fn supported_report3_payload_len(len: u32) -> Option<usize> {
     }
 }
 
-/// Return the total Report ID 3 feature-report wire length (`4096` or `4097` bytes)
-/// for a supported descriptor payload length (`4095` or `4096` bytes).
 pub const fn bulk_report3_wire_len(payload_len: usize) -> Option<usize> {
     match payload_len {
         BULK_REPORT3_PAYLOAD_LEN_4095 => Some(BULK_REPORT3_PAYLOAD_LEN_4095 + 1),
@@ -422,8 +409,6 @@ pub enum ReadOnlyCmd {
     BulkFlashArm { offset: u32, len: u16 },
 }
 
-/// Returns true iff `op` is in the permitted opcode whitelist
-/// (read-only opcodes + open-firmware `0xA0` config opcode).
 pub const fn is_allowed_readonly_opcode(op: u8) -> bool {
     Opcode::from_u8(op).is_some()
 }
@@ -533,7 +518,6 @@ pub fn validate_bulk_arm_report(
     Ok(u16::from_be_bytes([report[6], report[7]]))
 }
 
-/// Encode a `ReadOnlyCmd` into a 9-byte hidapi feature report `[report_id, payload[0..8]]`.
 pub fn encode_feature_report(
     cmd: ReadOnlyCmd,
     framing: Framing,
@@ -635,7 +619,6 @@ pub enum FlashCmd {
     BulkFlashArm { offset: u32, len: u16 },
 }
 
-/// Encode a `FlashCmd` into a 9-byte feature report `[report_id, payload[0..8]]`.
 pub fn encode_flash_report(
     cmd: FlashCmd,
     framing: Framing,
@@ -800,7 +783,6 @@ pub fn validate_flash_report(
     Ok(())
 }
 
-/// Extract the 8-byte payload from a 9-byte feature report reply.
 pub const fn reply_payload(report: &[u8; FEATURE_REPORT_LEN]) -> [u8; PAYLOAD_LEN] {
     [
         report[1], report[2], report[3], report[4], report[5], report[6], report[7], report[8],
@@ -938,7 +920,6 @@ pub fn decode_erase_pending(payload: &[u8; PAYLOAD_LEN]) -> Result<bool, ProtoEr
     Ok(payload[2] != 0)
 }
 
-/// Build `0xA0 0x00` (`GET_INFO`) 9-byte HID feature report (strictly read-only probe).
 pub const fn cfg_get_info_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
     [
         framing.report_id(),
@@ -953,7 +934,6 @@ pub const fn cfg_get_info_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
     ]
 }
 
-/// Build `0xA0 0x01` (`GET_LIVE`) 9-byte HID feature report for body byte offset `0..24`.
 pub fn cfg_get_live_req(framing: Framing, ofs: u8) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
     if usize::from(ofs) >= MSCF_BODY_LEN {
         return Err(ProtoError::InvalidOpenCfgOffset(ofs));
@@ -971,7 +951,6 @@ pub fn cfg_get_live_req(framing: Framing, ofs: u8) -> Result<[u8; FEATURE_REPORT
     ])
 }
 
-/// Build `0xA0 0x02` (`GET_DEFAULT`) 9-byte HID feature report for body byte offset `0..24`.
 pub fn cfg_get_default_req(
     framing: Framing,
     ofs: u8,
@@ -992,7 +971,6 @@ pub fn cfg_get_default_req(
     ])
 }
 
-/// Build `0xA0 0x03` (`SET_KEY`) 9-byte HID feature report for a volatile RAM key (`0..=10` or `19`).
 pub fn cfg_set_key_req(
     framing: Framing,
     key_id: u8,
@@ -1012,7 +990,6 @@ pub fn cfg_set_key_req(
     ])
 }
 
-/// Build `0xA0 0x04` (`RESET_RAM`) 9-byte HID feature report.
 pub const fn cfg_reset_ram_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
     [
         framing.report_id(),
@@ -1027,8 +1004,6 @@ pub const fn cfg_reset_ram_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
     ]
 }
 
-/// Build `0xA0 0x05` (`EDID_CMD`) 9-byte HID feature report:
-/// `[report_id, 0xA0, 0x05, action, hold_ticks, 0, 0, 0, 0]`.
 pub const fn cfg_edid_cmd_req(
     framing: Framing,
     action: EdidRuntimeAction,
@@ -1047,7 +1022,6 @@ pub const fn cfg_edid_cmd_req(
     ]
 }
 
-/// Build `0xA0 0x06` (`GET_INFO2`) 9-byte HID feature report (strictly read-only probe).
 pub const fn cfg_get_info2_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
     [
         framing.report_id(),
@@ -1062,8 +1036,6 @@ pub const fn cfg_get_info2_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
     ]
 }
 
-/// Build the 9-byte numbered Report ID 1 feature report for S-series recovery-only atomic
-/// Mask ROM cold reset: `[0x01, 0xFC, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0]`.
 pub const fn cold_reset_report() -> [u8; FEATURE_REPORT_LEN] {
     [
         Framing::NumberedReport1.report_id(),
@@ -1249,7 +1221,6 @@ pub fn xdata_read_stride(family: ChipFamily, addr: u16) -> Result<u8, ProtoError
     Ok(4)
 }
 
-/// Metadata for a host-readable 8051 SFR in `host_sfr_read()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SfrInfo {
     pub addr: u8,
@@ -1396,12 +1367,10 @@ pub const READABLE_SFRS: &[SfrInfo] = &[
     },
 ];
 
-/// Returns true iff `sfr` is in the firmware `host_sfr_read()` switch for `family`.
 pub fn is_sfr_readable(family: ChipFamily, sfr: u8) -> bool {
     sfr_info(family, sfr).is_some()
 }
 
-/// Look up metadata for a readable SFR on `family`.
 pub fn sfr_info(family: ChipFamily, sfr: u8) -> Option<&'static SfrInfo> {
     READABLE_SFRS.iter().find(|entry| {
         entry.addr == sfr
@@ -1413,7 +1382,6 @@ pub fn sfr_info(family: ChipFamily, sfr: u8) -> Option<&'static SfrInfo> {
     })
 }
 
-/// Return all readable SFR entries for `family`.
 pub fn readable_sfrs(family: ChipFamily) -> Vec<&'static SfrInfo> {
     READABLE_SFRS
         .iter()
@@ -1432,7 +1400,6 @@ pub fn is_sfr_writable(family: ChipFamily, sfr: u8) -> bool {
     sfr != 0xFD && is_sfr_readable(family, sfr)
 }
 
-/// Return all writable SFR entries for `family` (23 V2 / 26 V3).
 pub fn writable_sfrs(family: ChipFamily) -> Vec<&'static SfrInfo> {
     readable_sfrs(family)
         .into_iter()
@@ -1474,7 +1441,6 @@ mod tests {
 
     #[test]
     fn descriptor_guard_accepts_report3_4095_and_4096_and_rejects_other_sizes() {
-        // Vendor S-series descriptor with Report ID 3 Count = 4096 (96 00 10 -> 4097 B on Windows).
         let mut desc_4096 = HID_REPORT_VS;
         desc_4096[47] = 0x00;
         desc_4096[48] = 0x10;
@@ -1484,7 +1450,6 @@ mod tests {
         assert_eq!(info_4096.report3_payload_len, Some(4096));
         assert_eq!(info_4096.report3_wire_len(), Some(4097));
 
-        // Report ID 3 split across two 2048-byte Feature items sums to 4096 bytes.
         let desc_split_4096: [u8; 40] = [
             0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
             0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, //
@@ -1498,7 +1463,6 @@ mod tests {
         assert_eq!(info_split.report3_payload_len, Some(4096));
         assert_eq!(info_split.report3_wire_len(), Some(4097));
 
-        // Numbered Report 1 without Report 3 disables bulk reads cleanly.
         let desc_no_r3: [u8; 21] = [
             0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
             0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, 0xC0,
@@ -1509,7 +1473,6 @@ mod tests {
         assert_eq!(info_no_r3.report3_payload_len, None);
         assert_eq!(info_no_r3.report3_wire_len(), None);
 
-        // Unsupported Report 3 lengths (4094, 4097, 64) disable bulk Report 3.
         for bad_len in [64u16, 4094, 4097] {
             let mut desc_bad = HID_REPORT_VS;
             let [lo, hi] = bad_len.to_le_bytes();
@@ -1566,14 +1529,12 @@ mod tests {
             );
         }
 
-        // 0xE7 with mem_sel != 0 (SDRAM) must be rejected.
         let bad_sdram = [0x01, OP_BULK_FLASH_ARM, 0, 0, 0, 0, 0x00, 0x10, 0x01];
         assert_eq!(
             validate_readonly_report(&bad_sdram, 0x345F, 0x2133, Framing::NumberedReport1),
             Err(ProtoError::ForbiddenBulkMemSel(1))
         );
 
-        // 0xE7 must be blocked by validate_xfer8_report (GET_REPORT(1) overflow guard).
         let arm_ok = encode_feature_report(
             ReadOnlyCmd::BulkFlashArm {
                 offset: 0,
@@ -1591,7 +1552,6 @@ mod tests {
             Ok(4095)
         );
 
-        // 0xE7 length must stay in 1..=4095 in both encoder and validator.
         assert_eq!(
             encode_feature_report(
                 ReadOnlyCmd::BulkFlashArm {
@@ -1608,7 +1568,6 @@ mod tests {
             Err(ProtoError::InvalidBulkLength(4096))
         );
 
-        // Report ID global item > 0xFF must be rejected instead of truncated.
         let bad_rid_desc = [
             0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
             0x86, 0x01, 0x01, // Report ID 0x0101 (> 255)
@@ -1672,12 +1631,10 @@ mod tests {
         assert!(is_strictly_readonly_report(&info_req));
         validate_xfer8_report(&info_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
 
-        // Stock firmware echo [0xA0, 0x00, ...] MUST decode as None!
         assert_eq!(
             decode_cfg_get_info(&[0xA0, 0x00, 1, 0x33, 0x21, 0, 1, 0]),
             None
         );
-        // Valid open firmware reply [0xA0, 0x80, ...] decodes cleanly.
         let parsed = decode_cfg_get_info(&[0xA0, 0x80, 1, 0x33, 0x23, 1, 0, 3]).unwrap();
         assert_eq!(parsed.schema_ver, 1);
         assert_eq!(parsed.target, MscfTarget::Ms2131s);
@@ -1686,7 +1643,6 @@ mod tests {
         assert_eq!(parsed.cfg_source, MscfSource::RamOverride);
         assert_eq!((parsed.fw_major, parsed.fw_minor), (0, 3));
 
-        // Open firmware with CAP_UVC_XU (0x08) and CAP_OSD (0x40) decodes both flags.
         let parsed_xu_osd = decode_cfg_get_info(&[0xA0, 0x80, 1, 0x33, 0x6B, 0, 0, 4]).unwrap();
         assert!(
             parsed_xu_osd.caps.hdmi_tx
@@ -1700,7 +1656,6 @@ mod tests {
             vec!["hdmi_tx", "spdif_out", "uvc_xu", "s_series", "osd"]
         );
 
-        // GET_LIVE / GET_DEFAULT / SET_KEY / RESET_RAM reject stock echo and device err != 0.
         assert!(decode_cfg_get_live(0, &[0xA0, 0x01, 0, 1, 2, 3, 4, 0]).is_err());
         assert_eq!(
             decode_cfg_get_live(4, &[0xA0, 0x81, 4, 10, 20, 30, 40, 0]).unwrap(),
@@ -1724,15 +1679,12 @@ mod tests {
         );
         decode_cfg_reset_ram(&[0xA0, 0x84, 0, 0, 0, 0, 0, 0]).unwrap();
 
-        // SET_KEY / RESET_RAM are not strictly read-only, and subcommands >= 0x05 are forbidden.
         let set_req = cfg_set_key_req(Framing::NumberedReport1, 1, 3).unwrap();
         assert!(!is_strictly_readonly_report(&set_req));
         validate_xfer8_report(&set_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
         assert!(cfg_set_key_req(Framing::NumberedReport1, 11, 0).is_err());
         assert!(cfg_set_key_req(Framing::NumberedReport1, 1, 4).is_err());
 
-        // Non-contiguous keys 19 (aspect_mode) and 20 (deinterlace) are accepted for values 0..=1
-        // and rejected for >= 2; serial_override offsets 11..=18 and keys >= 21 remain rejected.
         for val in [0u8, 1] {
             let aspect_req = cfg_set_key_req(Framing::UnnumberedReport0, 19, val).unwrap();
             assert_eq!(
@@ -1836,8 +1788,6 @@ mod tests {
             Err(ProtoError::InvalidEdidAction(3))
         );
 
-        // Guarded XRAM_EDID_STAGE 0xB6 write stays rejected by validate_readonly_report,
-        // and accepted by validate_flash_report.
         let stage_rep = encode_edid_stage_write_report(Framing::NumberedReport1, 0xFF, 0x44);
         assert_eq!(
             stage_rep,
@@ -1856,7 +1806,6 @@ mod tests {
         )
         .unwrap();
 
-        // GET_INFO2 (0xA0 0x06) is strictly read-only and decodes cap2_flags + fw_patch.
         let info2_req = cfg_get_info2_req(Framing::NumberedReport1);
         assert_eq!(
             info2_req,
@@ -1877,7 +1826,6 @@ mod tests {
         assert!(!info2_v2.caps2.cold_reset);
         assert_eq!(info2_v2.caps2.to_string(), "none");
 
-        // Older open FW (err=1 CFG_ERR_BAD_KEY) and stock echo ([0xA0, 0x06, ...]) decode as None.
         assert_eq!(
             decode_cfg_get_info2(&[0xA0, 0x86, 0x01, 0x00, 0, 0, 0, 1]),
             None
@@ -1894,7 +1842,6 @@ mod tests {
                 Err(ProtoError::ForbiddenOpenCfgSub(forbidden_sub))
             );
         }
-        // S-series Report ID 0 guard still blocks 0xA0!
         let bad_rep0 = cfg_get_info_req(Framing::UnnumberedReport0);
         assert_eq!(
             validate_xfer8_report(&bad_rep0, 0x345F, 0x2133, Framing::UnnumberedReport0),
@@ -1932,7 +1879,6 @@ mod tests {
             Some(54)
         );
 
-        // Zero or oversize wDescriptorLength must be rejected.
         let bad_zero = [
             0x09, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, //
             0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x00, 0x00,
@@ -1955,7 +1901,6 @@ mod tests {
         assert!(is_sfr_writable(ChipFamily::V3, 0xFA));
         assert!(is_sfr_writable(ChipFamily::V2, 0xC7));
 
-        // Valid flash commands encode and validate cleanly on Report 1.
         let cmds = [
             FlashCmd::WriteData {
                 addr: 0xF01F,
@@ -1992,11 +1937,9 @@ mod tests {
                 Some(ChipFamily::V3),
             )
             .unwrap();
-            // Read-only xfer8 validator must reject every single flash command.
             assert!(validate_xfer8_report(&rep, 0x345F, 0x0001, Framing::NumberedReport1).is_err());
         }
 
-        // Permanent chip-erase ban (0xFE and 0xFF).
         for chip_erase_op in [OP_ERASE_CHIP, OP_ERASE_DEFER] {
             let rep = [0x01, chip_erase_op, 0, 0, 0, 0, 0, 0, 0];
             assert_eq!(
@@ -2011,7 +1954,6 @@ mod tests {
             );
         }
 
-        // Report ID 0 refused on S-series and 345f:0001.
         let rep0 = encode_flash_report(
             FlashCmd::HidOnlySet { enabled: true },
             Framing::UnnumberedReport0,
@@ -2024,7 +1966,6 @@ mod tests {
             );
         }
 
-        // 0xB6 IDATA write (< 0x0100) rejected by encoder and validator.
         assert_eq!(
             encode_flash_report(
                 FlashCmd::WriteData {
@@ -2041,7 +1982,6 @@ mod tests {
             Err(ProtoError::ForbiddenWriteIdata(0x0033))
         );
 
-        // 0xC6 unwritable SFRs (0xFD R/O, 0xFF BANK, V3-only 0xFA on V2) rejected.
         assert!(
             encode_flash_report(
                 FlashCmd::WriteSfr {
@@ -2067,7 +2007,6 @@ mod tests {
             })
         );
 
-        // 0xE7 SDRAM mem_sel != 0 and invalid length rejected.
         let bad_mem = [0x01, OP_BULK_FLASH_ARM, 0, 0, 0, 0, 0x00, 0x08, 0x01];
         assert_eq!(
             validate_flash_report(&bad_mem, 0x345F, 0x0001, Framing::NumberedReport1, None),
@@ -2079,15 +2018,12 @@ mod tests {
             Err(ProtoError::InvalidBulkLength(4096))
         );
 
-        // Read-only opcodes are not accepted by validate_flash_report.
         let ro_read = [0x01, OP_READ_DATA, 0xFF, 0x00, 0, 0, 0, 0, 0];
         assert_eq!(
             validate_flash_report(&ro_read, 0x345F, 0x0001, Framing::NumberedReport1, None),
             Err(ProtoError::ForbiddenFlashOpcode(OP_READ_DATA))
         );
 
-        // S-series atomic cold reset encodes exact 4-byte magic [0xFC, 0x5A, 0xA5, 0x3C]
-        // on Report ID 1 only, and is refused on V2/V1 or Report ID 0.
         let cr_rep = encode_flash_report(FlashCmd::ColdReset, Framing::NumberedReport1).unwrap();
         assert_eq!(cr_rep, cold_reset_report());
         assert_eq!(cr_rep, [0x01, 0xFC, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0]);
@@ -2132,7 +2068,6 @@ mod tests {
             decode_flash_size_compat(ChipFamily::V3, false, &v3_reply).unwrap(),
             0x80000
         );
-        // Unshifted mode requires p[1] == 0xF4; V3 shifted format must fail there.
         assert!(decode_flash_size_compat(ChipFamily::V2, true, &v3_reply).is_err());
         assert_eq!(
             decode_flash_size_compat(ChipFamily::V1, false, &v2_reply),

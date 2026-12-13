@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! USB re-flashing, `0xFC` HID-only mode (`345f:0001`), and `P2.1` cold-boot suite.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -16,7 +14,6 @@ use crate::fixtures::{
 use crate::periph::{ColdResetEventKind, HostStep, StepOutcome, WaitCond};
 use crate::runner::{ProfileResult, run_flash_profile};
 
-/// CLI arguments for `ms213x-emu flash`.
 #[derive(Debug, Clone, Args)]
 pub struct FlashArgs {
     #[arg(long)]
@@ -134,7 +131,6 @@ fn assert_stall(res: &ProfileResult, name: &str, ctx: &str) -> Result<(), EmuErr
     Ok(())
 }
 
-/// Minimal FIPS 180-4 SHA-256 hex digest.
 fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -215,7 +211,6 @@ fn hex_str(b: &[u8]) -> String {
     s
 }
 
-/// Test 1: P2.1 == 0 boot strap always boots NORMAL + safety STALLs + F005 bit 6.
 fn test1_p21_boot_normal(
     code: &[u8],
     flash_bytes: &[u8],
@@ -344,8 +339,6 @@ fn test1_p21_boot_normal(
     Ok(())
 }
 
-/// Test 2: Normal mode refuses all SPI flash writes/erases (STALL, 0 mutations), while
-/// `345f:0001` recovery mode executes `0xFE`/`0xF8`/`0xF7` preserving serial & V3b OSD.
 fn test2_ms213x_flash_normal(
     code: &[u8],
     flash_bytes: &[u8],
@@ -376,7 +369,6 @@ fn test2_ms213x_flash_normal(
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        // setup_spi() exact sequence from steve-m/ms213x_flash
         norm_set("s_pinmux0".into(), [0xB6, 0xF0, 0x1F, 0x00, 0, 0, 0, 0]),
         norm_set("s_c5_p3".into(), [0xC5, 0xB0, 0, 0, 0, 0, 0, 0]),
         norm_get("g_c5_p3".into()),
@@ -385,7 +377,6 @@ fn test2_ms213x_flash_normal(
         norm_get("g_c5_p2".into()),
         norm_set("s_c6_p2".into(), [0xC6, 0xA0, 0xFF, 0, 0, 0, 0, 0]),
         norm_set("s_pinmux1".into(), [0xB6, 0xF0, 0x1F, 0x10, 0, 0, 0, 0]),
-        // 0xF7 initial read of 16 bytes at 0x020000 still works in normal mode
         norm_set(
             "s_f7_arm0".into(),
             [0xF7, 0x01, 0x02, 0x00, 0x00, 0x01, 0x00, 0],
@@ -394,7 +385,6 @@ fn test2_ms213x_flash_normal(
         norm_get("g_f7_r0".into()),
         norm_set("s_f7_r1".into(), [0xF7, 0x00, 0, 0, 0, 0x00, 0x08, 0]),
         norm_get("g_f7_r1".into()),
-        // Normal mode MUST refuse all flash writes/erases (enforce 345f:0001 recovery mode)
         norm_set("norm_fe_stall".into(), [0xFE, 0, 0, 0, 0, 0, 0, 0]),
         norm_set("norm_fb_stall".into(), [0xFB, 0x00, 0x10, 0x00, 0, 0, 0, 0]),
         norm_set(
@@ -415,7 +405,6 @@ fn test2_ms213x_flash_normal(
             [0xE7, 0x00, 0x00, 0x10, 0x00, 0x00, 0x40, 0],
         ),
         hid_set_step("norm_r3_out_stall", 0x0303, 4, &norm_r3_out),
-        // Enter 345f:0001 recovery mode for actual SPI flash erase + write
         hid_set_step(
             "fc_enter_t2",
             norm_wval,
@@ -432,11 +421,9 @@ fn test2_ms213x_flash_normal(
             "set_cfg_rec_t2",
             [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
-        // 0xFE non-destructive FW-region erase (preserves serial & >=0x019000 / 0x020000)
         rec_set("s_fe".into(), [0xFE, 0, 0, 0, 0, 0, 0, 0]),
     ];
 
-    // 0xF8 write 2 pages (512 B) at 0x001000 (inside erased FW region) in exact 6-byte chunks
     for pg in 0..2usize {
         let addr = 0x00_1000usize + pg * 256;
         script.push(rec_set(
@@ -464,7 +451,6 @@ fn test2_ms213x_flash_normal(
         }
     }
 
-    // Verify full 512 B via 0xF7 burst read at 0x001000
     script.push(rec_set(
         "s_f7_arm_v".into(),
         [0xF7, 0x01, 0x00, 0x10, 0x00, 0x02, 0x00, 0],
@@ -634,7 +620,6 @@ fn test2_ms213x_flash_normal(
     Ok(())
 }
 
-/// Test 3: 0xFC 0x01 -> 345f:0001 HID-only bulk reflash + fallback + clean exit.
 fn test3_fc_hid_only_bulk_and_exit(
     code: &[u8],
     flash_bytes: &[u8],
@@ -660,7 +645,6 @@ fn test3_fc_hid_only_bulk_and_exit(
     w4_pkt[5..9].copy_from_slice(&w4_data);
 
     let script = vec![
-        // Phase 1: Normal mode boot -> 0xFC 0x01 soft re-enumeration
         HostStep::control_in("dev_norm0", gd(1, 0, 18, 0)),
         HostStep::control_in(
             "set_addr0",
@@ -674,7 +658,6 @@ fn test3_fc_hid_only_bulk_and_exit(
             &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
         ),
         HostStep::wait_reenum(2),
-        // Phase 2: Enumerate 345f:0001 HID-only mode on IF 0
         HostStep::control_in("dev_rec", gd(1, 0, 18, 0)),
         HostStep::control_in(
             "set_addr_rec",
@@ -688,13 +671,10 @@ fn test3_fc_hid_only_bulk_and_exit(
         ),
         HostStep::control_in("rdesc_rec", [0x81, 0x06, 0x00, 0x22, 0x00, 0x00, 54, 0x00]),
         HostStep::control_in("uvc_rec_stall", uvc_get(0x81, 1, 0, 1, 26, 0)),
-        // Report 0 must STALL in 345f:0001 on ALL targets
         hid_set_step("rec_bad_0300", 0x0300, 0, &[0xF4, 0, 0, 0, 0, 0, 0, 0]),
         hid_set_step("rec_unarmed_0303", 0x0303, 0, &rec_unarmed),
-        // 0xF4 flash size (1 MiB)
         hid_set_step("s_f4", 0x0301, 0, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
         HostStep::control_in("g_f4", hid_get(0x0301, 0, 9)),
-        // 0xFB erase 4 KiB sector 0x030000 and 0x032000
         hid_set_step(
             "fb_30000",
             0x0301,
@@ -707,7 +687,6 @@ fn test3_fc_hid_only_bulk_and_exit(
             0,
             &[1, 0xFB, 0x03, 0x20, 0x00, 0, 0, 0, 0],
         ),
-        // 0xE7 arm 4096 B write at 0x030000: wrong Report ID must STALL without mutating flash
         hid_set_step(
             "e7_w_arm",
             0x0301,
@@ -715,12 +694,9 @@ fn test3_fc_hid_only_bulk_and_exit(
             &[1, 0xE7, 0x00, 0x03, 0x00, 0x00, 0x10, 0x00, 0],
         ),
         hid_set_step("bad_rid_bulk", 0x0302, 0, &bad_rid),
-        // Write 4095 B via Report 3 + 1 B via Report 2 (total 4096 B across 16 x 256 B pages)
         hid_set_step("bulk_w_r3", 0x0303, 0, &bulk_r3),
         hid_set_step("bulk_w_r2", 0x0302, 0, &bulk_r2),
-        // Further write when hid_spi_todo == 0 must STALL
         hid_set_step("bulk_w_over", 0x0302, 0, &[0x02, 0x99]),
-        // 0x34 4-byte write crossing 256 B page boundary (0x0320FE..0x032101) + 0xF6 1-byte write
         hid_set_step("w4_cross", 0x0301, 0, &w4_pkt),
         hid_set_step(
             "w1_single",
@@ -728,12 +704,10 @@ fn test3_fc_hid_only_bulk_and_exit(
             0,
             &[1, 0xF6, 0x03, 0x21, 0x05, w1_byte, 0, 0, 0],
         ),
-        // 0xF5 readback of 0x34 + 0xF6 region
         hid_set_step("f5_s0", 0x0301, 0, &[1, 0xF5, 0x03, 0x20, 0xFC, 0, 0, 0, 0]),
         HostStep::control_in("f5_g0", hid_get(0x0301, 0, 9)),
         hid_set_step("f5_s1", 0x0301, 0, &[1, 0xF5, 0x03, 0x21, 0x04, 0, 0, 0, 0]),
         HostStep::control_in("f5_g1", hid_get(0x0301, 0, 9)),
-        // 0xE7 arm 4096 B bulk read at 0x030000: Report 3 (4095 B) + Report 2 (1 B)
         hid_set_step(
             "e7_r_arm",
             0x0301,
@@ -742,7 +716,6 @@ fn test3_fc_hid_only_bulk_and_exit(
         ),
         HostStep::control_in("bulk_r_r3", hid_get(0x0303, 0, 4096)),
         HostStep::control_in("bulk_r_r2", hid_get(0x0302, 0, 64)),
-        // Test 0xFB 64 KiB fallback (disable 0x20 SE -> witness probe forces 0xD8 BE64K)
         HostStep::disable_erase(vec![0x20]),
         hid_set_step(
             "fb_fallback",
@@ -751,12 +724,10 @@ fn test3_fc_hid_only_bulk_and_exit(
             &[1, 0xFB, 0x03, 0x10, 0x00, 0, 0, 0, 0],
         ),
         HostStep::disable_erase(Vec::new()),
-        // Test 0xFF deferred non-destructive FW-region erase + 0xFD poll -> wait -> 0xFD == 0
         hid_set_step("ff_defer", 0x0301, 0, &[1, 0xFF, 0, 0, 0, 0, 0, 0, 0]),
         HostStep::wait(1_200_000),
         hid_set_step("fd_s", 0x0301, 0, &[1, 0xFD, 0, 0, 0, 0, 0, 0, 0]),
         HostStep::control_in("fd_g", hid_get(0x0301, 0, 9)),
-        // Phase 3: Exit HID-only via 0xB6 DD FF 5A -> normal VID:PID
         hid_set_step(
             "b6_exit",
             0x0301,
@@ -770,7 +741,6 @@ fn test3_fc_hid_only_bulk_and_exit(
             [0x00, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        // Phase 4: Re-enter 0xFC 0x01 and exit via 0xFC 0x00
         hid_set_step(
             "fc_enter2",
             norm_wval,
@@ -849,7 +819,6 @@ fn test3_fc_hid_only_bulk_and_exit(
         )));
     }
 
-    // 0x34 across page boundary + 0xF6 1-byte write verification via 0xF5
     let mut exp_f5_0 = [0x01, 0xFF, 0xFF, 0, 0, 0, 0, 0xFF, 0xFF];
     exp_f5_0[3..7].copy_from_slice(&w4_data);
     let got_f5_0 = res.first_bytes("f5_g0")?;
@@ -868,7 +837,6 @@ fn test3_fc_hid_only_bulk_and_exit(
         )));
     }
 
-    // 4096 B bulk readback SHA-256 verification
     let r3 = res.first_bytes("bulk_r_r3")?;
     let r2 = res.first_bytes("bulk_r_r2")?;
     if r3.len() != 4096 || r3[0] != 0x03 || r2.len() != 2 || r2[0] != 0x02 {
@@ -886,7 +854,6 @@ fn test3_fc_hid_only_bulk_and_exit(
         return Err(EmuError::Assertion("4K bulk SHA-256 mismatch!".into()));
     }
 
-    // Verify EP0 OUT bulk TRB lengths were multiples of SS MPS (512 B)
     let bulk_out_trbs: Vec<u32> = res
         .model
         .ep0_out_trbs
@@ -900,14 +867,12 @@ fn test3_fc_hid_only_bulk_and_exit(
         )));
     }
 
-    // Verify 0xD8 fallback actually ran (0x20 was disabled for fb_fallback)
     if !res.model.spi_ops.iter().any(|&(op, _)| op == 0xD8) {
         return Err(EmuError::Assertion(
             "0xFB did not fall back to 0xD8 when 0x20 failed!".into(),
         ));
     }
 
-    // Verify 0xFF deferred non-destructive FW-region erase completed cleanly
     let fd_g = res.first_bytes("fd_g")?;
     if fd_g.len() < 4 || fd_g[..4] != [0x01, 0xFD, 0xFD, 0x00] {
         return Err(EmuError::Assertion(format!(
@@ -957,7 +922,6 @@ fn test3_fc_hid_only_bulk_and_exit(
         ));
     }
 
-    // Verify clean soft disconnect/re-enumeration cycles (0xFC 1, 0xB6 DD FF 5A, 0xFC 1, 0xFC 0)
     if res.model.disconnect_count != 4 || res.model.reconnect_count != 5 {
         return Err(EmuError::Assertion(format!(
             "unexpected disconnect/reconnect counts: {}/{}",
@@ -990,7 +954,6 @@ fn test3_fc_hid_only_bulk_and_exit(
     Ok(())
 }
 
-/// Locate `MSCF` patch byte (`fw_ver[2]`) in the primary CODE image.
 fn find_fw_patch(code: &[u8], v3: bool) -> Result<u8, EmuError> {
     let search = if v3 {
         &code[..code.len().min(0x8000)]
@@ -1026,7 +989,6 @@ fn unwrap_hid_reply<'a>(rep: &'a [u8], numbered: bool, ctx: &str) -> Result<&'a 
     }
 }
 
-/// Test 4: `0xA0 0x06` (`GET_INFO2`) and recovery-only S-series atomic cold reset (`0xFC 0x5A 0xA5 0x3C`).
 fn test4_cold_reset_gating_and_sequence(
     code: &[u8],
     flash_bytes: &[u8],
@@ -1046,7 +1008,6 @@ fn test4_cold_reset_gating_and_sequence(
     };
 
     let mut script = vec![
-        // Phase 1: Normal capture mode (recovery_mode == 0)
         HostStep::control_in("dev_norm", gd(1, 0, 18, 0)),
         HostStep::control_in(
             "set_addr_norm",
@@ -1056,7 +1017,6 @@ fn test4_cold_reset_gating_and_sequence(
             "set_cfg_norm",
             [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
-        // GET_INFO2 (0xA0 0x06) in normal mode
         hid_set_step(
             "s_info2_norm",
             norm_wval,
@@ -1065,7 +1025,6 @@ fn test4_cold_reset_gating_and_sequence(
         ),
         HostStep::control_in("g_info2_norm", hid_get(norm_wval, 4, norm_get_len)),
         HostStep::snapshot("pre_norm_cold"),
-        // (a) Valid cold-reset magic in normal mode MUST be ignored
         hid_set_step(
             "cold_in_norm",
             norm_wval,
@@ -1081,7 +1040,6 @@ fn test4_cold_reset_gating_and_sequence(
         ),
         HostStep::control_in("g_f4_norm", hid_get(norm_wval, 4, norm_get_len)),
         HostStep::snapshot("post_norm_cold"),
-        // Phase 2: Enter 345f:0001 recovery mode (recovery_mode == 1)
         hid_set_step(
             "fc_enter",
             norm_wval,
@@ -1098,11 +1056,9 @@ fn test4_cold_reset_gating_and_sequence(
             "set_cfg_rec",
             [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
-        // GET_INFO2 (0xA0 0x06) in recovery mode (always numbered Report 1 on IF 0)
         hid_set_step("s_info2_rec", 0x0301, 0, &[1, 0xA0, 0x06, 0, 0, 0, 0, 0, 0]),
         HostStep::control_in("g_info2_rec", hid_get(0x0301, 0, 9)),
         HostStep::snapshot("pre_bad_magic"),
-        // (b) Wrong magic bytes in recovery mode MUST be ignored
         hid_set_step(
             "cold_bad_magic_00",
             0x0301,
@@ -1120,7 +1076,6 @@ fn test4_cold_reset_gating_and_sequence(
         hid_set_step("s_f4_rec", 0x0301, 0, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
         HostStep::control_in("g_f4_rec", hid_get(0x0301, 0, 9)),
         HostStep::snapshot("pre_cold_reset"),
-        // (c) Exact 4-byte magic in recovery mode: triggers atomic cold reset on V3, ignored on V2
         hid_set_step(
             "cold_reset_trigger",
             0x0301,
@@ -1153,7 +1108,6 @@ fn test4_cold_reset_gating_and_sequence(
         40_000_000,
     )?;
 
-    // Verify GET_INFO2 in both normal and recovery modes.
     let info2_norm = unwrap_hid_reply(res.first_bytes("g_info2_norm")?, v3, "g_info2_norm")?;
     if info2_norm != exp_info2 {
         return Err(EmuError::Assertion(format!(
@@ -1171,7 +1125,6 @@ fn test4_cold_reset_gating_and_sequence(
         )));
     }
 
-    // Verify follow-up 0xF4 replies prove normal-mode and bad-magic commands did not disconnect.
     if unwrap_hid_reply(res.first_bytes("g_f4_norm")?, v3, "g_f4_norm")? != exp_f4 {
         return Err(EmuError::Assertion(format!(
             "{target} normal mode 0xF4 failed after ignored 0xFC 5A A5 3C"
@@ -1216,7 +1169,6 @@ fn test4_cold_reset_gating_and_sequence(
         Ok(())
     };
 
-    // (a) Normal mode window and (b) wrong-magic recovery window must have zero disconnect/reset events.
     check_no_reset_window(ic_pre_norm, ic_post_norm, "normal-mode 0xFC 5A A5 3C")?;
     check_no_reset_window(ic_pre_bad, ic_pre_cold, "recovery wrong-magic 0xFC")?;
 
@@ -1239,7 +1191,6 @@ fn test4_cold_reset_gating_and_sequence(
         return Ok(());
     }
 
-    // (c) V3 S-series: verify strict atomic Mask ROM cold-reset sequence after ic_pre_cold.
     let trig_ic = res.model.cold_reset_triggered.ok_or_else(|| {
         EmuError::Assertion(format!(
             "{target} V3 recovery 0xFC 5A A5 3C did not trigger SFR 0xFE=1 cold reset"
@@ -1416,7 +1367,6 @@ fn sym_u16(syms: &BTreeMap<String, u32>, name: &str) -> Result<usize, EmuError> 
         .ok_or_else(|| EmuError::Assertion(format!("missing symbol '{name}' in .map")))
 }
 
-/// Test 5: Active UVC video (EP7) + UAC audio (EP5) streaming -> `0xFC 0x01` clean recovery.
 fn test5_active_stream_fc_recovery(
     code: &[u8],
     flash_bytes: &[u8],
@@ -1435,7 +1385,6 @@ fn test5_active_stream_fc_recovery(
     let alt_aud_addr = sym_u16(syms, "_alt_aud")?;
 
     let script = vec![
-        // Phase 1: Boot normal mode, lock 1080p60 HDMI, start BOTH UVC video (EP7) + UAC audio (EP5).
         HostStep::control_in("dev_norm0", gd(1, 0, 18, 0)),
         HostStep::control_in(
             "set_addr0",
@@ -1474,7 +1423,7 @@ fn test5_active_stream_fc_recovery(
             5_000_000,
         ),
         HostStep::snapshot("streaming_active"),
-        // Verify Report-3 IN STALLs while UVC video is active (DMA_HID_BULK_IN aliases DMA_VIDEO_A).
+        // Report-3 IN must STALL while UVC video is active because DMA_HID_BULK_IN aliases DMA_VIDEO_A.
         hid_set_step(
             "e7_live_arm",
             norm_wval,
@@ -1488,7 +1437,6 @@ fn test5_active_stream_fc_recovery(
             4,
             &cmd_pkt(v3, [0xFD, 0, 0, 0, 0, 0, 0, 0]),
         ),
-        // Phase 2: Send 0xFC 0x01 while video AND audio are actively streaming.
         hid_set_step(
             "fc_enter_live",
             norm_wval,
@@ -1496,7 +1444,6 @@ fn test5_active_stream_fc_recovery(
             &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
         ),
         HostStep::wait_reenum(2),
-        // Phase 3: Enumerate 345f:0001 recovery mode and verify clean HID flash query (no stall).
         HostStep::control_in("dev_rec", gd(1, 0, 18, 0)),
         HostStep::control_in(
             "set_addr_rec",
@@ -1510,7 +1457,6 @@ fn test5_active_stream_fc_recovery(
         hid_set_step("s_f4_rec", 0x0301, 0, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
         HostStep::control_in("g_f4_rec", hid_get(0x0301, 0, 9)),
         HostStep::snapshot("in_recovery"),
-        // Phase 4: Exit recovery cleanly back to normal VID:PID.
         hid_set_step("fc_exit0", 0x0301, 0, &[1, 0xFC, 0x00, 0, 0, 0, 0, 0, 0]),
         HostStep::wait_reenum(3),
         HostStep::control_in("dev_norm1", gd(1, 0, 18, 0)),
@@ -1527,8 +1473,6 @@ fn test5_active_stream_fc_recovery(
         80_000_000,
     )?;
 
-    // 1. Verify BOTH video (EP7) and audio (EP5) were actively streaming before 0xFC 0x01,
-    //    and that Report-3 IN stalled cleanly while streaming (no DMA_VIDEO_A alias).
     assert_stall(&res, "r3_live_stall", target)?;
     let snap_live = res.snapshot("streaming_active")?;
     let ic_stream = snap_live.ic;
@@ -1574,8 +1518,6 @@ fn test5_active_stream_fc_recovery(
         )));
     }
 
-    // 2. Assert hardware video/audio streamers, video capture path, and active EPs were ALL
-    //    stopped strictly BEFORE DCTL.RUN_STOP cleared to 0.
     let disc = *res.model.disconnect_snapshots.first().ok_or_else(|| {
         EmuError::Assertion(format!(
             "{target} missing DCTL.RUN_STOP=0 disconnect snapshot"
@@ -1648,7 +1590,6 @@ fn test5_active_stream_fc_recovery(
             ))
         })?;
 
-    // 3. Verify clean re-enumeration into 345f:0001 recovery mode without stalling.
     let dev_rec = res.first_bytes("dev_rec")?;
     let (rec_vid, rec_pid) = (r16(dev_rec, 8), r16(dev_rec, 10));
     if (rec_vid, rec_pid) != (0x345F, 0x0001) {
@@ -1694,7 +1635,6 @@ fn test5_active_stream_fc_recovery(
     Ok(())
 }
 
-/// Run the USB re-flashing and recovery-mode verification suite.
 pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
     let spec = target_spec(&args.target)?;
     if args.v3 != spec.v3 {

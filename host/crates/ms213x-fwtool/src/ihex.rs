@@ -155,7 +155,6 @@ pub fn write_ihex(data: &[u8]) -> String {
     out
 }
 
-/// Write a flat binary slice as Intel HEX to `path`.
 pub fn write_ihex_file(data: &[u8], path: &Path) -> Result<(), FwtoolError> {
     let text = write_ihex(data);
     fs::write(path, text).map_err(|source| FwtoolError::IoPath {

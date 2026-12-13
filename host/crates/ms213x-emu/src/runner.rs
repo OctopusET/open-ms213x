@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Simulation runner (`run`, `xcheck-banked`, `ucsim_guard`, and shared profile runners).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -20,7 +18,6 @@ use crate::periph::{
     ChipModel, ChipModelConfig, HostStep, ModelLevel, Snapshot, StepOutcome, StepResult,
 };
 
-/// Embedded `ucsim_51` CRT startup guard script.
 pub const UCSIM_GUARD_SCR: &str = "\
 fill xram 0 0xffff 0xa5
 set mem xram 0x1fd0 0x3c 0xc3 0x10 0x11 0x12 0x13 0x14 0x15
@@ -46,7 +43,6 @@ fn parse_hex_u16(s: &str) -> Result<u16, String> {
     u16::from_str_radix(trimmed, 16).map_err(|e| format!("invalid hex u16 '{s}': {e}"))
 }
 
-/// CLI arguments for `ms213x-emu run` (replaces `emu/run.py` + `host1.py`/`host_s.py`).
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
     /// Code image (flat `.raw` or banked `.code`).
@@ -113,7 +109,6 @@ pub struct RunArgs {
     pub pct: Option<String>,
 }
 
-/// CLI arguments for `ms213x-emu xcheck-banked` (replaces `emu/xcheck_banked.py`).
 #[derive(Debug, Clone, Args)]
 pub struct XcheckBankedArgs {
     /// Banked `.code` image path.
@@ -126,7 +121,6 @@ pub struct XcheckBankedArgs {
     pub workdir: PathBuf,
 }
 
-/// Summary returned by [`run_xcheck_banked_summary`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XcheckSummary {
     pub pieces: usize,
@@ -134,7 +128,6 @@ pub struct XcheckSummary {
     pub bank_seq: String,
 }
 
-/// Exact 19-step scripted USB host from `emu/host1.py`.
 pub fn host1_script() -> Vec<HostStep> {
     vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -171,7 +164,6 @@ pub fn host1_script() -> Vec<HostStep> {
     ]
 }
 
-/// Exact 17-step scripted USB host from `emu/host_s.py`.
 pub fn host_s_script() -> Vec<HostStep> {
     vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -202,7 +194,6 @@ pub fn host_s_script() -> Vec<HostStep> {
     ]
 }
 
-/// Options for [`run_profile`] and [`run_profile_with_hook`].
 #[derive(Debug, Clone)]
 pub struct ProfileOptions {
     pub cfg: ChipModelConfig,
@@ -243,7 +234,6 @@ impl Default for ProfileOptions {
 }
 
 impl ProfileOptions {
-    /// V2 (`ms2130` / `ms2131`) defaults matching `emu_m1.py::run_profile`.
     pub fn v2(speed: u8) -> Self {
         Self {
             cfg: ChipModelConfig::v2(speed),
@@ -251,7 +241,6 @@ impl ProfileOptions {
         }
     }
 
-    /// S-series V3 (`ms2130s` / `ms2131s`) defaults matching `emu_m5.py::run_profile_s`.
     pub fn v3(speed: u8) -> Self {
         Self {
             cfg: ChipModelConfig::v3(speed),
@@ -261,7 +250,6 @@ impl ProfileOptions {
     }
 }
 
-/// Complete output of a profiled firmware simulation run.
 #[derive(Debug)]
 pub struct ProfileResult {
     pub cpu: C51,
@@ -276,7 +264,6 @@ pub struct ProfileResult {
 }
 
 impl ProfileResult {
-    /// Return the first recorded [`StepResult`] for `name`.
     pub fn first(&self, name: &str) -> Result<&StepResult, EmuError> {
         self.by_name
             .get(name)
@@ -284,7 +271,6 @@ impl ProfileResult {
             .ok_or_else(|| EmuError::Assertion(format!("missing host step '{name}'")))
     }
 
-    /// Return the first recorded data payload for `name`.
     pub fn first_bytes(&self, name: &str) -> Result<&[u8], EmuError> {
         let step = self.first(name)?;
         step.outcome.as_bytes().ok_or_else(|| {
@@ -295,12 +281,10 @@ impl ProfileResult {
         })
     }
 
-    /// Return all recorded [`StepResult`] entries for `name`.
     pub fn all(&self, name: &str) -> &[StepResult] {
         self.by_name.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// Return the named [`Snapshot`] captured by `__snapshot__`.
     pub fn snapshot(&self, label: &str) -> Result<&Snapshot, EmuError> {
         self.model
             .snapshots
@@ -309,7 +293,6 @@ impl ProfileResult {
     }
 }
 
-/// Run a profiled firmware simulation with a pre-run hook for custom model configuration.
 pub fn run_profile_with_hook<F>(
     code: &[u8],
     flash_bytes: &[u8],
@@ -537,7 +520,6 @@ where
     })
 }
 
-/// Run a profiled firmware simulation without a pre-run hook.
 pub fn run_profile(
     code: &[u8],
     flash_bytes: &[u8],
@@ -547,7 +529,6 @@ pub fn run_profile(
     run_profile_with_hook(code, flash_bytes, script, opts, |_, _| {})
 }
 
-/// Convenience wrapper for V2 (`ms2130`/`ms2131`) simulations.
 pub fn run_profile_v2(
     code: &[u8],
     flash_bytes: &[u8],
@@ -557,7 +538,6 @@ pub fn run_profile_v2(
     run_profile(code, flash_bytes, script, ProfileOptions::v2(speed))
 }
 
-/// Convenience wrapper for S-series V3 (`ms2130s`/`ms2131s`) simulations.
 pub fn run_profile_s(
     code: &[u8],
     flash_bytes: &[u8],
@@ -567,7 +547,6 @@ pub fn run_profile_s(
     run_profile(code, flash_bytes, script, ProfileOptions::v3(speed))
 }
 
-/// Run a writable-flash USB re-flashing simulation (matches `emu_flash.py::run_flash_profile`).
 #[allow(clippy::too_many_arguments)]
 pub fn run_flash_profile(
     code: &[u8],
@@ -610,7 +589,6 @@ pub fn run_flash_profile(
     run_profile(code, flash_init, script, opts)
 }
 
-/// Run a cross-target M4 stress simulation (matches `emu_m4.py::run_m4_sim`).
 #[allow(clippy::too_many_arguments)]
 pub fn run_m4_sim(
     code: &[u8],
@@ -668,7 +646,6 @@ pub fn run_m4_sim(
     run_profile(code, flash_bytes, script, opts)
 }
 
-/// Run the `ucsim_51` (`s51`) CRT startup guard check on a compiled Intel HEX file.
 pub fn run_ucsim_guard(ihx_path: &Path, main_pc: u16) -> Result<(), EmuError> {
     let s51 =
         find_s51().ok_or_else(|| EmuError::Assertion("s51 / ucsim_51 not found in PATH".into()))?;
@@ -768,7 +745,6 @@ fn has_hex_dump_prefix(line: &str, addr_tag: &str, bytes_seq: &str) -> bool {
     }
 }
 
-/// Snapshot of CPU state at a bank-switch cut for `xcheck-banked`.
 #[derive(Clone)]
 struct BankCut {
     icount: u64,
@@ -791,7 +767,6 @@ fn snapshot_cut(cpu: &mut C51) -> BankCut {
     }
 }
 
-/// Execute banked 8051 cross-check against `ucsim_51` (`s51`) and return summary.
 pub fn run_xcheck_banked_summary(args: &XcheckBankedArgs) -> Result<XcheckSummary, EmuError> {
     let s51 =
         find_s51().ok_or_else(|| EmuError::Assertion("s51 / ucsim_51 not found in PATH".into()))?;
@@ -943,7 +918,6 @@ pub fn run_xcheck_banked_summary(args: &XcheckBankedArgs) -> Result<XcheckSummar
     })
 }
 
-/// Execute standalone `xcheck-banked` subcommand.
 pub fn run_xcheck_banked(args: &XcheckBankedArgs) -> Result<(), EmuError> {
     let summary = run_xcheck_banked_summary(args)?;
     if summary.pieces == 0 {
@@ -1012,8 +986,6 @@ fn parse_s51_dumps(text: &str) -> (BTreeMap<usize, u8>, BTreeMap<usize, u8>) {
     }
     (iram, xram)
 }
-
-// Standalone `ms213x-emu run` simulation driver.
 
 #[derive(Debug, Clone)]
 struct SymEntry {
@@ -1360,7 +1332,6 @@ fn format_hex_bytes(bytes: &[u8]) -> String {
     s
 }
 
-/// Execute standalone `run` subcommand (matches `emu/run.py`).
 pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
     let img = fs::read(&args.image).map_err(|source| EmuError::IoPath {
         path: args.image.clone(),
@@ -1371,7 +1342,6 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
     let banked = cpu.is_banked();
     let (dlo, dhi, best) = find_dup_window(&cpu);
 
-    // Load optional symbols
     let mut syms: Vec<SymEntry> = Vec::new();
     if let Some(ref sym_path) = args.sym
         && let Ok(text) = fs::read_to_string(sym_path)
@@ -1506,7 +1476,6 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
 
     let init_x = cpu.x.clone();
 
-    // Parse pins, watch, rwatch, pct, calls
     let mut pins: BTreeMap<u8, u8> = BTreeMap::new();
     for item in args.pins.split(',').filter(|s| !s.is_empty()) {
         if let Some((k, v)) = item.split_once('=')
@@ -1541,7 +1510,6 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
         Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
     });
 
-    // Optional flash & peripheral model
     let flash_bytes = if let Some(ref fl) = args.flash {
         fs::read(fl).map_err(|source| EmuError::IoPath {
             path: fl.clone(),
@@ -1791,7 +1759,6 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
         bus.status_map.len()
     );
 
-    // Write .trace
     {
         let mut f = fs::File::create(format!("{out_base}.trace"))?;
         let mut chunk = String::with_capacity(65536);
@@ -1812,7 +1779,6 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
         }
     }
 
-    // Optional --wtsv
     if let Some(ref wtsv_path) = args.wtsv {
         let fl = first_loop.unwrap_or(u64::MAX);
         let mut f = fs::File::create(wtsv_path)?;
@@ -1862,7 +1828,6 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
         }
     }
 
-    // Write .status
     {
         let mut buf = String::new();
         for &ad in &bus.status_order {
@@ -1882,7 +1847,6 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
         fs::write(format!("{out_base}.status"), buf)?;
     }
 
-    // Write .sfr
     {
         let mut buf = String::new();
         for &k in &bus.sfr_order {
@@ -1904,11 +1868,9 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
         fs::write(format!("{out_base}.sfr"), buf)?;
     }
 
-    // Write .x and .iram
     fs::write(format!("{out_base}.x"), &cpu.x[..])?;
     fs::write(format!("{out_base}.iram"), cpu.ram)?;
 
-    // Write .json
     {
         let written_vec: Vec<u16> = bus.written.iter().copied().collect();
         let banks_vec: Vec<u8> = bank_seen.iter().copied().collect();
@@ -1930,7 +1892,6 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
         fs::write(format!("{out_base}.json"), serde_json::to_string(&payload)?)?;
     }
 
-    // Release bus borrow on model_opt
     let watched = bus.watched;
     let rwatched_order = bus.rwatched_order;
     let rwatched_map = bus.rwatched_map;

@@ -9,7 +9,6 @@ use crate::ProtoError;
 pub const EDID_HEADER: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
 pub const EDID_BLOCK_SIZE: usize = 128;
 
-/// Detailed Timing Descriptor (DTD) summary.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EdidDtd {
     pub pixel_clock_khz: u32,
@@ -21,7 +20,6 @@ pub struct EdidDtd {
     pub interlaced: bool,
 }
 
-/// CTA-861 Short Audio Descriptor summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CtaAudioDesc {
     pub format_code: u8,
@@ -31,7 +29,6 @@ pub struct CtaAudioDesc {
     pub lpcm_bit_depths: Vec<u8>,
 }
 
-/// Decoded CTA-861 extension summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cta861Summary {
     pub revision: u8,
@@ -43,7 +40,6 @@ pub struct Cta861Summary {
     pub audio_descriptors: Vec<CtaAudioDesc>,
 }
 
-/// Decoded EDID summary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EdidSummary {
     pub size_bytes: usize,
@@ -60,7 +56,6 @@ pub struct EdidSummary {
     pub cta861: Option<Cta861Summary>,
 }
 
-/// An EDID block found by scanning a larger buffer (firmware image or XDATA dump).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EdidBlockMatch {
     pub offset: usize,
@@ -69,7 +64,6 @@ pub struct EdidBlockMatch {
     pub raw: Vec<u8>,
 }
 
-/// Returns true iff the 128-byte EDID block sums to 0 modulo 256.
 pub fn block_checksum_valid(block: &[u8]) -> bool {
     if block.len() != EDID_BLOCK_SIZE {
         return false;
@@ -248,7 +242,6 @@ fn parse_cta861(ext: &[u8]) -> Option<Cta861Summary> {
     })
 }
 
-/// Parse an EDID block (128 bytes plus any declared extensions).
 pub fn parse_edid(data: &[u8]) -> Result<EdidSummary, ProtoError> {
     if data.len() < EDID_BLOCK_SIZE {
         return Err(ProtoError::InvalidEdid("buffer shorter than 128 bytes"));
@@ -331,8 +324,6 @@ pub fn parse_edid(data: &[u8]) -> Result<EdidSummary, ProtoError> {
     })
 }
 
-/// Scan an arbitrary byte slice for valid EDID blocks (base block checksum == 0,
-/// plus any valid trailing extensions).
 pub fn scan_edids(haystack: &[u8]) -> Vec<EdidBlockMatch> {
     let mut out = Vec::new();
     if haystack.len() < EDID_BLOCK_SIZE {
@@ -404,7 +395,6 @@ mod tests {
     #[test]
     fn scan_and_parse_open_oms_edid_in_firmware_buffer() {
         let mut buf = vec![0xFFu8; 8192];
-        // Decoy header with bad checksum must be ignored by scan_edids().
         buf[0x0100..0x0108].copy_from_slice(&EDID_HEADER);
         buf[0x1234..0x1234 + OPEN_OMS_EDID.len()].copy_from_slice(&OPEN_OMS_EDID);
 

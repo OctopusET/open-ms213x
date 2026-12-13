@@ -15,7 +15,6 @@ use ms213x_proto::wire::{
     BULK_CHUNK_MAX, BULK_REPORT_LEN, FEATURE_REPORT_LEN, Framing, PAYLOAD_LEN,
 };
 
-/// Errors produced by HID/USB enumeration, opening, locking, or transfer layers.
 #[derive(Debug, Error)]
 pub enum TransportError {
     #[error(transparent)]
@@ -59,7 +58,6 @@ pub enum TransportError {
     UnsupportedRawControl,
 }
 
-/// Underlying host USB/HID transport mechanism for an enumerated node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransportKind {
@@ -84,12 +82,10 @@ impl fmt::Display for TransportKind {
     }
 }
 
-/// Strip trailing `/inputN` suffix from a Linux `HID_PHYS` string to yield the USB port prefix.
 pub fn phys_port_prefix(hid_phys: &str) -> &str {
     hid_phys.split_once("/input").map_or(hid_phys, |(p, _)| p)
 }
 
-/// Enumerated USB/HID device metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub vid: u16,
@@ -117,7 +113,6 @@ pub struct DeviceInfo {
 }
 
 impl DeviceInfo {
-    /// Human-readable static model label before probing silicon ID (`0xFF00`).
     pub fn display_model(&self) -> &'static str {
         self.model_guess
             .map(ChipModel::as_str)
@@ -142,7 +137,6 @@ impl DeviceInfo {
     }
 }
 
-/// Filter criteria for choosing one attached MacroSilicon HID/USB device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSelector {
     pub vid: Option<u16>,
@@ -206,7 +200,6 @@ impl DeviceSelector {
 /// transactions can interleave on a single handle, preventing S-series `cmd_buf` shift
 /// corruption.
 pub trait Transport {
-    /// Active HID Feature Report framing determined from the HID report descriptor.
     fn framing(&self) -> Framing;
 
     /// True if the device's report descriptor exposes Report ID 3 (4095- or 4096-byte bulk
@@ -221,7 +214,6 @@ pub trait Transport {
         self.has_bulk_report3().then_some(BULK_CHUNK_MAX)
     }
 
-    /// USB/HID metadata of the connected device.
     fn device_info(&self) -> &DeviceInfo;
 
     /// True when normalizing stock non-S `345f:0001` unshifted Report 1 replies
@@ -230,7 +222,6 @@ pub trait Transport {
         false
     }
 
-    /// Enable or disable stock non-S `345f:0001` unshifted Report 1 reply normalization.
     fn set_unshifted_report1(&mut self, _enabled: bool) {}
 
     /// Atomic paired `SET_REPORT` + `GET_REPORT` for an 8-byte read-only vendor command.
@@ -321,16 +312,12 @@ pub trait DeviceBackend {
         hid_only_only: bool,
     ) -> Result<Vec<DeviceInfo>, TransportError>;
 
-    /// Open a previously discovered `DeviceInfo` node.
     fn open_node(&self, node: &DeviceInfo) -> Result<Self::Transport, TransportError>;
 
-    /// Resolve `selector` to a single device and open it.
     fn open_selector(&self, selector: &DeviceSelector) -> Result<Self::Transport, TransportError>;
 
-    /// Sleep for `dur` (advances simulated clock on `MockBackend`).
     fn sleep(&self, dur: Duration);
 
-    /// Monotonic elapsed seconds for re-enumeration timeout tracking.
     fn monotonic_secs(&self) -> f64;
 }
 

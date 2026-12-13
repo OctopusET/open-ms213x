@@ -29,7 +29,6 @@ use ms213x_proto::wire::{
 use crate::device::Device;
 use crate::error::ChipError;
 
-/// One policy key successfully applied to volatile RAM via `0xA0 0x03`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppliedCfgKey {
     pub key: String,
@@ -38,7 +37,6 @@ pub struct AppliedCfgKey {
     pub value: String,
 }
 
-/// Summary returned by `Device::apply_cfg_profile`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyProfileReport {
     pub applied: Vec<AppliedCfgKey>,
@@ -46,7 +44,6 @@ pub struct ApplyProfileReport {
     pub volatile: bool,
 }
 
-/// Summary returned by `upload_runtime_edid`, `restore_runtime_edid`, and `pulse_hpd`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EdidRuntimeReport {
     pub action: EdidRuntimeAction,
@@ -188,10 +185,7 @@ impl<T: Transport> Device<T> {
         Ok(decode_cfg_set_key(key_id, &payload)?)
     }
 
-    /// Set one volatile RAM policy key (`0..=10`, `19`, or `20`) via `0xA0 0x03` (`SET_KEY`). Reverts on replug.
-    ///
-    /// Mandatory pre-flight: validates `(key_id, val)` locally and runs `probe_open_cfg()` first,
-    /// refusing stock firmware and recovery mode before ever transmitting `0xA0 0x03`.
+    /// Set one volatile RAM policy key (`0..=10`, `19`, or `20`) via `0xA0 0x03` (`SET_KEY`).
     pub fn set_cfg_key(&mut self, key_id: u8, val: u8) -> Result<u8, ChipError> {
         let key = validate_cfg_key_value(key_id, val)?;
         let info = self.require_open_cfg_writable()?;
@@ -208,15 +202,11 @@ impl<T: Transport> Device<T> {
         self.send_set_key_unchecked(key_id, val)
     }
 
-    /// Typed convenience wrapper over `set_cfg_key`.
     pub fn set_cfg_field(&mut self, key: CfgKey, val: u8) -> Result<u8, ChipError> {
         self.set_cfg_key(key.id(), val)
     }
 
     /// Reset volatile RAM config back to compiled `MSCF` defaults via `0xA0 0x04` (`RESET_RAM`).
-    ///
-    /// Mandatory pre-flight: runs `probe_open_cfg()` first and refuses stock firmware and
-    /// recovery mode before ever transmitting `0xA0 0x04`.
     pub fn reset_ram_cfg(&mut self) -> Result<(), ChipError> {
         let _ = self.require_open_cfg_writable()?;
         let req = cfg_reset_ram_req(self.info.framing);
@@ -272,9 +262,6 @@ impl<T: Transport> Device<T> {
         })
     }
 
-    /// Guarded helper that stages 256 EDID bytes strictly into `XRAM_EDID_STAGE` (`0x2100..=0x21FF`)
-    /// using `0xB6` via `Transport::send_flash_cmd`. Caller must have already passed
-    /// `require_open_cfg_writable()`.
     fn write_edid_stage_bytes(
         &mut self,
         staged: &[u8; XRAM_EDID_STAGE_LEN],
@@ -298,11 +285,7 @@ impl<T: Transport> Device<T> {
         Ok(decode_cfg_edid_cmd(action, &payload)?)
     }
 
-    /// Validate a 128-byte or 256-byte EDID, stage 256 bytes into `XRAM_EDID_STAGE`
-    /// (`0x2100..=0x21FF`), commit to EDID RAM, and pulse HPD via `0xA0 0x05` (`action=1`).
-    ///
-    /// Mandatory pre-flight: validates EDID and `hold_ms` locally and runs `probe_open_cfg()`,
-    /// refusing stock firmware and recovery mode before transmitting any `0xB6` or `0xA0 0x05`.
+    /// Stage a 128- or 256-byte EDID into `XRAM_EDID_STAGE` (`0x2100..=0x21FF`), commit, and pulse HPD (`0xA0 0x05`, `action=1`).
     pub fn upload_runtime_edid(
         &mut self,
         edid: &[u8],
@@ -324,9 +307,7 @@ impl<T: Transport> Device<T> {
         })
     }
 
-    /// Restore the compiled fallback / auto-DDC EDID and pulse HPD via `0xA0 0x05` (`action=0`).
-    ///
-    /// Mandatory pre-flight: validates `hold_ms` locally and runs `probe_open_cfg()`.
+    /// Restore compiled fallback / auto-DDC EDID and pulse HPD via `0xA0 0x05` (`action=0`).
     pub fn restore_runtime_edid(&mut self, hold_ms: u16) -> Result<EdidRuntimeReport, ChipError> {
         let hold_ticks = edid_hold_ms_to_ticks(hold_ms)?;
         let _ = self.require_open_cfg_writable()?;
@@ -342,8 +323,6 @@ impl<T: Transport> Device<T> {
     }
 
     /// Re-pulse HDMI RX HPD while preserving the active EDID via `0xA0 0x05` (`action=2`).
-    ///
-    /// Mandatory pre-flight: validates `hold_ms` locally and runs `probe_open_cfg()`.
     pub fn pulse_hpd(&mut self, hold_ms: u16) -> Result<EdidRuntimeReport, ChipError> {
         let hold_ticks = edid_hold_ms_to_ticks(hold_ms)?;
         let _ = self.require_open_cfg_writable()?;

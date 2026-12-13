@@ -961,7 +961,6 @@ pub fn print_image_report(path: &str, r: &ImageReport) {
     print!("{}", format_image_report(path, r));
 }
 
-/// Summary metadata for a V3b OSD slot 0 replacement in `ms213x patch`.
 #[derive(Debug, Clone)]
 pub struct OsdPatchInfo {
     pub file_offset: usize,
@@ -1271,15 +1270,12 @@ mod tests {
     #[test]
     fn format_live_status_idle_hides_misleading_dvi_and_mjpeg_slices_and_shows_v3_stage2() {
         let mut mock = MockTransport::for_model(ChipModel::Ms2131s);
-        // Ungated V3 video clocks (as on idle MS2130S/MS2131S with MJPEG_CTRL = 0x00).
         mock.xdata_mut()[usize::from(REG_V3_CLK_EN_1)] = 0x6F;
         mock.xdata_mut()[usize::from(REG_V3_RST_CTRL_0)] = 0xFF;
         mock.xdata_mut()[usize::from(REG_V3_RST_CTRL_1)] = 0x7B;
         mock.xdata_mut()[usize::from(REG_V3_PATH_FLAGS)] = 0x06;
-        // Idle HDMI RX: PDEC_STS[28]=1 (raw dvi_mode=true) while MD_STS=0 (unlocked).
         mock.xdata_mut()[usize::from(REG_PDEC_STS)..usize::from(REG_PDEC_STS) + 4]
             .copy_from_slice(&(1u32 << 28).to_le_bytes());
-        // V3 Stage-2 output 640x480 in direct-size mode; MJPEG_CTRL = 0x00 (disabled).
         mock.xdata_mut()[usize::from(REG_V3_S2_OUT_W)..usize::from(REG_V3_S2_OUT_W) + 2]
             .copy_from_slice(&640u16.to_le_bytes());
         mock.xdata_mut()[usize::from(REG_V3_S2_OUT_H)..usize::from(REG_V3_S2_OUT_H) + 2]
@@ -1290,7 +1286,6 @@ mod tests {
         let mut dev = Device::probe(mock).unwrap();
         let st = dev.read_status().unwrap();
 
-        // Raw JSON preserves dvi_mode=true, while text shows mode=none when unlocked.
         assert!(st.hdmi_rx.dvi_mode);
         assert!(!st.hdmi_rx.timing_locked);
         let text = format_live_status(&st);
@@ -1305,7 +1300,6 @@ mod tests {
 
     #[test]
     fn format_live_status_v3_clock_gated_dual_pixel_uac_and_mjpeg_frame_bytes() {
-        // 1. Stopped clock-gated MJPEG + dual-pixel NV12 + UAC Alt 3.
         let mut mock = MockTransport::for_model(ChipModel::Ms2131s);
         {
             let x = mock.xdata_mut();
@@ -1350,7 +1344,6 @@ mod tests {
             "  UAC:        active=true rate=48000 Hz 16bit 6ch mute=false mixer=6ch-passthrough(0x00)\n"
         ));
 
-        // 2. Active 1080p60 MJPEG displays slices and 24-bit compressed frame_bytes.
         let mut active = MockTransport::for_model(ChipModel::Ms2131s);
         {
             let x = active.xdata_mut();
@@ -1412,7 +1405,6 @@ mod tests {
             img
         };
 
-        // V2 flat dump with 0xFC40 serial "24681357" -> reversed USB2 serial "75318642".
         let mut v2 = make_image(0x10000, 0x0040, 0x0040);
         v2[FLASH_SERIAL_OFFSET_V2..FLASH_SERIAL_OFFSET_V2 + 8]
             .copy_from_slice(&[2, 4, 6, 8, 1, 3, 5, 7]);
@@ -1420,13 +1412,11 @@ mod tests {
         assert_eq!(v2_report.container_kind, ContainerKind::V2Flat);
         let v2_text = format_image_report("v2.bin", &v2_report);
         assert!(v2_text.contains("Flash Serial: 24681357 (USB2: 75318642) (offset 0x0FC40)\n"));
-        // JSON schema stays clean with only { offset, serial }.
         let v2_json = serde_json::to_value(&v2_report).unwrap();
         assert_eq!(v2_json["flash_serial"]["serial"], "24681357");
         assert_eq!(v2_json["flash_serial"]["offset"], FLASH_SERIAL_OFFSET_V2);
         assert_eq!(v2_json["flash_serial"].as_object().unwrap().len(), 2);
 
-        // V3 banked dump with 0x18040 serial prints forward only without USB2 suffix.
         let mut v3 = make_image(0x19000, 0x8000, V3_BANKED_CODE_LEN);
         v3[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + 8]
             .copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
@@ -1795,14 +1785,12 @@ mod tests {
             dev.read_status().unwrap()
         };
 
-        // 1. No DRM InfoFrame -> no HDR line and omitted from JSON.
         let sdr_st = make_locked(&[0u8; PDEC_DRM_LEN]);
         assert_eq!(sdr_st.hdr, None);
         assert!(!format_live_status(&sdr_st).contains("HDR:"));
         let sdr_json = serde_json::to_value(&sdr_st).unwrap();
         assert!(sdr_json.get("hdr").is_none());
 
-        // 2. Concise silicon HDR10 capture (luminance fields = 0).
         let mut concise = [0u8; PDEC_DRM_LEN];
         concise[0..6].copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
         let concise_st = make_locked(&concise);
@@ -1810,7 +1798,6 @@ mod tests {
         let concise_txt = format_live_status(&concise_st);
         assert!(concise_txt.contains("HDR:          PQ/HDR10 (metadata=Type1)\n"));
 
-        // 3. Full HDR10 metadata with MaxCLL, MaxFALL, and Mastering luminance.
         let mut full = [0u8; PDEC_DRM_LEN];
         full[0] = 0x01;
         full[1] = 0x1A;
@@ -1840,7 +1827,6 @@ mod tests {
         assert_eq!(full_json["hdr"]["max_display_mastering_lum"], 1000);
         assert_eq!(full_json["hdr"]["min_display_mastering_lum"], 50);
 
-        // 4. Open FW with expired HDR (hdr_valid=false) hides stale hardware-latched HDR line.
         use ms213x_proto::regs::{TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_BASE};
         let mut expired_mock = MockTransport::for_model(ChipModel::Ms2130);
         let put_u32 = |x: &mut [u8], addr: u16, val: u32| {
@@ -1884,7 +1870,6 @@ mod tests {
             TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_LEN, decode_telemetry_mirror,
         };
 
-        // 1. Locked 1080p59.94 HDMI YCbCr444 10bpc BT.2020 PQ/HDR10.
         let mut buf = [0u8; XRAM_TELEMETRY_LEN];
         buf[0..2].copy_from_slice(&TELEMETRY_MAGIC);
         buf[2] = TELEMETRY_VER;
@@ -1923,7 +1908,6 @@ mod tests {
         assert!(locked_txt.contains("Audio:        48000 Hz (IEC958=0x02)\n"));
         assert!(locked_txt.contains("VSYNC:        123456 (60 fps, seq=42)\n"));
 
-        // 2. Interlaced DVI 480i with PR=1 and no HDR.
         buf[4] = 0x01 | 0x10; // signal_present | interlaced, hdmi_flag=false, hdr_valid=false
         buf[6..8].copy_from_slice(&720u16.to_le_bytes());
         buf[8..10].copy_from_slice(&480u16.to_le_bytes());
@@ -1943,7 +1927,6 @@ mod tests {
         assert!(!dvi_txt.contains("HDR:"));
         assert!(dvi_txt.contains("Audio:        44100 Hz (IEC958=0x00)\n"));
 
-        // 3. No signal.
         buf[4] = 0x00;
         buf[5] = 0;
         buf[0x19] = 0x00;
@@ -1956,7 +1939,6 @@ mod tests {
         assert!(!nosig_txt.contains("HDR:"));
         assert!(nosig_txt.contains("EDID:         fallback(0) runtime_override=false\n"));
 
-        // 4. HDCP encrypted and GCP AVMUTE bits in +0x11[7:6] render in text and JSON.
         buf[0x11] = 0xC0 | 0x21;
         let hdcp_tm = decode_telemetry_mirror(&buf).unwrap();
         let hdcp_txt = format_telemetry_fast(&hdcp_tm);
@@ -1979,7 +1961,6 @@ mod tests {
         use ms213x_proto::chip::ChipFamily;
         use ms213x_proto::wire::OpenCfgInfo2;
 
-        // 1. ChipInfo with GET_INFO2 CAP2_COLD_RESET renders patch version and Open FW Ext line.
         let open_cfg = MockOpenCfg::new(
             TARGET_MS2131S,
             CAP_HDMI_TX | CAP_S_SERIES,
@@ -2005,7 +1986,6 @@ mod tests {
         assert_eq!(info_json["open_cfg2"]["caps2"]["cold_reset"], true);
         assert_eq!(info_json["open_cfg2"]["fw_patch"], 2);
 
-        // 2. FlashReport non-quiet formatting: cold-booted success, timeout warning, and soft fallback.
         let base_report = FlashReport {
             device_path: "/dev/bus/usb/001/005".into(),
             vid: 0x345F,

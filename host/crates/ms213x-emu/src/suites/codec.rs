@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! MS2131S CJC8988 bit-banged I2C and `P0.6` mic-jack debounce suite.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +11,6 @@ use crate::EmuError;
 use crate::cpu::C51;
 use crate::periph::{ChipModel, ChipModelConfig, CodecI2cConfig};
 
-/// CLI arguments for `ms213x-emu codec`.
 #[derive(Debug, Clone, Args)]
 pub struct CodecArgs {
     pub code: PathBuf,
@@ -119,7 +116,6 @@ fn test_normal_boot_and_mic_debounce(
     flash_bytes: &[u8],
     syms: &BTreeMap<String, u32>,
 ) -> Result<(usize, u64), EmuError> {
-    // Verify MSCF cap_flags has MS_CAP_EXT_CODEC (0x04) set on ms2131s.
     let mscf_off = sym_addr(syms, "_ms_cfg_default")? as usize;
     let cap_flags = code[mscf_off + 7];
     ensure(
@@ -130,13 +126,11 @@ fn test_normal_boot_and_mic_debounce(
     let (mut cpu, mut model) = create_sim(code, flash_bytes, true, false, 0xCB, 0xFF);
     let boot_ic = boot_to_main(&mut cpu, &mut model, 2_500_000)?;
 
-    // 1. Verify 0xD2A1[2] cleared while preserving other bits.
     ensure(
         cpu.x[0xD2A1] == 0x20,
         format!("0xD2A1=0x{:02X}, want 0x20", cpu.x[0xD2A1]),
     )?;
 
-    // 2. Verify 9-clock bus clear and PIN_MUX save/clear/restore before spi_init().
     {
         let slave = model
             .codec_slave
@@ -168,7 +162,6 @@ fn test_normal_boot_and_mic_debounce(
             format!("PIN_MUX bit 4 not 1 at idle: 0x{:02X}", cpu.x[0xF01F]),
         )?;
 
-        // audio_codec_init() runs in BANK1 and must clear bits 4/7 then restore bit 4=1 before returning!
         let b1_mux_writes: Vec<u8> = model
             .pin_mux_writes_detailed
             .iter()
@@ -192,7 +185,6 @@ fn test_normal_boot_and_mic_debounce(
             format!("codec_init did not restore PIN_MUX[4]=1: 0x{last_mux:02X}"),
         )?;
 
-        // 3. Verify all CJC8988 init registers and volume ramp to 0xE8.
         ensure(
             slave.writes.len() >= 32,
             format!("too few CJC8988 writes: {}", slave.writes.len()),
@@ -228,7 +220,6 @@ fn test_normal_boot_and_mic_debounce(
             )?;
         }
 
-        // Verify R10/R11 read and monotonic volume ramp reaching 0xE8.
         ensure(
             slave.reads.contains(&(0x14, 0x00)),
             format!(
@@ -281,7 +272,6 @@ fn test_normal_boot_and_mic_debounce(
         )?;
     }
 
-    // 4. Verify live MS2131S idle route 6 register parity.
     ensure(
         &cpu.x[0xD280..0xD283] == b"\x01\x01\x01",
         "ASRC enable 0xD280..0xD282 mismatch",
@@ -306,10 +296,8 @@ fn test_normal_boot_and_mic_debounce(
         ),
     )?;
 
-    // 5. P0.6 mic-jack debounce test: glitch rejection -> 25 low polls -> immediate unplug.
     let poll_sym_pc = (sym_addr(syms, "_audio_codec_poll")? & 0xFFFF) as u16;
 
-    // Short glitch: 10 low polls then release high -> must stay on route 6 and reset counter.
     model.cfg.p0_val = Some(0x8B); // P0.6 = 0
     for tick_i in 1..=10 {
         ensure(
@@ -331,7 +319,6 @@ fn test_normal_boot_and_mic_debounce(
         "route 6 changed after glitch release",
     )?;
 
-    // Sustained low for 25 polls: route 6 for polls 1..19, route 11 from poll 20..25.
     model.cfg.p0_val = Some(0x8B); // P0.6 = 0
     for tick_i in 1..=25 {
         ensure(
@@ -367,7 +354,6 @@ fn test_normal_boot_and_mic_debounce(
         }
     }
 
-    // Release P0.6 = 1 -> immediate return to route 6 on very first poll!
     model.cfg.p0_val = Some(0xCB); // P0.6 = 1
     ensure(
         run_poll_tick(&mut cpu, &mut model, Some(poll_sym_pc), 60_000)?,
@@ -404,7 +390,6 @@ fn test_nack_and_stuck_bus_bounded(
     code: &[u8],
     flash_bytes: &[u8],
 ) -> Result<(u64, u64), EmuError> {
-    // Missing codec (every byte NACKed): must boot cleanly without hanging and restore PIN_MUX[4].
     let (mut c_nack, mut m_nack) = create_sim(code, flash_bytes, false, false, 0xCB, 0xFF);
     let ic_nack = boot_to_main(&mut c_nack, &mut m_nack, 1_500_000)?;
     ensure(
@@ -419,7 +404,6 @@ fn test_nack_and_stuck_bus_bounded(
         "NACKed boot did not restore PIN_MUX[4]=1",
     )?;
 
-    // Stuck-low SCL line: must still terminate cleanly with zero infinite loop and restore PIN_MUX[4].
     let (mut c_scl, mut m_scl) = create_sim(code, flash_bytes, false, true, 0xCB, 0xFF);
     let ic_scl = boot_to_main(&mut c_scl, &mut m_scl, 1_500_000)?;
     ensure(
@@ -468,7 +452,6 @@ fn test_recovery_isolation(
     flash_bytes: &[u8],
     map_path: &Path,
 ) -> Result<(), EmuError> {
-    // P2.1 == 0 must boot normal (never recovery); HID-only (recovery_mode=1) skips audio_codec_poll.
     let (mut cpu, mut model) = create_sim(code, flash_bytes, true, false, 0x8B, 0xFD);
     boot_to_main(&mut cpu, &mut model, 2_500_000)?;
     let wr_init = model.codec_slave.as_ref().map_or(0, |s| s.writes.len());
@@ -480,7 +463,6 @@ fn test_recovery_isolation(
         ),
     )?;
 
-    // Locate _recovery_mode BSEG bit in board.rst and verify HID-only polling touches 0 I2C / 0 banks.
     let board_rst = super::variant_sibling(map_path, "board.rst");
     let bit_addr = parse_recovery_mode_bit(&board_rst)?;
     cpu.ram[0x20 + (bit_addr >> 3)] |= 1 << (bit_addr & 7);
@@ -570,7 +552,6 @@ fn test_delayed_por_retry(
     Ok(n_writes)
 }
 
-/// Run the MS2131S CJC8988 codec I2C and mic-jack verification suite.
 pub fn run(args: &CodecArgs) -> Result<(), EmuError> {
     let code = fs::read(&args.code).map_err(|source| EmuError::IoPath {
         path: args.code.clone(),

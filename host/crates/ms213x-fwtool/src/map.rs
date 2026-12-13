@@ -47,7 +47,6 @@ pub fn parse_map_symbols(map_text: &str) -> BTreeMap<String, u32> {
     syms
 }
 
-/// Read and parse an SDCC `.map` file into a symbol-to-address table.
 pub fn parse_map_symbols_file(path: &Path) -> Result<BTreeMap<String, u32>, FwtoolError> {
     let text = fs::read_to_string(path).map_err(|source| FwtoolError::IoPath {
         path: path.to_path_buf(),
@@ -135,7 +134,6 @@ pub fn parse_code_fn_ranges(map_text: &str) -> BTreeMap<String, (u32, u32)> {
     out
 }
 
-/// Extract the available stack byte count from an SDCC `.mem` summary if present.
 pub fn parse_mem_free_stack(mem_text: &str) -> Option<usize> {
     for line in mem_text.lines() {
         if let Some(after) = line.split("with ").nth(1)

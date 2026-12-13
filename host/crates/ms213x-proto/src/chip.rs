@@ -6,7 +6,6 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// Silicon generation / register-map family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChipFamily {
@@ -38,7 +37,6 @@ impl fmt::Display for ChipFamily {
     }
 }
 
-/// Specific MS213x product / variant model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChipModel {
@@ -101,7 +99,6 @@ impl fmt::Display for ChipModel {
     }
 }
 
-/// Static table entry for a known MacroSilicon / Ultrasemi USB VID:PID pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownDevice {
     pub vid: u16,
@@ -116,7 +113,6 @@ pub struct KnownDevice {
     pub name: &'static str,
 }
 
-/// All 8 known MacroSilicon / Ultrasemi VID:PID pairs.
 pub const KNOWN_DEVICES: &[KnownDevice] = &[
     KnownDevice {
         vid: 0x345F,
@@ -202,7 +198,6 @@ pub const KNOWN_DEVICES: &[KnownDevice] = &[
     },
 ];
 
-/// Look up a VID:PID pair in the known MacroSilicon device table.
 pub fn lookup_known_device(vid: u16, pid: u16) -> Option<&'static KnownDevice> {
     KNOWN_DEVICES.iter().find(|d| d.vid == vid && d.pid == pid)
 }
@@ -244,17 +239,14 @@ pub struct ChipId {
 }
 
 impl ChipId {
-    /// True if `id` is a valid MS213x / MS213xS silicon triple at `0xFF00..0xFF02`.
     pub const fn is_valid_213x_triple(id: [u8; 3]) -> bool {
         id[1] == 0x13 && id[2] == 0x0A && matches!(id[0], 0xA7 | 0xB7 | 0xC7)
     }
 
-    /// True if `id` is a valid MS2109 silicon triple at `0xF800..0xF802`.
     pub const fn is_valid_2109_triple(id: [u8; 3]) -> bool {
         id[1] == 0x10 && id[2] == 0x9A && matches!(id[0], 0xA7 | 0xC7 | 0xD7)
     }
 
-    /// Classify silicon family from `0xFF00..0xFF02` and `0xF800..0xF802` triples.
     pub const fn from_bytes(id_ff00: [u8; 3], id_f800: [u8; 3]) -> Option<Self> {
         if Self::is_valid_213x_triple(id_ff00) {
             let family = if id_ff00[0] == 0xC7 {
@@ -278,7 +270,6 @@ impl ChipId {
         }
     }
 
-    /// Format the active silicon ID triple as space-separated uppercase hex.
     pub fn primary_hex(self) -> String {
         let id = match self.family {
             ChipFamily::V1 => self.id_f800,
@@ -393,7 +384,6 @@ mod tests {
         assert_eq!(m, ChipModel::UnknownV3);
         assert!(!agrees);
 
-        // 345f:0001 is valid for both V2 and V3 silicon.
         assert_eq!(
             refine_model(ChipFamily::V2, 0x345F, 0x0001, None),
             (ChipModel::Ms213xRomV2, true)

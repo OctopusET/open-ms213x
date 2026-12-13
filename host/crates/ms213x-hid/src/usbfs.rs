@@ -120,7 +120,6 @@ pub(crate) fn reconstruct_linux_usb_phys(dev_dir: &Path, busnum: u8, iface: u8) 
     None
 }
 
-/// Returns true if a Linux kernel driver is currently bound to `iface` under `dev_dir`.
 #[cfg(target_os = "linux")]
 pub(crate) fn linux_interface_has_kernel_driver(dev_dir: &Path, iface: u8) -> bool {
     let Some(dev_name) = dev_dir.file_name().and_then(|n| n.to_str()) else {
@@ -585,7 +584,6 @@ fn try_lock_nonblocking(path: &str) -> Result<std::fs::File, String> {
     Ok(f)
 }
 
-/// Probe the HID report descriptor of a discovered usbfs node without issuing any control writes.
 pub fn probe_report_descriptor(node: &DeviceInfo) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "linux")]
     let _lock_file = if node.path.starts_with("/dev/bus/usb/") {
@@ -608,7 +606,6 @@ pub fn probe_report_descriptor(node: &DeviceInfo) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Pure-Rust `nusb` USB control transport for unclaimed HID interfaces (e.g. `345f:0001`).
 pub struct UsbfsTransport {
     _device: nusb::Device,
     interface: nusb::Interface,
@@ -1076,17 +1073,13 @@ mod tests {
 
     #[test]
     fn normalize_feature_reply_reconstructs_unshifted_report1() {
-        // Stock non-S 345f:0001 overwrites cmd_buf[0] = 0x01 without shifting:
-        // wire = [0x01, 0xFF, 0x00, 0xB7, 0x13, 0x0A, 0x00, 0x00, 0xAA]
         let wire = [0x01, 0xFF, 0x00, 0xB7, 0x13, 0x0A, 0x00, 0x00, 0xAA];
         let norm = normalize_feature_reply(Framing::NumberedReport1, 0xB5, true, &wire).unwrap();
         assert_eq!(norm, [0x01, 0xB5, 0xFF, 0x00, 0xB7, 0x13, 0x0A, 0x00, 0x00]);
 
-        // Unshifted=false returns wire untouched so read_chip_id can auto-detect unshifted mode.
         let raw = normalize_feature_reply(Framing::NumberedReport1, 0xB5, false, &wire).unwrap();
         assert_eq!(raw, wire);
 
-        // Unnumbered Report 0 handles both 8-byte and 9-byte replies.
         let r0_8 = [0xB5, 0xFF, 0x00, 0xA7, 0x13, 0x0A, 0x00, 0x00];
         assert_eq!(
             normalize_feature_reply(Framing::UnnumberedReport0, 0xB5, false, &r0_8).unwrap(),
@@ -1102,7 +1095,6 @@ mod tests {
         assert_eq!(ct, ControlType::Class);
         assert_eq!(rc, Recipient::Device);
 
-        // Known V3 PID still refuses Report 0 even via raw device control.
         let known_v3 = sample_usbfs_info(0x2133, Some(ChipFamily::V3));
         assert!(matches!(
             validate_raw_device_feature(0x20, &reenum_r0, &known_v3),
@@ -1112,7 +1104,6 @@ mod tests {
             }))
         ));
 
-        // Non-0xB6 opcodes (including flash write/erase) and IDATA 0xB6 are rejected.
         let bad_erase = [0x01, 0xFE, 0, 0, 0, 0, 0, 0, 0];
         assert!(validate_raw_device_feature(0x20, &bad_erase, &shared).is_err());
         let bad_idata = [0x01, OP_WRITE_DATA, 0x00, 0x10, 0x01, 0, 0, 0, 0];
@@ -1141,13 +1132,11 @@ mod tests {
 
     #[test]
     fn non_linux_usbfs_policy_allows_hid_only_and_windows_winusb_only() {
-        // HID-only / Mask ROM PIDs are always allowed via nusb on macOS and Windows.
         for (vid, pid) in [(0x345F, 0x0001), (0x534D, 0x2130), (0x534D, 0x2131)] {
             assert!(allow_non_linux_usbfs_device(vid, pid, None));
             assert!(allow_non_linux_usbfs_device(vid, pid, Some("usbccgp")));
         }
 
-        // Normal-mode PIDs are skipped on macOS and Windows usbccgp/HidUsb so hidapi owns them.
         for (vid, pid) in [
             (0x345F, 0x2130),
             (0x345F, 0x2131),
@@ -1158,7 +1147,6 @@ mod tests {
             assert!(!allow_non_linux_usbfs_device(vid, pid, None));
             assert!(!allow_non_linux_usbfs_device(vid, pid, Some("usbccgp")));
             assert!(!allow_non_linux_usbfs_device(vid, pid, Some("HidUsb")));
-            // Explicit WinUSB binding on Windows is allowed.
             assert!(allow_non_linux_usbfs_device(vid, pid, Some("WinUSB")));
             assert!(allow_non_linux_usbfs_device(vid, pid, Some("winusb")));
         }

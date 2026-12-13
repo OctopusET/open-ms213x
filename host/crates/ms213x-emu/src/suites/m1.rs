@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Flat MS2131 boot, USB, HID, 5-mode golden parity, and `s51` CRT guard suite.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -20,7 +18,6 @@ use crate::runner::{
     ProfileOptions, ProfileResult, host1_script, run_flash_profile, run_profile, run_ucsim_guard,
 };
 
-/// CLI arguments for `ms213x-emu m1`.
 #[derive(Debug, Clone, Args)]
 pub struct M1Args {
     pub raw: PathBuf,
@@ -205,7 +202,6 @@ fn check_mode_regs(snap: &Snapshot, exp: &ModeSpec) -> Result<(), EmuError> {
     Ok(())
 }
 
-// Suite 1: SuperSpeed enumeration and baseline DWC3 control transfers (19/19 checks).
 fn suite1_host1(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let opts = ProfileOptions {
         cfg: ChipModelConfig::host1(),
@@ -290,7 +286,6 @@ fn suite1_host1(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     Ok(())
 }
 
-// Suite 2: Normal SuperSpeed with poisoned XRAM (UVC, PU, colorbar, HID, safety).
 fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult, EmuError> {
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -322,7 +317,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
             "get_status_ep84",
             [0x82, 0x00, 0x00, 0x00, 0x84, 0x00, 0x02, 0x00],
         ),
-        // VS_PROBE verb sweep
         HostStep::control_in("vs_probe_cur0", uvc_get(0x81, 1, 0, 1, 26, 0)),
         HostStep::control_in("vs_probe_min", uvc_get(0x82, 1, 0, 1, 26, 0)),
         HostStep::control_in("vs_probe_max", uvc_get(0x83, 1, 0, 1, 26, 0)),
@@ -332,7 +326,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         HostStep::control_in("vs_probe_res_stall", uvc_get(0x84, 1, 0, 1, 26, 0)),
         HostStep::control_in("vs_err_after_res", uvc_get(0x81, 6, 0, 1, 1, 0)),
         HostStep::control_in("vs_err_cleared", uvc_get(0x81, 6, 0, 1, 1, 0)),
-        // Regression: VS_COMMIT serves GET_MIN/GET_MAX/GET_DEF
         HostStep::control_in("vs_commit_len", uvc_get(0x85, 2, 0, 1, 2, 0)),
         HostStep::control_in("vs_commit_info", uvc_get(0x86, 2, 0, 1, 1, 0)),
         HostStep::control_in("vs_commit_min", uvc_get(0x82, 2, 0, 1, 26, 0)),
@@ -341,7 +334,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         HostStep::control_in("vs_err_cmax", uvc_get(0x81, 6, 0, 1, 1, 0)),
         HostStep::control_in("vs_commit_def", uvc_get(0x87, 2, 0, 1, 26, 0)),
         HostStep::control_in("vs_err_cdef", uvc_get(0x81, 6, 0, 1, 1, 0)),
-        // Regression: VS_PROBE/VS_COMMIT SET_CUR wLength bounds [26..48]
         uvc_set_step("vs_probe_short25", 1, 0, 1, &[0u8; 25]),
         HostStep::control_in("vs_err_short25", uvc_get(0x81, 6, 0, 1, 1, 0)),
         {
@@ -360,7 +352,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         HostStep::control_in("vs_err_over520", uvc_get(0x81, 6, 0, 1, 1, 0)),
         uvc_set_step("vs_commit_over49", 2, 0, 1, &[0u8; 49]),
         HostStep::control_in("vs_err_cover49", uvc_get(0x81, 6, 0, 1, 1, 0)),
-        // Staging check: VS_PROBE SET_CUR(640x480@60) must NOT touch hardware
         HostStep::snapshot("before_probe_set"),
         uvc_set_step(
             "vs_probe_set_480",
@@ -372,7 +363,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         HostStep::control_in("vs_probe_cur_480", uvc_get(0x81, 1, 0, 1, 26, 0)),
         HostStep::control_in("vs_commit_cur_still_def", uvc_get(0x81, 2, 0, 1, 26, 0)),
         HostStep::snapshot("after_probe_set"),
-        // Commit 1920x1080@60 + host bulk IN XferInProgress
         uvc_set_step(
             "vs_commit_1080p60",
             2,
@@ -382,7 +372,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         ),
         HostStep::ep7_in(700_000),
         HostStep::snapshot("mode_1080p60"),
-        // Live resolution switches while streaming
         uvc_set_step(
             "vs_commit_720p60",
             2,
@@ -478,7 +467,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         ));
     }
 
-    // PU Sharpness (0x08, 0..1) in live YUY2 mode
     script.extend([
         HostStep::control_in("pu_shp_min", uvc_get(0x82, 0x08, 2, 0, 2, 0)),
         HostStep::control_in("pu_shp_max", uvc_get(0x83, 0x08, 2, 0, 2, 0)),
@@ -514,7 +502,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         HostStep::snapshot("after_pu_oor"),
         uvc_set_step("vc_err_set_stall", 0x02, 0, 0, &[0x00]),
         HostStep::control_in("vc_err_inv_req", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
-        // Read-only HID telemetry + negative SPI safety window
         hid_set_step("s_b5_1fc0", 0x0300, 4, &[0xB5, 0x1F, 0xC0, 0, 0, 0, 0, 0]),
         HostStep::control_in("g_b5_1fc0", hid_get(0x0300, 4, 8)),
         hid_set_step("s_c5_p2", 0x0300, 4, &[0xC5, 0xA0, 0x00, 0, 0, 0, 0, 0]),
@@ -546,7 +533,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
     opts.max_insns = Some(40_000_000);
     let res = run_profile(code, flash_bytes, script, opts)?;
 
-    // Descriptors & endpoints
     ensure!(
         expect_data(&res, "dev")? == DEV_DESC_M1_SS,
         "SS dev desc mismatch"
@@ -577,7 +563,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         "EP84 status mismatch"
     );
 
-    // Initial zero-TRB0 STARTTRANSFER + live UPDATETRANSFER + intact VIDEO_DMA_B header
     let ep7_starts: Vec<_> = res.model.ep7_cmds.iter().filter(|c| c.op == 6).collect();
     let ep7_updates: Vec<_> = res.model.ep7_cmds.iter().filter(|c| c.op == 7).collect();
     ensure!(
@@ -597,7 +582,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         snap_before_probe.bm_hdr_b
     );
 
-    // VS_PROBE verbs & staging check
     ensure!(
         expect_data(&res, "vs_probe_cur0")? == SS_DEFAULT_PROBE,
         "vs_probe_cur0 mismatch"
@@ -790,7 +774,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         check_mode_regs(res.snapshot(ms.label)?, ms)?;
     }
 
-    // EP7 UPDATETRANSFER TRB control verification
     ensure!(ep7_updates[0].param == 1, "ep7_updates[0] param != 1");
     ensure!(
         u32_le(&ep7_updates[0].trb0, 12) == 0x0000_0011,
@@ -810,7 +793,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         "ep7_updates[1] trb1 ctrl mismatch"
     );
 
-    // PU 4-axis verification
     for (pname, _cs, reg, exp_vals) in &pu_axes {
         ensure!(
             expect_data(&res, &format!("pu_{pname}_min"))? == [0, 0],
@@ -850,7 +832,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         }
     }
 
-    // PU Sharpness (0x08) verification
     ensure!(
         expect_data(&res, "pu_shp_min")? == [0, 0],
         "PU sharpness min mismatch"
@@ -899,7 +880,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         "PU sharpness OOR error code mismatch"
     );
 
-    // Fixed VC error codes
     expect_stall(&res, "vc_bad_unit")?;
     ensure!(
         expect_data(&res, "vc_err_unit")? == [0x05],
@@ -940,7 +920,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         "vc_err_inv_req mismatch"
     );
 
-    // HID + negative SPI safety window
     ensure!(
         expect_data(&res, "g_b5_1fc0")? == [0xB5, 0x1F, 0xC0, 0x22, 26, 11, 24, 0x00],
         "g_b5_1fc0 mismatch"
@@ -974,7 +953,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         "Profile A negative window touched SFR 0xC9: {neg_spim:?}"
     );
 
-    // Blank-flash + VID/PID override subcheck
     let mut blank_flash = flash_bytes.to_vec();
     blank_flash[0x04..0x08].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
     blank_flash[0xFC40..0xFC48].fill(0xFF);
@@ -1003,7 +981,6 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
     Ok(res)
 }
 
-// Suite 3: Normal High-Speed (speed=0) with poisoned XRAM.
 fn suite3_profile_b_hs(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -1102,7 +1079,6 @@ fn suite3_profile_b_hs(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> 
     Ok(())
 }
 
-// Suite 4: P2.1 == 0 boots normal; 0xFC 0x01 enters 345f:0001 HID-only mode.
 fn suite4_profile_c_recovery(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
     let mut rec_flash = flash_bytes.to_vec();
     rec_flash[0x04..0x08].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
@@ -1119,7 +1095,6 @@ fn suite4_profile_c_recovery(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuE
         ),
         hid_set_step("fc_enter", 0x0300, 4, &[0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
         HostStep::wait_reenum(2),
-        // Now in 345f:0001 HID-only mode on IF 0
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in(
             "set_address",
@@ -1265,13 +1240,11 @@ fn suite4_profile_c_recovery(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuE
     Ok(())
 }
 
-// Suite 5: 10x STREAMON/STREAMOFF, mid-stream USBRST, HOLD_STREAM, and DWC3 edge cases.
 fn suite5_stress_and_hold_stream(
     code: &[u8],
     flash_bytes: &[u8],
     syms: &BTreeMap<String, u32>,
 ) -> Result<(), EmuError> {
-    // 5A: 10 consecutive STREAMON/STREAMOFF cycles + Mid-Stream USBRST recovery
     let mut script_5a = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -1451,7 +1424,6 @@ fn suite5_stress_and_hold_stream(
         "post_rst_streaming not active"
     );
 
-    // 5B: MS_NOSIG_HOLD_STREAM vs MS_NOSIG_COLORBAR differential test
     let nosig_addr = *syms
         .get("_nosig_mode")
         .ok_or_else(|| EmuError::Assertion("missing _nosig_mode in map".into()))?
@@ -1606,7 +1578,6 @@ fn suite5_stress_and_hold_stream(
         "colorbar_resumed failed"
     );
 
-    // 5C: DWC3 edge cases (EP0 halt 0x00/0x80, U1/U2, EP9 DMA_HID_IN_BUF 0xEC00 zeroed)
     let script_5c = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -1682,7 +1653,6 @@ fn suite5_stress_and_hold_stream(
         "EP9 DMA_HID_IN_BUF not zeroed on STARTTRANSFER"
     );
 
-    // 5D: Mid-EP0 DATA USBRST regression
     let script_5d = vec![
         HostStep::control_in("aborted_dev", gd(1, 0, 18, 0)),
         HostStep::control_in("dev_after_mid_rst", gd(1, 0, 18, 0)),
@@ -1722,7 +1692,6 @@ fn suite5_stress_and_hold_stream(
     Ok(())
 }
 
-// Suite 6: Boot and 5-mode MS2131 hardware register parity (67 MMIO regs each).
 const GOLDEN_MODE_REGS: [(&str, &[(usize, u8)]); 5] = [
     (
         "mode_1080p60",
@@ -2210,7 +2179,6 @@ fn suite6_parity(profile_a: &ProfileResult) -> Result<(), EmuError> {
     Ok(())
 }
 
-// Suite 7: s51 CRT guard and 4-vector IRQ concurrency stress.
 fn suite7_crt_and_irq_stress(
     code: &[u8],
     ihx_path: &std::path::Path,
@@ -2223,7 +2191,6 @@ fn suite7_crt_and_irq_stress(
         as u16;
     run_ucsim_guard(ihx_path, main_pc)?;
 
-    // 7B: 4-vector IRQ concurrency stress
     let script_irq = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -2292,7 +2259,6 @@ fn suite7_crt_and_irq_stress(
     Ok(())
 }
 
-/// Run the M1 boot/USB/HID/CRT verification suite.
 pub fn run(args: &M1Args) -> Result<(), EmuError> {
     let code = fs::read(&args.raw).map_err(|source| EmuError::IoPath {
         path: args.raw.clone(),

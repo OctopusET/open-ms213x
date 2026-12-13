@@ -56,7 +56,6 @@ pub fn resolve_staged_edid(args: &EdidCliArgs) -> Result<Option<Vec<u8>>, CliErr
         let bytes = std::fs::read(path).map_err(|e| {
             CliError::operational(format!("failed to read EDID {}: {e}", path.display()))
         })?;
-        // Validate EDID locally before touching USB hardware.
         let _ = prepare_runtime_edid(&bytes).map_err(|e| CliError::operational(e.to_string()))?;
         return Ok(Some(bytes));
     }

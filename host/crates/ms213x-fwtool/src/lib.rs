@@ -14,7 +14,6 @@ use std::path::PathBuf;
 use ms213x_proto::ProtoError;
 use thiserror::Error;
 
-/// Errors returned by `ms213x-fwtool` library operations and CLI subcommands.
 #[derive(Debug, Error)]
 pub enum FwtoolError {
     #[error("I/O error on {path}: {source}")]

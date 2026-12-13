@@ -149,7 +149,6 @@ mod tests {
             }
         }
 
-        // Every 5% bucket (5..=95) plus 100% is crossed cleanly without skipping early steps.
         assert_eq!(reported.first().copied(), Some(8));
         assert_eq!(reported.last().copied(), Some(100));
         for step in (5u32..=95).step_by(5) {
@@ -159,7 +158,6 @@ mod tests {
                 step + 5
             );
         }
-        // Strictly increasing, no duplicates.
         assert!(reported.windows(2).all(|w| w[0] < w[1]));
     }
 

@@ -304,7 +304,6 @@ mod tests {
     fn guards_block_hazardous_writes_until_force_is_passed() {
         let mut dev = mock_v2_device();
 
-        // Clearing PIN_MUX bit 4 is reported as a warning in dry-run and refused on --apply.
         let dry = run_with_device(
             &mut dev,
             WriteOptions {
@@ -334,7 +333,6 @@ mod tests {
         assert!(err.message.contains("--force"));
         assert_eq!(dev.read_xdata_u8(REG_PIN_MUX).unwrap(), 0x10);
 
-        // HDMI RX 32-bit window (0xE000..=0xEFFF) also requires --force.
         let err_rx = run_with_device(
             &mut dev,
             WriteOptions {
@@ -349,7 +347,6 @@ mod tests {
         .unwrap_err();
         assert!(err_rx.message.contains("0xE000..=0xEFFF"));
 
-        // With --force, write proceeds.
         let forced = run_with_device(
             &mut dev,
             WriteOptions {

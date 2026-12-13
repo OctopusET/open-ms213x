@@ -25,7 +25,6 @@ use crate::regs::{
     V3_RST_CTRL_1_VIDEO_MASK, V3_S2_BYPASS_BIT, V3_S2_DIRECT_SIZE_BIT,
 };
 
-/// UVC processing unit picture controls and video mute state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PictureControls {
     pub sharpness_enabled: bool,
@@ -42,7 +41,6 @@ pub struct PictureControls {
 /// V3 XDATA `0x1F00` (`PATH_MODE`) SDRAM window and MJPEG ring routing mode.
 pub const XRAM_V3_PATH_MODE: u16 = 0x1F00;
 
-/// V3 video path mode (`XDATA 0x1F00`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum V3PathMode {
@@ -149,7 +147,6 @@ impl V3PathMode {
     }
 }
 
-/// Decode V3 `XDATA 0x1F00` (`PATH_MODE`) register byte.
 pub const fn decode_v3_path_mode(raw: u8) -> V3PathMode {
     V3PathMode::from_reg(raw)
 }
@@ -199,7 +196,6 @@ pub struct V3Stage2Scaler {
     pub v_bypass: bool,
 }
 
-/// Decoded scaler and output timing generator state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScalerStatus {
     pub in_width: u16,
@@ -226,14 +222,12 @@ pub struct ScalerStatus {
 }
 
 impl ScalerStatus {
-    /// Apply V3 `0xF06C` path flags to update `v3_path_flags_f06c` and `dual_pixel`.
     pub fn apply_v3_path_flags(&mut self, f06c: u8) {
         let s2_in_w = self.v3_stage2.map_or(0, |s2| s2.in_width);
         self.v3_path_flags_f06c = Some(f06c);
         self.dual_pixel = v3_is_dual_pixel_out(f06c, s2_in_w);
     }
 
-    /// Apply V3 `XDATA 0x1F00` (`PATH_MODE`) to update `v3_path_mode`.
     pub fn apply_v3_path_mode(&mut self, path_mode: u8) {
         self.v3_path_mode = Some(V3PathMode::from_reg(path_mode));
     }
@@ -284,7 +278,6 @@ pub struct MjpegStatus {
 }
 
 impl MjpegStatus {
-    /// Clean disabled status used when the V3 `0xFE00..0xFE6F` block is clock-gated.
     pub const fn clock_gated() -> Self {
         Self {
             head: [0; 4],
@@ -325,7 +318,6 @@ pub struct Z6OsdState {
     pub row_idx: u16,
 }
 
-/// V3 OSD hardware and optional stock V3b firmware state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OsdStatus {
     pub sdram_fill_ctrl: u8,
@@ -351,7 +343,6 @@ fn read_u24_le(base: u16, data: &[u8], addr: u16) -> Option<u32> {
     Some(u32::from(b0) | (u32::from(b1) << 8) | (u32::from(b2) << 16))
 }
 
-/// Decode picture controls from an XDATA slice.
 pub fn decode_picture_controls(
     family: ChipFamily,
     base: u16,
@@ -395,7 +386,6 @@ pub fn decode_picture_controls(
     })
 }
 
-/// Decode scaler and OTG registers from an XDATA slice.
 pub fn decode_scaler(family: ChipFamily, base: u16, data: &[u8]) -> Option<ScalerStatus> {
     match family {
         ChipFamily::V2 => Some(ScalerStatus {
@@ -523,7 +513,6 @@ pub fn decode_mjpeg_block(family: ChipFamily, block: &[u8]) -> Option<MjpegStatu
     })
 }
 
-/// Decode MJPEG registers from an XDATA slice.
 pub fn decode_mjpeg(family: ChipFamily, base: u16, data: &[u8]) -> Option<MjpegStatus> {
     if family == ChipFamily::V3
         && let (Some(f004), Some(f00b), Some(f00c)) = (
@@ -552,7 +541,6 @@ pub fn decode_mjpeg(family: ChipFamily, base: u16, data: &[u8]) -> Option<MjpegS
     decode_mjpeg_block(family, &data[off..end])
 }
 
-/// Decode HDMI TX loop-out shell status from `0xFB02..0xFB08`.
 pub fn decode_hdmi_tx(base: u16, data: &[u8]) -> Option<HdmiTxStatus> {
     let status_reg = read_u8(base, data, REG_HD_TX_SHELL_STATUS)?;
     let dvi_reg = read_u8(base, data, REG_HD_TX_SHELL_DVI)?;
@@ -597,7 +585,6 @@ pub fn decode_z6_osd(base: u16, data: &[u8]) -> Option<Z6OsdState> {
     })
 }
 
-/// Decode V3 OSD hardware registers and optional stock V3b firmware globals.
 pub fn decode_osd(base: u16, data: &[u8], is_z6: bool) -> Option<OsdStatus> {
     let sdram_fill_ctrl = read_u8(base, data, REG_V3_SDRAM_FILL_CTRL)?;
     let video_muted = (read_u8(base, data, REG_V3_VIDEO_MUTE)? & 0x01) != 0;
@@ -680,7 +667,6 @@ mod tests {
     #[test]
     fn decode_v3_mjpeg_slices() {
         let mut blk = [0u8; 0x25];
-        // Disabled encoder (MJPEG_CTRL == 0x00) must not report active slices.
         let idle = decode_mjpeg_block(ChipFamily::V3, &blk).unwrap();
         assert!(!idle.enabled);
         assert_eq!(idle.ctrl, 0x00);
@@ -798,8 +784,6 @@ mod tests {
 
     #[test]
     fn decode_v3_mjpeg_clock_gated_stuck_latch_and_live_frame_bytes() {
-        // Stuck uniform non-zero fill (0x01 after stopping MJPG, 0xFF after peeking 0xFE2F)
-        // must never report bogus 257x257 or 65535x65535 active MJPEG.
         for stuck in [0x01u8, 0xFF] {
             let blk = [stuck; V3_MJPEG_BLOCK_LEN];
             let st = decode_mjpeg_block(ChipFamily::V3, &blk).unwrap();
@@ -813,11 +797,9 @@ mod tests {
             assert_eq!(st.frame_bytes, None);
         }
 
-        // V3 video/MJPEG clock gate helper: stopped (00/07/00) vs active (6F/FF/7B).
         assert!(v3_video_clock_gated(0x00, 0x07, 0x00));
         assert!(!v3_video_clock_gated(0x6F, 0xFF, 0x7B));
 
-        // Live MS2131S 1080p60 MJPG block from hardware capture (frame_bytes = 0x008D31 = 36,145 B).
         let mut live = [0u8; V3_MJPEG_BLOCK_LEN];
         live[0x00..0x10].copy_from_slice(&[
             0x00, 0x00, 0x00, 0x01, 0x04, 0x38, 0x01, 0xE6, 0x00, 0x00, 0x07, 0xE8, 0x07, 0x80,
@@ -843,7 +825,6 @@ mod tests {
         assert_eq!(st.slices, Some(8));
         assert_eq!(st.frame_bytes, Some(36_145));
 
-        // Disabled ungated encoder (YUYV reset state) must keep frame_bytes = None.
         let mut yuyv = [0u8; V3_MJPEG_BLOCK_LEN];
         yuyv[0x20..0x2B].copy_from_slice(&[
             0x00, 0xD0, 0x02, 0xF0, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00,
@@ -864,7 +845,6 @@ mod tests {
             let off = usize::from(addr - 0xF610);
             buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
         };
-        // Live MS2131S 1080p60 -> NV12 2560x1440@60 (2-px/clk halved raster 1280x1440).
         put_u16(&mut blk, REG_V3_SCALER_IN_W, 1920);
         put_u16(&mut blk, REG_V3_SCALER_IN_H, 1080);
         put_u16(&mut blk, REG_V3_S1_OUT_W, 1280);
@@ -894,7 +874,6 @@ mod tests {
         assert_eq!(sc.v3_path_flags_f06c, Some(0x02));
         assert_eq!(sc.effective_out_width(), 2560);
 
-        // Single-pixel modes (0x06 standard, 0x04 4K halved-in only, 0x05/0x07 bypass) clear dual_pixel.
         for f06c in [0x06u8, 0x04, 0x05, 0x07] {
             sc.apply_v3_path_flags(f06c);
             assert!(
@@ -986,8 +965,6 @@ mod tests {
             assert_eq!(mode.is_dual_1m_ring(), dual_1m);
         }
 
-        // Live MS2131S 4K60/4K30 direct MJPEG (0x28), 1080p120/240/1440p144 (0x44),
-        // and 1440p60 / DCI-4K60 half-width dual-pixel MJPEG (0x48).
         let mut xdata = vec![0u8; 0x10000];
         let put_u16 = |buf: &mut [u8], addr: u16, v: u16| {
             let off = usize::from(addr);

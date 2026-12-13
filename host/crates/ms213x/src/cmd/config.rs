@@ -527,7 +527,6 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
 
-        // 1. Initially diff is empty.
         run_with_device(&mut dev, ConfigCommand::Diff, false, &mut out, &mut err).unwrap();
         assert!(
             String::from_utf8(out.clone())
@@ -536,7 +535,6 @@ mod tests {
         );
         assert!(err.is_empty());
 
-        // 2. Set keys in volatile RAM.
         out.clear();
         run_with_device(
             &mut dev,
@@ -580,7 +578,6 @@ mod tests {
         )
         .unwrap();
 
-        // 3. `get` single key and full JSON.
         out.clear();
         run_with_device(
             &mut dev,
@@ -612,7 +609,6 @@ mod tests {
         assert_eq!(got_json["live"]["raw_bypass_mode"], 3);
         assert_eq!(got_json["live"]["pu_def"][0], 62);
 
-        // 4. Betaflight-style `diff` shows ONLY changed keys.
         out.clear();
         run_with_device(&mut dev, ConfigCommand::Diff, false, &mut out, &mut err).unwrap();
         let diff_txt = String::from_utf8(out.clone()).unwrap();
@@ -621,7 +617,6 @@ mod tests {
         assert!(diff_txt.contains("pu_brightness: 62 (default 50)"));
         assert!(!diff_txt.contains("sharpness:"));
 
-        // 5. Export diff to TOML (stdout) and JSON (stdout).
         out.clear();
         run_with_device(
             &mut dev,
@@ -645,7 +640,6 @@ mod tests {
         assert_eq!(parsed_toml.pu_def, Some([62, 50, 50, 50]));
         assert_eq!(parsed_toml.sharpness, None);
 
-        // 6. Reset RAM back to compiled defaults.
         out.clear();
         run_with_device(&mut dev, ConfigCommand::Reset, false, &mut out, &mut err).unwrap();
         assert!(
@@ -661,7 +655,6 @@ mod tests {
                 .contains("No differences")
         );
 
-        // 7. Import a profile with both policy keys and header-only fields -> warns on stderr!
         let dir = std::env::var_os("CARGO_TARGET_DIR")
             .filter(|p| !p.is_empty())
             .map(|p| PathBuf::from(p).join("unit_cfg_tmp"))
@@ -731,7 +724,6 @@ mod tests {
                     .unwrap_err();
             assert_eq!(reset_err.code, 1);
 
-            // Assert NO 0xA0 0x03/0x04 mutating transfer was ever sent to stock hardware!
             for rep in dev.transport().tx_log() {
                 assert!(
                     is_strictly_readonly_report(rep),
@@ -741,7 +733,6 @@ mod tests {
             }
         }
 
-        // Recovery mode open firmware also refuses writes before sending 0xA0 0x03/0x04.
         let mut rec_dev = open_fw_device(CAP_HDMI_TX | CAP_S_SERIES, true);
         let mut out = Vec::new();
         let mut err = Vec::new();
@@ -769,7 +760,6 @@ mod tests {
 
     #[test]
     fn config_aspect_mode_get_set_diff_and_cap_gate() {
-        // V3 device without CAP_ASPECT_MODE rejects aspect_mode=aspect before sending 0xA0 0x03.
         let mut v3_dev = open_fw_device(CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_S_SERIES, false);
         let mut out = Vec::new();
         let mut err = Vec::new();
@@ -787,7 +777,6 @@ mod tests {
         assert_eq!(v3_err.code, 1);
         assert!(v3_err.message.contains("CAP_ASPECT_MODE"));
 
-        // V2 device with CAP_ASPECT_MODE supports get/set/diff/export for aspect_mode.
         let v2_cfg = MockOpenCfg::new(
             TARGET_MS2131,
             CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_ASPECT_MODE,

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Cross-target offline stress suite (lock, format, zlen, hotplug, loop EDID, HID).
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +19,6 @@ use crate::fixtures::{
 use crate::periph::{BusOp, HostStep, WaitCond};
 use crate::runner::{ProfileResult, run_m4_sim};
 
-/// CLI arguments for `ms213x-emu m4`.
 #[derive(Debug, Clone, Args)]
 pub struct M4Args {
     #[arg(long)]
@@ -161,7 +158,6 @@ fn resolve_fw_dir_for_m4(fw_dir: Option<&Path>, code_path: &Path) -> Option<Path
     None
 }
 
-// 1. S-LOCK: 20 cycles of HDMI signal loss -> no-signal -> warm restart re-lock.
 fn stress_s_lock(
     code: &[u8],
     flash_bytes: &[u8],
@@ -266,7 +262,6 @@ fn stress_s_lock(
     Ok(format!("S-LOCK=20/20(maxSP=0x{:02X})", res.max_sp))
 }
 
-// 2. S-FMT: 24 rapid format/resolution/stream restart cycles.
 fn stress_s_fmt(
     code: &[u8],
     flash_bytes: &[u8],
@@ -533,7 +528,6 @@ fn stress_s_fmt(
     ))
 }
 
-// 3. S-ZLEN-BURST: 12 rapid live HDMI resolution switches during active UVC streaming.
 fn stress_s_zlen_burst(
     code: &[u8],
     flash_bytes: &[u8],
@@ -728,7 +722,6 @@ fn stress_s_zlen_burst(
     ))
 }
 
-// 4. S-USB-HOTPLUG: 10 cycles of SS <-> HS USBRST + full enum + stream start/stop.
 fn stress_s_usb_hotplug(
     code: &[u8],
     flash_bytes: &[u8],
@@ -873,7 +866,6 @@ fn stress_s_usb_hotplug(
     ))
 }
 
-// 5. S-LOOP-EDID: 8 cycles of live HDMI/DVI sink hotplugs while streaming video + UAC.
 fn stress_s_loop_edid(
     code: &[u8],
     flash_bytes: &[u8],
@@ -1083,7 +1075,6 @@ fn stress_s_loop_edid(
     ))
 }
 
-// 6. S-HID-CONCURRENCY: Interleaved 0xB5/0xC5/0xA0 + UAC + 4-vector IRQ stress.
 fn verify_hdmi_quartets(
     hdmi_bus_log: &[(bool, BusOp, u16, u8)],
     target: &str,
@@ -1281,7 +1272,6 @@ fn stress_s_hid_concurrency(
 
     let res = run_m4_sim(code, flash_bytes, script, v3, syms, 4, 16_000_000, true)?;
 
-    // 1. Verify 0 0xE000 quartet splits and mid-quartet preemption on both R and W
     let (main_q, isr_ops) = verify_hdmi_quartets(&res.model.hdmi_bus_log, target)?;
     if main_q < 20 || isr_ops < 20 {
         return Err(EmuError::Assertion(format!(
@@ -1301,7 +1291,6 @@ fn stress_s_hid_concurrency(
         )));
     }
 
-    // 2. Verify 0 0xF0B0 ISR writes / RMW races and consistent final mute state
     let isr_f0b0_wr: Vec<_> = res
         .model
         .f0b0_events
@@ -1339,7 +1328,6 @@ fn stress_s_hid_concurrency(
         )));
     }
 
-    // 3. Verify max_EA0 <= 48 insns, 0 bank corruptions (V3), 0 P2 writes
     if res.max_ea0_audit > 48 {
         return Err(EmuError::Assertion(format!(
             "{target} S-HID-CONCURRENCY max_EA0={} > 48 insns!",
@@ -1406,7 +1394,6 @@ fn stress_s_hid_concurrency(
     ))
 }
 
-/// Run the M4 parallel stress suite.
 pub fn run(args: &M4Args) -> Result<(), EmuError> {
     let t0 = Instant::now();
     let code = fs::read(&args.code).map_err(|source| EmuError::IoPath {

@@ -161,7 +161,6 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
     let in_path = dir.join("v3b_open.bin");
     std::fs::write(&in_path, &orig_v3b).unwrap();
 
-    // 1. RGBA8 260x77 with known nibble pattern + alpha-over-black.
     let rgba_path = dir.join("rgba.png");
     let mut rgba_pixels = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT * 4];
     // (0,0) = opaque white (0xF), (1,0) = transparent white (0x0) -> byte 0 = 0xF0.
@@ -215,7 +214,6 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
     );
     validate_flash_image(&patched_rgba).unwrap();
 
-    // 2. Grayscale 8-bit 77x77 square (mid-gray 128): test contain vs stretch and --osd-dither.
     let gray_path = dir.join("gray_sq.png");
     let gray_pixels = vec![128u8; 77 * 77];
     write_png(
@@ -261,7 +259,6 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
     assert!(res_gsd.status.success());
     let gsd_bytes = std::fs::read(&out_gray_stretch_dither).unwrap();
     let gsd_slot = &gsd_bytes[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN];
-    // Stretched + dithered mid-gray 128 fills all 260x77 with a mix of nibbles 7 and 8 (no black margins).
     assert!(gsd_slot.iter().any(|&b| (b >> 4) == 7 || (b & 0x0F) == 7));
     assert!(gsd_slot.iter().any(|&b| (b >> 4) == 8 || (b & 0x0F) == 8));
     assert!(gsd_slot.iter().all(|&b| {
@@ -270,7 +267,6 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
         (6..=9).contains(&hi) && (6..=9).contains(&lo)
     }));
 
-    // 3. Indexed palette PNG (4-bit with tRNS alpha: index 0 = transparent red, index 1 = opaque white).
     let indexed_path = dir.join("indexed.png");
     let palette = [255u8, 0, 0, 255, 255, 255];
     let trns = [0u8, 255];
@@ -302,11 +298,9 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
     );
     let idx_bytes = std::fs::read(&out_indexed).unwrap();
     let idx_slot = &idx_bytes[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN];
-    // Leftmost pixel (index 1 = opaque white) must be bright (0xF); index 0 (transparent) is dark.
     assert_eq!(idx_slot[0] >> 4, 0xF);
     assert!(idx_slot.iter().any(|&b| (b & 0x0F) == 0 || (b >> 4) == 0));
 
-    // 4. --osd-raw writes exact 10,010 bytes verbatim into slot 0.
     let raw_path = dir.join("custom.raw");
     let mut raw_blob = [0u8; OSD_LOGO_RAW_LEN];
     for (i, b) in raw_blob.iter_mut().enumerate() {
@@ -345,7 +339,6 @@ fn cli_patch_fw_standalone_osd_without_mscf_and_combined_mscf_edid_osd() {
     let edid_path = dir.join("new_edid.bin");
     std::fs::write(&edid_path, &new_edid).unwrap();
 
-    // 16-bit GrayscaleAlpha PNG (verifies STRIP_16 + GrayscaleAlpha handling).
     let ga16_path = dir.join("ga16.png");
     let mut ga16 = Vec::with_capacity(260 * 77 * 4);
     for y in 0..77u16 {
@@ -364,7 +357,6 @@ fn cli_patch_fw_standalone_osd_without_mscf_and_combined_mscf_edid_osd() {
         &ga16,
     );
 
-    // 1. Standalone OSD-only patch on stock V3b image WITHOUT any MSCF block!
     let stock_v3b = build_v3_image(OSD_SLOT0_PADDED_END, false, true, &orig_edid);
     let stock_in = dir.join("stock_v3b.bin");
     let stock_out = dir.join("stock_v3b_osd.bin");
@@ -398,7 +390,6 @@ fn cli_patch_fw_standalone_osd_without_mscf_and_combined_mscf_edid_osd() {
     assert_eq!(stock_patched[OSD_SLOT0_OFFSET], 0xF0);
     assert_eq!(stock_patched[OSD_SLOT0_OFFSET + 130], 0x0F);
 
-    // 2. Combined MSCF + header + EDID + OSD patch on open-firmware V3b.
     let open_v3b = build_v3_image(OSD_SLOT0_PADDED_END, true, true, &orig_edid);
     let open_in = dir.join("open_v3b.bin");
     let open_out = dir.join("open_v3b_combined.bin");
@@ -442,7 +433,6 @@ fn cli_patch_fw_standalone_osd_without_mscf_and_combined_mscf_edid_osd() {
     assert_eq!(comb_bytes[OSD_SLOT0_OFFSET], 0xF0);
     assert_eq!(comb_bytes[OSD_SLOT0_OFFSET + 130], 0x0F);
 
-    // Inspect roundtrip must pass cleanly (exit code 0).
     let inspect = Command::new(bin_path())
         .arg("inspect")
         .arg(&open_out)
@@ -483,7 +473,6 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
     let corrupt_png_path = dir.join("corrupt.png");
     std::fs::write(&corrupt_png_path, b"not a valid png file").unwrap();
 
-    // 1. V2, V3a exact, and V3a blank-OSD dump are cleanly rejected without creating output.
     for (label, in_fw) in [
         ("v2", &v2_path),
         ("v3a_exact", &v3a_exact_path),
@@ -517,7 +506,6 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
         );
     }
 
-    // 2. --osd-png + --osd-raw conflict rejected by clap (exit code 2).
     let conflict_out = dir.join("conflict.bin");
     let res_conflict = Command::new(bin_path())
         .arg("patch")
@@ -533,7 +521,6 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
     assert_eq!(res_conflict.status.code(), Some(2));
     assert!(!conflict_out.exists());
 
-    // 3. Wrong-size --osd-raw and corrupt --osd-png rejected cleanly (exit code 1).
     let v3b_path = dir.join("v3b_ok.bin");
     std::fs::write(
         &v3b_path,

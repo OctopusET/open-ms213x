@@ -45,7 +45,6 @@ use crate::device::{ChipInfo, Device};
 use crate::error::ChipError;
 use crate::flash::{DumpScope, FirmwareDump, FlashReadMethod};
 
-/// Flash write transport selection mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WriteMode {
@@ -77,7 +76,6 @@ impl fmt::Display for WriteMode {
     }
 }
 
-/// Actual wire write method used during SPI NOR programming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlashWriteMethod {
@@ -107,7 +105,6 @@ pub struct HidOnlyOrigin {
     pub orig_pin_mux: Option<u8>,
 }
 
-/// Progress and diagnostic events emitted during long-running flash/recovery operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlashEvent {
     Log(String),
@@ -118,7 +115,6 @@ pub enum FlashEvent {
     },
 }
 
-/// Summary passed to the confirmation callback immediately before erasing sectors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlashPlan {
     pub device_path: String,
@@ -133,7 +129,6 @@ pub struct FlashPlan {
     pub flash_size: u32,
 }
 
-/// Parameters for read-only HID-only dry-run verification (`run_dry_run`).
 #[derive(Debug, Clone)]
 pub struct DryRunOptions {
     pub selector: DeviceSelector,
@@ -161,7 +156,6 @@ impl Default for DryRunOptions {
     }
 }
 
-/// Structured result of `run_dry_run`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DryRunReport {
     pub device_path: String,
@@ -188,7 +182,6 @@ pub struct DryRunReport {
     pub bytes: Vec<u8>,
 }
 
-/// Parameters for live SPI NOR flashing (`run_flash`).
 #[derive(Debug, Clone)]
 pub struct FlashOptions {
     pub selector: DeviceSelector,
@@ -205,7 +198,6 @@ pub struct FlashOptions {
     pub reenum_timeout_secs: f64,
 }
 
-/// Structured result of a verified `run_flash` execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlashReport {
     pub device_path: String,
@@ -300,7 +292,6 @@ pub fn check_target_id_match(
 }
 
 impl<T: Transport> Device<T> {
-    /// Write one byte to XDATA (`addr >= 0x0100`) via `0xB6`.
     pub fn write_xdata_u8(&mut self, addr: u16, value: u8) -> Result<(), ChipError> {
         let rep = encode_flash_report(FlashCmd::WriteData { addr, value }, self.info.framing)?;
         self.transport.send_flash_cmd(&rep)?;
@@ -545,7 +536,6 @@ impl<T: Transport> Device<T> {
         Ok(())
     }
 
-    /// Erase one 4 KiB SPI NOR sector containing `offset` via `0xFB`.
     pub fn erase_sector_4k(&mut self, offset: u32) -> Result<(), ChipError> {
         let aligned = offset & !0xFFF;
         let rep = encode_flash_report(
@@ -556,14 +546,12 @@ impl<T: Transport> Device<T> {
         Ok(())
     }
 
-    /// Program 4 bytes to SPI NOR flash at 24-bit `offset` via `0x34`.
     pub fn write_flash_4(&mut self, offset: u32, data: [u8; 4]) -> Result<(), ChipError> {
         let rep = encode_flash_report(FlashCmd::WriteFlash4 { offset, data }, self.info.framing)?;
         self.transport.send_flash_cmd(&rep)?;
         Ok(())
     }
 
-    /// Program 1 byte to SPI NOR flash at 24-bit `offset` via `0xF6`.
     pub fn write_flash_1(&mut self, offset: u32, value: u8) -> Result<(), ChipError> {
         let rep = encode_flash_report(FlashCmd::WriteFlash1 { offset, value }, self.info.framing)?;
         self.transport.send_flash_cmd(&rep)?;
@@ -720,7 +708,6 @@ impl<T: Transport> Device<T> {
             }
         }
 
-        // Final fallback: 0xF6 1-byte programming.
         for (ofs, &byte_val) in data.iter().enumerate() {
             if byte_val != 0xFF {
                 self.write_flash_1(ofs as u32, byte_val)?;
@@ -1532,7 +1519,6 @@ where
         return Err(ChipError::BackupRequired);
     }
 
-    // Step 1: Strictly validate target image completely BEFORE touching USB.
     let img_info = validate_flash_image(&opts.image_bytes)?;
     on_event(FlashEvent::Log(format!(
         "Image validated: {} ({} B, {}/{}, hsum=0x{:04X}, csum=0x{:04X}, sha256={})",
@@ -1554,8 +1540,6 @@ where
         None
     };
 
-    // Step 2: Open initial device, probe silicon identity, and run family + target-ID guards
-    // BEFORE sending 0xFC 0x01.
     let transport = backend.open_selector(&opts.selector)?;
     let dev = Device::probe(transport)?;
     if dev.info().family == ChipFamily::V1 {
@@ -1594,7 +1578,6 @@ where
         .filter(|p| !p.is_empty())
         .map(ToOwned::to_owned);
 
-    // Step 3: Enter HID-only mode and configure SPI pads/controller.
     let (mut dev, _origin) = enter_hid_only(
         backend,
         dev,
@@ -1632,7 +1615,6 @@ where
         });
     }
 
-    // Step 4: Verify current live flash matches backup BEFORE erasing anything.
     let mut backup_verified = false;
     if !opts.force_skip_backup_check {
         let backup_bytes = opts
@@ -1688,7 +1670,6 @@ where
         return Err(ChipError::Aborted("aborted by user before erasing"));
     }
 
-    // Step 5: Erase only required 4 KiB sectors via 0xFB + verify sector 0 is 0xFF*8.
     for idx in 0..num_sectors {
         dev.erase_sector_4k((idx * SECTOR_SIZE) as u32)?;
     }
@@ -1697,7 +1678,6 @@ where
     }
     on_event(FlashEvent::Log(format!("Erased {num_sectors} sector(s).")));
 
-    // Step 6: Write image (Report 3 -> 0x34 -> 0xF6).
     let write_method = dev.write_flash(&opts.image_bytes, opts.write_mode, on_event)?;
     on_event(FlashEvent::Log(format!(
         "Wrote {} bytes via {}.",
@@ -1705,7 +1685,6 @@ where
         write_method.as_str()
     )));
 
-    // Step 7: Full 100% readback SHA-256 verification.
     let (readback, readback_method, rb_warns) =
         dev.read_flash_checked(0, img_info.size as u32, |done, total| {
             on_event(FlashEvent::Progress {

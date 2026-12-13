@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Shared test fixtures: USB/UVC/UAC/HID setup builders, descriptor constants,
-//! HDMI mode vectors, Annex K Q-tables, EDID builders/validators, and deterministic PRNG.
-
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -13,33 +10,27 @@ use ms213x_proto::edid::{EDID_HEADER, block_checksum_valid};
 
 use crate::EmuError;
 
-/// SPI NOR write/erase opcodes forbidden during read-only / normal capture runs.
 pub const FORBIDDEN_SPI_OPS: [u8; 8] = [0x01, 0x02, 0x06, 0x20, 0x52, 0x60, 0xC7, 0xD8];
 
-/// Default synthetic JEDEC ID returned by `SpiNor` (`W25Q80` / 1 MiB).
 pub const JEDEC_1M: [u8; 3] = [0xEF, 0x40, 0x14];
 
-/// Expected SS default UVC VS_PROBE block (26 bytes) for flat V2 MS2131.
 pub const SS_DEFAULT_PROBE: [u8; 26] = [
     0x00, 0x00, 0x01, 0x01, 0x15, 0x16, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x48, 0x3F, 0x00, 0x00, 0x3C, 0x00, 0x00,
 ];
 
-/// Recovery / HID-only configuration descriptor (27 bytes).
 pub const CFG_DESC_RECOVERY: [u8; 27] = [
     0x09, 0x02, 0x1B, 0x00, 0x01, 0x01, 0x00, 0x80, 0x40, //
     0x09, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, //
     0x09, 0x21, 0x10, 0x01, 0x21, 0x01, 0x22, 0x36, 0x00, //
 ];
 
-/// Non-S unnumbered 8-byte HID report descriptor (`hid_report_alt`, 23 bytes).
 pub const HID_REPORT_ALT: [u8; 23] = [
     0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
     0x15, 0x00, 0x26, 0xFF, 0x00, 0x19, 0x01, 0x29, 0x02, //
     0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, 0xC0, //
 ];
 
-/// Numbered Report ID 1/2/3 HID report descriptor (`hid_report_vs`, 54 bytes).
 pub const HID_REPORT_VS: [u8; 54] = [
     0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
     0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x08, 0x09, 0x01, 0xB1,
@@ -51,29 +42,24 @@ pub const HID_REPORT_VS: [u8; 54] = [
     0xC0,
 ];
 
-/// USB 3.0 BOS descriptor (22 bytes).
 pub const BOS_DESC: [u8; 22] = [
     0x05, 0x0F, 0x16, 0x00, 0x02, //
     0x07, 0x10, 0x02, 0x06, 0x00, 0x00, 0x00, //
     0x0A, 0x10, 0x03, 0x00, 0x0E, 0x00, 0x01, 0x00, 0x00, 0x00, //
 ];
 
-/// Flat MS2131 SuperSpeed device descriptor (18 bytes).
 pub const DEV_DESC_M1_SS: [u8; 18] = [
     0x12, 0x01, 0x20, 0x03, 0xEF, 0x02, 0x01, 0x09, //
     0x5F, 0x34, 0x31, 0x21, 0x00, 0x31, 0x01, 0x02, 0x03, 0x01, //
 ];
 
-/// Flat MS2131 High-Speed device descriptor (18 bytes).
 pub const DEV_DESC_M1_HS: [u8; 18] = [
     0x12, 0x01, 0x00, 0x02, 0xEF, 0x02, 0x01, 0x40, //
     0x5F, 0x34, 0x31, 0x21, 0x00, 0x21, 0x01, 0x02, 0x03, 0x01, //
 ];
 
-/// Flat MS2131 device qualifier descriptor (10 bytes).
 pub const DEV_QUAL_DESC_M1: [u8; 10] = [0x0A, 0x06, 0x00, 0x02, 0xEF, 0x02, 0x01, 0x40, 0x01, 0x00];
 
-/// Flat MS2131 SuperSpeed configuration descriptor (720 bytes).
 #[rustfmt::skip]
 pub const CFG_DESC_M1_SS: [u8; 720] = [
     // [0..8] Configuration Descriptor (wTotalLength = 720 = 0x02D0, 504 mA)
@@ -167,7 +153,6 @@ pub const CFG_DESC_M1_SS: [u8; 720] = [
     0x06, 0x30, 0x00, 0x00, 0x40, 0x00,
 ];
 
-/// Flat MS2131 High-Speed configuration descriptor (652 bytes).
 #[rustfmt::skip]
 pub const CFG_DESC_M1_HS: [u8; 652] = [
     // [0..8] Configuration Descriptor (wTotalLength = 652 = 0x028C, 500 mA)
@@ -251,7 +236,6 @@ pub const CFG_DESC_M1_HS: [u8; 652] = [
     0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x10,
 ];
 
-/// Deterministic SplitMix64 PRNG for repeatable randomized IRQ/stress suites.
 #[derive(Debug, Clone, Copy)]
 pub struct SplitMix64 {
     state: u64,
@@ -280,37 +264,31 @@ impl SplitMix64 {
     }
 }
 
-/// Little-endian 16-bit read from `buf` at `addr`.
 #[inline]
 pub fn r16(buf: &[u8], addr: usize) -> u16 {
     u16::from_le_bytes([buf[addr], buf[addr + 1]])
 }
 
-/// Big-endian 16-bit read from `buf` at `addr`.
 #[inline]
 pub fn r16_be(buf: &[u8], addr: usize) -> u16 {
     u16::from_be_bytes([buf[addr], buf[addr + 1]])
 }
 
-/// Little-endian 24-bit read from `buf` at `addr`.
 #[inline]
 pub fn r24(buf: &[u8], addr: usize) -> u32 {
     u32::from(buf[addr]) | (u32::from(buf[addr + 1]) << 8) | (u32::from(buf[addr + 2]) << 16)
 }
 
-/// Little-endian 32-bit read from `buf` at `addr`.
 #[inline]
 pub fn get_le32(buf: &[u8], addr: usize) -> u32 {
     u32::from_le_bytes([buf[addr], buf[addr + 1], buf[addr + 2], buf[addr + 3]])
 }
 
-/// Little-endian 32-bit write into `buf` at `addr`.
 #[inline]
 pub fn put_le32(buf: &mut [u8], addr: usize, val: u32) {
     buf[addr..addr + 4].copy_from_slice(&val.to_le_bytes());
 }
 
-/// Encode a UTF-16LE USB string descriptor (`[len, 0x03, utf16le...]`).
 pub fn utf16_desc(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(2 + text.len() * 2);
     out.push(0);
@@ -322,7 +300,6 @@ pub fn utf16_desc(text: &str) -> Vec<u8> {
     out
 }
 
-/// Build a standard `GET_DESCRIPTOR` SETUP packet.
 pub const fn gd(dtype: u8, idx: u8, length: u16, lang: u16) -> [u8; 8] {
     [
         0x80,
@@ -336,7 +313,6 @@ pub const fn gd(dtype: u8, idx: u8, length: u16, lang: u16) -> [u8; 8] {
     ]
 }
 
-/// Build a HID `SET_REPORT` SETUP packet + OUT payload.
 pub fn hid_set(wval: u16, iface: u8, payload: &[u8]) -> ([u8; 8], Vec<u8>) {
     let len = payload.len() as u16;
     let setup = [
@@ -352,7 +328,6 @@ pub fn hid_set(wval: u16, iface: u8, payload: &[u8]) -> ([u8; 8], Vec<u8>) {
     (setup, payload.to_vec())
 }
 
-/// Build a HID `GET_REPORT` SETUP packet.
 pub const fn hid_get(wval: u16, iface: u8, length: u16) -> [u8; 8] {
     [
         0xA1,
@@ -366,7 +341,6 @@ pub const fn hid_get(wval: u16, iface: u8, length: u16) -> [u8; 8] {
     ]
 }
 
-/// Build a UVC class-specific `GET_*` SETUP packet.
 pub const fn uvc_get(req: u8, cs: u8, entity: u8, iface: u8, length: u16, wval_lo: u8) -> [u8; 8] {
     [
         0xA1,
@@ -380,7 +354,6 @@ pub const fn uvc_get(req: u8, cs: u8, entity: u8, iface: u8, length: u16, wval_l
     ]
 }
 
-/// Build a UVC class-specific `SET_CUR` SETUP packet + OUT payload.
 pub fn uvc_set(cs: u8, entity: u8, iface: u8, payload: &[u8], wval_lo: u8) -> ([u8; 8], Vec<u8>) {
     let len = payload.len() as u16;
     let setup = [
@@ -396,7 +369,6 @@ pub fn uvc_set(cs: u8, entity: u8, iface: u8, payload: &[u8], wval_lo: u8) -> ([
     (setup, payload.to_vec())
 }
 
-/// Build a UAC class-specific `GET_*` SETUP packet.
 pub const fn uac_get(req: u8, cs: u8, entity: u8, iface: u8, length: u16, ch: u8) -> [u8; 8] {
     [
         0xA1,
@@ -410,7 +382,6 @@ pub const fn uac_get(req: u8, cs: u8, entity: u8, iface: u8, length: u16, ch: u8
     ]
 }
 
-/// Build a UAC class-specific `SET_CUR` SETUP packet + OUT payload.
 pub fn uac_set(cs: u8, entity: u8, payload: &[u8], iface: u8, ch: u8) -> ([u8; 8], Vec<u8>) {
     let len = payload.len() as u16;
     let setup = [
@@ -426,7 +397,6 @@ pub fn uac_set(cs: u8, entity: u8, payload: &[u8], iface: u8, ch: u8) -> ([u8; 8
     (setup, payload.to_vec())
 }
 
-/// Build a standard `SET_INTERFACE` SETUP packet.
 pub const fn set_if_req(iface: u8, alt: u16) -> [u8; 8] {
     [
         0x01,
@@ -440,12 +410,10 @@ pub const fn set_if_req(iface: u8, alt: u16) -> [u8; 8] {
     ]
 }
 
-/// Build a standard `GET_INTERFACE` SETUP packet.
 pub const fn get_if_req(iface: u8) -> [u8; 8] {
     [0x81, 0x0A, 0x00, 0x00, iface, 0x00, 0x01, 0x00]
 }
 
-/// Build a 26-byte UVC `VS_PROBE` / `VS_COMMIT` payload.
 pub fn make_vs_probe(fmt: u8, frame: u8, interval: u32, hint: u16) -> [u8; 26] {
     let mut buf = [0u8; 26];
     buf[0..2].copy_from_slice(&hint.to_le_bytes());
@@ -455,14 +423,12 @@ pub fn make_vs_probe(fmt: u8, frame: u8, interval: u32, hint: u16) -> [u8; 26] {
     buf
 }
 
-/// Build a 26-byte UVC `VS_PROBE` / `VS_COMMIT` payload with `wCompQuality` at offset 14.
 pub fn make_vs_probe_q(fmt: u8, frame: u8, interval: u32, quality: u16) -> [u8; 26] {
     let mut buf = make_vs_probe(fmt, frame, interval, 0);
     buf[14..16].copy_from_slice(&quality.to_le_bytes());
     buf
 }
 
-/// Parse a USB configuration descriptor into `(offset, slice)` TLV records.
 pub fn parse_tlv(desc: &[u8]) -> Result<Vec<(usize, Vec<u8>)>, EmuError> {
     let mut pos = 0usize;
     let mut out = Vec::new();
@@ -480,7 +446,6 @@ pub fn parse_tlv(desc: &[u8]) -> Result<Vec<(usize, Vec<u8>)>, EmuError> {
     Ok(out)
 }
 
-/// Encode a 16-byte SPI flash USB string override slot.
 pub fn encode_str_slot(text: Option<&str>) -> [u8; 16] {
     let mut slot = [0xFFu8; 16];
     if let Some(s) = text {
@@ -492,7 +457,6 @@ pub fn encode_str_slot(text: Option<&str>) -> [u8; 16] {
     slot
 }
 
-/// Build the synthetic 64 KiB V2 SPI NOR flash image used by `emu_m1`..`emu_m3`.
 pub fn make_synth_v2_flash(video: &str, audio: &str, serial: [u8; 8]) -> Vec<u8> {
     let mut buf = vec![0xFFu8; 0x10000];
     buf[0..2].copy_from_slice(&[0x3C, 0xC3]);
@@ -508,12 +472,10 @@ pub fn make_synth_v2_flash(video: &str, audio: &str, serial: [u8; 8]) -> Vec<u8>
     buf
 }
 
-/// Default synthetic V2 SPI NOR flash (`"Open2131"`, serial `1..=8`).
 pub fn make_default_synth_v2_flash() -> Vec<u8> {
     make_synth_v2_flash("Open2131", "Open2131", [1, 2, 3, 4, 5, 6, 7, 8])
 }
 
-/// Non-blank 128 KiB flash seeded with a distinct serial (`emu_cfg` / `emu_m4`).
 pub fn make_flash_with_serial(v3: bool) -> Vec<u8> {
     let mut buf = vec![0xFFu8; 0x20000];
     if v3 {
@@ -524,7 +486,6 @@ pub fn make_flash_with_serial(v3: bool) -> Vec<u8> {
     buf
 }
 
-/// Synthetic HDMI RX mode register vector (`src_detect`, `avi_rcv`, `(addr, val32)` list).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HdmiModeSpec {
     pub src_detect: u8,
@@ -533,7 +494,6 @@ pub struct HdmiModeSpec {
 }
 
 impl HdmiModeSpec {
-    /// Clone this mode spec and apply `(addr, val32)` overrides.
     pub fn with_overrides(&self, avi_rcv: bool, overrides: &[(u16, u32)]) -> Self {
         let mut regs = self.regs.clone();
         for &(addr, val) in overrides {
@@ -551,8 +511,6 @@ impl HdmiModeSpec {
     }
 }
 
-/// Look up a named synthetic HDMI RX mode (`1080p60_rgb`, `720p60_dvi`, `4k30_y444`,
-/// `4k60_y420`, `480p60_rgb`, `720p60_hdmi`, `1440p60_rgb`, `1366x768_hi_clk`, `4k30_y444_vsif`).
 pub fn hdmi_mode(name: &str) -> Option<HdmiModeSpec> {
     let spec = match name {
         "1080p60_rgb" => HdmiModeSpec {
@@ -791,7 +749,6 @@ const K2_ZIGZAG16: [u32; 16] = [
     26, 47, 99, 66, 56, 66, 99, 99,
 ];
 
-/// Expected 128-byte zigzag MJPEG Q-table row for quality `q` (non-S & MS2131S).
 pub fn expected_qtab_row(q: u32) -> [u8; 128] {
     let scale = if q < 50 { 5000 / q } else { 200 - 2 * q };
     let qv = |v: u32| -> u8 { ((v * scale + 50) / 100).clamp(1, 255) as u8 };
@@ -843,7 +800,6 @@ const CHROMA_RASTER_BASE: [u32; 64] = [
     99, 99, 99, 99, 99, 99, 99, 99,
 ];
 
-/// Expected 128-byte raster MJPEG Q-table row for `idx in 0..=3` (MS2130S).
 pub fn expected_qtab_raster_row(idx: usize) -> [u8; 128] {
     let qscale = |vals: &[u32; 64], q: u32, dst: &mut [u8]| {
         let s = if q < 50 { 5000 / q } else { 200 - 2 * q };
@@ -863,14 +819,12 @@ pub fn expected_qtab_raster_row(idx: usize) -> [u8; 128] {
     out
 }
 
-/// Finalize the 128-byte EDID block checksum in byte `[127]`.
 pub fn edid_fix_checksum(mut blk: [u8; 128]) -> [u8; 128] {
     let sum: u8 = blk[..127].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
     blk[127] = 0u8.wrapping_sub(sum);
     blk
 }
 
-/// Parameters for building a valid EDID 1.3 Block 0 with 1 DTD + Range Limits + Monitor Name.
 #[derive(Debug, Clone, Copy)]
 pub struct BaseEdidParams {
     pub ext_count: u8,
@@ -904,7 +858,6 @@ impl Default for BaseEdidParams {
     }
 }
 
-/// Build a valid 128-byte EDID 1.3 Block 0.
 pub fn build_base_edid_block0(p: BaseEdidParams) -> [u8; 128] {
     let mut b = [0u8; 128];
     b[0..8].copy_from_slice(&EDID_HEADER);
@@ -967,7 +920,6 @@ pub fn build_base_edid_block0(p: BaseEdidParams) -> [u8; 128] {
     edid_fix_checksum(b)
 }
 
-/// Dirty 4K60 HDMI 2.0 256 B sink EDID exercising every EDID filter rule.
 pub fn build_dirty_hdmi20_edid_256() -> Vec<u8> {
     let blk0 = build_base_edid_block0(BaseEdidParams {
         ext_count: 1,
@@ -1008,7 +960,6 @@ pub fn build_dirty_hdmi20_edid_256() -> Vec<u8> {
     out
 }
 
-/// 384 B E-DDC sink: Block 0 (`ext=2`) + Block 1 (`0xF0` Block Map) + Block 2 (CTA-861 Rev 3).
 pub fn build_eddc_blockmap_384() -> Vec<u8> {
     let dirty = build_dirty_hdmi20_edid_256();
     let mut b0 = [0u8; 128];
@@ -1028,7 +979,6 @@ pub fn build_eddc_blockmap_384() -> Vec<u8> {
     out
 }
 
-/// Valid 128 B DVI sink EDID (`ext=0`, 1920x1080@60).
 pub fn build_dvi_edid_128() -> Vec<u8> {
     build_base_edid_block0(BaseEdidParams {
         ext_count: 0,
@@ -1039,7 +989,6 @@ pub fn build_dvi_edid_128() -> Vec<u8> {
     .to_vec()
 }
 
-/// Resolve `firmware/src/edid.c` from an optional `--fw-dir` or current working directory.
 pub fn resolve_fw_dir(fw_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(d) = fw_dir {
         return Some(d.to_path_buf());
@@ -1055,7 +1004,6 @@ pub fn resolve_fw_dir(fw_dir: Option<&Path>) -> Option<PathBuf> {
     .find(|cand| cand.join("src/edid.c").is_file())
 }
 
-/// Parse `fallback_edid[256]` directly from `firmware/src/edid.c`.
 pub fn load_edid_ref(fw_dir: Option<&Path>) -> Result<Vec<u8>, EmuError> {
     let dir = resolve_fw_dir(fw_dir).ok_or_else(|| {
         EmuError::Assertion("could not locate firmware/src/edid.c (pass --fw-dir)".into())
@@ -1079,7 +1027,6 @@ pub fn load_edid_ref(fw_dir: Option<&Path>) -> Result<Vec<u8>, EmuError> {
         .ok_or_else(|| EmuError::Assertion("missing '};' in fallback_edid initializer".into()))?;
     let raw_body = &after_open[..brace_close];
 
-    // Strip C block comments (/* ... */) and line comments (// ...).
     let mut cleaned = String::with_capacity(raw_body.len());
     let bytes = raw_body.as_bytes();
     let mut i = 0usize;
@@ -1100,8 +1047,6 @@ pub fn load_edid_ref(fw_dir: Option<&Path>) -> Result<Vec<u8>, EmuError> {
         }
     }
 
-    // Resolve `#if MS_IS_S_SERIES && MS_UAC_6CH ... #else ... #endif` blocks
-    // for the default (2ch) build, rejecting any unexpected preprocessor lines.
     let mut filtered = String::with_capacity(cleaned.len());
     let mut in_uac6ch_if = false;
     let mut in_else = false;
@@ -1172,8 +1117,6 @@ pub fn load_edid_ref(fw_dir: Option<&Path>) -> Result<Vec<u8>, EmuError> {
     Ok(vals)
 }
 
-/// Run external `edid-decode --check` on raw EDID bytes (stdin).
-/// When `forbid_warnings` is true, also rejects any `"Warnings:"` line.
 pub fn run_edid_decode_check(
     edid_bytes: &[u8],
     label: &str,
@@ -1222,7 +1165,6 @@ pub fn run_edid_decode_check(
     Ok(combined)
 }
 
-/// Locate the built `ms213x` CLI binary via `$MS213X`, common target dirs, or `$PATH`.
 pub fn find_ms213x(fw_dir: Option<&Path>) -> Option<PathBuf> {
     if let Ok(p) = env::var("MS213X") {
         let pb = PathBuf::from(p);
@@ -1260,7 +1202,6 @@ pub fn find_ms213x(fw_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
-/// Locate `s51` or `ucsim_51` in `$PATH`.
 pub fn find_s51() -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) {
         &["s51.exe", "ucsim_51.exe"]

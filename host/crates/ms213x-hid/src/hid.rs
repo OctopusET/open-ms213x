@@ -250,8 +250,6 @@ fn matches_id_filter(
     known_present
 }
 
-/// Collect candidate MacroSilicon HID nodes from OS enumeration metadata without opening
-/// any HID device node.
 fn collect_candidates(
     api: &HidApi,
     custom_vid: Option<u16>,
@@ -526,7 +524,6 @@ pub fn enumerate_devices(
     enumerate_devices_filtered(&selector)
 }
 
-/// Hardware HID transport backed by `hidapi` (`linux-native` hidraw on Linux).
 pub struct HidTransport {
     device: HidDevice,
     info: DeviceInfo,
@@ -660,7 +657,6 @@ impl HidTransport {
                     .map_err(|e| TransportError::Hid(format!("failed to open {path}: {e}")))
             },
             |dev| {
-                // Mandatory pre-command descriptor inspection (zero USB control writes).
                 let mut desc = [0u8; MAX_DESC_BUF];
                 let desc_len = dev.get_report_descriptor(&mut desc).map_err(|e| {
                     TransportError::Hid(format!("get_report_descriptor failed: {e}"))
@@ -672,7 +668,6 @@ impl HidTransport {
         Self::from_opened(device, info, dinfo)
     }
 
-    /// Open a specific previously discovered `hidraw` node directly without re-enumerating.
     pub fn open_node(node: &DeviceInfo) -> Result<Self, TransportError> {
         let api = HidApi::new().map_err(|e| TransportError::Hid(e.to_string()))?;
         let cpath = CString::new(node.path.as_str())
@@ -980,7 +975,6 @@ impl UnifiedTransport {
         Self::open_node(&node)
     }
 
-    /// Open a previously discovered `DeviceInfo` node via its matching backend.
     pub fn open_node(node: &DeviceInfo) -> Result<Self, TransportError> {
         match node.transport_kind {
             TransportKind::Hidraw => Ok(Self::Hid(HidTransport::open_node(node)?)),
@@ -1094,7 +1088,6 @@ impl Transport for UnifiedTransport {
     }
 }
 
-/// Real OS hardware backend combining `hidapi` (`hidraw`) and `nusb` (`usbfs`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealBackend;
 
@@ -1248,7 +1241,6 @@ mod tests {
         .unwrap();
         assert_eq!(handle, "/dev/hidraw10");
 
-        // Sorted path order puts /dev/hidraw0 at index 0 and /dev/hidraw10 at index 1.
         let by_index = DeviceSelector {
             index: Some(1),
             ..Default::default()
@@ -1339,12 +1331,10 @@ mod tests {
     fn merge_dedups_hidraw_vs_usbfs_and_keeps_unclaimed_recovery_node() {
         let hid_node = make_candidate(0x2133, ChipModel::Ms2131s, "SER31S", "/dev/hidraw0");
 
-        // Duplicate usbfs view of the same physical device must be dropped in favor of hidraw.
         let mut dup_usb = hid_node.clone();
         dup_usb.transport_kind = TransportKind::Usbfs;
         dup_usb.path = "/dev/bus/usb/001/002".into();
 
-        // Separate unclaimed 345f:0001 on another port must be kept.
         let mut rec_usb =
             make_candidate(0x0001, ChipModel::Ms213xRomV3, "", "/dev/bus/usb/001/009");
         rec_usb.model_guess = None;
@@ -1377,7 +1367,6 @@ mod tests {
 
     #[test]
     fn merge_dedups_non_linux_portless_hidraw_and_preserves_multi_board_0001() {
-        // Non-Linux normal-mode device: hidapi node has no port_key(), nusb node has bus-port.
         let mut mac_hid = make_candidate(
             0x2133,
             ChipModel::Ms2131s,
@@ -1401,7 +1390,6 @@ mod tests {
         assert_eq!(single[0].transport_kind, TransportKind::Hidraw);
         assert_eq!(single[0].path, mac_hid.path);
 
-        // Distinct multi-board 345f:0001 Usbfs recovery nodes on separate ports are both kept.
         let mut rec_a = make_candidate(0x0001, ChipModel::Ms213xRomV3, "", "usb://14:6:0");
         rec_a.model_guess = None;
         rec_a.family_guess = None;
@@ -1438,8 +1426,6 @@ mod tests {
             2
         );
 
-        // Even if one 345f:0001 is claimed by portless hidapi, a second distinct 345f:0001 Usbfs
-        // recovery board is still preserved.
         let mut rec_hid = rec_a.clone();
         rec_hid.transport_kind = TransportKind::Hidraw;
         rec_hid.path = "IOService:/AppleUSBXHCI/IOHIDDevice@2".into();
@@ -1467,14 +1453,10 @@ mod tests {
 
     #[test]
     fn vendor_hid_interface_accepts_ff00_on_any_iface_and_preserves_linux_fallbacks() {
-        // Explicit vendor usage page 0xFF00 is accepted on any interface number
-        // (including non-4 vendor HID interfaces on multi-interface S-series builds).
         for iface in [-1, 0, 1, 2, 3, 4, 5, 6] {
             assert!(is_vendor_hid_interface(iface, 0xFF00));
         }
 
-        // Unreported usage page (0) preserves Linux normal-mode IF 4, recovery IF 0, and -1,
-        // while rejecting unrelated interfaces.
         assert!(is_vendor_hid_interface(-1, 0));
         assert!(is_vendor_hid_interface(0, 0));
         assert!(is_vendor_hid_interface(4, 0));
@@ -1482,7 +1464,6 @@ mod tests {
             assert!(!is_vendor_hid_interface(iface, 0));
         }
 
-        // Standard/non-vendor usage pages are always rejected, even on IF 0 or IF 4.
         for usage_page in [0x0001u16, 0x000C, 0xFF01, 0xFFFF] {
             for iface in [-1, 0, 4, 5] {
                 assert!(!is_vendor_hid_interface(iface, usage_page));
@@ -1492,8 +1473,6 @@ mod tests {
 
     #[test]
     fn prefer_vendor_usage_page_ranks_and_disambiguates_multi_interface_s_series() {
-        // Linux multi-interface S-series on the same USB port: fallback usage_page=0 has an
-        // alphabetically earlier path, while vendor usage_page=0xFF00 is on IF 5.
         let mut fallback = make_candidate(0x2132, ChipModel::Ms2130s, "SER30S", "/dev/hidraw0");
         fallback.interface_number = 4;
         fallback.usage_page = 0;
@@ -1503,7 +1482,6 @@ mod tests {
         vendor.usage_page = 0xFF00;
         vendor.hid_phys = Some("usb-0000:00:14.0-1/input5".into());
 
-        // Ranking puts usage_page == 0xFF00 ahead of 0 regardless of path order.
         let ranked = filter_candidates(
             vec![fallback.clone(), vendor.clone()],
             &DeviceSelector::default(),
@@ -1513,7 +1491,6 @@ mod tests {
         assert_eq!(ranked[0].usage_page, 0xFF00);
         assert_eq!(ranked[1].path, "/dev/hidraw0");
 
-        // Selection and dedup pick the 0xFF00 node cleanly without AmbiguousDevice.
         let chosen = select_single_device(
             vec![fallback.clone(), vendor.clone()],
             &DeviceSelector::default(),
@@ -1526,7 +1503,6 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].path, "/dev/hidraw5");
 
-        // Explicit --path still selects the fallback node if specifically requested.
         let explicit = select_single_device(
             vec![fallback.clone(), vendor.clone()],
             &DeviceSelector {
@@ -1537,7 +1513,6 @@ mod tests {
         .unwrap();
         assert_eq!(explicit.path, "/dev/hidraw0");
 
-        // Portless macOS/Windows multi-interface S-series (with or without serial): 0xFF00 wins.
         for serial in [Some("MACSER".to_string()), None] {
             let mut win_zero = make_candidate(
                 0x2132,
@@ -1564,8 +1539,6 @@ mod tests {
             assert_eq!(picked.usage_page, 0xFF00);
         }
 
-        // Single fallback Linux normal (IF 4) and recovery (IF 0) nodes with usage_page=0 survive
-        // when no 0xFF00 sibling exists.
         let only_fallback =
             select_single_device(vec![fallback.clone()], &DeviceSelector::default()).unwrap();
         assert_eq!(only_fallback.path, "/dev/hidraw0");
@@ -1577,8 +1550,6 @@ mod tests {
         assert_eq!(only_rec.path, "/dev/hidraw2");
         assert_eq!(only_rec.interface_number, 0);
 
-        // Two distinct physical devices (different USB ports), one 0xFF00 and one 0, must remain
-        // ambiguous so a second attached board is never silently ignored.
         let mut board_b = fallback;
         board_b.path = "/dev/hidraw9".into();
         board_b.usb_port = Some("1-2".into());
@@ -1614,7 +1585,6 @@ mod tests {
         assert_eq!(dinfo.report3_payload_len, Some(4096));
         assert_eq!(dinfo.report3_wire_len(), Some(4097));
 
-        // Read with 4096-byte wire length passes a 4096-byte buffer directly.
         let mut out_4096 = [0u8; BULK_REPORT_LEN];
         let mut seen_read_len = 0usize;
         let got = read_bulk_report3_with(4096, 4095, &mut out_4096, |wire| {
@@ -1631,7 +1601,6 @@ mod tests {
         assert_eq!(out_4096[1], 0x3C);
         assert_eq!(out_4096[4095], 0xC3);
 
-        // Read with 4097-byte wire length passes a 4097-byte buffer and unpacks [0..4096].
         let mut out_4097 = [0u8; BULK_REPORT_LEN];
         let mut seen_read_len_4097 = 0usize;
         let got = read_bulk_report3_with(4097, 4095, &mut out_4097, |wire| {
@@ -1649,7 +1618,6 @@ mod tests {
         assert_eq!(out_4097[1], 0xA5);
         assert_eq!(out_4097[4095], 0x5A);
 
-        // Short transfer and wrong Report ID fail cleanly on 4097-byte wire transfers too.
         let mut err_buf = [0u8; BULK_REPORT_LEN];
         let short_err = read_bulk_report3_with(4097, 16, &mut err_buf, |wire| {
             assert_eq!(wire.len(), 4097);
@@ -1677,7 +1645,6 @@ mod tests {
             })
         ));
 
-        // Write with 4096-byte wire length sends 4096 bytes untouched.
         let mut payload = [0xFFu8; BULK_REPORT_LEN];
         payload[0] = BULK_REPORT_ID;
         payload[1] = 0x12;
@@ -1694,7 +1661,6 @@ mod tests {
         assert_eq!(sent_4096[1], 0x12);
         assert_eq!(sent_4096[4095], 0x34);
 
-        // Write with 4097-byte wire length pads byte 4096 with 0xFF (SPI NOR erased value).
         let mut sent_4097 = Vec::new();
         write_bulk_report3_with(4097, &payload, |wire| {
             sent_4097 = wire.to_vec();
@@ -1748,7 +1714,6 @@ mod tests {
             .open(&path)
             .expect("open second fd");
 
-        // Immediate acquisition succeeds and blocks a concurrent non-blocking lock.
         acquire_exclusive_flock(&waiter, &path_str, Duration::from_millis(100)).unwrap();
         assert!(matches!(
             holder.try_lock_shared(),
@@ -1756,13 +1721,11 @@ mod tests {
         ));
         waiter.unlock().unwrap();
 
-        // Held past timeout returns TransportError::Lock instead of hanging.
         holder.lock().unwrap();
         let err =
             acquire_exclusive_flock(&waiter, &path_str, Duration::from_millis(40)).unwrap_err();
         assert!(matches!(err, TransportError::Lock { .. }));
 
-        // Transient holder releasing within timeout allows clean acquisition.
         let rel = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(35));
             holder.unlock().unwrap();
@@ -1771,7 +1734,6 @@ mod tests {
         rel.join().unwrap();
         waiter.unlock().unwrap();
 
-        // Optional backing usbfs lock: missing path degrades gracefully; locked path errors.
         let missing = dir.join("does_not_exist");
         assert!(
             acquire_optional_usb_lock(&missing.to_string_lossy(), Duration::from_millis(50))

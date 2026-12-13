@@ -29,7 +29,6 @@ fn format_spi_gated(pin_mux: u8, spim_cfg: u8) -> String {
     )
 }
 
-/// High-level device operation errors.
 #[derive(Debug, Error)]
 pub enum ChipError {
     #[error(transparent)]

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! End-to-end MSCF offline patching, HID `0xA0`, RGB24 bypass, and UVC XU suite.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,7 +25,6 @@ use crate::fixtures::{
 use crate::periph::{ChipModelConfig, HostStep, StepOutcome, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
 
-/// CLI arguments for `ms213x-emu cfg`.
 #[derive(Debug, Clone, Args)]
 pub struct CfgArgs {
     #[arg(long)]
@@ -242,7 +239,6 @@ fn run_emu(
     run_profile(code, flash_bytes, script, opts)
 }
 
-/// Verify every `EA=0` critical section inside `_cfg_apply_pending` in `cfg.asm` is <= 48 insns.
 fn check_cfg_apply_ea0_static(map_path: &Path) -> Result<usize, EmuError> {
     let asm_path = super::variant_sibling(map_path, "cfg.asm");
     let text = fs::read_to_string(&asm_path).map_err(|source| EmuError::IoPath {
@@ -420,7 +416,6 @@ fn check_offline_patch_and_fallback(
         )));
     }
 
-    // Build offline-patched .bin: mutate MSCF fields + fallback_edid byte + checksums.
     let mut patched_bin = bin_bytes.to_vec();
     let p_mscf = HEADER_LEN + mscf_off;
     let mut new_body = [0u8; 24];
@@ -440,7 +435,6 @@ fn check_offline_patch_and_fallback(
     let new_crc = crc16_ccitt_false(&patched_bin[p_mscf..p_mscf + 46]);
     patched_bin[p_mscf + 46..p_mscf + 48].copy_from_slice(&new_crc.to_le_bytes());
 
-    // Mutate fallback_edid monitor name ('O' -> 'P' at offset 102) and fix Block 0 checksum.
     let p_edid = HEADER_LEN + edid_addr;
     let mut edid_mut = patched_bin[p_edid..p_edid + 256].to_vec();
     if edid_mut[102] != b'O' {
@@ -482,7 +476,6 @@ fn check_offline_patch_and_fallback(
     let iso_ctl: usize = if v3 { 0xF720 } else { 0xF120 };
     let iso_pkt: usize = if v3 { 0xF72A } else { 0xF12A };
 
-    // 1A. SS boot of patched .bin
     let mut script_ss = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
@@ -701,7 +694,6 @@ fn check_offline_patch_and_fallback(
         ));
     }
 
-    // 1B. HS boot of patched .bin: verify V2 reversed-8 vs S forward-8 serial convention!
     let res_hs = run_emu(
         &patched_code,
         &flash_bytes,
@@ -721,7 +713,6 @@ fn check_offline_patch_and_fallback(
         )));
     }
 
-    // 1C. Corrupt MSCF CRC -> safe hard fallback (cfg_source = 2), RESET_RAM stays on 2.
     let mut bad_bin = patched_bin;
     bad_bin[p_mscf + 46] ^= 0x01;
     repack_container_checksums(&mut bad_bin, v3);
@@ -827,7 +818,6 @@ fn check_hid_0xa0_and_recovery(
         HostStep::wait(60_000),
         HostStep::snapshot("before_a0"),
     ];
-    // 1. GET_INFO + GET_INFO2 + GET_LIVE + GET_DEFAULT + tail padding (ofs=22) + out-of-range (ofs=24)
     script.extend(hid_cfg_steps(
         "info0",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
@@ -873,7 +863,6 @@ fn check_hid_0xa0_and_recovery(
         4,
     ));
 
-    // 2. Invalid subcommands, bad keys, out-of-range values, unsupported SPDIF
     script.extend(hid_cfg_steps(
         "sub_bad",
         [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
@@ -985,7 +974,6 @@ fn check_hid_0xa0_and_recovery(
         script.push(HostStep::snapshot("spdif_on"));
     }
 
-    // 3. Valid SET_KEY runtime HW side effects
     script.extend(hid_cfg_steps(
         "set_raw0",
         [0xA0, 0x03, 1, 0, 0, 0, 0, 0],
@@ -1033,7 +1021,6 @@ fn check_hid_0xa0_and_recovery(
         4,
     ));
 
-    // TX chip runtime edid_mode toggle (0 -> sink EDID -> 1 -> fallback EDID)
     let edid_cap: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
     if has_tx {
         let fsm_addr = sym_u16(syms, "_edid_fsm_state")?;
@@ -1092,7 +1079,6 @@ fn check_hid_0xa0_and_recovery(
         script.push(HostStep::sink_hpd(false, None));
     }
 
-    // 4. RESET_RAM restores compiled defaults and cfg_source == 0
     script.extend(hid_cfg_steps(
         "reset",
         [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
@@ -1279,7 +1265,6 @@ fn check_hid_0xa0_and_recovery(
         return Err(EmuError::Assertion("RESET_RAM verification failed".into()));
     }
 
-    // 5. P2.1==0 boots normal, then 0xFC 0x01 enters 345f:0001 HID-only on OFFLINE-PATCHED image
     let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
     let fc_payload: Vec<u8> = if v3 {
         vec![1, 0xFC, 0x01, 0, 0, 0, 0, 0, 0]
@@ -1390,7 +1375,6 @@ fn check_hid_0xa0_and_recovery(
     Ok(())
 }
 
-/// Regressions for auto RGB24 bypass VEHC, idle PLL3 / YCbCr restart, and raw_bypass=2.
 fn check_s_rgb24_bypass_regressions(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -1443,7 +1427,6 @@ fn check_s_rgb24_bypass_regressions(
     script.push(HostStep::wait(60_000));
     script.push(HostStep::ep7_in(500_000));
 
-    // Case 1: Lock 1080p60_rgb, commit RGB24 1080p -> auto bypass PATH=0x20.
     script.push(HostStep::hdmi_mode("1080p60_rgb", false));
     script.push(HostStep::hdmi_wait_cond(
         "lock_rgb",
@@ -1500,7 +1483,6 @@ fn check_s_rgb24_bypass_regressions(
     script.push(HostStep::wait(1_000_000));
     script.push(HostStep::snapshot("m1_pu_reenter"));
 
-    // Case 2: Scaled RGB24 720p (PATH=0x02) + raw_bypass_mode=2 + sharpness=1
     script.push(uvc_set_step(
         "c_rgb_720",
         2,
@@ -1526,7 +1508,6 @@ fn check_s_rgb24_bypass_regressions(
     script.push(HostStep::wait(500_000));
     script.push(HostStep::snapshot("m3_raw0"));
 
-    // Case 3: Non-bypassable live RGB24 on 4k30_y444 (30->60Hz slow path 0x01)
     script.push(HostStep::hdmi_unplug());
     script.push(HostStep::hdmi_wait_cond("u_y444", is_unplugged, 1_500_000));
     script.push(uvc_set_step(
@@ -1578,7 +1559,6 @@ fn check_s_rgb24_bypass_regressions(
     ));
     script.push(HostStep::snapshot("m2b_after"));
 
-    // Case 4: Idle RGB24 (CLEAR_FEATURE(HALT, 0x83) -> video_running=0)
     script.push(HostStep::control_in(
         "vs_stop",
         [0x02, 0x01, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00],
@@ -1625,7 +1605,6 @@ fn check_s_rgb24_bypass_regressions(
     let res = run_emu(code, &flash_bytes, script, true, 4, 0xFF, 36_000_000)?;
     let marks = f620_marks.lock().expect("lock");
 
-    // Verify auto RGB24 bypass VEHC and PU neutrality edge.
     let xm1_pre = &res.snapshot("m1_before")?.x;
     let xm1_post = &res.snapshot("m1_after")?.x;
     if xm1_pre[0x1F00] != 0x20
@@ -1666,7 +1645,6 @@ fn check_s_rgb24_bypass_regressions(
         )));
     }
 
-    // Verify scaled RGB24 raw_bypass_mode=2 toggle.
     let xm3 = &res.snapshot("m3_raw2")?.x;
     let xm3_off = &res.snapshot("m3_raw0")?.x;
     if xm3[0x1F00] != 0x02
@@ -1680,7 +1658,6 @@ fn check_s_rgb24_bypass_regressions(
         return Err(EmuError::Assertion(format!("{target} M3 regression")));
     }
 
-    // Verify non-bypassable YCbCr RGB24 does not spuriously restart.
     let xm2b = &res.snapshot("m2b_after")?.x;
     if xm2b[vrun_addr] != 1
         || xm2b[0x1F00] != 0x01
@@ -1691,7 +1668,6 @@ fn check_s_rgb24_bypass_regressions(
         )));
     }
 
-    // Verify idle RGB24 keeps clocks/PLLs gated off without spurious restart or 0xF00D loss.
     let xm2a_pre = &res.snapshot("m2a_idle_before")?.x;
     let xm2a_post = &res.snapshot("m2a_idle_after")?.x;
     if xm2a_pre[vrun_addr] != 0
@@ -1822,7 +1798,6 @@ enum V3UacMode {
     Uac6ch24,
 }
 
-/// Detect V3 UAC descriptor topology (3-alt standard vs 16-bit 6ch vs 24-bit 6ch Alt 1).
 fn detect_v3_uac_mode(cfg: &[u8], is_ss: bool) -> Result<V3UacMode, EmuError> {
     let tlvs = parse_tlv(cfg)?;
     let mut cur_if: i16 = -1;
@@ -1883,8 +1858,6 @@ fn is_v3_uac_6ch_cfg(cfg: &[u8]) -> bool {
     )
 }
 
-/// Verify V3 `bcdDevice`, serial cache-busting, and hardware audio registers for
-/// normal 3-alt, 16-bit 6ch (`0x3101`/`0x2101`, `+1`), and 24-bit 6ch (`0x3102`/`0x2102`, `+2`).
 fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<V3UacMode, EmuError> {
     let mut flash_5 = vec![0xFFu8; 0x2_0000];
     flash_5[0x018040..0x018050].copy_from_slice(b"2026112400002135");
@@ -1940,7 +1913,6 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<V3UacMode, Emu
         )));
     }
 
-    // Wraparound check ('9' -> '0' or '1') on 16-digit SPI flash serial.
     let mut flash_9 = vec![0xFFu8; 0x2_0000];
     flash_9[0x018040..0x018050].copy_from_slice(b"2026112400002139");
     let res_ss_9 = run_emu(
@@ -1958,7 +1930,6 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<V3UacMode, Emu
         )));
     }
 
-    // Blank flash fallback serial + bcdDevice at both SS and HS.
     let blank_flash = vec![0xFFu8; 0x2_0000];
     let res_ss_blank = run_emu(
         code,
@@ -2008,7 +1979,6 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<V3UacMode, Emu
         )));
     }
 
-    // Verify 6ch hardware audio registers (REG_AUD_CTRL, 0xF0BA crossbar, 0xF706 MPS).
     if matches!(mode, V3UacMode::Uac6ch16 | V3UacMode::Uac6ch24) {
         let res_aud = run_emu(
             code,
@@ -2051,7 +2021,6 @@ fn check_v3_uac_6ch_identity(code: &[u8], target: &str) -> Result<V3UacMode, Emu
     Ok(mode)
 }
 
-/// Verify optional UVC 1.0 Extension Unit (`bUnitID=4`) when `MS_CAP_UVC_XU` (`0x08`) is set.
 fn check_uvc_xu(
     code: &[u8],
     patched_code: &[u8],
@@ -2084,7 +2053,6 @@ fn check_uvc_xu(
     }
     let flash_bytes = make_flash_with_serial(v3);
 
-    // 1. HS descriptor & OTHER_SPEED_CONFIG TLV + DMA_EP0_IN_BUF headroom audit.
     let res_hs = run_emu(
         code,
         &flash_bytes,
@@ -2129,7 +2097,6 @@ fn check_uvc_xu(
         }
     }
 
-    // 2. SS descriptor + all 8 UVC requests across CS 1..8 + live HW effect + STALLs + 0 SPI writes
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("cfg", gd(2, 0, buf_cap as u16, 0)),
@@ -2273,7 +2240,6 @@ fn check_uvc_xu(
         script.push(HostStep::sink_hpd(false, None));
     }
 
-    // Negative STALL checks
     script.extend([
         HostStep::control_in("bad_unit5", uvc_get(0x81, 1, 5, 0, 1, 0)),
         HostStep::control_in("err_unit5", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
@@ -2316,7 +2282,6 @@ fn check_uvc_xu(
         ));
     }
 
-    // HID 0xA0 RESET_RAM reverts XU GET_CUR back to compiled defaults
     script.extend(hid_cfg_steps(
         "xu_reset",
         [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
@@ -2501,7 +2466,6 @@ fn check_uvc_xu(
         }
     }
 
-    // 3. Offline-patched GET_DEF verification + P2.1==0 recovery STALL check
     let patched_def: [u8; 8] = [1, 3, 1, 2, u8::from(has_spdif), 1, u8::from(has_aspect), 1];
     let mut script_pdef = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -2637,7 +2601,6 @@ fn decode_tm_from_xram(x: &[u8], tag: &str) -> Result<TelemetryMirror, EmuError>
     })
 }
 
-/// Verify V2 hardware aspect-ratio pillarbox, letterbox, 1080i, guards, and live 0xA0 toggle.
 fn check_v2_aspect_ratio(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -2682,7 +2645,6 @@ fn check_v2_aspect_ratio(
     ));
     script.push(HostStep::ep7_in(700_000));
 
-    // 1. Pillarbox (640x480 -> 1920x1080) + live 0xA0 0x03 19 toggle
     script.push(HostStep::hdmi_raw_mode("480p", m_480p));
     script.push(HostStep::hdmi_wait_cond(
         "lock_480p",
@@ -2716,7 +2678,6 @@ fn check_v2_aspect_ratio(
     script.push(HostStep::wait(80_000));
     script.push(HostStep::snapshot("pillar_on2"));
 
-    // 2. Guard: raw_bypass_mode != 0 forces full-frame even with aspect_mode == 1
     script.extend(hid_cfg_steps(
         "raw3_on",
         [0xA0, 0x03, 1, 3, 0, 0, 0, 0],
@@ -2734,7 +2695,6 @@ fn check_v2_aspect_ratio(
     script.push(HostStep::wait(80_000));
     script.push(HostStep::snapshot("after_raw_off"));
 
-    // 3. Guard: no-signal colorbar forces full-frame even with aspect_mode == 1
     script.push(HostStep::hdmi_unplug());
     script.push(HostStep::hdmi_wait_cond(
         "unplug_cb",
@@ -2743,7 +2703,6 @@ fn check_v2_aspect_ratio(
     ));
     script.push(HostStep::snapshot("guard_nosig"));
 
-    // 4. Letterbox (1920x1080 -> 1600x1200) -> 1600x900, pad_y=150
     script.push(uvc_set_step(
         "c_1600x1200",
         2,
@@ -2760,7 +2719,6 @@ fn check_v2_aspect_ratio(
     ));
     script.push(HostStep::snapshot("letterbox_1080_1600"));
 
-    // 5. 1080i interlaced input (vactive already doubled to 1080 -> NOT squashed!)
     script.push(HostStep::hdmi_unplug());
     script.push(HostStep::hdmi_wait_cond(
         "unplug_1080p",
@@ -2823,10 +2781,8 @@ fn check_v2_aspect_ratio(
         Ok(())
     };
 
-    // 1920x1080: hs=96, he=2016, vs=20, ve=1100; pillarbox 4:3 -> 1440x1080, pad_x=240
     let full_1080 = (96, 2016, 20, 1100);
     let pillar_1080 = (96 + 240, 96 + 1680, 20, 1100);
-    // 1600x1200: hs=248, he=1848, vs=20, ve=1220; letterbox 16:9 -> 1600x900, pad_y=150
     let full_1600 = (248, 1848, 20, 1220);
     let letter_1600 = (248, 1848, 20 + 150, 20 + 150 + 900);
 
@@ -2853,9 +2809,6 @@ fn check_v2_aspect_ratio(
     Ok(())
 }
 
-/// Verify live runtime EDID upload + HPD re-pulse (0xA0 0x05),
-/// 32-byte XRAM telemetry mirror (0x1F20..0x1F3F) + INT1 VSYNC counter,
-/// and 1080i field-height scaler input height across V2 and V3 targets.
 fn check_wave3a_edid_telemetry_interlace(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -2931,7 +2884,6 @@ fn check_wave3a_edid_telemetry_interlace(
         HostStep::snapshot("tm_nosig1"),
     ];
 
-    // Lock 1080p60_rgb and wait until HPD is asserted high.
     script.push(HostStep::hdmi_mode("1080p60_rgb", false));
     script.push(HostStep::hdmi_wait_cond(
         "lock_1080p",
@@ -2951,7 +2903,6 @@ fn check_wave3a_edid_telemetry_interlace(
     ));
     script.push(HostStep::snapshot("tm_1080p"));
 
-    // 1. Invalid EDID staged at 0x2100 (bad checksum) + 0xA0 0x05 1 15 -> rejected cleanly.
     script.push(HostStep::poke_xram_slice(0x2100, bad_edid));
     script.extend(hid_cfg_steps(
         "edid_bad",
@@ -2967,8 +2918,6 @@ fn check_wave3a_edid_telemetry_interlace(
     ));
     script.push(HostStep::snapshot("after_bad_edid"));
 
-    // 2. Valid custom 256 B EDID staged at 0x2100 (verifying real 0xB6 writes on key bytes)
-    //    + 0xA0 0x05 1 15 -> committed to 0xF900 & 0x2000, override=1, HPD dropped then re-asserted.
     script.push(HostStep::poke_xram_slice(0x2100, custom_edid.clone()));
     for (idx, tag) in [
         (0usize, "b6_hdr0"),
@@ -3029,7 +2978,6 @@ fn check_wave3a_edid_telemetry_interlace(
     ));
     script.push(HostStep::snapshot("edid_commit_done"));
 
-    // 3. action=2 (HPD-only pulse) drops & re-asserts HPD while keeping custom EDID and override=1.
     script.extend(hid_cfg_steps(
         "edid_pulse",
         [0xA0, 0x05, 2, 12, 0, 0, 0, 0],
@@ -3067,7 +3015,6 @@ fn check_wave3a_edid_telemetry_interlace(
     ));
     script.push(HostStep::snapshot("edid_pulse_done"));
 
-    // 4. action=0 (restore) clears edid_runtime_override and restores fallback_edid.
     script.extend(hid_cfg_steps(
         "edid_restore",
         [0xA0, 0x05, 0, 12, 0, 0, 0, 0],
@@ -3104,7 +3051,6 @@ fn check_wave3a_edid_telemetry_interlace(
     ));
     script.push(HostStep::snapshot("edid_restore_done"));
 
-    // 5. 1080i60 interlaced input: verify telemetry frame height (1080) & scaler field height (540).
     script.push(HostStep::hdmi_unplug());
     script.push(HostStep::hdmi_wait_cond(
         "unplug_1080p",
@@ -3132,7 +3078,6 @@ fn check_wave3a_edid_telemetry_interlace(
     };
     let res = run_profile(code, &flash_bytes, script, opts)?;
 
-    // Zero SPI writes during runtime EDID & telemetry operations.
     let ic0 = res.snapshot("before_w3a")?.ic;
     let spi_wr: Vec<_> = res
         .model
@@ -3147,7 +3092,6 @@ fn check_wave3a_edid_telemetry_interlace(
         )));
     }
 
-    // Verify telemetry mirror on no-signal + seq & INT1 vsync_cnt progression.
     let tm_ns0 = decode_tm_from_xram(&res.snapshot("tm_nosig0")?.x[..], "tm_nosig0")?;
     let tm_ns1 = decode_tm_from_xram(&res.snapshot("tm_nosig1")?.x[..], "tm_nosig1")?;
     if tm_ns0.ver != 1
@@ -3162,7 +3106,6 @@ fn check_wave3a_edid_telemetry_interlace(
         )));
     }
 
-    // Verify telemetry mirror on locked 1080p60_rgb.
     let tm_1080p = decode_tm_from_xram(&res.snapshot("tm_1080p")?.x[..], "tm_1080p")?;
     if tm_1080p.rx_state != 4
         || !tm_1080p.signal_present
@@ -3177,7 +3120,6 @@ fn check_wave3a_edid_telemetry_interlace(
         )));
     }
 
-    // Verify HID 0xA0 0x05 replies.
     if hid_cfg_reply(&res, "edid_bad", numbered)? != [0xA0, 0x85, 1, 15, 0, 0, 0, 0]
         || hid_cfg_reply(&res, "edid_commit", numbered)? != [0xA0, 0x85, 1, 15, 0, 0, 0, 0]
         || hid_cfg_reply(&res, "edid_pulse", numbered)? != [0xA0, 0x85, 2, 12, 0, 0, 0, 0]
@@ -3196,7 +3138,6 @@ fn check_wave3a_edid_telemetry_interlace(
     let hpd_pulse = *hc.get("pulse_hold").expect("pulse_hold");
     let hpd_restore = *hc.get("restore_hold").expect("restore_hold");
 
-    // 1. Bad EDID rejected cleanly without dropping HPD or corrupting 0xF900 / 0x2000.
     let x_bad = &res.snapshot("after_bad_edid")?.x[..];
     if hpd_after_bad != hpd_pre_bad
         || (x_bad[0xF063] & 0x08) == 0
@@ -3211,7 +3152,6 @@ fn check_wave3a_edid_telemetry_interlace(
         )));
     }
 
-    // 2. Valid custom EDID committed to 0xF900 & 0x2000, override=1, HPD dropped & re-asserted.
     let x_chold = &res.snapshot("edid_commit_hold")?.x[..];
     let x_cdone = &res.snapshot("edid_commit_done")?.x[..];
     let tm_cdone = decode_tm_from_xram(x_cdone, "edid_commit_done")?;
@@ -3229,7 +3169,6 @@ fn check_wave3a_edid_telemetry_interlace(
         )));
     }
 
-    // 3. action=2 HPD-only pulse dropped & re-asserted HPD while keeping custom EDID.
     let x_pdone = &res.snapshot("edid_pulse_done")?.x[..];
     if hpd_pulse != hpd_commit + 1
         || x_pdone[ovr_addr] != 1
@@ -3242,7 +3181,6 @@ fn check_wave3a_edid_telemetry_interlace(
         )));
     }
 
-    // 4. action=0 restore cleared edid_runtime_override and restored fallback_edid.
     let x_rdone = &res.snapshot("edid_restore_done")?.x[..];
     let tm_rdone = decode_tm_from_xram(x_rdone, "edid_restore_done")?;
     if hpd_restore != hpd_pulse + 1
@@ -3257,7 +3195,6 @@ fn check_wave3a_edid_telemetry_interlace(
         )));
     }
 
-    // 5. 1080i60 telemetry & interlaced field-height scaler input check (V2 & V3).
     let x_i = &res.snapshot("tm_1080i")?.x[..];
     let tm_i = decode_tm_from_xram(x_i, "tm_1080i")?;
     let sc_in_h_reg: usize = if v3 { 0xF612 } else { 0xF60C };
@@ -3332,8 +3269,6 @@ fn make_custom_hdmi_mode(
         ))
 }
 
-/// Verify HDR DRM InfoFrame 0x87 RX + telemetry mirror and
-/// hardware deinterlacer bypass (MSCF key 20) across both V2 and V3 targets.
 fn check_wave3b_hdr_and_deinterlace(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -3353,14 +3288,14 @@ fn check_wave3b_hdr_and_deinterlace(
     let is_unplugged = WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
     let is_hdr_valid = WaitCond::new(move |c, _m| c.x[hdr_valid_addr] == 1);
 
-    // Exact #725 silicon capture vector: ver=0x01, len=0x1A, cks=0x5C, eotf=0x02 (PQ/HDR10)
+    // PQ/HDR10 DRM InfoFrame capture vector (ver=0x01, len=0x1A, cks=0x5C, eotf=0x02).
     let mut drm_pq = [0u8; 32];
     drm_pq[0] = 0x01;
     drm_pq[1] = 0x1A;
     drm_pq[4] = 0x5C;
     drm_pq[5] = 0x02;
     let mut drm_bad = drm_pq;
-    drm_bad[4] ^= 0x01; // corrupt InfoFrame checksum
+    drm_bad[4] ^= 0x01;
 
     let m_1080i = make_1080i_mode()?;
     let fmt_idx: u8 = if v3 { 3 } else { 1 }; // V3 NV12 (0x1F00==0x10 -> 0xF582 & 0xFE82), V2 YUY2
@@ -3391,7 +3326,6 @@ fn check_wave3b_hdr_and_deinterlace(
     ));
     script.push(HostStep::ep7_in(500_000));
 
-    // 1. HDR DRM InfoFrame 0x87 RX + Telemetry Mirror
     script.push(HostStep::hdmi_mode("1080p60_rgb", false));
     script.push(HostStep::hdmi_wait_cond(
         "lock_sdr",
@@ -3423,7 +3357,6 @@ fn check_wave3b_hdr_and_deinterlace(
     script.push(HostStep::wait(80_000));
     script.push(HostStep::snapshot("tm_hdr_unplug"));
 
-    // 2. Deinterlace bypass (key 20) on 1080i60: default auto -> bypass(1) -> auto(0) + range err(2)
     script.push(HostStep::hdmi_raw_mode("1080i60", m_1080i));
     script.push(HostStep::hdmi_wait_cond("lock_1080i", is_locked, 3_000_000));
     script.push(HostStep::wait(80_000));
@@ -3456,7 +3389,6 @@ fn check_wave3b_hdr_and_deinterlace(
 
     let res = run_emu(code, &flash_bytes, script, v3, 4, 0xFF, 28_000_000)?;
 
-    // Verify HDR DRM RX & Telemetry Mirror
     let tm_sdr = decode_tm_from_xram(&res.snapshot("tm_sdr")?.x[..], "tm_sdr")?;
     let tm_bad = decode_tm_from_xram(&res.snapshot("tm_hdr_bad")?.x[..], "tm_hdr_bad")?;
     let x_pq = &res.snapshot("tm_hdr_pq")?.x[..];
@@ -3485,7 +3417,6 @@ fn check_wave3b_hdr_and_deinterlace(
         )));
     }
 
-    // Verify deinterlace bypass replies & live HW register flips
     if hid_cfg_reply(&res, "deint_set1", numbered)? != [0xA0, 0x83, 20, 1, 0, 0, 0, 0]
         || hid_cfg_reply(&res, "deint_set0", numbered)? != [0xA0, 0x83, 20, 0, 0, 0, 0, 0]
         || hid_cfg_reply(&res, "deint_oor2", numbered)? != [0xA0, 0x83, 20, 0, 0, 0, 0, 2]
@@ -3523,8 +3454,6 @@ fn check_wave3b_hdr_and_deinterlace(
     Ok(())
 }
 
-/// Verify V2 ultrawide post-Stage-A write-rate check (2560x1080@60, 3440x1440@50/60)
-/// and Pixel-Repetition display aspect ratio correction (1440x240p & 1440x480i with PR=1).
 fn check_v2_wave3b_ultrawide_and_pr(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -3610,7 +3539,6 @@ fn check_v2_wave3b_ultrawide_and_pr(
 
     let res = run_emu(code, &flash_bytes, script, false, 4, 0xFF, 38_000_000)?;
 
-    // Check ultrawide post-Stage-A write-rate window widths
     for (tag, exp_in_w, exp_win_w, exp_win_h, exp_disp) in [
         ("uw_2560_60", 2560u16, 1920u16, 810u16, (1920u16, 810u16)),
         ("uw_3440_50", 3440, 1920, 804, (1920, 804)),
@@ -3649,7 +3577,6 @@ fn check_v2_wave3b_ultrawide_and_pr(
     Ok(())
 }
 
-/// Clone `code` and patch MSCF `nosig_mode` (offset +22) and `raw_bypass_mode` (offset +23) + CRC.
 fn patch_code_nosig_raw(
     code: &[u8],
     v3: bool,
@@ -3673,7 +3600,6 @@ fn patch_code_nosig_raw(
     Ok(patched)
 }
 
-/// DWC3 EP7 bulk-stream protocol hardening regressions across V2 and V3.
 fn check_wave4b_dwc3_ep7_hardening(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -3695,9 +3621,6 @@ fn check_wave4b_dwc3_ep7_hardening(
     let code_hold = patch_code_nosig_raw(code, v3, 1, 0)?;
     let code_cb = patch_code_nosig_raw(code, v3, 0, 0)?;
 
-    // 1. hold_stream live resume:
-    // nosig_mode=hold_stream (no HDMI) -> VS_COMMIT -> Ep7In (NRDY) -> switch nosig_mode=colorbar
-    // -> assert ZERO CLEARSTALL on EP7 -> STARTTRANSFER emits ERDY -> Ep7In succeeds (stream_live=1, ISO_CTL=0x89).
     let mut script_e1 = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -3774,9 +3697,6 @@ fn check_wave4b_dwc3_ep7_hardening(
         )));
     }
 
-    // 2. Rapid open/close before XferInProgress:
-    // SET_CONFIGURATION(1) -> CLEAR_FEATURE(HALT, 0x83) while stream_live==0 && ep7_xfer_active==true
-    // -> assert ENDTRANSFER precedes CLEARSTALL -> STARTTRANSFER -> Ep7In succeeds.
     let script_e2 = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -3823,9 +3743,6 @@ fn check_wave4b_dwc3_ep7_hardening(
         )));
     }
 
-    // 3. Multi-cycle Stream #1 -> CLEAR_FEATURE(HALT) -> VS_COMMIT -> Stream #2 & #3 (x3):
-    // Assert ENDTRANSFER (ISO_CTL==0x89) -> ISO_PKT_SIZE16=0x80 -> ISO_CTL=0x80 -> CLEARSTALL -> STARTTRANSFER,
-    // sblk_fifo_dirty cleared, NO 2nd CLEARSTALL on VS_COMMIT.
     let mut script_e3 = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -3935,9 +3852,6 @@ fn check_wave4b_dwc3_ep7_hardening(
         )));
     }
 
-    // 4. Mid-stream VS_COMMIT format switch without CLEAR_FEATURE(HALT):
-    // Stream #1 1080p YUYV (video_running==1) -> VS_COMMIT 720p MJPEG -> main loop ticks
-    // -> assert full restart (mjpeg_enabled == 1 + scaler updated to 1280x720, 0 DWC3 violations).
     let is_locked = WaitCond::new(move |c, _| {
         c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[mute_reg] & 1) == 0
     });
@@ -4022,9 +3936,6 @@ fn check_wave4b_dwc3_ep7_hardening(
     Ok(())
 }
 
-/// Verify HDCP (`0xE0FC[9]`) and GCP AVMUTE (`0xE380[1]`) telemetry mirror bits (`0x1F31[7:6]`),
-/// and when compiled with `-Dnosig=hud` (`_hud_active` present), verify V3 diagnostic HUD
-/// SDRAM rendering, HDCP red alert transition, and clean exit on live HDMI signal lock.
 fn check_hdcp_telemetry_and_hud(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -4046,7 +3957,6 @@ fn check_hdcp_telemetry_and_hud(
     ];
 
     if let (Some(ha), Some(hd)) = (hud_act_addr, hud_drawn_addr) {
-        // Start 1080p YUY2 stream with no signal to exercise HUD rendering.
         script.push(uvc_set_step(
             "c_hud",
             2,
@@ -4065,13 +3975,11 @@ fn check_hdcp_telemetry_and_hud(
         script.push(HostStep::snapshot("hud_nosig"));
     }
 
-    // Lock clean 1080p60 RGB signal: HDCP & AVMUTE bits must be 0, HUD must exit.
     script.push(HostStep::hdmi_mode("1080p60_rgb", false));
     script.push(HostStep::hdmi_wait_cond("lock_clean", is_locked, 3_000_000));
     script.push(HostStep::wait(200_000));
     script.push(HostStep::snapshot("tm_clean"));
 
-    // Assert HDCP encryption status (REG_HDCP_STS 0xE0FC bit 9 = 0x0200).
     script.push(HostStep::poke_xram(0xE0FD, 0x02));
     if let (Some(ha), Some(hd)) = (hud_act_addr, hud_drawn_addr) {
         script.push(HostStep::hdmi_wait_cond(
@@ -4088,13 +3996,11 @@ fn check_hdcp_telemetry_and_hud(
     }
     script.push(HostStep::snapshot("tm_hdcp"));
 
-    // Clear HDCP and assert GCP AVMUTE (REG_PDEC_GCP_AVMUTE 0xE380 bit 1 = 0x02).
     script.push(HostStep::poke_xram(0xE0FD, 0x00));
     script.push(HostStep::poke_xram(0xE380, 0x02));
     script.push(HostStep::wait(2_000_000));
     script.push(HostStep::snapshot("tm_avmute"));
 
-    // Clear GCP AVMUTE and verify clean restore.
     script.push(HostStep::poke_xram(0xE380, 0x00));
     if let Some(ha) = hud_act_addr {
         script.push(HostStep::hdmi_wait_cond(
@@ -4197,7 +4103,6 @@ fn check_hdcp_telemetry_and_hud(
     Ok(false)
 }
 
-/// Run the MSCF + HID `0xA0` + UVC XU end-to-end suite.
 pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     if crc16_ccitt_false(b"123456789") != 0x29B1 {
         return Err(EmuError::Assertion(

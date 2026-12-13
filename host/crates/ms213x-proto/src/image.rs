@@ -42,7 +42,6 @@ pub const FLASH_SERIAL_OFFSET_V2: usize = 0x0FC40;
 pub const FLASH_SERIAL_OFFSET_V3: usize = 0x18040;
 pub const FLASH_SERIAL_LEN: usize = 8;
 
-/// Container storage magic class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MagicClass {
@@ -74,7 +73,6 @@ impl MagicClass {
     }
 }
 
-/// High-level firmware container classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContainerKind {
@@ -179,21 +177,18 @@ pub struct HeaderInfo {
     pub audio_slot: StringSlot,
 }
 
-/// Decoded EDID summary along with its byte offset in the image.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageEdidMatch {
     pub offset: usize,
     pub summary: EdidSummary,
 }
 
-/// Per-unit 8-digit decimal serial found in a full SPI flash dump.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlashSerial {
     pub offset: usize,
     pub serial: String,
 }
 
-/// Inspection summary for a V3b 10 KiB 4bpp OSD splash slot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OsdSlotInfo {
     pub slot: u8,
@@ -209,7 +204,6 @@ pub struct OsdSlotInfo {
     pub preceding_pad_clean: bool,
 }
 
-/// Complete offline firmware container inspection report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageReport {
     pub file_size: usize,
@@ -235,13 +229,11 @@ pub struct ImageReport {
     pub mscf: Option<MscfBlob>,
 }
 
-/// Compute 16-bit wrapping byte sum (`sum(bytes) & 0xFFFF`).
 pub fn sum16(bytes: &[u8]) -> u16 {
     let total: u32 = bytes.iter().map(|&b| u32::from(b)).sum();
     (total & 0xFFFF) as u16
 }
 
-/// Compute lowercase hexadecimal SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut s = String::with_capacity(64);
@@ -539,7 +531,6 @@ fn inspect_osd_slot(data: &[u8], slot: u8, offset: usize, pad_start: usize) -> O
     })
 }
 
-/// Parse and verify a MacroSilicon firmware image or raw SPI flash dump.
 pub fn parse_image(data: &[u8]) -> Result<ImageReport, ProtoError> {
     if data.len() < HEADER_LEN + TRAILER_LEN {
         return Err(ProtoError::ImageTooShort {
@@ -650,7 +641,6 @@ pub fn parse_image(data: &[u8]) -> Result<ImageReport, ProtoError> {
     })
 }
 
-/// Strict pre-flash validation summary for a `3C C3` SPI NOR firmware container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlashImageInfo {
     pub size: usize,
@@ -798,7 +788,6 @@ pub fn validate_flash_image(data: &[u8]) -> Result<FlashImageInfo, ProtoError> {
     })
 }
 
-/// Extract raw EDID blocks from the code region of a parsed image.
 pub fn extract_image_edids(data: &[u8]) -> Result<Vec<(usize, Vec<u8>)>, ProtoError> {
     let report = parse_image(data)?;
     let code = &data[report.code_offset..report.trailer_offset];
@@ -808,7 +797,6 @@ pub fn extract_image_edids(data: &[u8]) -> Result<Vec<(usize, Vec<u8>)>, ProtoEr
         .collect())
 }
 
-/// Header options for packing a `3C C3` V2 flat or V3/V3b banked SPI NOR container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackOptions<'a> {
     pub vid: u16,
@@ -834,7 +822,6 @@ impl Default for PackOptions<'_> {
     }
 }
 
-/// Summary returned by [`roundtrip_verify`] when unpack + repack matches byte-for-byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoundtripReport {
     pub kind: ContainerKind,
@@ -1003,7 +990,6 @@ pub fn pack_v3(
     Ok(out)
 }
 
-/// Unpack a V2/V3/V3b `3C C3` container, repack from scratch, and verify byte equality.
 pub fn roundtrip_verify(data: &[u8]) -> Result<RoundtripReport, ProtoError> {
     if data.len() < HEADER_LEN + TRAILER_LEN {
         return Err(ProtoError::ImageTooShort {
@@ -1134,7 +1120,6 @@ pub fn roundtrip_verify(data: &[u8]) -> Result<RoundtripReport, ProtoError> {
     )))
 }
 
-/// Scaling mode when fitting an arbitrary RGBA image into the 260x77 V3b OSD canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OsdFit {
@@ -1271,13 +1256,11 @@ pub fn encode_osd_4bpp_from_rgba(
         )));
     }
 
-    // 1. Alpha-composite over black + Rec.709 luma.
     let mut src_luma = Vec::with_capacity(pixel_count);
     for px in rgba.as_chunks::<4>().0 {
         src_luma.push(rgba_pixel_to_luma(px[0], px[1], px[2], px[3]));
     }
 
-    // 2. Two-pass separable resize onto 260x77 black canvas.
     let (dst_w, dst_h, off_x, off_y) = compute_osd_rect(width, height, fit);
     let mut horiz = vec![0.0f32; dst_w * h];
     for y in 0..h {
@@ -1298,7 +1281,6 @@ pub fn encode_osd_4bpp_from_rgba(
         }
     }
 
-    // 3. Quantize 0..255 -> 0..15 (optional Floyd-Steinberg dithering within active image rect).
     let mut nibbles = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT];
     if dither {
         let x_end = off_x + dst_w;
@@ -1331,7 +1313,6 @@ pub fn encode_osd_4bpp_from_rgba(
         }
     }
 
-    // 4. Pack 4bpp matching firmware/src/osd.c: high nibble = even x, low nibble = odd x.
     let mut out = [0u8; OSD_LOGO_RAW_LEN];
     let row_bytes = OSD_LOGO_WIDTH / 2;
     for y in 0..OSD_LOGO_HEIGHT {
@@ -1347,7 +1328,6 @@ pub fn encode_osd_4bpp_from_rgba(
     Ok(out)
 }
 
-/// Decode PNG image bytes into tightly packed 8-bit RGBA (`width * height * 4` bytes).
 #[cfg(feature = "osd-png")]
 pub fn decode_png_to_rgba8(png_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ProtoError> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
@@ -1565,7 +1545,6 @@ mod tests {
 
     #[test]
     fn parse_synthetic_v1_v2_full_dump_serial_and_corrupt_checksum() {
-        // 1. V1 EEPROM image (5A A5 magic, 8 KiB code, hook byte 0x01, VID:PID 534d:2109).
         let v1_code_len = 0x2000usize;
         let mut v1 = vec![0xFFu8; HEADER_LEN + v1_code_len + TRAILER_LEN];
         v1[0..12].copy_from_slice(&[
@@ -1584,7 +1563,6 @@ mod tests {
         assert_eq!(r_v1.header.vid, Some(0x534D));
         assert_eq!(r_v1.header.pid, Some(0x2109));
 
-        // 2. Full 64 KiB V2 SPI flash dump with Open2131 string slots, compile date, and 0xFC40 serial.
         let v2_code_len = 0xC000usize;
         let mut full_v2 = vec![0xFFu8; 0x10000];
         full_v2[0..12].copy_from_slice(&[
@@ -1612,7 +1590,6 @@ mod tests {
         assert_eq!(ser.offset, FLASH_SERIAL_OFFSET_V2);
         assert_eq!(ser.serial, "12345678");
 
-        // 3. Corrupt V2 image: exact size, valid header checksum, corrupted code byte.
         let mut corrupt = vec![0xFFu8; HEADER_LEN + 0x4000 + TRAILER_LEN];
         corrupt[0..12].copy_from_slice(&[
             0x3C, 0xC3, 0x40, 0x00, 0x34, 0x5F, 0x21, 0x30, 0x80, 0x00, 0x00, 0x00,
@@ -1626,7 +1603,6 @@ mod tests {
         assert!(!r_corrupt.code_checksum_ok);
         assert_eq!(r_corrupt.header.build_stamp.to_string(), "2023-04-22");
 
-        // 4. V3b image with both OSD Slot 0 (0x1A000) and Slot 1 (0x1F000).
         let (two_osd, _, _) =
             make_synthetic_v3_image(OSD_SLOT1_PADDED_END, 2, [0x14, 0x19, 0x0C, 0x13]);
         let r_osd2 = parse_image(&two_osd).unwrap();
@@ -1709,7 +1685,6 @@ mod tests {
 
     #[test]
     fn validate_flash_image_accepts_v2_v3a_v3b_and_checks_hsum_0x0b() {
-        // V2 valid with MSCF (MS2131).
         let v2_code_len = 0x4200usize;
         let mut v2 = vec![0xFFu8; HEADER_LEN + v2_code_len + TRAILER_LEN];
         v2[0..12].copy_from_slice(&[
@@ -1726,7 +1701,6 @@ mod tests {
         assert!(!info.has_osd);
         assert_eq!(info.mscf.as_ref().unwrap().target_id, TARGET_MS2131);
 
-        // Changing stamp byte 0x0C must NOT invalidate hsum, while changing byte 0x0B MUST.
         let mut stamp_mut = v2.clone();
         stamp_mut[0x0C] ^= 0x01;
         validate_flash_image(&stamp_mut).unwrap();
@@ -1741,7 +1715,6 @@ mod tests {
             })
         );
 
-        // V3a and V3b (116,736 B and 137,216 B) valid.
         let (v3a, _, _) = make_synthetic_v3_image(V3_TRAILER_END, 0, [0x14, 0x1A, 0x05, 0x15]);
         let info_v3a = validate_flash_image(&v3a).unwrap();
         assert_eq!(info_v3a.family, ChipFamily::V3);
@@ -1765,7 +1738,6 @@ mod tests {
 
     #[test]
     fn validate_flash_image_rejects_corrupt_mirror_bounds_and_mscf_mismatch() {
-        // Bad magic (V1 EEPROM is not flashable as 3C C3).
         let mut bad_magic = vec![0xFFu8; HEADER_LEN + 0x1000 + TRAILER_LEN];
         bad_magic[0..2].copy_from_slice(&[0x5A, 0xA5]);
         assert_eq!(
@@ -1773,7 +1745,6 @@ mod tests {
             Err(ProtoError::UnknownContainerMagic(0x5A, 0xA5))
         );
 
-        // V2 code_len == 0 and > 0xFC00 rejected.
         for bad_len in [0x0000u16, 0xFC01u16] {
             let mut img = vec![0xFFu8; HEADER_LEN + 0x100 + TRAILER_LEN];
             img[0..2].copy_from_slice(&[0x3C, 0xC3]);
@@ -1784,7 +1755,6 @@ mod tests {
             );
         }
 
-        // Broken V3 mirror (B0:FFD0..FFFF != C:7FD0..7FFF) rejected even with valid checksums.
         let (mut bad_mirror, _, _) =
             make_synthetic_v3_image(V3_TRAILER_END, 0, [0x14, 0x1A, 0x05, 0x15]);
         bad_mirror[HEADER_LEN + V3_BANK0_MIRROR_DST] ^= 0x55;
@@ -1799,7 +1769,6 @@ mod tests {
             Err(ProtoError::V3MirrorMismatch)
         );
 
-        // Bad MSCF CRC rejected.
         let mut bad_crc = vec![0xFFu8; HEADER_LEN + 0x2000 + TRAILER_LEN];
         bad_crc[0..12].copy_from_slice(&[
             0x3C, 0xC3, 0x20, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x00,
@@ -1815,7 +1784,6 @@ mod tests {
             Err(ProtoError::MscfBadCrc { .. })
         ));
 
-        // MSCF S-series cap_flags mismatch on V2 container rejected.
         let mut bad_cap = vec![0xFFu8; HEADER_LEN + 0x2000 + TRAILER_LEN];
         bad_cap[0..12].copy_from_slice(&[
             0x3C, 0xC3, 0x20, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x00,
@@ -1831,7 +1799,6 @@ mod tests {
             Err(ProtoError::MscfFamilyMismatch(_))
         ));
 
-        // MSCF V2 target_id in V3 banked container rejected.
         let (mut bad_target, _, _) =
             make_synthetic_v3_image(V3_TRAILER_END, 0, [0x14, 0x1A, 0x05, 0x15]);
         bad_target[HEADER_LEN + 0x0100..HEADER_LEN + 0x0100 + 48]
@@ -1849,7 +1816,6 @@ mod tests {
 
     #[test]
     fn pack_v2_pack_v3_and_roundtrip_verify_match_layout() {
-        // V2 flat pack + roundtrip
         let code_v2 = vec![0xA5u8; 0x1234];
         let opts = PackOptions {
             vid: 0x345F,
@@ -1877,16 +1843,13 @@ mod tests {
         assert_eq!(rep_v2.header.video_slot.value.as_deref(), Some("Open2131"));
         assert_eq!(rep_v2.header.audio_slot.value.as_deref(), Some("OpenAudio"));
 
-        // Corrupting trailer must fail roundtrip_verify.
         let mut corrupt_v2 = packed_v2.clone();
         *corrupt_v2.last_mut().unwrap() ^= 0x01;
         assert!(roundtrip_verify(&corrupt_v2).is_err());
 
-        // V2 rejects 0x8000 (reserved for V3) and 0 / > 0xFC00.
         assert!(pack_v2(&vec![0xFFu8; 0x8000], &PackOptions::default()).is_err());
         assert!(pack_v2(&[], &PackOptions::default()).is_err());
 
-        // V3a banked pack + mirror + roundtrip.
         let mut code_v3 = vec![0xFFu8; V3_BANKED_CODE_LEN];
         code_v3[0..16].fill(0x11);
         for (i, b) in code_v3[V3_COMMON_MIRROR_SRC..V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN]
@@ -1908,12 +1871,10 @@ mod tests {
         assert_eq!(rt_v3a.len_field, 0x8000);
         assert!(rt_v3a.is_v3);
 
-        // V3 rejects non-0xFF bytes already in B0:FFD0..FFFF before mirror copy.
         let mut bad_b0 = code_v3.clone();
         bad_b0[V3_BANK0_MIRROR_DST] = 0x00;
         assert!(pack_v3(&bad_b0, &PackOptions::default(), None).is_err());
 
-        // V3b + 10,010 B OSD pack + roundtrip.
         let osd = vec![0x5Au8; OSD_BYTE_LEN];
         let packed_v3b = pack_v3(&code_v3, &PackOptions::default(), Some(&osd)).unwrap();
         assert_eq!(packed_v3b.len(), OSD_SLOT0_PADDED_END);
@@ -1941,9 +1902,6 @@ mod tests {
 
     #[test]
     fn encode_osd_4bpp_nibble_order_and_all_16_levels_match_firmware() {
-        // 260x77 image where every pixel (x, y) encodes a known 4-bit nibble.
-        // Verifies high nibble = even x, low nibble = odd x, row stride = 130 B,
-        // matching firmware/src/osd.c.
         let mut rgba = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT * 4];
         let mut expected = [0u8; OSD_LOGO_RAW_LEN];
         let row_bytes = OSD_LOGO_WIDTH / 2;
@@ -1975,7 +1933,6 @@ mod tests {
         .unwrap();
         assert_eq!(encoded, expected);
 
-        // Explicit asymmetric nibble check at (x=0, y=0) = 0xA, (x=1, y=0) = 0x3 -> 0xA3.
         let mut asym = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT * 4];
         asym[0..4].copy_from_slice(&[0xA * 17, 0xA * 17, 0xA * 17, 255]);
         asym[4..8].copy_from_slice(&[0x3 * 17, 0x3 * 17, 0x3 * 17, 255]);
@@ -2027,7 +1984,6 @@ mod tests {
     fn encode_osd_4bpp_contain_letterbox_pillarbox_and_stretch() {
         let row_bytes = OSD_LOGO_WIDTH / 2;
 
-        // 1. Wide 520x50 white banner -> Contain letterboxes top/bottom black, Stretch fills all.
         let wide_rgba = vec![255u8; 520 * 50 * 4];
         let wide_contain =
             encode_osd_4bpp_from_rgba(520, 50, &wide_rgba, OsdFit::Contain, false).unwrap();
@@ -2044,7 +2000,6 @@ mod tests {
             encode_osd_4bpp_from_rgba(520, 50, &wide_rgba, OsdFit::Stretch, false).unwrap();
         assert!(wide_stretch.iter().all(|&b| b == 0xFF));
 
-        // 2. Square 77x77 white image -> Contain pillarboxes left/right black (off_x = 91).
         let sq_rgba = vec![255u8; 77 * 77 * 4];
         let sq_contain =
             encode_osd_4bpp_from_rgba(77, 77, &sq_rgba, OsdFit::Contain, false).unwrap();
@@ -2110,7 +2065,6 @@ mod tests {
             "dithered mean {mean} should approximate 128/17"
         );
 
-        // Contain + dither must keep black pillarbox margins exact 0.
         let mut sq_mid = vec![0u8; 77 * 77 * 4];
         for px in sq_mid.as_chunks_mut::<4>().0 {
             *px = [128, 128, 128, 255];
@@ -2124,7 +2078,6 @@ mod tests {
             assert!(row[84..].iter().all(|&b| b == 0));
         }
 
-        // Invalid dimensions and mismatched buffer lengths must fail cleanly.
         assert!(matches!(
             encode_osd_4bpp_from_rgba(0, 10, &[], OsdFit::Contain, false),
             Err(ProtoError::InvalidOsdInput(_))
@@ -2146,7 +2099,6 @@ mod tests {
             *b = ((i * 7 + 3) & 0xFF) as u8;
         }
 
-        // 1. Valid V3b (116,736 B) patches slot 0 while preserving header, code, trailer, and pad.
         let (orig_v3b, _, _) =
             make_synthetic_v3_image(OSD_SLOT0_PADDED_END, 1, [0x14, 0x1A, 0x05, 0x15]);
         let mut patched = orig_v3b.clone();
@@ -2165,7 +2117,6 @@ mod tests {
         assert!(rep.header_checksum_ok && rep.code_checksum_ok);
         assert_eq!(rep.osd_slots[0].sha256, sha256_hex(&new_slot0));
 
-        // 2. Rejects V2 flat image.
         let mut v2 = pack_v2(&vec![0x55u8; 0x1000], &PackOptions::default()).unwrap();
         assert!(matches!(
             patch_v3b_osd_slot0(&mut v2, &new_slot0),
@@ -2175,7 +2126,6 @@ mod tests {
             })
         ));
 
-        // 3. Rejects V3a exact image (98,356 B, no OSD).
         let (mut v3a_exact, _, _) =
             make_synthetic_v3_image(V3_TRAILER_END, 0, [0x14, 0x1A, 0x05, 0x15]);
         assert!(matches!(
@@ -2186,7 +2136,6 @@ mod tests {
             })
         ));
 
-        // 4. Rejects V3a 256 KiB dump with blank OSD slot.
         let (mut v3a_dump, _, _) = make_synthetic_v3_image(0x40000, 0, [0x14, 0x1A, 0x05, 0x15]);
         assert!(matches!(
             patch_v3b_osd_slot0(&mut v3a_dump, &new_slot0),
@@ -2196,7 +2145,6 @@ mod tests {
             })
         ));
 
-        // 5. Rejects corrupt V3b image without modifying slot 0.
         let mut corrupt_v3b = orig_v3b.clone();
         corrupt_v3b[HEADER_LEN] ^= 0x01;
         let before_slot0 =

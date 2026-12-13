@@ -1,19 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Deterministic offline hardware emulator (`MockTransport`) and multi-device backend
-//! (`MockBackend` / `MockHandle`) implementing `Transport` and `DeviceBackend`.
-//!
-//! Models real MS213x / MS213xS firmware quirks so tests catch protocol and safety regressions:
-//! - Refuses Report ID 0 on S-series / `345f:0001` PIDs (flash-write trap guard).
-//! - Permanently refuses chip-erase opcodes (`0xFE`, `0xFF`) and non-whitelisted opcodes.
-//! - Poisons trailing bytes `d1..d3` with `0xEE` in 1-byte double-read windows and unaligned `0xExxx`.
-//! - Models V2 `0xF800..=0xF83F` 1-transfer pipeline lag (`last_f8_byte` returned on 1st read, true byte on 2nd).
-//! - Models V2 (`p[2..6]`) vs V3 (`p[1..5]`) `0xF4` reply shift.
-//! - Models exact 23-SFR (V2) / 27-SFR (V3) read and 23-SFR (V2) / 26-SFR (V3) write whitelists.
-//! - Models NOR flash AND-mask programming (`flash[pos] &= val`), 4 KiB sector erase (`0xFB`),
-//!   4B (`0x34`) / 1B (`0xF6`) / bulk Report 3 writes, `0xFC` HID-only re-enumeration, stock
-//!   non-S `345f:0001` unshifted Report 1 replies + `0xE7`+Report 1 8B reads, `P2`/`P3`/`SPIM_*`/
-//!   `PIN_MUX` enforcement, stock RAM descriptor restore, and fault injection.
+//! Deterministic offline hardware mock (`MockTransport`, `MockBackend`, `MockHandle`).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -72,7 +59,6 @@ pub struct MockOpenCfg {
 }
 
 impl MockOpenCfg {
-    /// Construct an open-firmware responder initialized from `default_body`.
     pub fn new(
         target_id: u8,
         cap_flags: u8,
@@ -128,7 +114,6 @@ impl MockOpenCfg {
     }
 }
 
-/// Offline mock MS213x device implementing `Transport`.
 #[derive(Debug, Clone)]
 pub struct MockTransport {
     family: ChipFamily,
@@ -172,7 +157,6 @@ pub struct MockTransport {
 }
 
 impl MockTransport {
-    /// Construct a mock device for a given VID:PID and silicon family.
     pub fn new(vid: u16, pid: u16, family: ChipFamily, framing: Framing) -> Self {
         let known = lookup_known_device(vid, pid);
         let mut xdata = vec![0u8; 65536];
@@ -278,7 +262,6 @@ impl MockTransport {
         Ok(mock)
     }
 
-    /// Convenience constructor for a model using its default VID:PID and framing.
     pub fn for_model(model: ChipModel) -> Self {
         let (vid, pid, framing) = match model {
             ChipModel::Ms2109 => (0x534D, 0x2109, Framing::UnnumberedReport0),
@@ -294,7 +277,6 @@ impl MockTransport {
         Self::new(vid, pid, model.family(), framing)
     }
 
-    /// Configure mock USB bus/devnum/port/phys topology for multi-device re-enumeration tests.
     pub fn with_topology(
         mut self,
         busnum: u8,
@@ -320,32 +302,27 @@ impl MockTransport {
         self
     }
 
-    /// Override mock serial number string.
     pub fn with_serial(mut self, serial: Option<String>) -> Self {
         self.info.serial = serial;
         self
     }
 
-    /// Override mock device path.
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
         self.info.path = path.into();
         self
     }
 
-    /// Override mock `TransportKind`.
     pub fn with_transport_kind(mut self, kind: TransportKind) -> Self {
         self.info.transport_kind = kind;
         self
     }
 
-    /// Override the VID:PID assumed after entering HID-only mode (`0xFC 0x01`).
     pub fn with_hid_only_ids(mut self, vid: u16, pid: u16) -> Self {
         self.hid_only_vid = vid;
         self.hid_only_pid = pid;
         self
     }
 
-    /// Load an XDATA slice at `base_addr` (e.g. `0x0000` for 64 KiB dumps, `0xE000` for HDMI).
     pub fn with_xdata_slice(mut self, base_addr: u16, bytes: &[u8]) -> Self {
         let start = usize::from(base_addr);
         let copy_len = bytes.len().min(self.xdata.len().saturating_sub(start));
@@ -353,26 +330,22 @@ impl MockTransport {
         self
     }
 
-    /// Load IDATA (up to 256 bytes).
     pub fn with_idata(mut self, bytes: &[u8]) -> Self {
         let n = bytes.len().min(256);
         self.idata[..n].copy_from_slice(&bytes[..n]);
         self
     }
 
-    /// Set a single SFR register value.
     pub fn with_sfr(mut self, sfr: u8, val: u8) -> Self {
         self.sfrs[usize::from(sfr)] = val;
         self
     }
 
-    /// Load SPI flash contents (e.g. from a firmware `.bin` file).
     pub fn with_flash(mut self, bytes: Vec<u8>) -> Self {
         self.flash = bytes;
         self
     }
 
-    /// Override the size reported by `0xF4` (`FLASH_SIZE`).
     pub fn with_flash_size(mut self, size: u32) -> Self {
         self.flash_size_override = Some(size);
         self
@@ -457,58 +430,47 @@ impl MockTransport {
         self
     }
 
-    /// Enable the open-firmware HID `0xA0` volatile RAM config responder on this mock device.
     pub fn with_open_cfg(mut self, open_cfg: MockOpenCfg) -> Self {
         self.open_cfg = Some(open_cfg);
         self
     }
 
-    /// Inspect mock open-firmware config state when enabled.
     pub fn open_cfg(&self) -> Option<&MockOpenCfg> {
         self.open_cfg.as_ref()
     }
 
-    /// Inspect current SPI flash buffer.
     pub fn flash(&self) -> &[u8] {
         &self.flash
     }
 
-    /// Inspect current XDATA memory.
     pub fn xdata(&self) -> &[u8] {
         &self.xdata
     }
 
-    /// Mutable access to XDATA for test setup.
     pub fn xdata_mut(&mut self) -> &mut [u8] {
         &mut self.xdata
     }
 
-    /// Read current mock SFR value.
     pub fn sfr(&self, sfr: u8) -> u8 {
         self.sfrs[usize::from(sfr)]
     }
 
-    /// Sector base addresses erased via `0xFB`.
     pub fn erased_sectors(&self) -> &[u32] {
         &self.erased_sectors
     }
 
-    /// Recorded raw device-recipient EP0 writes `(req_type, w_index, report)`.
     pub fn raw_device_writes(&self) -> &[(u8, u16, [u8; FEATURE_REPORT_LEN])] {
         &self.raw_device_writes
     }
 
-    /// Number of simulated USB re-enumerations (`0xFC 0x01` or `0xB6 DD FF 5A`).
     pub fn reenum_count(&self) -> usize {
         self.reenum_count
     }
 
-    /// True if the mock device is currently in HID-only mode.
     pub fn is_hid_only(&self) -> bool {
         self.hid_only
     }
 
-    /// Recorded 9-byte feature reports sent to this mock.
     pub fn tx_log(&self) -> &[[u8; FEATURE_REPORT_LEN]] {
         &self.tx_log
     }
@@ -1242,7 +1204,6 @@ impl Transport for MockTransport {
     }
 }
 
-/// Session handle returned by `MockBackend`, backed by shared `Arc<Mutex<MockTransport>>`.
 #[derive(Debug, Clone)]
 pub struct MockHandle {
     inner: Arc<Mutex<MockTransport>>,
@@ -1358,8 +1319,6 @@ impl Transport for MockHandle {
     }
 }
 
-/// Multi-device in-memory `DeviceBackend` for deterministic re-enumeration, pre-existing
-/// `345f:0001` sibling exclusion, and full end-to-end flash workflow tests.
 #[derive(Debug, Clone, Default)]
 pub struct MockBackend {
     devices: Vec<Arc<Mutex<MockTransport>>>,
@@ -1595,8 +1554,6 @@ mod tests {
             Err(ProtoError::OpenCfgDevice(OpenCfgErr::Unsupported))
         );
 
-        // Key 19 (aspect_mode) allows 0 and rejects 1 when CAP_ASPECT_MODE is absent,
-        // and accepts 1 when CAP_ASPECT_MODE is present.
         let req_asp0 = cfg_set_key_req(Framing::UnnumberedReport0, 19, 0).unwrap();
         let rep_asp0 = reply_payload(&mock.xfer8(&req_asp0).unwrap());
         assert_eq!(decode_cfg_set_key(19, &rep_asp0).unwrap(), 0);
@@ -1613,7 +1570,6 @@ mod tests {
         let rep_cap1 = reply_payload(&mock_cap.xfer8(&req_asp1).unwrap());
         assert_eq!(decode_cfg_set_key(19, &rep_cap1).unwrap(), 1);
 
-        // Key 20 (deinterlace) accepts 0 and 1 without any capability bit and rejects >= 2 with Range.
         for val in [0u8, 1] {
             let req_d = cfg_set_key_req(Framing::UnnumberedReport0, 20, val).unwrap();
             let rep_d = reply_payload(&mock.xfer8(&req_d).unwrap());
@@ -1652,7 +1608,6 @@ mod tests {
             .with_fallback_edid(fb_edid);
         let mut mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg);
 
-        // Stage 256 bytes to 0x2100..=0x21FF via 0xB6.
         for (ofs, &b) in edid.iter().enumerate() {
             let rep = encode_edid_stage_write_report(Framing::NumberedReport1, ofs as u8, b);
             mock.send_flash_cmd(&rep).unwrap();
@@ -1662,7 +1617,6 @@ mod tests {
             &edid
         );
 
-        // Commit via 0xA0 0x05 action=1, hold_ticks=20 (200 ms).
         let commit_req = cfg_edid_cmd_req(Framing::NumberedReport1, EdidRuntimeAction::Commit, 20);
         let commit_rep = reply_payload(&mock.xfer8(&commit_req).unwrap());
         assert_eq!(
@@ -1681,7 +1635,6 @@ mod tests {
             &edid
         );
 
-        // HPD pulse via 0xA0 0x05 action=2, hold_ticks=0 -> effective default 15 ticks.
         let pulse_req = cfg_edid_cmd_req(Framing::NumberedReport1, EdidRuntimeAction::HpdPulse, 0);
         let pulse_rep = reply_payload(&mock.xfer8(&pulse_req).unwrap());
         assert_eq!(
@@ -1692,7 +1645,6 @@ mod tests {
         assert_eq!(mock.open_cfg().unwrap().last_edid_action, Some((2, 15)));
         assert_eq!(mock.open_cfg().unwrap().hpd_pulse_count, 2);
 
-        // Restore via 0xA0 0x05 action=0, hold_ticks=15.
         let restore_req =
             cfg_edid_cmd_req(Framing::NumberedReport1, EdidRuntimeAction::Restore, 15);
         let restore_rep = reply_payload(&mock.xfer8(&restore_req).unwrap());
@@ -1708,7 +1660,6 @@ mod tests {
             &fb_edid
         );
 
-        // Recovery mode rejects 0xA0 0x05 with CFG_ERR_RECOVERY (4).
         let rec_cfg =
             MockOpenCfg::new(TARGET_MS2131S, 0x23, 0, 5, &MscfBody::default()).with_recovery(true);
         let mut rec_mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(rec_cfg);
@@ -1729,7 +1680,6 @@ mod tests {
             .with_sfr(SFR_P3, 0xFF)
             .with_sfr(SFR_SPIM_CFG, 0x10);
 
-        // Configure SPI pads + SPIM_CFG + PIN_MUX via 0xC6 / 0xB6.
         for cmd in [
             FlashCmd::WriteSfr {
                 sfr: SFR_P2,
@@ -1760,7 +1710,6 @@ mod tests {
             mock.send_flash_cmd(&rep).unwrap();
         }
 
-        // Without erasing, NOR AND-mask programming 0x55 onto 0xAA yields 0x00.
         let w4_no_erase = encode_flash_report(
             FlashCmd::WriteFlash4 {
                 offset: 0,
@@ -1772,7 +1721,6 @@ mod tests {
         mock.send_flash_cmd(&w4_no_erase).unwrap();
         assert_eq!(&mock.flash()[0..4], &[0x00, 0x00, 0x00, 0x00]);
 
-        // Sector erase restores sector 0 to 0xFF while preserving sector 1 (0x1000..0x2000).
         let erase0 = encode_flash_report(
             FlashCmd::EraseSector4k { offset: 0x0000 },
             Framing::NumberedReport1,
@@ -1783,7 +1731,6 @@ mod tests {
         assert_eq!(&mock.flash()[0..4], &[0xFF; 4]);
         assert_eq!(&mock.flash()[0x1000..0x1004], &[0xAA; 4]);
 
-        // Bulk Report 3 write + 0xF6 1-byte write into erased sector 0.
         let arm = encode_flash_report(
             FlashCmd::BulkFlashArm { offset: 0, len: 16 },
             Framing::NumberedReport1,
@@ -1823,12 +1770,10 @@ mod tests {
 
         let backend = MockBackend::new(vec![target, existing_0001]);
 
-        // Before 0xFC, only the pre-existing 345f:0001 on port 1-2.2 appears in hid_only discovery.
         let before = backend.discover(&DeviceSelector::default(), true).unwrap();
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].usb_port.as_deref(), Some("1-2.2"));
 
-        // Open target MS2131 on port 1-2.1 and send 0xFC 0x01.
         let sel_target = DeviceSelector {
             port: Some("1-2.1".into()),
             ..Default::default()
@@ -1839,11 +1784,9 @@ mod tests {
             encode_flash_report(FlashCmd::HidOnlySet { enabled: true }, handle.framing()).unwrap();
         handle.send_flash_cmd(&enter).unwrap();
 
-        // Advance mock monotonic clock cleanly with zero wall-clock wait.
         backend.sleep(Duration::from_millis(250));
         assert!((backend.monotonic_secs() - 0.25).abs() < 1e-6);
 
-        // Now port 1-2.1 re-enumerated as 345f:0001 with new devnum/path while port 1-2.2 is untouched.
         let after = backend.discover(&sel_target, true).unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].vid, 0x345F);
@@ -1851,18 +1794,15 @@ mod tests {
         assert_eq!(after[0].devnum, Some(5));
         assert_eq!(after[0].usb_port.as_deref(), Some("1-2.1"));
 
-        // Open re-enumerated 345f:0001 and verify stock non-S unshifted Report 1 detection + 0xE7+R1 read.
         let mut rec = backend.open_node(&after[0]).unwrap();
         let req_id =
             encode_feature_report(ReadOnlyCmd::ReadData { addr: 0xFF00 }, rec.framing()).unwrap();
         let raw_id = rec.xfer8(&req_id).unwrap();
-        // Raw unshifted wire: [0x01, 0xFF, 0x00, 0xB7, 0x13, 0x0A, 0x00, 0x00, 0xAA]
         assert_eq!(raw_id[0], 0x01);
         assert_eq!(raw_id[1], 0xFF);
         assert_eq!(raw_id[2], 0x00);
         assert_eq!(&raw_id[3..6], &[0xB7, 0x13, 0x0A]);
 
-        // Enable normalization: subsequent 0xB5, 0xF4, and 0xE7+Report1 work seamlessly, 0xF5 blocked.
         rec.set_unshifted_report1(true);
         let norm_id = rec.xfer8(&req_id).unwrap();
         assert_eq!(

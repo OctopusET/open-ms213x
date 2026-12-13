@@ -181,7 +181,6 @@ pub const REG_HD_TX_SHELL_DVI: u16 = 0xFB03;
 pub const REG_HD_TX_SHELL_AVMUTE: u16 = 0xFB07;
 pub const REG_HD_TX_SHELL_MODE: u16 = 0xFB08;
 
-/// Decoded `0x1FC0..0x1FFF` firmware info block and mirrored flash header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InfoBlock {
     pub fwdate_mark: u8,
@@ -191,7 +190,6 @@ pub struct InfoBlock {
 }
 
 impl InfoBlock {
-    /// Decode the 64-byte block read from XDATA `0x1FC0..0x1FFF`.
     pub fn from_bytes(buf: &[u8; INFO_BLOCK_LEN]) -> Self {
         let fwdate_mark = buf[0];
         let raw_date_bytes = [buf[0], buf[1], buf[2], buf[3]];
@@ -224,7 +222,6 @@ impl InfoBlock {
     }
 }
 
-/// Decoded 32-byte open-firmware XRAM telemetry mirror (`0x1F20..0x1F3F`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelemetryMirror {
     pub ver: u8,
@@ -264,7 +261,6 @@ pub struct TelemetryMirror {
 }
 
 impl TelemetryMirror {
-    /// Human-readable label for `hdr_eotf` (or `"none"` when `!hdr_valid` or `0xFF`).
     pub const fn hdr_eotf_name(&self) -> &'static str {
         if !self.hdr_valid || self.hdr_eotf == 0xFF {
             return "none";
@@ -422,7 +418,6 @@ mod tests {
         assert_eq!(tm.vsync_fps_last, 60);
         assert_eq!(tm.vsync_cnt, 0x0102_0304);
 
-        // When hdr_eotf == 0xFF or hdr_valid == false, hdr_eotf_name is "none".
         buf[0x18] = 0xFF;
         assert_eq!(
             decode_telemetry_mirror(&buf).unwrap().hdr_eotf_name(),
@@ -446,21 +441,18 @@ mod tests {
         buf[0x00..0x02].copy_from_slice(&TELEMETRY_MAGIC);
         buf[0x02] = TELEMETRY_VER;
 
-        // Bit 6 = HDCP encrypted; avi_q_yq preserves only bits [5:4] and [1:0].
         buf[0x11] = 0x40 | 0x21;
         let tm_hdcp = decode_telemetry_mirror(&buf).unwrap();
         assert_eq!(tm_hdcp.avi_q_yq, 0x21);
         assert!(tm_hdcp.hdcp_encrypted);
         assert!(!tm_hdcp.gcp_avmute);
 
-        // Bit 7 = GCP AVMUTE; reserved bits [3:2] are masked out of avi_q_yq.
         buf[0x11] = 0x80 | 0x1E;
         let tm_avm = decode_telemetry_mirror(&buf).unwrap();
         assert_eq!(tm_avm.avi_q_yq, 0x12);
         assert!(!tm_avm.hdcp_encrypted);
         assert!(tm_avm.gcp_avmute);
 
-        // Both bits set with full byte 0xFF masks avi_q_yq cleanly to 0x33.
         buf[0x11] = 0xFF;
         let tm_both = decode_telemetry_mirror(&buf).unwrap();
         assert_eq!(tm_both.avi_q_yq, 0x33);
