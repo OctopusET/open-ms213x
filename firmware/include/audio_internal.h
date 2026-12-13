@@ -12,8 +12,8 @@
 void audio_hw_init(void) MS_SAMEBANK;
 
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
-extern __xdata uint8_t mic_plugged;
 void audio_s_in_route(uint8_t sel) MS_SAMEBANK;
+void audio_mixer_apply_route(void) MS_SAMEBANK;
 void audio_codec_hw_init(void) MS_SAMEBANK;
 #endif
 

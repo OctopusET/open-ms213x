@@ -3,8 +3,12 @@
 //! HDMI Audio Clock Regeneration (ACR), IEC 60958 rate snapper, Audio InfoFrame,
 //! FIFO status, ASP format, UAC mute, and V2 hardware rate counter decoders.
 
+use std::fmt;
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
 
+use crate::ProtoError;
 use crate::regs::{
     AUD_CTRL_6CH_BIT, AUD_CTRL_24BIT_BIT, AUD_CTRL_ACTIVE_BIT, AUD_CTRL_MUTE_BIT,
     PDEC_AUD_STS_ACTIVE_BIT, REG_ASP_FORMAT, REG_AUD_CTRL, REG_AUD_FIFO_STS, REG_AUD_RATE_HZ_V2,
@@ -266,6 +270,432 @@ pub fn decode_audio(regs: &AudioRegs) -> AudioStatus {
     }
 }
 
+pub const MIXER_DEF_BALANCE: u8 = 128;
+pub const MIXER_DEF_MIC_GAIN: u8 = 0x23;
+pub const MIXER_DEF_ADC_VOL: u8 = 0xC3;
+pub const MIXER_DEF_HP_VOL: u8 = 0xE8;
+pub const MIXER_MIC_GAIN_MAX: u8 = 63;
+
+pub const MIXER_FLAG_MIC_MUTE: u8 = 0x01;
+pub const MIXER_FLAG_HP_MUTE: u8 = 0x02;
+pub const MIXER_FLAG_MIC_PLUGGED: u8 = 0x04;
+pub const MIXER_FLAG_CODEC_INITED: u8 = 0x08;
+pub const MIXER_FLAG_UAC_OUT_ACTIVE: u8 = 0x10;
+
+/// MS2131S USB capture source routing (`MIX1`/`MIX2`/`MUX4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MixerCaptureSource {
+    Auto,
+    Hdmi,
+    Mic,
+    Mix,
+}
+
+impl MixerCaptureSource {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Auto),
+            1 => Some(Self::Hdmi),
+            2 => Some(Self::Mic),
+            3 => Some(Self::Mix),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Hdmi => 1,
+            Self::Mic => 2,
+            Self::Mix => 3,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Hdmi => "hdmi",
+            Self::Mic => "mic",
+            Self::Mix => "mix",
+        }
+    }
+}
+
+impl fmt::Display for MixerCaptureSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for MixerCaptureSource {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "0" => Ok(Self::Auto),
+            "hdmi" | "1" => Ok(Self::Hdmi),
+            "mic" | "2" => Ok(Self::Mic),
+            "mix" | "3" => Ok(Self::Mix),
+            _ => Err(format!(
+                "invalid capture source '{s}' (expected: auto, hdmi, mic, mix)"
+            )),
+        }
+    }
+}
+
+/// MS2131S 3.5 mm headphone DAC monitor routing (`MUX5`/`MIX3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MixerMonitorSource {
+    Hdmi,
+    Mix,
+    UsbOut,
+    MixUsb,
+}
+
+impl MixerMonitorSource {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Hdmi),
+            1 => Some(Self::Mix),
+            2 => Some(Self::UsbOut),
+            3 => Some(Self::MixUsb),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Hdmi => 0,
+            Self::Mix => 1,
+            Self::UsbOut => 2,
+            Self::MixUsb => 3,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hdmi => "hdmi",
+            Self::Mix => "mix",
+            Self::UsbOut => "usb_out",
+            Self::MixUsb => "mix_usb",
+        }
+    }
+
+    pub const fn requires_uac_out(self) -> bool {
+        matches!(self, Self::UsbOut | Self::MixUsb)
+    }
+}
+
+impl fmt::Display for MixerMonitorSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for MixerMonitorSource {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "hdmi" | "0" => Ok(Self::Hdmi),
+            "mix" | "1" => Ok(Self::Mix),
+            "usb_out" | "usb-out" | "usb" | "2" => Ok(Self::UsbOut),
+            "mix_usb" | "mix-usb" | "3" => Ok(Self::MixUsb),
+            _ => Err(format!(
+                "invalid monitor source '{s}' (expected: hdmi, mix, usb_out, mix_usb)"
+            )),
+        }
+    }
+}
+
+/// Parameter IDs for HID `0xA0 0x08` (`MIXER_SET`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MixerParam {
+    Capture,
+    Monitor,
+    Balance,
+    MicGain,
+    MicMute,
+    AdcVol,
+    HpVol,
+    HpMute,
+    Reset,
+}
+
+impl MixerParam {
+    pub const fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(Self::Capture),
+            1 => Some(Self::Monitor),
+            2 => Some(Self::Balance),
+            3 => Some(Self::MicGain),
+            4 => Some(Self::MicMute),
+            5 => Some(Self::AdcVol),
+            6 => Some(Self::HpVol),
+            7 => Some(Self::HpMute),
+            0xFF => Some(Self::Reset),
+            _ => None,
+        }
+    }
+
+    pub const fn id(self) -> u8 {
+        match self {
+            Self::Capture => 0,
+            Self::Monitor => 1,
+            Self::Balance => 2,
+            Self::MicGain => 3,
+            Self::MicMute => 4,
+            Self::AdcVol => 5,
+            Self::HpVol => 6,
+            Self::HpMute => 7,
+            Self::Reset => 0xFF,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Capture => "capture",
+            Self::Monitor => "monitor",
+            Self::Balance => "balance",
+            Self::MicGain => "mic_gain",
+            Self::MicMute => "mic_mute",
+            Self::AdcVol => "adc_vol",
+            Self::HpVol => "hp_vol",
+            Self::HpMute => "hp_mute",
+            Self::Reset => "reset",
+        }
+    }
+
+    pub fn validate_value(self, val: u8) -> Result<(), ProtoError> {
+        match self {
+            Self::Capture => {
+                if MixerCaptureSource::from_raw(val).is_none() {
+                    return Err(ProtoError::InvalidOpenCfgValue {
+                        key: self.name(),
+                        value: val,
+                        expected: "0..=3 (auto, hdmi, mic, mix)",
+                    });
+                }
+            }
+            Self::Monitor => {
+                if MixerMonitorSource::from_raw(val).is_none() {
+                    return Err(ProtoError::InvalidOpenCfgValue {
+                        key: self.name(),
+                        value: val,
+                        expected: "0..=3 (hdmi, mix, usb_out, mix_usb)",
+                    });
+                }
+            }
+            Self::Balance | Self::AdcVol | Self::HpVol => {}
+            Self::MicGain => {
+                if val > MIXER_MIC_GAIN_MAX {
+                    return Err(ProtoError::InvalidOpenCfgValue {
+                        key: self.name(),
+                        value: val,
+                        expected: "0..=63",
+                    });
+                }
+            }
+            Self::MicMute | Self::HpMute => {
+                if val > 1 {
+                    return Err(ProtoError::InvalidOpenCfgValue {
+                        key: self.name(),
+                        value: val,
+                        expected: "0 or 1",
+                    });
+                }
+            }
+            Self::Reset => {
+                if val != 0 {
+                    return Err(ProtoError::InvalidOpenCfgValue {
+                        key: self.name(),
+                        value: val,
+                        expected: "0",
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn format_raw_value(self, val: u8) -> String {
+        match self {
+            Self::Capture => {
+                MixerCaptureSource::from_raw(val).map_or_else(|| val.to_string(), |v| v.to_string())
+            }
+            Self::Monitor => {
+                MixerMonitorSource::from_raw(val).map_or_else(|| val.to_string(), |v| v.to_string())
+            }
+            Self::Balance => format!("{val} ({})", format_balance_label(val)),
+            Self::MicGain => format!("{val} ({:+.2} dB)", cjc8988_pga_gain_db(val)),
+            Self::MicMute | Self::HpMute => {
+                if val != 0 {
+                    "muted".to_string()
+                } else {
+                    "unmuted".to_string()
+                }
+            }
+            Self::AdcVol => match cjc8988_adc_vol_db(val) {
+                Some(db) => format!("{val} ({db:+.1} dB)"),
+                None => format!("{val} (mute)"),
+            },
+            Self::HpVol => match cjc8988_dac_vol_db(val) {
+                Some(db) => format!("{val} ({db:+.1} dB)"),
+                None => format!("{val} (mute)"),
+            },
+            Self::Reset => "defaults".to_string(),
+        }
+    }
+}
+
+/// CJC8988 R0/R1 analog PGA gain in dB (`0..=63`: `-17.25 dB` to `+30.00 dB`, `0.75 dB` step).
+pub fn cjc8988_pga_gain_db(raw: u8) -> f32 {
+    -17.25 + f32::from(raw.min(MIXER_MIC_GAIN_MAX)) * 0.75
+}
+
+/// CJC8988 R21/R22 ADC digital volume in dB (`0` = mute, `1..=255`: `-97.0` to `+30.0 dB`, `0.5 dB` step).
+pub fn cjc8988_adc_vol_db(raw: u8) -> Option<f32> {
+    if raw == 0 {
+        None
+    } else {
+        Some(-97.5 + f32::from(raw) * 0.5)
+    }
+}
+
+/// CJC8988 R10/R11 DAC headphone digital volume in dB (`0` = mute, `1..=255`: `-127.0` to `0.0 dB`, `0.5 dB` step).
+pub fn cjc8988_dac_vol_db(raw: u8) -> Option<f32> {
+    if raw == 0 {
+        None
+    } else {
+        Some(-127.5 + f32::from(raw) * 0.5)
+    }
+}
+
+pub fn format_balance_label(balance: u8) -> &'static str {
+    match balance {
+        0 => "100% mic/line",
+        1..=127 => "mic-weighted",
+        128 => "50/50 sum",
+        129..=254 => "hdmi-weighted",
+        255 => "100% hdmi",
+    }
+}
+
+/// Live MS2131S hardware audio mixer and CJC8988 codec state (`0xA0 0x07` pages 0 and 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MixerState {
+    pub capture: MixerCaptureSource,
+    pub monitor: MixerMonitorSource,
+    pub balance: u8,
+    pub mic_gain: u8,
+    pub mic_gain_db: f32,
+    pub mic_mute: bool,
+    pub adc_vol: u8,
+    pub adc_vol_db: Option<f32>,
+    pub hp_vol: u8,
+    pub hp_vol_db: Option<f32>,
+    pub hp_mute: bool,
+    pub mic_plugged: bool,
+    pub codec_inited: bool,
+    pub uac_out_active: bool,
+}
+
+impl Default for MixerState {
+    fn default() -> Self {
+        Self::from_raw_fields(
+            MixerCaptureSource::Auto,
+            MixerMonitorSource::Hdmi,
+            MIXER_DEF_BALANCE,
+            MIXER_DEF_MIC_GAIN,
+            false,
+            MIXER_DEF_ADC_VOL,
+            MIXER_DEF_HP_VOL,
+            false,
+            false,
+            false,
+            false,
+        )
+    }
+}
+
+impl MixerState {
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_raw_fields(
+        capture: MixerCaptureSource,
+        monitor: MixerMonitorSource,
+        balance: u8,
+        mic_gain: u8,
+        mic_mute: bool,
+        adc_vol: u8,
+        hp_vol: u8,
+        hp_mute: bool,
+        mic_plugged: bool,
+        codec_inited: bool,
+        uac_out_active: bool,
+    ) -> Self {
+        Self {
+            capture,
+            monitor,
+            balance,
+            mic_gain,
+            mic_gain_db: cjc8988_pga_gain_db(mic_gain),
+            mic_mute,
+            adc_vol,
+            adc_vol_db: cjc8988_adc_vol_db(adc_vol),
+            hp_vol,
+            hp_vol_db: cjc8988_dac_vol_db(hp_vol),
+            hp_mute,
+            mic_plugged,
+            codec_inited,
+            uac_out_active,
+        }
+    }
+
+    pub fn from_pages(page0: [u8; 4], page1: [u8; 4]) -> Result<Self, ProtoError> {
+        let capture =
+            MixerCaptureSource::from_raw(page0[0]).ok_or(ProtoError::InvalidOpenCfgValue {
+                key: "capture",
+                value: page0[0],
+                expected: "0..=3",
+            })?;
+        let monitor =
+            MixerMonitorSource::from_raw(page0[1]).ok_or(ProtoError::InvalidOpenCfgValue {
+                key: "monitor",
+                value: page0[1],
+                expected: "0..=3",
+            })?;
+        let balance = page0[2];
+        let flags = page0[3];
+        let mic_gain = page1[0];
+        if mic_gain > MIXER_MIC_GAIN_MAX {
+            return Err(ProtoError::InvalidOpenCfgValue {
+                key: "mic_gain",
+                value: mic_gain,
+                expected: "0..=63",
+            });
+        }
+        let adc_vol = page1[1];
+        let hp_vol = page1[2];
+
+        Ok(Self::from_raw_fields(
+            capture,
+            monitor,
+            balance,
+            mic_gain,
+            (flags & MIXER_FLAG_MIC_MUTE) != 0,
+            adc_vol,
+            hp_vol,
+            (flags & MIXER_FLAG_HP_MUTE) != 0,
+            (flags & MIXER_FLAG_MIC_PLUGGED) != 0,
+            (flags & MIXER_FLAG_CODEC_INITED) != 0,
+            (flags & MIXER_FLAG_UAC_OUT_ACTIVE) != 0,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +894,77 @@ mod tests {
             assert_eq!(uac.aud_ctrl_raw, ctrl);
             assert_eq!(uac.rate_triplet_raw, triplet);
         }
+    }
+
+    #[test]
+    fn mixer_enums_db_math_and_page_decoding() {
+        assert_eq!(
+            "auto".parse::<MixerCaptureSource>().unwrap(),
+            MixerCaptureSource::Auto
+        );
+        assert_eq!(
+            "hdmi".parse::<MixerCaptureSource>().unwrap(),
+            MixerCaptureSource::Hdmi
+        );
+        assert_eq!(
+            "mic".parse::<MixerCaptureSource>().unwrap(),
+            MixerCaptureSource::Mic
+        );
+        assert_eq!(
+            "mix".parse::<MixerCaptureSource>().unwrap(),
+            MixerCaptureSource::Mix
+        );
+        assert!("invalid".parse::<MixerCaptureSource>().is_err());
+
+        assert_eq!(
+            "hdmi".parse::<MixerMonitorSource>().unwrap(),
+            MixerMonitorSource::Hdmi
+        );
+        assert_eq!(
+            "mix".parse::<MixerMonitorSource>().unwrap(),
+            MixerMonitorSource::Mix
+        );
+        assert_eq!(
+            "usb_out".parse::<MixerMonitorSource>().unwrap(),
+            MixerMonitorSource::UsbOut
+        );
+        assert_eq!(
+            "mix_usb".parse::<MixerMonitorSource>().unwrap(),
+            MixerMonitorSource::MixUsb
+        );
+        assert!(!MixerMonitorSource::Hdmi.requires_uac_out());
+        assert!(!MixerMonitorSource::Mix.requires_uac_out());
+        assert!(MixerMonitorSource::UsbOut.requires_uac_out());
+        assert!(MixerMonitorSource::MixUsb.requires_uac_out());
+
+        assert!((cjc8988_pga_gain_db(0x23) - 9.0).abs() < 0.01);
+        assert!((cjc8988_pga_gain_db(0) - (-17.25)).abs() < 0.01);
+        assert!((cjc8988_pga_gain_db(63) - 30.0).abs() < 0.01);
+        assert_eq!(cjc8988_adc_vol_db(0), None);
+        assert!((cjc8988_adc_vol_db(0xC3).unwrap() - 0.0).abs() < 0.01);
+        assert_eq!(cjc8988_dac_vol_db(0), None);
+        assert!((cjc8988_dac_vol_db(0xE8).unwrap() - (-11.5)).abs() < 0.01);
+        assert!((cjc8988_dac_vol_db(0xFF).unwrap() - 0.0).abs() < 0.01);
+
+        let st = MixerState::from_pages(
+            [
+                3,
+                2,
+                96,
+                MIXER_FLAG_MIC_PLUGGED | MIXER_FLAG_CODEC_INITED | MIXER_FLAG_UAC_OUT_ACTIVE,
+            ],
+            [0x23, 0xC3, 0xE8, 0],
+        )
+        .unwrap();
+        assert_eq!(st.capture, MixerCaptureSource::Mix);
+        assert_eq!(st.monitor, MixerMonitorSource::UsbOut);
+        assert_eq!(st.balance, 96);
+        assert!(!st.mic_mute);
+        assert!(!st.hp_mute);
+        assert!(st.mic_plugged);
+        assert!(st.codec_inited);
+        assert!(st.uac_out_active);
+        assert!(MixerState::from_pages([4, 0, 128, 0], [0x23, 0xC3, 0xE8, 0]).is_err());
+        assert!(MixerState::from_pages([0, 0, 128, 0], [64, 0xC3, 0xE8, 0]).is_err());
     }
 }

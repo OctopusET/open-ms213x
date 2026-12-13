@@ -45,6 +45,12 @@ enum ms_target_id {
 /* Compile-time hardware aspect-ratio (pillarbox/letterbox) capability gate. */
 #define MS_ASPECT_CAPABLE       (!MS_IS_S_SERIES)
 
+/* Compile-time S-series hardware audio mixer + CJC8988 codec control gate. */
+#define MS_AUDIO_MIXER_CAPABLE  (MS_IS_S_SERIES && MS_HAS_EXT_CODEC)
+
+/* Compile-time S-series UAC 1.0 Audio OUT (EP 0x02) capability gate. */
+#define MS_UAC_OUT_CAPABLE      (MS_IS_S_SERIES && MS_HAS_EXT_CODEC && MS_UAC_OUT)
+
 enum ms_cap_flag {
     MS_CAP_HDMI_TX     = 0x01,
     MS_CAP_SPDIF_OUT   = 0x02,
@@ -68,10 +74,16 @@ enum ms_cap_flag {
 
 /* Extended capability bitmask reported by HID 0xA0 0x06 GET_INFO2. */
 enum ms_cap2_flag {
-    MS_CAP2_COLD_RESET = 0x01,
+    MS_CAP2_COLD_RESET  = 0x01,
+    MS_CAP2_AUDIO_MIXER = 0x02,
+    MS_CAP2_UAC_OUT     = 0x04,
 };
 
-#define MS_CAP2_FLAGS_VAL       (MS_IS_S_SERIES ? MS_CAP2_COLD_RESET : 0U)
+#define MS_CAP2_FLAGS_VAL ( \
+    (MS_IS_S_SERIES         ? MS_CAP2_COLD_RESET  : 0U) | \
+    (MS_AUDIO_MIXER_CAPABLE ? MS_CAP2_AUDIO_MIXER : 0U) | \
+    (MS_UAC_OUT_CAPABLE     ? MS_CAP2_UAC_OUT     : 0U)   \
+)
 
 enum ms_cfg_source {
     MS_CFG_SRC_CODE_DEFAULT  = 0,
@@ -88,6 +100,8 @@ enum cfg_subcmd {
     CFG_SUB_RESET_RAM   = 0x04,
     CFG_SUB_EDID_CMD    = 0x05,
     CFG_SUB_GET_INFO2   = 0x06,
+    CFG_SUB_MIXER_GET   = 0x07,
+    CFG_SUB_MIXER_SET   = 0x08,
 };
 
 enum cfg_err {

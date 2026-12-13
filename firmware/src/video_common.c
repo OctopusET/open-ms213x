@@ -294,6 +294,9 @@ void stream_state_sync(void)
         aud_mute_dirty = 1U;
 #if MS_IS_S_SERIES
         aud_cfg_dirty = 1U;
+#if MS_UAC_OUT
+        aud_out_cfg_dirty = 1U;
+#endif
 #endif
         vs_dirty = 1U;
         EA = 1;
@@ -313,6 +316,19 @@ void stream_state_sync(void)
             aud_cfg_dirty = 0U;
         EA = 1;
     }
+#if MS_UAC_OUT
+    if (aud_out_cfg_dirty != 0U) {
+        uint8_t applied_out;
+        EA = 0;
+        applied_out = alt_aud_out;
+        EA = 1;
+        audio_s_apply_out_alt();
+        EA = 0;
+        if (alt_aud_out == applied_out)
+            aud_out_cfg_dirty = 0U;
+        EA = 1;
+    }
+#endif
 #endif
 
     if (aud_mute_dirty != 0U) {

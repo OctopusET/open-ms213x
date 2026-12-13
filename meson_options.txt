@@ -90,6 +90,11 @@ option('uac_6ch_24bit',
   value: false,
   description: 'Expose 48 kHz / 24-bit / 6ch UAC Alt 1 (implies -Duac_6ch=true, S-series only, with -Dchip)')
 
+option('uac_out',
+  type: 'boolean',
+  value: false,
+  description: 'Expose UAC 1.0 Audio OUT (EP 0x02 -> CJC8988 headphone DAC; ms2131s only, with -Dchip)')
+
 option('nosig',
   type: 'combo',
   choices: ['colorbar', 'hold_stream', 'hud'],

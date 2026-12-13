@@ -89,6 +89,10 @@
         { "alt": 2, "channels": 2, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 192 },
         { "alt": 3, "channels": 6, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 576 }
       ],
+      "uac_out_ep_attr": 9,
+      "uac_out_alts": [
+        { "alt": 1, "channels": 2, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 192 }
+      ],
       "formats": [
         {
           "name": "YUY2",
@@ -152,6 +156,10 @@
         { "alt": 1, "channels": 2, "subframe_sz": 3, "bit_res": 24, "rate_hz": 96000, "mps": 576 },
         { "alt": 2, "channels": 2, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 192 },
         { "alt": 3, "channels": 6, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 576 }
+      ],
+      "uac_out_ep_attr": 9,
+      "uac_out_alts": [
+        { "alt": 1, "channels": 2, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 192 }
       ],
       "formats": [
         {

@@ -104,6 +104,44 @@ Examples:
   ms213x edid write custom.edid             Load a 128- or 256-byte EDID file in RAM
   ms213x edid restore                       Restore firmware default / loop-out EDID";
 
+const MIXER_AFTER_HELP: &str = "\
+MS2131S open firmware only (CJC8988 codec + S-series hardware 3-way mixer).
+Defaults to 'get' when no subcommand is given. Changes live in RAM and reset on unplug.
+
+Examples:
+  ms213x mixer                         Show live routing, gains, mute, and jack status
+  ms213x mixer set capture mix         Mix HDMI audio + 3.5 mm mic into USB capture
+  ms213x mixer set balance 160         Weight MIX2 toward HDMI (0=mic, 128=sum, 255=HDMI)
+  ms213x mixer set monitor mix         Route capture mix to 3.5 mm headphone jack
+  ms213x mixer set mic_gain 40         Set CJC8988 mic PGA gain (0..63, +0.75 dB/step)
+  ms213x mixer set hp_vol 240          Set CJC8988 headphone DAC volume (0..255)
+  ms213x mixer reset                   Reset live mixer and codec gains to boot defaults";
+
+const MIXER_SET_AFTER_HELP: &str = "\
+Valid keys and values (volatile RAM; resets on unplug):
+  capture    auto | hdmi | mic | mix
+               USB capture source (auto uses P0.6 mic jack detect)
+  monitor    hdmi | mix | usb_out | mix_usb
+               3.5 mm headphone DAC source (usb_out/mix_usb require -Duac_out=true)
+  balance    0..=255
+               HDMI vs Mic MIX2 balance (0=100% mic/line, 128=50/50 sum, 255=100% HDMI)
+  mic_gain   0..=63
+               CJC8988 R0/R1 mic PGA gain (-17.25 dB to +30.00 dB, default 35 = +9.00 dB)
+  mic_mute   true | false  (also: on/off, 1/0)
+               Mute CJC8988 mic PGA (R0/R1) and ADC (R21/R22)
+  adc_vol    0..=255
+               CJC8988 R21/R22 ADC digital volume (0=mute, 195=0.0 dB, 255=+30.0 dB)
+  hp_vol     0..=255
+               CJC8988 R10/R11 headphone DAC volume (0=mute, 232=-11.5 dB, 255=0.0 dB)
+  hp_mute    true | false  (also: on/off, 1/0)
+               Soft-mute CJC8988 headphone DAC (R5 + R10/R11)
+
+Examples:
+  ms213x mixer set capture mix
+  ms213x mixer set monitor usb_out
+  ms213x mixer set mic_mute on
+  ms213x mixer set hp_vol 240";
+
 const DUMP_AFTER_HELP: &str = "\
 Strictly read-only by default. Pass --recovery for a clean backup before flashing.
 
@@ -270,6 +308,16 @@ pub enum Command {
 
         #[command(subcommand)]
         action: Option<EdidCommand>,
+    },
+
+    /// Control MS2131S hardware audio mixer and CJC8988 mic/headphone codec (live in RAM).
+    #[command(after_help = MIXER_AFTER_HELP)]
+    Mixer {
+        #[command(flatten)]
+        device: DeviceArgs,
+
+        #[command(subcommand)]
+        action: Option<MixerCommand>,
     },
 
     /// Back up current SPI flash to a .bin file (read-only).
@@ -441,6 +489,25 @@ pub enum EdidCommand {
         )]
         hold_ms: u16,
     },
+}
+
+#[derive(Debug, Subcommand, Clone, PartialEq, Eq)]
+pub enum MixerCommand {
+    /// Show live hardware mixer routing, CJC8988 gains/mute, and mic jack status.
+    Get,
+
+    /// Change one live audio mixer or CJC8988 codec setting in RAM.
+    #[command(after_help = MIXER_SET_AFTER_HELP)]
+    Set {
+        /// Mixer key (capture, monitor, balance, mic_gain, mic_mute, adc_vol, hp_vol, hp_mute).
+        key: String,
+
+        /// New value for the key.
+        value: String,
+    },
+
+    /// Reset live mixer routing and CJC8988 gains/mute to boot defaults.
+    Reset,
 }
 
 #[derive(Debug, Args)]
@@ -1105,6 +1172,9 @@ fn run(cli: Cli) -> Result<u8, CliError> {
         Command::Config { device, action } => {
             cmd::config::run(&device.to_selector(), action, cli.json).map(|()| 0)
         }
+        Command::Mixer { device, action } => {
+            cmd::mixer::run(&device.to_selector(), action, cli.json).map(|()| 0)
+        }
     }
 }
 
@@ -1688,5 +1758,40 @@ mod tests {
         }
 
         assert!(Cli::try_parse_from(["ms213x", "write", "idata", "0x10", "0x01"]).is_err());
+    }
+
+    #[test]
+    fn clap_parses_mixer_subcommands_and_json_flag() {
+        let def = Cli::try_parse_from(["ms213x", "mixer"]).unwrap();
+        assert!(!def.json);
+        assert!(matches!(def.command, Command::Mixer { action: None, .. }));
+
+        let get = Cli::try_parse_from(["ms213x", "--json", "mixer", "get"]).unwrap();
+        assert!(get.json);
+        assert!(matches!(
+            get.command,
+            Command::Mixer {
+                action: Some(MixerCommand::Get),
+                ..
+            }
+        ));
+
+        let set = Cli::try_parse_from(["ms213x", "mixer", "set", "capture", "mix"]).unwrap();
+        assert!(matches!(
+            set.command,
+            Command::Mixer {
+                action: Some(MixerCommand::Set { ref key, ref value }),
+                ..
+            } if key == "capture" && value == "mix"
+        ));
+
+        let rst = Cli::try_parse_from(["ms213x", "mixer", "reset"]).unwrap();
+        assert!(matches!(
+            rst.command,
+            Command::Mixer {
+                action: Some(MixerCommand::Reset),
+                ..
+            }
+        ));
     }
 }

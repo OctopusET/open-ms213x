@@ -292,6 +292,7 @@ def _build_config_desc(
     enable_xu: bool,
     uac_6ch: bool,
     uac_6ch_24bit: bool,
+    uac_out: bool = False,
 ) -> tuple[bytes, int]:
     cfg = spec["configs"][cfg_key]
     is_ss = cfg["speed"] == "ss"
@@ -395,10 +396,11 @@ def _build_config_desc(
     if is_ss:
         body += bytes((0x06, 0x30, cfg["video_ep_burst"], 0x00, 0x00, 0x00))
 
-    # 3. UAC 1.0 IAD + IF 2 (AC) + IF 3 (AS)
+    # 3. UAC 1.0 IAD + IF 2 (AC) + IF 3 (AS IN) [+ IF 4 (AS OUT)]
     uac_ch = cfg["uac_channels"]
     fu_len = 8 + uac_ch
     ac_units = bytearray()
+    # Capture path: IT 1 (0x0602) -> FU 2 (Master Mute) -> OT 3 (0x0101 USB Streaming)
     ac_units += (
         bytes((0x0C, 0x24, 0x02, 0x01, 0x02, 0x06, 0x00, uac_ch))
         + _u16le(cfg["uac_ch_config"])
@@ -407,10 +409,27 @@ def _build_config_desc(
     ac_units += bytes((fu_len, 0x24, 0x06, 0x02, 0x01, 0x01, 0x01)) + bytes(uac_ch) + bytes((0x00,))
     ac_units += bytes((0x09, 0x24, 0x03, 0x03, 0x01, 0x01, 0x00, 0x02, 0x00))
 
-    ac_total_len = 9 + len(ac_units)
-    body += bytes((0x08, 0x0B, 0x02, 0x02, 0x01, 0x02, 0x00, 0x04))
+    if uac_out:
+        # Playback path: IT 4 (0x0101 USB Streaming) -> FU 5 (Master Mute) -> OT 6 (0x0302 Headphones)
+        ac_units += (
+            bytes((0x0C, 0x24, 0x02, 0x04, 0x01, 0x01, 0x00, 0x02))
+            + _u16le(0x0003)
+            + bytes((0x00, 0x00))
+        )
+        ac_units += bytes((0x0A, 0x24, 0x06, 0x05, 0x04, 0x01, 0x01, 0x00, 0x00, 0x00))
+        ac_units += bytes((0x09, 0x24, 0x03, 0x06, 0x02, 0x03, 0x00, 0x05, 0x00))
+        ac_hdr_ifaces = bytes((0x02, 0x03, 0x04))
+        ac_hdr_len = 10
+        iad_if_cnt = 3
+    else:
+        ac_hdr_ifaces = bytes((0x01, 0x03))
+        ac_hdr_len = 9
+        iad_if_cnt = 2
+
+    ac_total_len = ac_hdr_len + len(ac_units)
+    body += bytes((0x08, 0x0B, 0x02, iad_if_cnt, 0x01, 0x02, 0x00, 0x04))
     body += bytes((0x09, 0x04, 0x02, 0x00, 0x00, 0x01, 0x01, 0x00, 0x04))
-    body += bytes((0x09, 0x24, 0x01, 0x00, 0x01)) + _u16le(ac_total_len) + bytes((0x01, 0x03))
+    body += bytes((ac_hdr_len, 0x24, 0x01, 0x00, 0x01)) + _u16le(ac_total_len) + ac_hdr_ifaces
     body += ac_units
 
     # IF 3 Alt 0 (zero-bandwidth)
@@ -438,8 +457,29 @@ def _build_config_desc(
             body += bytes((0x06, 0x30, 0x00, 0x00)) + _u16le(a["mps"])
         body += bytes((0x07, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00))
 
-    # 4. IF 4 Standard (HID) + HID descriptor + EP 0x84 Intr IN
-    body += bytes((0x09, 0x04, 0x04, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00))
+    if uac_out:
+        # IF 4 Alt 0 (zero-bandwidth) + AudioStreaming OUT alts (EP 0x02 Iso Adaptive OUT)
+        body += bytes((0x09, 0x04, 0x04, 0x00, 0x00, 0x01, 0x02, 0x00, 0x04))
+        for a in cfg["uac_out_alts"]:
+            body += bytes((0x09, 0x04, 0x04, a["alt"], 0x01, 0x01, 0x02, 0x00, 0x04))
+            body += bytes((0x07, 0x24, 0x01, 0x04, 0x01, 0x01, 0x00))
+            body += (
+                bytes((0x0B, 0x24, 0x02, 0x01, a["channels"], a["subframe_sz"], a["bit_res"], 0x01))
+                + _u24le(a["rate_hz"])
+            )
+            body += (
+                bytes((0x09, 0x05, 0x02, cfg["uac_out_ep_attr"]))
+                + _u16le(a["mps"])
+                + bytes((0x04, 0x00, 0x00))
+            )
+            if is_ss:
+                body += bytes((0x06, 0x30, 0x00, 0x00)) + _u16le(a["mps"])
+            body += bytes((0x07, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00))
+
+    # 4. HID Interface (IF 4, or IF 5 when UAC OUT occupies IF 4) + HID descriptor + EP 0x84 Intr IN
+    hid_if = 5 if uac_out else 4
+    num_if = 6 if uac_out else 5
+    body += bytes((0x09, 0x04, hid_if, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00))
     hid_ofs = 9 + len(body)
     body += bytes((0x09, 0x21, 0x10, 0x01, 0x21, 0x01, 0x22)) + _u16le(cfg["hid_report_len"])
     body += bytes((0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x10))
@@ -447,7 +487,7 @@ def _build_config_desc(
         body += bytes((0x06, 0x30, 0x00, 0x00, 0x40, 0x00))
 
     total_len = 9 + len(body)
-    cfg_hdr = bytes((0x09, 0x02)) + _u16le(total_len) + bytes((0x05, 0x01, 0x00, 0x80, cfg["max_power"]))
+    cfg_hdr = bytes((0x09, 0x02)) + _u16le(total_len) + bytes((num_if, 0x01, 0x00, 0x80, cfg["max_power"]))
     return bytes(cfg_hdr + body), hid_ofs
 
 
@@ -510,18 +550,24 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
         f"#define STR_PROD_RECOVERY_LEN       {len(prod_rec['ms2130s'])}U",
     ]
 
-    # S-series 6 combinations: (xu in 0,1) x (default, 6ch16, 6ch24)
+    # S-series 12 combinations: (uac_out in 1,0) x (xu in 1,0) x (6ch24, 6ch, default)
     m5_cases = [
-        ("MS_ENABLE_UVC_XU && MS_UAC_6CH_24BIT", True, True, True),
-        ("MS_ENABLE_UVC_XU && MS_UAC_6CH", True, True, False),
-        ("MS_ENABLE_UVC_XU", True, False, False),
-        ("MS_UAC_6CH_24BIT", False, True, True),
-        ("MS_UAC_6CH", False, True, False),
-        (None, False, False, False),
+        ("MS_UAC_OUT && MS_ENABLE_UVC_XU && MS_UAC_6CH_24BIT", True, True, True, True),
+        ("MS_UAC_OUT && MS_ENABLE_UVC_XU && MS_UAC_6CH", True, True, False, True),
+        ("MS_UAC_OUT && MS_ENABLE_UVC_XU", True, False, False, True),
+        ("MS_UAC_OUT && MS_UAC_6CH_24BIT", False, True, True, True),
+        ("MS_UAC_OUT && MS_UAC_6CH", False, True, False, True),
+        ("MS_UAC_OUT", False, False, False, True),
+        ("MS_ENABLE_UVC_XU && MS_UAC_6CH_24BIT", True, True, True, False),
+        ("MS_ENABLE_UVC_XU && MS_UAC_6CH", True, True, False, False),
+        ("MS_ENABLE_UVC_XU", True, False, False, False),
+        ("MS_UAC_6CH_24BIT", False, True, True, False),
+        ("MS_UAC_6CH", False, True, False, False),
+        (None, False, False, False, False),
     ]
-    for idx, (cond, xu, uac6, uac6_24) in enumerate(m5_cases):
-        ss_bytes, ss_hid = _build_config_desc(spec, "m5_ss", xu, uac6, uac6_24)
-        hs_bytes, hs_hid = _build_config_desc(spec, "m5_hs", xu, uac6, uac6_24)
+    for idx, (cond, xu, uac6, uac6_24, uac_out) in enumerate(m5_cases):
+        ss_bytes, ss_hid = _build_config_desc(spec, "m5_ss", xu, uac6, uac6_24, uac_out)
+        hs_bytes, hs_hid = _build_config_desc(spec, "m5_hs", xu, uac6, uac6_24, uac_out)
         if idx == 0:
             lines.append(f"#if {cond}")
         elif cond is not None:
@@ -565,11 +611,16 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
     lines.extend([
         "#ifdef USB_DESC_IMPL",
         "#if MS_UAC_6CH_24BIT",
-        "#define USB_BCD_DEV_LO              0x02U",
+        "#define USB_BCD_DEV_BASE            0x02U",
         "#elif MS_UAC_6CH",
-        "#define USB_BCD_DEV_LO              0x01U",
+        "#define USB_BCD_DEV_BASE            0x01U",
         "#else",
-        "#define USB_BCD_DEV_LO              0x00U",
+        "#define USB_BCD_DEV_BASE            0x00U",
+        "#endif",
+        "#if MS_UAC_OUT",
+        "#define USB_BCD_DEV_LO              (USB_BCD_DEV_BASE | 0x04U)",
+        "#else",
+        "#define USB_BCD_DEV_LO              USB_BCD_DEV_BASE",
         "#endif",
         "",
         "#define DEV_DESC_SS_INIT_BYTES \\",

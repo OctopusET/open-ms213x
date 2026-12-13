@@ -101,6 +101,9 @@ static void usb_reenumerate(void) MS_NONBANKED
         EA = 0;
         uac_on_reset();
         uvc_on_reset();
+#if MS_IS_S_SERIES && MS_UAC_OUT
+        dwc3_audio_out_disable();
+#endif
         dwc3_audio_in_disable();
         dwc3_video_in_disable();
         dwc3_hid_in_disable();
@@ -120,6 +123,9 @@ static void usb_reenumerate(void) MS_NONBANKED
         audio_mute_update();
 #if MS_IS_S_SERIES
         audio_s_apply_alt();
+#if MS_UAC_OUT
+        audio_s_apply_out_alt();
+#endif
 #endif
         if (need_video_stop != 0U) {
             video_path_stop();
@@ -201,6 +207,10 @@ void main(void)
         if (!recovery_mode) {
             if (cfg_dirty != 0U || cfg_dirty2 != 0U)
                 cfg_apply_pending();
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+            if (mixer_dirty != 0U)
+                audio_mixer_sync();
+#endif
             EA = 0;
             now_tick = tick_count;
             EA = 1;

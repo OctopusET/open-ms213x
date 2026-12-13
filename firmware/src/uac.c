@@ -3,6 +3,9 @@
 #include "dwc3.h"
 #include "usb.h"
 #include "uac.h"
+#if MS_IS_S_SERIES && MS_UAC_OUT
+#include "audio.h"
+#endif
 
 /* ISR-reachable UAC 1.0 handler (compiled --nooverlay, zero mul/div). */
 
@@ -13,6 +16,11 @@ volatile __xdata uint8_t aud_mute_dirty;
 volatile __xdata uint8_t aud_cfg_dirty;
 /* Avoid stock S if_ac2==2 collision with AudioControl IF 2 when UAC OUT is absent. */
 __xdata uint8_t uac_if_ac2;
+#if MS_UAC_OUT
+volatile __xdata uint8_t alt_aud_out;
+volatile __xdata uint8_t host_aud_out_mute;
+volatile __xdata uint8_t aud_out_cfg_dirty;
+#endif
 #endif
 
 static __xdata uint8_t uac_reply[2];
@@ -46,6 +54,11 @@ void uac_init(void) MS_NONBANKED
 #if MS_IS_S_SERIES
     aud_cfg_dirty = 1U;
     uac_if_ac2 = UAC_IF_AC2_NONE;
+#if MS_UAC_OUT
+    alt_aud_out = 0U;
+    host_aud_out_mute = 0U;
+    aud_out_cfg_dirty = 1U;
+#endif
 #endif
 }
 
@@ -56,17 +69,30 @@ void uac_on_reset(void) MS_NONBANKED
     aud_mute_dirty = 1U;
 #if MS_IS_S_SERIES
     aud_cfg_dirty = 1U;
+#if MS_UAC_OUT
+    alt_aud_out = 0U;
+    host_aud_out_mute = 0U;
+    aud_out_cfg_dirty = 1U;
+#endif
 #endif
 }
 
 void uac_on_set_config(uint8_t cfg) MS_NONBANKED
 {
-    if (cfg != 0U)
+    if (cfg != 0U) {
         dwc3_audio_in_stop();
+#if MS_IS_S_SERIES && MS_UAC_OUT
+        dwc3_audio_out_stop();
+#endif
+    }
     alt_aud = 0U;
     aud_mute_dirty = 1U;
 #if MS_IS_S_SERIES
     aud_cfg_dirty = 1U;
+#if MS_UAC_OUT
+    alt_aud_out = 0U;
+    aud_out_cfg_dirty = 1U;
+#endif
 #endif
 }
 
@@ -109,13 +135,36 @@ void uac_on_set_interface(uint8_t alt) MS_NONBANKED
 #endif
 }
 
+#if MS_IS_S_SERIES && MS_UAC_OUT
+void uac_on_set_interface_out(uint8_t alt) MS_NONBANKED
+{
+    if (alt > 1U) {
+        dwc.ep0_stall = 1U;
+        return;
+    }
+    if (alt == 0U) {
+        alt_aud_out = 0U;
+        dwc3_audio_out_stop();
+    } else {
+        alt_aud_out = 1U;
+        dwc3_audio_out_enable();
+    }
+    aud_out_cfg_dirty = 1U;
+}
+#endif
+
 void uac_ac_setup(void) MS_NONBANKED
 {
     uint8_t req = setup.bRequest;
     uint8_t val = 0U;
+    uint8_t ent = setup.wIndex_hi;
 
-    /* Strict UAC 1.0 check: only FU ID 2, Mute control (0x01), Master channel (0x00). */
-    if (setup.wIndex_hi != UAC_ENTITY_FU
+    /* Strict UAC 1.0 check: FU ID 2 (capture) [or FU ID 5 (playback)], Mute control, Master ch 0. */
+    if ((ent != UAC_ENTITY_FU
+#if MS_IS_S_SERIES && MS_UAC_OUT
+         && ent != UAC_ENTITY_FU_OUT
+#endif
+        )
         || setup.wValue_hi != UAC_FU_MUTE_CONTROL
         || setup.wValue_lo != 0U) {
         dwc.ep0_stall = 1U;
@@ -134,7 +183,13 @@ void uac_ac_setup(void) MS_NONBANKED
     }
 
     switch (req) {
-    case UAC_GET_CUR: val = host_aud_mute; break;
+    case UAC_GET_CUR:
+#if MS_IS_S_SERIES && MS_UAC_OUT
+        val = (ent == UAC_ENTITY_FU_OUT) ? host_aud_out_mute : host_aud_mute;
+#else
+        val = host_aud_mute;
+#endif
+        break;
     case UAC_GET_MIN: val = 0x00U; break;
     case UAC_GET_MAX: val = 0x01U; break;
     case UAC_GET_RES: val = 0x01U; break;
@@ -150,8 +205,14 @@ void uac_ac_setup(void) MS_NONBANKED
 
 void uac_ac_out_complete(void) MS_NONBANKED
 {
+    uint8_t ent = setup.wIndex_hi;
+
     if (setup.bRequest != UAC_SET_CUR
-        || setup.wIndex_hi != UAC_ENTITY_FU
+        || (ent != UAC_ENTITY_FU
+#if MS_IS_S_SERIES && MS_UAC_OUT
+            && ent != UAC_ENTITY_FU_OUT
+#endif
+           )
         || setup.wValue_hi != UAC_FU_MUTE_CONTROL
         || setup.wValue_lo != 0U
         || setup.wLength != 1U) {
@@ -160,6 +221,13 @@ void uac_ac_out_complete(void) MS_NONBANKED
     }
 
     dma_read_xdata(DMA_EP0_OUT_BUF, uac_reply, 1U);
+#if MS_IS_S_SERIES && MS_UAC_OUT
+    if (ent == UAC_ENTITY_FU_OUT) {
+        host_aud_out_mute = (uac_reply[0] != 0U) ? 1U : 0U;
+        mixer_dirty |= (MIXER_DIRTY_ROUTE | MIXER_DIRTY_HP);
+        return;
+    }
+#endif
     host_aud_mute = (uac_reply[0] != 0U) ? 1U : 0U;
     aud_mute_dirty = 1U;
 }

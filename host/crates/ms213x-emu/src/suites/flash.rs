@@ -954,7 +954,7 @@ fn test3_fc_hid_only_bulk_and_exit(
     Ok(())
 }
 
-fn find_fw_patch(code: &[u8], v3: bool) -> Result<u8, EmuError> {
+fn find_mscf_cap_and_patch(code: &[u8], v3: bool) -> Result<(u8, u8), EmuError> {
     let search = if v3 {
         &code[..code.len().min(0x8000)]
     } else {
@@ -964,9 +964,15 @@ fn find_fw_patch(code: &[u8], v3: bool) -> Result<u8, EmuError> {
         .windows(4)
         .position(|w| w == b"MSCF")
         .ok_or_else(|| EmuError::Assertion("MSCF header not found in CODE".into()))?;
-    code.get(pos + 10)
+    let cap_flags = code
+        .get(pos + 7)
         .copied()
-        .ok_or_else(|| EmuError::Assertion("MSCF header truncated".into()))
+        .ok_or_else(|| EmuError::Assertion("MSCF header truncated".into()))?;
+    let fw_patch = code
+        .get(pos + 10)
+        .copied()
+        .ok_or_else(|| EmuError::Assertion("MSCF header truncated".into()))?;
+    Ok((cap_flags, fw_patch))
 }
 
 fn unwrap_hid_reply<'a>(rep: &'a [u8], numbered: bool, ctx: &str) -> Result<&'a [u8], EmuError> {
@@ -992,14 +998,19 @@ fn unwrap_hid_reply<'a>(rep: &'a [u8], numbered: bool, ctx: &str) -> Result<&'a 
 fn test4_cold_reset_gating_and_sequence(
     code: &[u8],
     flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
     target: &str,
     spec: TargetSpec,
 ) -> Result<(), EmuError> {
     let v3 = spec.v3;
     let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
     let norm_get_len: u16 = if v3 { 9 } else { 8 };
-    let fw_patch = find_fw_patch(code, v3)?;
-    let exp_cap2: u8 = u8::from(v3);
+    let (cap_flags, fw_patch) = find_mscf_cap_and_patch(code, v3)?;
+    let has_uac_out = syms.contains_key("_alt_aud_out");
+    let has_mixer = v3 && (cap_flags & 0x04) != 0;
+    let exp_cap2: u8 =
+        u8::from(v3) | if has_mixer { 0x02 } else { 0 } | if has_uac_out { 0x04 } else { 0 };
+    let norm_hid_if: u8 = if has_uac_out { 5 } else { 4 };
     let exp_info2 = [0xA0, 0x86, exp_cap2, fw_patch, 0, 0, 0, 0x00];
     let exp_f4: [u8; 8] = if v3 {
         [0xF4, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00]
@@ -1020,30 +1031,33 @@ fn test4_cold_reset_gating_and_sequence(
         hid_set_step(
             "s_info2_norm",
             norm_wval,
-            4,
+            norm_hid_if,
             &cmd_pkt(v3, [0xA0, 0x06, 0, 0, 0, 0, 0, 0]),
         ),
-        HostStep::control_in("g_info2_norm", hid_get(norm_wval, 4, norm_get_len)),
+        HostStep::control_in(
+            "g_info2_norm",
+            hid_get(norm_wval, norm_hid_if, norm_get_len),
+        ),
         HostStep::snapshot("pre_norm_cold"),
         hid_set_step(
             "cold_in_norm",
             norm_wval,
-            4,
+            norm_hid_if,
             &cmd_pkt(v3, [0xFC, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0]),
         ),
         HostStep::wait(120_000),
         hid_set_step(
             "s_f4_norm",
             norm_wval,
-            4,
+            norm_hid_if,
             &cmd_pkt(v3, [0xF4, 0, 0, 0, 0, 0, 0, 0]),
         ),
-        HostStep::control_in("g_f4_norm", hid_get(norm_wval, 4, norm_get_len)),
+        HostStep::control_in("g_f4_norm", hid_get(norm_wval, norm_hid_if, norm_get_len)),
         HostStep::snapshot("post_norm_cold"),
         hid_set_step(
             "fc_enter",
             norm_wval,
-            4,
+            norm_hid_if,
             &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
         ),
         HostStep::wait_reenum(2),
@@ -1658,7 +1672,7 @@ pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
     test1_p21_boot_normal(&code, &flash_bytes, &args.target, spec)?;
     test2_ms213x_flash_normal(&code, &flash_bytes, &args.target, spec)?;
     test3_fc_hid_only_bulk_and_exit(&code, &flash_bytes, &args.target, spec)?;
-    test4_cold_reset_gating_and_sequence(&code, &flash_bytes, &args.target, spec)?;
+    test4_cold_reset_gating_and_sequence(&code, &flash_bytes, &syms, &args.target, spec)?;
     test5_active_stream_fc_recovery(&code, &flash_bytes, &syms, &args.target, spec)?;
     println!("ALL FLASH CHECKS PASSED ({})", args.target);
     Ok(())

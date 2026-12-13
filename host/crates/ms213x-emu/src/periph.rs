@@ -140,6 +140,9 @@ pub enum HostAction {
         timeout: u64,
     },
     ArmQuartetHid(BusOp),
+    Ep4Nrdy {
+        cur_uframe: u16,
+    },
     Ep5Nrdy {
         cur_uframe: u16,
         expiry_cnt: u32,
@@ -313,6 +316,13 @@ impl HostStep {
         Self {
             name: "__hdmi_arm_quartet_hid__".into(),
             action: HostAction::ArmQuartetHid(op),
+        }
+    }
+
+    pub fn ep4_nrdy(cur_uframe: u16) -> Self {
+        Self {
+            name: "__ep4_nrdy__".into(),
+            action: HostAction::Ep4Nrdy { cur_uframe },
         }
     }
 
@@ -1794,6 +1804,24 @@ impl ChipModel {
                 });
             }
 
+            if ad == 0xC84C {
+                self.rega_write_model3(cpu, ad, val);
+                if (val & 0x400) != 0 && (val & 0x0F) == 8 {
+                    let out_sblk_ctl = cpu.x[0xF740];
+                    if self.cfg.is_s_series && out_sblk_ctl != 0x00 {
+                        self.dwc3_end_while_streamer_on += 1;
+                        self.dwc3_violations.push(format!(
+                            "ic={}: EP4 ENDTRANSFER while REG_AUD_OUT_SBLK_CTL=0x{out_sblk_ctl:02X} != 0x00",
+                            cpu.icount
+                        ));
+                    }
+                    if (val & 0x100) != 0 {
+                        self.push_events(vec![(4 << 1) | (7 << 6) | (8 << 24)]);
+                    }
+                }
+                return;
+            }
+
             if ad == 0xC85C {
                 let mut trb0 = [0u8; 16];
                 let mut trb1 = [0u8; 16];
@@ -2529,6 +2557,15 @@ impl ChipModel {
                 };
                 push_note(&mut self.results, cpu.icount, format!("ARM_QUARTET:{tag}"));
                 self.next_at = Some(cpu.icount + 500);
+            }
+            HostAction::Ep4Nrdy { cur_uframe } => {
+                let ev = (4 << 1) | (3 << 6) | (u32::from(cur_uframe) << 16);
+                self.deliver_events_now(cpu, &[ev], 20_000);
+                push_note(
+                    &mut self.results,
+                    cpu.icount,
+                    format!("EP4_NRDY:0x{cur_uframe:04X}"),
+                );
             }
             HostAction::Ep5Nrdy {
                 cur_uframe,

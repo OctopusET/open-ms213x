@@ -3,6 +3,8 @@
 #include "board.h"
 #include "cfg.h"
 #include "uvc.h"
+#include "uac.h"
+#include "audio.h"
 #include "hdmi_rx.h"
 
 __xdata struct ms_cfg_body cfg_live;
@@ -10,6 +12,10 @@ __xdata struct ms_cfg_claim cfg_claim;
 __xdata uint8_t cfg_source;
 volatile __xdata uint8_t cfg_dirty;
 volatile __xdata uint8_t cfg_dirty2;
+#if MS_AUDIO_MIXER_CAPABLE
+__xdata struct audio_mixer_state mixer_state;
+volatile __xdata uint8_t mixer_dirty;
+#endif
 
 static __xdata uint8_t cfg_boot_valid;
 static volatile __xdata uint8_t cfg_pu_dirty;
@@ -153,6 +159,55 @@ static uint16_t cfg_crc16_blob(void) MS_NONBANKED
     return crc;
 }
 
+#if MS_AUDIO_MIXER_CAPABLE
+static const __code uint8_t mixer_def_vals[9] = {
+    MIXER_CAP_AUTO,
+    MIXER_MON_HDMI,
+    MIXER_DEF_BALANCE,
+    MIXER_DEF_MIC_GAIN,
+    0U,
+    MIXER_DEF_ADC_VOL,
+    MIXER_DEF_HP_VOL,
+    0U,
+    0U,
+};
+
+static const __code uint8_t mixer_param_max[8] = {
+    MIXER_CAP_MIX,
+    MIXER_MON_MIX_USB,
+    255U,
+    63U,
+    1U,
+    255U,
+    255U,
+    1U,
+};
+
+static const __code uint8_t mixer_param_dirty[8] = {
+    MIXER_DIRTY_ROUTE,
+#if MS_UAC_OUT
+    MIXER_DIRTY_ROUTE | MIXER_DIRTY_HP,
+#else
+    MIXER_DIRTY_ROUTE,
+#endif
+    MIXER_DIRTY_ROUTE,
+    MIXER_DIRTY_MIC,
+    MIXER_DIRTY_MIC,
+    MIXER_DIRTY_MIC,
+    MIXER_DIRTY_HP,
+    MIXER_DIRTY_HP,
+};
+
+static void cfg_mixer_load_defaults(void) MS_NONBANKED
+{
+    __xdata uint8_t *dst = (__xdata uint8_t *)&mixer_state;
+    uint8_t i;
+
+    for (i = 0U; i < 9U; i++)
+        dst[i] = mixer_def_vals[i];
+}
+#endif
+
 void cfg_init(void) MS_NONBANKED
 {
     uint16_t stored_crc;
@@ -164,6 +219,10 @@ void cfg_init(void) MS_NONBANKED
     edid_cmd_req = 0U;
     edid_cmd_hold = 0U;
     cfg_boot_valid = 0U;
+#if MS_AUDIO_MIXER_CAPABLE
+    cfg_mixer_load_defaults();
+    mixer_dirty = 0U;
+#endif
 
     if (recovery_mode) {
         cfg_load_hard_defaults();
@@ -250,16 +309,18 @@ uint8_t cfg_set_key_val(uint8_t key, uint8_t val) MS_NONBANKED
 void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
 {
     uint8_t sub = buf[1];
-    uint8_t ofs;
-    uint8_t key;
-    uint8_t val;
+    uint8_t arg0 = buf[2];
+    uint8_t arg1 = buf[3];
     uint8_t err;
     uint8_t i;
     __xdata uint8_t *live = (__xdata uint8_t *)&cfg_live;
 
+    buf[0] = 0xA0U;
+    buf[1] = (uint8_t)(sub | 0x80U);
+    for (i = 2U; i < 8U; i++)
+        buf[i] = 0U;
+
     if (sub == CFG_SUB_GET_INFO) {
-        buf[0] = 0xA0U;
-        buf[1] = 0x80U;
         buf[2] = MS_CFG_SCHEMA_VER;
         buf[3] = MS_CFG_TARGET_ID;
         buf[4] = MS_CAP_FLAGS_VAL;
@@ -270,32 +331,19 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
     }
 
     if (sub == CFG_SUB_GET_INFO2) {
-        buf[0] = 0xA0U;
-        buf[1] = 0x86U;
         buf[2] = MS_CAP2_FLAGS_VAL;
         buf[3] = MS_FW_VER_PATCH;
-        buf[4] = 0U;
-        buf[5] = 0U;
-        buf[6] = 0U;
-        buf[7] = CFG_ERR_OK;
         return;
     }
 
     if (sub == CFG_SUB_GET_LIVE || sub == CFG_SUB_GET_DEFAULT) {
-        ofs = buf[2];
-        buf[0] = 0xA0U;
-        buf[1] = (uint8_t)(sub | 0x80U);
-        buf[2] = ofs;
-        if (ofs >= MS_CFG_BODY_LEN) {
-            buf[3] = 0U;
-            buf[4] = 0U;
-            buf[5] = 0U;
-            buf[6] = 0U;
+        buf[2] = arg0;
+        if (arg0 >= MS_CFG_BODY_LEN) {
             buf[7] = CFG_ERR_RANGE;
             return;
         }
         for (i = 0U; i < 4U; i++) {
-            uint8_t idx = (uint8_t)(ofs + i);
+            uint8_t idx = (uint8_t)(arg0 + i);
             if (idx >= MS_CFG_BODY_LEN) {
                 buf[3U + i] = 0U;
             } else if (sub == CFG_SUB_GET_LIVE) {
@@ -306,40 +354,21 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
                 buf[3U + i] = cfg_hard_default_byte(idx);
             }
         }
-        buf[7] = CFG_ERR_OK;
         return;
     }
 
     if (sub == CFG_SUB_SET_KEY) {
-        key = buf[2];
-        val = buf[3];
-        buf[0] = 0xA0U;
-        buf[1] = 0x83U;
-        buf[2] = key;
-        buf[4] = 0U;
-        buf[5] = 0U;
-        buf[6] = 0U;
-
-        err = cfg_set_key_val(key, val);
+        buf[2] = arg0;
+        err = cfg_set_key_val(arg0, arg1);
         if (err != CFG_ERR_OK) {
-            buf[3] = 0U;
             buf[7] = err;
             return;
         }
-
-        buf[3] = val;
-        buf[7] = CFG_ERR_OK;
+        buf[3] = arg1;
         return;
     }
 
     if (sub == CFG_SUB_RESET_RAM) {
-        buf[0] = 0xA0U;
-        buf[1] = 0x84U;
-        buf[2] = 0U;
-        buf[3] = 0U;
-        buf[4] = 0U;
-        buf[5] = 0U;
-        buf[6] = 0U;
         if (recovery_mode) {
             buf[7] = CFG_ERR_RECOVERY;
             return;
@@ -361,42 +390,101 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
         } else {
             cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT;
         }
-        buf[7] = CFG_ERR_OK;
         return;
     }
 
     if (sub == CFG_SUB_EDID_CMD) {
-        key = buf[2];
-        val = buf[3];
-        buf[0] = 0xA0U;
-        buf[1] = 0x85U;
-        buf[2] = key;
-        buf[3] = val;
-        buf[4] = 0U;
-        buf[5] = 0U;
-        buf[6] = 0U;
+        buf[2] = arg0;
+        buf[3] = arg1;
         if (recovery_mode) {
             buf[7] = CFG_ERR_RECOVERY;
             return;
         }
-        if (key > 2U) {
+        if (arg0 > 2U) {
             buf[7] = CFG_ERR_RANGE;
             return;
         }
-        edid_cmd_req = key;
-        edid_cmd_hold = val;
+        edid_cmd_req = arg0;
+        edid_cmd_hold = arg1;
         cfg_dirty2 |= CFG_DIRTY2_EDID_CMD;
-        buf[7] = CFG_ERR_OK;
         return;
     }
 
-    buf[0] = 0xA0U;
-    buf[1] = (uint8_t)(sub | 0x80U);
-    buf[2] = 0U;
-    buf[3] = 0U;
-    buf[4] = 0U;
-    buf[5] = 0U;
-    buf[6] = 0U;
+    if (sub == CFG_SUB_MIXER_GET) {
+        buf[2] = arg0;
+#if MS_AUDIO_MIXER_CAPABLE
+        if (arg0 == 0U) {
+            uint8_t flags = 0U;
+            if (mixer_state.mic_mute != 0U)
+                flags |= 0x01U;
+            if (mixer_state.hp_mute != 0U)
+                flags |= 0x02U;
+            if (mic_plugged != 0U)
+                flags |= 0x04U;
+            if (codec_inited != 0U)
+                flags |= 0x08U;
+#if MS_UAC_OUT
+            if (alt_aud_out != 0U)
+                flags |= 0x10U;
+#endif
+            buf[3] = mixer_state.capture_src;
+            buf[4] = mixer_state.monitor_src;
+            buf[5] = mixer_state.balance;
+            buf[6] = flags;
+        } else if (arg0 == 1U) {
+            buf[3] = mixer_state.mic_gain;
+            buf[4] = mixer_state.adc_vol;
+            buf[5] = mixer_state.hp_vol;
+        } else {
+            buf[7] = CFG_ERR_RANGE;
+        }
+#else
+        buf[7] = CFG_ERR_UNSUPPORTED;
+#endif
+        return;
+    }
+
+    if (sub == CFG_SUB_MIXER_SET) {
+        buf[2] = arg0;
+#if MS_AUDIO_MIXER_CAPABLE
+        if (recovery_mode) {
+            buf[7] = CFG_ERR_RECOVERY;
+            return;
+        }
+        if (arg0 == MIXER_PARAM_RESET) {
+            if (arg1 != 0U) {
+                buf[7] = CFG_ERR_RANGE;
+                return;
+            }
+            cfg_mixer_load_defaults();
+            mixer_dirty |= (MIXER_DIRTY_ROUTE | MIXER_DIRTY_MIC | MIXER_DIRTY_HP);
+            return;
+        }
+        if (arg0 >= 8U) {
+            buf[7] = CFG_ERR_BAD_KEY;
+            return;
+        }
+        if (arg1 > mixer_param_max[arg0]) {
+            buf[7] = CFG_ERR_RANGE;
+            return;
+        }
+#if !MS_UAC_OUT_CAPABLE
+        if (arg0 == MIXER_PARAM_MONITOR && arg1 >= MIXER_MON_USB_OUT) {
+            buf[7] = CFG_ERR_UNSUPPORTED;
+            return;
+        }
+#endif
+        ((__xdata uint8_t *)&mixer_state)[arg0] = arg1;
+        if (arg0 == MIXER_PARAM_MONITOR)
+            mixer_state.monitor_user_set = 1U;
+        mixer_dirty |= mixer_param_dirty[arg0];
+        buf[3] = arg1;
+#else
+        buf[7] = CFG_ERR_UNSUPPORTED;
+#endif
+        return;
+    }
+
     buf[7] = CFG_ERR_BAD_KEY;
 }
 
