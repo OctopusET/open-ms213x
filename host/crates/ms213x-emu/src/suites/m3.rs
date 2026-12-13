@@ -280,7 +280,7 @@ fn check1_2_descriptors_and_regression(
             .filter(|d| d[1] == 0x05 && d[2] == 0x82)
             .collect();
         ensure!(
-            ep82.len() == 1 && ep82[0][3] == 0x05 && u16_le(ep82[0], 4) == 192 && ep82[0][6] == 4,
+            ep82.len() == 1 && ep82[0][3] == 0x0D && u16_le(ep82[0], 4) == 192 && ep82[0][6] == 4,
             "{label}: bad EP 0x82 descriptor"
         );
         let if2 = by_if

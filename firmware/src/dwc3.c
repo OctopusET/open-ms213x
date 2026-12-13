@@ -274,7 +274,7 @@ static void dwc3_audio_zero_bufs(uint16_t pkt_len) MS_NONBANKED
     }
 }
 
-/* UAC 1.0 Async Iso IN EP 0x82 = phys EP 5, TX FIFO 2, TRB ring 0xF8C0..0xF8EF. */
+/* UAC 1.0 Sync Iso IN EP 0x82 = phys EP 5, TX FIFO 2, TRB ring 0xF8C0..0xF8EF. */
 void dwc3_audio_in_enable(void) MS_NONBANKED
 {
     uint32_t par0;

@@ -77,11 +77,13 @@
     "m5_ss": {
       "speed": "ss",
       "max_power": 63,
+      "uvc_clock_hz": 150000000,
       "video_ep_mps": 1024,
       "video_ep_burst": 15,
       "hid_report_len": 54,
       "uac_channels": 6,
       "uac_ch_config": 63,
+      "uac_ep_attr": 13,
       "uac_alts": [
         { "alt": 1, "channels": 2, "subframe_sz": 3, "bit_res": 24, "rate_hz": 96000, "mps": 576 },
         { "alt": 2, "channels": 2, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 192 },
@@ -140,10 +142,12 @@
     "m5_hs": {
       "speed": "hs",
       "max_power": 250,
+      "uvc_clock_hz": 150000000,
       "video_ep_mps": 512,
       "hid_report_len": 54,
       "uac_channels": 6,
       "uac_ch_config": 63,
+      "uac_ep_attr": 13,
       "uac_alts": [
         { "alt": 1, "channels": 2, "subframe_sz": 3, "bit_res": 24, "rate_hz": 96000, "mps": 576 },
         { "alt": 2, "channels": 2, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 192 },
@@ -195,11 +199,13 @@
     "m3_ss": {
       "speed": "ss",
       "max_power": 63,
+      "uvc_clock_hz": 125333333,
       "video_ep_mps": 1024,
       "video_ep_burst": 15,
       "hid_report_len": 23,
       "uac_channels": 2,
       "uac_ch_config": 3,
+      "uac_ep_attr": 13,
       "uac_alts": [
         { "alt": 1, "channels": 2, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 192 }
       ],
@@ -230,10 +236,12 @@
     "m3_hs": {
       "speed": "hs",
       "max_power": 250,
+      "uvc_clock_hz": 125333333,
       "video_ep_mps": 512,
       "hid_report_len": 23,
       "uac_channels": 2,
       "uac_ch_config": 3,
+      "uac_ep_attr": 13,
       "uac_alts": [
         { "alt": 1, "channels": 2, "subframe_sz": 2, "bit_res": 16, "rate_hz": 48000, "mps": 192 }
       ],

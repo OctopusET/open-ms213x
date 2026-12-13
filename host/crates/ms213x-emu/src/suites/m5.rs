@@ -508,6 +508,14 @@ fn check2_boot_descriptors_and_hid_speeds(
         let if0 = by_if
             .get(&0)
             .ok_or_else(|| EmuError::Assertion(format!("{label} missing IF 0")))?;
+        let vc_hdr: Vec<&&[u8]> = if0
+            .iter()
+            .filter(|d| d[1] == 0x24 && d[2] == 0x01)
+            .collect();
+        ensure(
+            vc_hdr.len() == 1 && vc_hdr[0].len() == 13 && get_le32(vc_hdr[0], 7) == 150_000_000,
+            format!("{label} VC_HEADER dwClockFrequency mismatch"),
+        )?;
         let pu_desc: Vec<&&[u8]> = if0
             .iter()
             .filter(|d| d[1] == 0x24 && d[2] == 0x05)
@@ -703,7 +711,7 @@ fn check2_boot_descriptors_and_hid_speeds(
             .collect();
         let ep82_mps: Vec<u16> = ep82.iter().map(|d| r16(d, 4)).collect();
         ensure(
-            ep82_mps == [576, 192, 576] && ep82.iter().all(|d| d[3] == 0x05),
+            ep82_mps == [576, 192, 576] && ep82.iter().all(|d| d[3] == 0x0D),
             format!("{label} EP 0x82 mps={ep82_mps:?}"),
         )?;
         let if2 = by_if

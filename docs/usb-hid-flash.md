@@ -9,7 +9,7 @@ Sources: `firmware/src/{dwc3,uvc,usb_desc,hid,cfg,spi}.c`, `host/crates/ms213x-p
 | Phys EP | USB Addr | Class / Type | TX FIFO | Max Packet (SS / HS / FS) |
 |---|---|---|---|---|
 | 0 / 1 | `0x00` / `0x80` | Control EP0 | 0 | 512 / 64 / 64 B |
-| 5 | `0x82` | UAC 1.0 Async Iso IN | 2 | 192 B (V2 / V3 Alt 2), 576 B (V3 Alt 1/3 / 6ch), 864 B (`-Duac_6ch_24bit`) |
+| 5 | `0x82` | UAC 1.0 Sync Iso IN | 2 | 192 B (V2 / V3 Alt 2), 576 B (V3 Alt 1/3 / 6ch), 864 B (`-Duac_6ch_24bit`) |
 | 7 | `0x83` | UVC Bulk IN | 3 | 1024 B (burst 16) / 512 B / 64 B |
 | 9 | `0x84` | HID Intr IN | 4 | 64 B |
 
@@ -23,6 +23,7 @@ DWC3 rules enforced in `dwc3.c` and `uvc.c`:
   - On `XferNotReady`, `dwc3_audio_in_start()` arms `REG_AUD_SBLK_CTL = 0x05` and retries `STARTTRANSFER` in 8-uframe shift-only steps on `BUS_EXPIRY` (`status == 2`).
 - **EP7 bulk video (`0x83`)**:
   - `UVC_HDR_ACTIVE = 0x00008C0C` (`bHeaderLength=12`, `EOH | SCR | PTS`, `ERR=0`; stock `0xCC` causes Linux `uvcvideo` to flag frame 0 with `V4L2_BUF_FLAG_ERROR`).
+  - `VC_HEADER.dwClockFrequency` matches the hardware `PTS`/`SCR.stc` PLL counter (`150000000` Hz on V3 Frac PLL1; `125333333` Hz on V2 Integer PLL1/2, `24 MHz / 3 * 94 / 3 / 2`). On Linux, `uvcvideo.hwtimestamps=1` uses hardware `PTS`/`SCR` to recover pre-packet-0 SOE latency (otherwise `v4l2_buffer.timestamp` is packet-0 USB arrival time).
   - `uvc_stream_stop_ep7()` MUST execute in strict order:
     1. Issue `ENDTRANSFER | HIPRI_FORCERM` (`CMDIOC = 0`).
     2. Write `REG_ISO_PKT_SIZE16 = 0x80` to flush the streamer FIFO while `REG_ISO_CTL` is still active (`0x89`). Flushing after `REG_ISO_CTL = 0x80` is a silicon no-op that leaves FIFOs wedged full.
@@ -51,7 +52,7 @@ Normal mode exposes 5 composite interfaces (IAD `EF/02/01`):
 | `7` | `19` | `aspect_mode` | `0` stretch, `1` aspect (V2 only) |
 | `8` | `20` | `deinterlace` | `0` auto, `1` bypass |
 
-- **IF 2 (AC) + IF 3 (AS, Async Iso IN `0x82`)**: `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)` ([audio.md](audio.md)).
+- **IF 2 (AC) + IF 3 (AS, Sync Iso IN `0x82`, `bmAttributes = 0x0D`)**: `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)` ([audio.md](audio.md)).
 - **IF 4 (HID, Intr IN `0x84`)**: Vendor command channel.
 
 ## HID Vendor Transport, Hazards, and Opcodes

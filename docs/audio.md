@@ -119,7 +119,7 @@ Rules enforced in `audio_clk_div_config()`:
 
 ## UAC 1.0 Capture and S-Series 6-Channel (5.1) Mode
 
-All targets expose UAC 1.0 IF 2 (AC) + IF 3 (AS) on Async Iso IN EP5 (`0x82`), topology `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)`.
+All targets expose UAC 1.0 IF 2 (AC) + IF 3 (AS) on Sync Iso IN EP5 (`0x82`, `bmAttributes = 0x0D`, USB SOF-locked fixed nominal packets), topology `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)`.
 
 | Target / Build | IF 3 Alt Settings (EP `0x82`, 1 ms) | MPS | `0xF0B0` | `0xD2A2/A4/A6` | `0xD28E[1:0]` |
 |---|---|---|---|---|---|

@@ -336,7 +336,8 @@ def _build_config_desc(
     body += (
         bytes((vc_hdr_len, 0x24, 0x01, 0x00, 0x01))
         + _u16le(vc_total_len)
-        + bytes((0x40, 0x59, 0x73, 0x07, 0x01, 0x01))
+        + _u32le(cfg["uvc_clock_hz"])
+        + bytes((0x01, 0x01))
     )
     body += vc_units
 
@@ -432,7 +433,7 @@ def _build_config_desc(
             bytes((0x0B, 0x24, 0x02, 0x01, a["channels"], a["subframe_sz"], a["bit_res"], 0x01))
             + _u24le(a["rate_hz"])
         )
-        body += bytes((0x09, 0x05, 0x82, 0x05)) + _u16le(a["mps"]) + bytes((0x04, 0x00, 0x00))
+        body += bytes((0x09, 0x05, 0x82, cfg["uac_ep_attr"])) + _u16le(a["mps"]) + bytes((0x04, 0x00, 0x00))
         if is_ss:
             body += bytes((0x06, 0x30, 0x00, 0x00)) + _u16le(a["mps"])
         body += bytes((0x07, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00))

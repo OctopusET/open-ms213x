@@ -1806,6 +1806,7 @@ fn detect_v3_uac_mode(cfg: &[u8], is_ss: bool) -> Result<V3UacMode, EmuError> {
     let mut alt1_ch: Option<u8> = None;
     let mut alt1_sub: Option<u8> = None;
     let mut alt1_bits: Option<u8> = None;
+    let mut alt1_attr: Option<u8> = None;
     let mut alt1_mps: Option<u16> = None;
     let mut alt1_ss_bpi: Option<u16> = None;
     for (_pos, d) in &tlvs {
@@ -1821,6 +1822,7 @@ fn detect_v3_uac_mode(cfg: &[u8], is_ss: bool) -> Result<V3UacMode, EmuError> {
                 alt1_sub = Some(d[5]);
                 alt1_bits = Some(d[6]);
             } else if d.len() >= 7 && d[1] == 0x05 && d[2] == 0x82 {
+                alt1_attr = Some(d[3]);
                 alt1_mps = Some(r16(d, 4));
             } else if d.len() >= 6 && d[1] == 0x30 {
                 alt1_ss_bpi = Some(r16(d, 4));
@@ -1828,6 +1830,11 @@ fn detect_v3_uac_mode(cfg: &[u8], is_ss: bool) -> Result<V3UacMode, EmuError> {
         }
     }
     if if3_alts == [0, 1] && alt1_ch == Some(6) {
+        if alt1_attr != Some(0x0D) {
+            return Err(EmuError::Assertion(format!(
+                "6ch EP 0x82 bmAttributes mismatch: {alt1_attr:?}"
+            )));
+        }
         if alt1_sub == Some(3) && alt1_bits == Some(24) {
             if alt1_mps != Some(864) || (is_ss && alt1_ss_bpi != Some(864)) {
                 return Err(EmuError::Assertion(format!(
