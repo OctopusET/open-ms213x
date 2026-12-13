@@ -9,6 +9,9 @@
 #include "uvc.h"
 #include "audio.h"
 #include "hid.h"
+#if MS_IS_S_SERIES
+#include "testgen.h"
+#endif
 
 enum hid_class_req {
     HID_REQ_GET_REPORT = 0x01,
@@ -44,10 +47,10 @@ enum hid_opcode {
 
 __bit erase_pending = 0;
 
-static __xdata uint8_t  cmd_buf[8];
+__xdata uint8_t         cmd_buf[8];
 static __xdata uint8_t  hid_tx[9];
 static __xdata uint8_t  hid_rx[9];
-static __xdata uint8_t  spi_buf[256];
+__xdata uint8_t         spi_buf[256];
 static __xdata uint8_t  hid_idle_4ms;
 static __xdata uint8_t  f7_hi;
 static __xdata uint16_t f7_lo;
@@ -58,6 +61,9 @@ void hid_reset_xfer(void) MS_NONBANKED
 {
     f8_rem = 0U;
     hid_spi_todo = 0U;
+#if MS_IS_S_SERIES
+    testgen_isr_reset();
+#endif
 }
 
 void hid_init(void) MS_NONBANKED
@@ -373,6 +379,12 @@ static void vendor_cmd_exec(void) MS_NONBANKED
 {
     switch (cmd_buf[0]) {
     case HID_OP_OPEN_CFG:
+#if MS_IS_S_SERIES
+        if (cmd_buf[1] == CFG_SUB_TESTGEN || cmd_buf[1] == CFG_SUB_OSD_CMD) {
+            testgen_hid_cmd();
+            return;
+        }
+#endif
         cfg_hid_cmd(cmd_buf);
         return;
     case HID_OP_READ_DATA:
@@ -553,11 +565,32 @@ static void hid_bulk_out(void) MS_NONBANKED
     uint16_t dma_ofs = DMA_HID_BULK_OUT;
     uint8_t skip = 1U;
 
+#if MS_IS_S_SERIES
+    if (!recovery_mode) {
+        if (osd_rx_armed == 0U || osd_rx_rem == 0U || setup.wLength < 2U) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        if (dwc.ep0_bulk == 2U)
+            dma_ofs = DMA_EP0_IN_BUF;
+        rem = setup.wLength - 1U;
+        if (osd_rx_rem < rem)
+            rem = osd_rx_rem;
+    } else {
+        if (!hid_bulk_ready()) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+        rem = hid_bulk_clamp();
+    }
+#else
     if (!recovery_mode || !hid_bulk_ready()) {
         dwc.ep0_stall = 1U;
         return;
     }
     rem = hid_bulk_clamp();
+#endif
+
     while (rem > 0U) {
         dma_read_xdata(dma_ofs, spi_buf, 256U);
         if (skip != 0U) {
@@ -565,13 +598,20 @@ static void hid_bulk_out(void) MS_NONBANKED
                 dwc.ep0_stall = 1U;
                 return;
             }
-            hid_spi_todo -= rem;
-            spi_ensure_ready();
+            if (recovery_mode) {
+                hid_spi_todo -= rem;
+                spi_ensure_ready();
+            }
         }
         n = 256U - (uint16_t)skip;
         if (rem < n)
             n = rem;
-        spi_write_cur(n, &spi_buf[skip]);
+#if MS_IS_S_SERIES
+        if (!recovery_mode)
+            osd_rx_write_chunk(skip, n);
+        else
+#endif
+            spi_write_cur(n, &spi_buf[skip]);
         rem -= n;
         skip = 0U;
         dma_ofs += 256U;
@@ -631,8 +671,26 @@ void hid_class_setup(void) MS_NONBANKED
             goto stall;
         if (hid_is_bulk_report() != 0U) {
             max_rep = (setup.wValue_lo == 0x02U) ? 64U : 4096U;
+#if MS_IS_S_SERIES
+            if (!recovery_mode) {
+                if (osd_rx_armed == 0U || osd_rx_rem == 0U || hid_disconnecting() != 0U
+                    || setup.wLength < 2U || setup.wLength > max_rep)
+                    goto stall;
+                if (setup.wLength <= 2048U) {
+                    dwc.ep0_bulk = 2U;
+                    return;
+                }
+                if (stream_live != 0U || video_running != 0U)
+                    goto stall;
+                dwc.ep0_bulk = 1U;
+                return;
+            }
+            if (!hid_bulk_ready() || setup.wLength > max_rep)
+                goto stall;
+#else
             if (!recovery_mode || !hid_bulk_ready() || setup.wLength > max_rep)
                 goto stall;
+#endif
             dwc.ep0_bulk = 1U;
             return;
         }

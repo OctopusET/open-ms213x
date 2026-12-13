@@ -5,7 +5,7 @@
 //! Pure protocol, container parser, MSCF config codec, and register decoders for MacroSilicon MS213x devices.
 //!
 //! Default diagnostic paths (`wire::ReadOnlyCmd` / `validate_xfer8_report`) are strictly
-//! read-only plus volatile open-firmware RAM config (`0xA0` subcommands `0x00..=0x06`).
+//! read-only plus volatile open-firmware RAM config (`0xA0` subcommands `0x00..=0x08`).
 //! Flash and setup opcodes are type-isolated under `wire::FlashCmd` / `validate_flash_report`,
 //! which permanently bans chip-erase opcodes (`0xFE`, `0xFF`), Report ID 0 on S-series /
 //! `345f:0001`, IDATA writes (`addr < 0x0100`), non-whitelisted SFR writes, and SDRAM bulk ops.
@@ -124,9 +124,23 @@ pub enum ProtoError {
     InvalidEdid(&'static str),
 
     #[error(
-        "open-firmware config subcommand 0x{0:02x} is forbidden (only 0x00..=0x06 volatile RAM subcommands are permitted)"
+        "open-firmware config subcommand 0x{0:02x} is forbidden (only 0x00..=0x08 volatile RAM subcommands are permitted)"
     )]
     ForbiddenOpenCfgSub(u8),
+
+    #[error("invalid testgen action 0x{0:02x} (expected 0=get, 1=set)")]
+    InvalidTestgenAction(u8),
+
+    #[error(
+        "invalid testgen mode 0x{0:02x} (expected 0=off, 1=smpte, 2=checker, 3=ramp, 4=avsync)"
+    )]
+    InvalidTestgenMode(u8),
+
+    #[error("invalid live OSD action 0x{0:02x} (expected 0=status, 1=begin, 2=commit, 3=clear)")]
+    InvalidOsdLiveAction(u8),
+
+    #[error("invalid live OSD payload length {0} bytes (expected 1..=10010)")]
+    InvalidOsdLiveLen(u16),
 
     #[error("invalid runtime EDID action 0x{0:02x} (expected 0=restore, 1=commit, 2=hpd_pulse)")]
     InvalidEdidAction(u8),

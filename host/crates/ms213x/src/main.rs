@@ -16,7 +16,8 @@ use ms213x_chip::{ChipError, WriteMode};
 use ms213x_hid::{DeviceSelector, TransportError};
 use ms213x_proto::cfg::{
     AspectMode, CfgKey, DeinterlaceMode, EDID_HPD_HOLD_DEFAULT_MS, EDID_HPD_HOLD_MAX_MS,
-    EDID_HPD_HOLD_MIN_MS, EdidMode, MjpegQDefault, MjpegVehcMode, NosigMode, parse_bool_str,
+    EDID_HPD_HOLD_MIN_MS, EdidMode, MjpegQDefault, MjpegVehcMode, NosigMode, TestgenMode,
+    parse_bool_str,
 };
 use ms213x_proto::image::OsdFit;
 
@@ -103,6 +104,38 @@ Examples:
   ms213x edid write --preset 1080p60-2ch    Load a built-in preset in RAM and pulse HPD
   ms213x edid write custom.edid             Load a 128- or 256-byte EDID file in RAM
   ms213x edid restore                       Restore firmware default / loop-out EDID";
+
+const TESTGEN_AFTER_HELP: &str = "\
+Hardware AV test pattern generator and A/V sync calibrator (S-series V3 open firmware).
+Works with zero HDMI input on the no-signal canvas, or pass --force to override live HDMI.
+
+Modes:
+  status   Show active test pattern state (default when omitted, read-only)
+  off      Disable test pattern and restore normal no-signal/HDMI behavior
+  smpte    SMPTE 75% color bars, reverse bars, and PLUGE black/white reference
+  checker  1-px H/V resolution stripes, checkerboard, multiburst, and 4:4:4 chroma blocks
+  ramp     16-step discrete gray strip and smooth 0..255 Gray/R/G/B vertical gradients
+  avsync   A/V sync flash+beep: 1-frame 100% white flash + 1 kHz UAC beep every 60 frames
+
+Examples:
+  ms213x testgen                  Show active test pattern state
+  ms213x testgen smpte            Show SMPTE 75% color bars + PLUGE
+  ms213x testgen checker          Check 1:1 pixel sharpness and 4:4:4 chroma
+  ms213x testgen ramp             Check 0..255 grayscale and RGB banding
+  ms213x testgen avsync --force   Measure OBS/PipeWire A/V sync offset with flash+beep
+  ms213x testgen off              Disable test pattern";
+
+const OSD_AFTER_HELP: &str = "\
+Live SDRAM no-signal OSD banner control (S-series V3 open firmware, volatile RAM).
+Swaps custom BRB/splash PNG banners directly in live SDRAM without erasing or wearing
+SPI flash; resets on unplug. For permanent flash splash slots, use 'ms213x patch --splash'.
+
+Examples:
+  ms213x osd                            Show live SDRAM OSD banner state
+  ms213x osd upload brb.png             Upload a PNG banner live to SDRAM
+  ms213x osd upload brb.png --dither    Upload with Floyd-Steinberg dithering
+  ms213x osd upload brb.png --force     Display banner even with HDMI input active
+  ms213x osd clear                      Clear live SDRAM banner and restore default";
 
 const DUMP_AFTER_HELP: &str = "\
 Strictly read-only by default. Pass --recovery for a clean backup before flashing.
@@ -270,6 +303,31 @@ pub enum Command {
 
         #[command(subcommand)]
         action: Option<EdidCommand>,
+    },
+
+    /// Hardware AV test pattern generator and A/V sync flash+beep (S-series V3 open firmware).
+    #[command(after_help = TESTGEN_AFTER_HELP)]
+    Testgen {
+        #[command(flatten)]
+        device: DeviceArgs,
+
+        /// Pattern mode: status (default), off, smpte, checker, ramp, or avsync.
+        #[arg(value_enum)]
+        mode: Option<TestgenModeArg>,
+
+        /// Override live HDMI input (by default pattern displays on no-signal only).
+        #[arg(short = 'f', long)]
+        force: bool,
+    },
+
+    /// Upload or clear a live SDRAM no-signal OSD banner without SPI flash wear (S-series V3).
+    #[command(after_help = OSD_AFTER_HELP)]
+    Osd {
+        #[command(flatten)]
+        device: DeviceArgs,
+
+        #[command(subcommand)]
+        action: Option<OsdCommand>,
     },
 
     /// Back up current SPI flash to a .bin file (read-only).
@@ -669,6 +727,53 @@ pub enum WriteSpace {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TestgenModeArg {
+    /// Show current test pattern state (read-only).
+    Status,
+    /// Disable test pattern generator.
+    Off,
+    /// SMPTE 75% color bars, reverse bars, and PLUGE reference.
+    Smpte,
+    /// 1-px H/V resolution stripes, checkerboard, and 4:4:4 chroma sharpness blocks.
+    Checker,
+    /// 16-step discrete gray strip and smooth 0..255 Gray/R/G/B vertical gradients.
+    Ramp,
+    /// A/V sync calibrator: 1-frame white flash + 1 kHz UAC beep every 60 frames.
+    Avsync,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OsdCommand {
+    /// Show live SDRAM OSD banner status (default when omitted, read-only).
+    Status,
+
+    /// Upload a PNG (or raw 4bpp bitmap) live into SDRAM without touching SPI flash.
+    Upload {
+        /// Path to PNG image (or raw 4bpp 260x77 bitmap when --raw is passed).
+        file: PathBuf,
+
+        /// How PNG fits into 260x77: contain (letterbox) or stretch.
+        #[arg(long, value_enum, default_value_t = OsdFitArg::Contain)]
+        fit: OsdFitArg,
+
+        /// Apply Floyd-Steinberg dithering when converting PNG to 4bpp grayscale.
+        #[arg(long)]
+        dither: bool,
+
+        /// Treat <FILE> as a raw 4bpp bitmap (1..=10010 bytes) instead of a PNG.
+        #[arg(long)]
+        raw: bool,
+
+        /// Display the live banner even when HDMI input is active.
+        #[arg(short = 'f', long)]
+        force: bool,
+    },
+
+    /// Clear the live SDRAM OSD banner and restore default no-signal behavior.
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum OsdFitArg {
     Contain,
     Stretch,
@@ -956,6 +1061,63 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 },
             };
             cmd::edid::run(&device.to_selector(), args, cli.json).map(|()| 0)
+        }
+        Command::Testgen {
+            device,
+            mode,
+            force,
+        } => {
+            let action = match mode {
+                None | Some(TestgenModeArg::Status) => {
+                    if force {
+                        return Err(CliError::usage(
+                            "--force requires a pattern mode (smpte, checker, ramp, or avsync)",
+                        ));
+                    }
+                    cmd::testgen::TestgenCliAction::Status
+                }
+                Some(TestgenModeArg::Off) => cmd::testgen::TestgenCliAction::Set {
+                    mode: TestgenMode::Off,
+                    force: false,
+                },
+                Some(TestgenModeArg::Smpte) => cmd::testgen::TestgenCliAction::Set {
+                    mode: TestgenMode::Smpte,
+                    force,
+                },
+                Some(TestgenModeArg::Checker) => cmd::testgen::TestgenCliAction::Set {
+                    mode: TestgenMode::Checker,
+                    force,
+                },
+                Some(TestgenModeArg::Ramp) => cmd::testgen::TestgenCliAction::Set {
+                    mode: TestgenMode::Ramp,
+                    force,
+                },
+                Some(TestgenModeArg::Avsync) => cmd::testgen::TestgenCliAction::Set {
+                    mode: TestgenMode::Avsync,
+                    force,
+                },
+            };
+            cmd::testgen::run(&device.to_selector(), action, cli.json).map(|()| 0)
+        }
+        Command::Osd { device, action } => {
+            let cli_action = match action {
+                None | Some(OsdCommand::Status) => cmd::osd::OsdCliAction::Status,
+                Some(OsdCommand::Upload {
+                    file,
+                    fit,
+                    dither,
+                    raw,
+                    force,
+                }) => cmd::osd::OsdCliAction::Upload {
+                    file,
+                    fit: fit.into(),
+                    dither,
+                    raw,
+                    force,
+                },
+                Some(OsdCommand::Clear) => cmd::osd::OsdCliAction::Clear,
+            };
+            cmd::osd::run(&device.to_selector(), cli_action, cli.json).map(|()| 0)
         }
         Command::Dump {
             device,
@@ -1688,5 +1850,65 @@ mod tests {
         }
 
         assert!(Cli::try_parse_from(["ms213x", "write", "idata", "0x10", "0x01"]).is_err());
+    }
+
+    #[test]
+    fn clap_parses_testgen_and_osd_commands() {
+        let tg_def = Cli::try_parse_from(["ms213x", "testgen"]).unwrap();
+        assert!(matches!(
+            tg_def.command,
+            Command::Testgen {
+                mode: None,
+                force: false,
+                ..
+            }
+        ));
+
+        let tg_av = Cli::try_parse_from(["ms213x", "testgen", "avsync", "--force"]).unwrap();
+        assert!(matches!(
+            tg_av.command,
+            Command::Testgen {
+                mode: Some(TestgenModeArg::Avsync),
+                force: true,
+                ..
+            }
+        ));
+
+        let osd_def = Cli::try_parse_from(["ms213x", "osd"]).unwrap();
+        assert!(matches!(osd_def.command, Command::Osd { action: None, .. }));
+
+        let osd_up = Cli::try_parse_from([
+            "ms213x", "osd", "upload", "brb.png", "--dither", "--force", "--fit", "stretch",
+        ])
+        .unwrap();
+        match osd_up.command {
+            Command::Osd {
+                action:
+                    Some(OsdCommand::Upload {
+                        file,
+                        fit,
+                        dither,
+                        raw,
+                        force,
+                    }),
+                ..
+            } => {
+                assert_eq!(file, PathBuf::from("brb.png"));
+                assert_eq!(fit, OsdFitArg::Stretch);
+                assert!(dither);
+                assert!(!raw);
+                assert!(force);
+            }
+            other => panic!("expected Osd Upload, got {other:?}"),
+        }
+
+        let osd_clr = Cli::try_parse_from(["ms213x", "osd", "clear"]).unwrap();
+        assert!(matches!(
+            osd_clr.command,
+            Command::Osd {
+                action: Some(OsdCommand::Clear),
+                ..
+            }
+        ));
     }
 }

@@ -192,6 +192,8 @@ void dma_write_code(uint16_t dma_addr, const __code uint8_t *src, uint16_t len) 
 void dma_read_xdata(uint16_t dma_addr, __xdata uint8_t *dst, uint16_t len) MS_NONBANKED;
 
 void dwc3_dctl_write_safe(uint32_t val) MS_NONBANKED;
+void dwc3_trb(uint16_t trb, uint16_t buf, uint16_t len, uint16_t ctrl) MS_NONBANKED;
+void dwc3_ep0_set_config(uint8_t ep, uint32_t action) MS_NONBANKED;
 uint8_t dwc3_send_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t par0, uint32_t par1, uint32_t par2) MS_NONBANKED;
 void dwc3_ep0_out_start(void) MS_NONBANKED;
 void dwc3_ep0_stall_and_restart(void) MS_NONBANKED;
@@ -206,7 +208,7 @@ void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED;
 void dwc3_hid_in_enable(void) MS_NONBANKED;
 void dwc3_hid_in_disable(void) MS_NONBANKED;
 void dwc3_disconnect(void) MS_NONBANKED;
-uint8_t dwc3_init(void) MS_NONBANKED;
+uint8_t dwc3_init(void);
 void dwc3_poll_events(void) MS_NONBANKED;
 
 #endif /* DWC3_H */

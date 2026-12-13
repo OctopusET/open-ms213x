@@ -14,9 +14,10 @@ use thiserror::Error;
 use crate::ProtoError;
 use crate::cfg::{
     CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MscfCaps, MscfCaps2, MscfSource, MscfTarget,
-    validate_cfg_key_value,
+    OsdLiveAction, TestgenMode, validate_cfg_key_value,
 };
 use crate::chip::{ChipFamily, is_s_series_pid};
+use crate::image::OSD_LOGO_RAW_LEN;
 pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
 
 /// hidapi feature report buffer length for 8-byte vendor commands: `[report_id, payload[0..8]]`.
@@ -33,6 +34,14 @@ pub const BULK_CHUNK_MAX: usize = 4095;
 pub const BULK_REPORT3_PAYLOAD_LEN_4095: usize = 4095;
 pub const BULK_REPORT3_PAYLOAD_LEN_4096: usize = 4096;
 pub const BULK_REPORT_MAX_LEN: usize = BULK_REPORT3_PAYLOAD_LEN_4096 + 1;
+/// HID Report ID 2 (64 B = 1 + 63 payload) and streaming-safe Report ID 3 (<=2048 B)
+/// used by live SDRAM OSD upload (`0xA0 0x08`).
+pub const OSD_LIVE_REPORT2_ID: u8 = 0x02;
+pub const OSD_LIVE_REPORT2_LEN: usize = 64;
+pub const OSD_LIVE_REPORT2_CHUNK_MAX: usize = 63;
+pub const OSD_LIVE_STREAM_REPORT3_LEN: usize = 2048;
+pub const OSD_LIVE_STREAM_CHUNK_MAX: usize = 2047;
+pub const TESTGEN_FLAG_FORCE: u8 = 0x01;
 /// Firmware `buf[]` size for `0xF7` buffered flash read stream.
 pub const FLASH_BURST_MAX: u16 = 4096;
 pub const SECTOR_SIZE: usize = 4096;
@@ -67,7 +76,7 @@ pub const COLD_RESET_PAYLOAD: [u8; PAYLOAD_LEN] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 
 pub const OP_ERASE_CHIP: u8 = 0xFE;
 pub const OP_ERASE_DEFER: u8 = 0xFF;
 
-// Open-firmware 0xA0 subcommands (volatile RAM / read-only info; flash-write subcommands >= 0x07 forbidden).
+// Open-firmware 0xA0 subcommands (volatile RAM / read-only info; subcommands >= 0x09 forbidden).
 pub const OPEN_CFG_SUB_GET_INFO: u8 = 0x00;
 pub const OPEN_CFG_SUB_GET_LIVE: u8 = 0x01;
 pub const OPEN_CFG_SUB_GET_DEFAULT: u8 = 0x02;
@@ -77,6 +86,10 @@ pub const OPEN_CFG_SUB_EDID_CMD: u8 = 0x05;
 pub const CFG_SUB_EDID_CMD: u8 = OPEN_CFG_SUB_EDID_CMD;
 pub const OPEN_CFG_SUB_GET_INFO2: u8 = 0x06;
 pub const CFG_SUB_GET_INFO2: u8 = OPEN_CFG_SUB_GET_INFO2;
+pub const OPEN_CFG_SUB_TESTGEN: u8 = 0x07;
+pub const CFG_SUB_TESTGEN: u8 = OPEN_CFG_SUB_TESTGEN;
+pub const OPEN_CFG_SUB_OSD_CMD: u8 = 0x08;
+pub const CFG_SUB_OSD_CMD: u8 = OPEN_CFG_SUB_OSD_CMD;
 pub const OPEN_CFG_ACK_MASK: u8 = 0x80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -128,6 +141,24 @@ pub struct OpenCfgInfo {
 pub struct OpenCfgInfo2 {
     pub caps2: MscfCaps2,
     pub fw_patch: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestgenState {
+    pub mode: TestgenMode,
+    pub force: bool,
+    pub active: bool,
+    pub cur_format: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsdLiveState {
+    pub valid: bool,
+    pub rx_armed: bool,
+    pub force: bool,
+    pub stream_busy: bool,
+    pub sdram_ready: bool,
+    pub rx_remaining: u16,
 }
 
 /// Error code returned in byte `[7]` of `0xA0` `GET_LIVE`/`GET_DEFAULT`/`SET_KEY`/`RESET_RAM` replies.
@@ -420,13 +451,14 @@ pub const fn is_strictly_readonly_report(report: &[u8; FEATURE_REPORT_LEN]) -> b
         return false;
     }
     if op == OP_OPEN_CFG {
-        return matches!(
-            report[2],
+        return match report[2] {
             OPEN_CFG_SUB_GET_INFO
-                | OPEN_CFG_SUB_GET_LIVE
-                | OPEN_CFG_SUB_GET_DEFAULT
-                | OPEN_CFG_SUB_GET_INFO2
-        );
+            | OPEN_CFG_SUB_GET_LIVE
+            | OPEN_CFG_SUB_GET_DEFAULT
+            | OPEN_CFG_SUB_GET_INFO2 => true,
+            OPEN_CFG_SUB_TESTGEN | OPEN_CFG_SUB_OSD_CMD => report[3] == 0x00,
+            _ => false,
+        };
     }
     true
 }
@@ -469,6 +501,27 @@ pub fn validate_readonly_report(
             OPEN_CFG_SUB_EDID_CMD => {
                 if EdidRuntimeAction::from_raw(report[3]).is_none() {
                     return Err(ProtoError::InvalidEdidAction(report[3]));
+                }
+            }
+            OPEN_CFG_SUB_TESTGEN => {
+                let act = report[3];
+                if act > 1 {
+                    return Err(ProtoError::InvalidTestgenAction(act));
+                }
+                if act == 1 && TestgenMode::from_raw(report[4]).is_none() {
+                    return Err(ProtoError::InvalidTestgenMode(report[4]));
+                }
+            }
+            OPEN_CFG_SUB_OSD_CMD => {
+                let act = report[3];
+                let Some(parsed_act) = OsdLiveAction::from_raw(act) else {
+                    return Err(ProtoError::InvalidOsdLiveAction(act));
+                };
+                if parsed_act == OsdLiveAction::Begin {
+                    let len = u16::from_be_bytes([report[4], report[5]]);
+                    if len == 0 || usize::from(len) > OSD_LOGO_RAW_LEN {
+                        return Err(ProtoError::InvalidOsdLiveLen(len));
+                    }
                 }
             }
             other => return Err(ProtoError::ForbiddenOpenCfgSub(other)),
@@ -1036,6 +1089,70 @@ pub const fn cfg_get_info2_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
     ]
 }
 
+pub const fn cfg_testgen_get_req(framing: Framing) -> [u8; FEATURE_REPORT_LEN] {
+    [
+        framing.report_id(),
+        OP_OPEN_CFG,
+        CFG_SUB_TESTGEN,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
+pub const fn cfg_testgen_set_req(
+    framing: Framing,
+    mode: TestgenMode,
+    force: bool,
+) -> [u8; FEATURE_REPORT_LEN] {
+    let flags = if force && !matches!(mode, TestgenMode::Off) {
+        TESTGEN_FLAG_FORCE
+    } else {
+        0
+    };
+    [
+        framing.report_id(),
+        OP_OPEN_CFG,
+        CFG_SUB_TESTGEN,
+        1,
+        mode.to_raw(),
+        flags,
+        0,
+        0,
+        0,
+    ]
+}
+
+pub fn cfg_osd_cmd_req(
+    framing: Framing,
+    action: OsdLiveAction,
+    arg_be16: u16,
+) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    if action == OsdLiveAction::Begin && (arg_be16 == 0 || usize::from(arg_be16) > OSD_LOGO_RAW_LEN)
+    {
+        return Err(ProtoError::InvalidOsdLiveLen(arg_be16));
+    }
+    let (p3, p4) = match action {
+        OsdLiveAction::Begin => ((arg_be16 >> 8) as u8, arg_be16 as u8),
+        OsdLiveAction::Commit => ((arg_be16 as u8) & TESTGEN_FLAG_FORCE, 0),
+        OsdLiveAction::Status | OsdLiveAction::Clear => (0, 0),
+    };
+    Ok([
+        framing.report_id(),
+        OP_OPEN_CFG,
+        CFG_SUB_OSD_CMD,
+        action.to_raw(),
+        p3,
+        p4,
+        0,
+        0,
+        0,
+    ])
+}
+
 pub const fn cold_reset_report() -> [u8; FEATURE_REPORT_LEN] {
     [
         Framing::NumberedReport1.report_id(),
@@ -1192,6 +1309,47 @@ pub fn decode_cfg_edid_cmd(
     }
     OpenCfgErr::from_code(payload[7])?;
     Ok(payload[3])
+}
+
+/// Decode `0xA0 0x07` (`TESTGEN`) reply `[0xA0, 0x87, mode, flags, active, cur_fmt, 0, err]`.
+pub fn decode_cfg_testgen(payload: &[u8; PAYLOAD_LEN]) -> Result<TestgenState, ProtoError> {
+    let ack = CFG_SUB_TESTGEN | OPEN_CFG_ACK_MASK;
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X}", OP_OPEN_CFG, ack),
+            actual: format!("{:02X} {:02X}", payload[0], payload[1]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    let mode =
+        TestgenMode::from_raw(payload[2]).ok_or(ProtoError::InvalidTestgenMode(payload[2]))?;
+    Ok(TestgenState {
+        mode,
+        force: (payload[3] & TESTGEN_FLAG_FORCE) != 0,
+        active: payload[4] != 0,
+        cur_format: payload[5],
+    })
+}
+
+/// Decode `0xA0 0x08` (`OSD_CMD`) reply `[0xA0, 0x88, state, rem_hi, rem_lo, 0, 0, err]`.
+pub fn decode_cfg_osd_cmd(payload: &[u8; PAYLOAD_LEN]) -> Result<OsdLiveState, ProtoError> {
+    let ack = CFG_SUB_OSD_CMD | OPEN_CFG_ACK_MASK;
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X}", OP_OPEN_CFG, ack),
+            actual: format!("{:02X} {:02X}", payload[0], payload[1]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    let st = payload[2];
+    Ok(OsdLiveState {
+        valid: (st & 0x01) != 0,
+        rx_armed: (st & 0x02) != 0,
+        force: (st & 0x04) != 0,
+        stream_busy: (st & 0x08) != 0,
+        sdram_ready: (st & 0x10) != 0,
+        rx_remaining: u16::from_be_bytes([payload[3], payload[4]]),
+    })
 }
 
 /// Number of valid data bytes returned by `0xB5` (`READ_DATA`) at XDATA `addr`.
@@ -1835,13 +1993,44 @@ mod tests {
             None
         );
 
-        for forbidden_sub in [0x07u8, 0x08, 0xFF] {
+        for forbidden_sub in [0x09u8, 0x0A, 0xFF] {
             let bad = [0x01, OP_OPEN_CFG, forbidden_sub, 0, 0, 0, 0, 0, 0];
             assert_eq!(
                 validate_xfer8_report(&bad, 0x345F, 0x2133, Framing::NumberedReport1),
                 Err(ProtoError::ForbiddenOpenCfgSub(forbidden_sub))
             );
         }
+
+        let tg_get = cfg_testgen_get_req(Framing::NumberedReport1);
+        assert!(is_strictly_readonly_report(&tg_get));
+        validate_xfer8_report(&tg_get, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+
+        let tg_set = cfg_testgen_set_req(Framing::NumberedReport1, TestgenMode::Avsync, true);
+        assert!(!is_strictly_readonly_report(&tg_set));
+        validate_xfer8_report(&tg_set, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+        let tg_st = decode_cfg_testgen(&[0xA0, 0x87, 4, 1, 1, 1, 0, 0]).unwrap();
+        assert_eq!(tg_st.mode, TestgenMode::Avsync);
+        assert!(tg_st.force);
+        assert!(tg_st.active);
+
+        let osd_st_req =
+            cfg_osd_cmd_req(Framing::NumberedReport1, OsdLiveAction::Status, 0).unwrap();
+        assert!(is_strictly_readonly_report(&osd_st_req));
+        validate_xfer8_report(&osd_st_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+
+        let osd_beg = cfg_osd_cmd_req(
+            Framing::NumberedReport1,
+            OsdLiveAction::Begin,
+            OSD_LOGO_RAW_LEN as u16,
+        )
+        .unwrap();
+        assert!(!is_strictly_readonly_report(&osd_beg));
+        validate_xfer8_report(&osd_beg, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+        let osd_st = decode_cfg_osd_cmd(&[0xA0, 0x88, 0x13, 0x27, 0x1A, 0, 0, 0]).unwrap();
+        assert!(osd_st.valid);
+        assert!(osd_st.rx_armed);
+        assert!(osd_st.sdram_ready);
+        assert_eq!(osd_st.rx_remaining, 10_010);
         let bad_rep0 = cfg_get_info_req(Framing::UnnumberedReport0);
         assert_eq!(
             validate_xfer8_report(&bad_rep0, 0x345F, 0x2133, Framing::UnnumberedReport0),

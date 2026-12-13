@@ -69,9 +69,15 @@ enum ms_cap_flag {
 /* Extended capability bitmask reported by HID 0xA0 0x06 GET_INFO2. */
 enum ms_cap2_flag {
     MS_CAP2_COLD_RESET = 0x01,
+    MS_CAP2_TESTGEN    = 0x02,
+    MS_CAP2_LIVE_OSD   = 0x04,
 };
 
-#define MS_CAP2_FLAGS_VAL       (MS_IS_S_SERIES ? MS_CAP2_COLD_RESET : 0U)
+#define MS_CAP2_FLAGS_VAL ( \
+    MS_IS_S_SERIES \
+    ? (MS_CAP2_COLD_RESET | MS_CAP2_TESTGEN | MS_CAP2_LIVE_OSD) \
+    : 0U \
+)
 
 enum ms_cfg_source {
     MS_CFG_SRC_CODE_DEFAULT  = 0,
@@ -88,6 +94,8 @@ enum cfg_subcmd {
     CFG_SUB_RESET_RAM   = 0x04,
     CFG_SUB_EDID_CMD    = 0x05,
     CFG_SUB_GET_INFO2   = 0x06,
+    CFG_SUB_TESTGEN     = 0x07,
+    CFG_SUB_OSD_CMD     = 0x08,
 };
 
 enum cfg_err {

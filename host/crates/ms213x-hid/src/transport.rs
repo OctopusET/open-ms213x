@@ -295,6 +295,13 @@ pub trait Transport {
         let _ = (req_type, w_index, report);
         Err(TransportError::UnsupportedRawControl)
     }
+
+    /// Send a live SDRAM OSD banner data chunk via HID `SET_REPORT` Report ID 2 (`<= 64` B)
+    /// or Report ID 3 (`<= 4096` B) after arming `0xA0 0x08` (`BEGIN`).
+    fn send_osd_bulk_report(&mut self, report: &[u8]) -> Result<(), TransportError> {
+        let _ = report;
+        Err(TransportError::UnsupportedBulkWrite)
+    }
 }
 
 /// Discovery, open, and monotonic clock abstraction for deterministic multi-device

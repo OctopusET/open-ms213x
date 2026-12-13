@@ -4,6 +4,9 @@
 #include "cfg.h"
 #include "uvc.h"
 #include "hdmi_rx.h"
+#if MS_IS_S_SERIES
+#include "testgen.h"
+#endif
 
 __xdata struct ms_cfg_body cfg_live;
 __xdata struct ms_cfg_claim cfg_claim;
@@ -361,6 +364,13 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
         } else {
             cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT;
         }
+#if MS_IS_S_SERIES
+        if (testgen_mode != TESTGEN_OFF) {
+            testgen_mode = TESTGEN_OFF;
+            testgen_flags = 0U;
+            testgen_dirty = 1U;
+        }
+#endif
         buf[7] = CFG_ERR_OK;
         return;
     }
@@ -389,6 +399,20 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
         buf[7] = CFG_ERR_OK;
         return;
     }
+
+#if !MS_IS_S_SERIES
+    if (sub == CFG_SUB_TESTGEN || sub == CFG_SUB_OSD_CMD) {
+        buf[0] = 0xA0U;
+        buf[1] = (uint8_t)(sub | 0x80U);
+        buf[2] = 0U;
+        buf[3] = 0U;
+        buf[4] = 0U;
+        buf[5] = 0U;
+        buf[6] = 0U;
+        buf[7] = CFG_ERR_UNSUPPORTED;
+        return;
+    }
+#endif
 
     buf[0] = 0xA0U;
     buf[1] = (uint8_t)(sub | 0x80U);

@@ -160,6 +160,7 @@ if build_firmware
     'include/reg_video.h',
     'include/scaler.h',
     'include/spi.h',
+    'include/testgen.h',
     'include/uac.h',
     'include/usb.h',
     'include/usb_desc.h',
@@ -173,9 +174,9 @@ if build_firmware
     'cfg_blob', 'cfg', 'hid', 'uvc', 'uac',
   ]
   fw_bank0_v2_srcs = ['video_common', 'video_v2', 'scaler_v2', 'mjpeg']
-  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3', 'mjpeg']
+  fw_bank0_v3_srcs = ['dwc3_init', 'video_common', 'video_v3', 'scaler_v3', 'mjpeg']
   fw_bank1_v2_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v2']
-  fw_bank1_v3_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v3']
+  fw_bank1_v3_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v3', 'testgen']
 
   if build_host
     ms213x_test_env = {'MS213X': ms213x_bin_path}
@@ -523,8 +524,9 @@ if build_firmware
       command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
     )
 
+    isr_srcs = v_s_series ? (fw_isr_srcs + ['testgen_isr']) : fw_isr_srcs
     isr_rels = []
-    foreach stem : fw_isr_srcs
+    foreach stem : isr_srcs
       obj = custom_target(
         'fw-' + vname + '-' + stem,
         input: [files('src' / (stem + '.c'))] + fw_gen_hdrs,

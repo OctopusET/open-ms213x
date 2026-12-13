@@ -999,7 +999,7 @@ fn test4_cold_reset_gating_and_sequence(
     let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
     let norm_get_len: u16 = if v3 { 9 } else { 8 };
     let fw_patch = find_fw_patch(code, v3)?;
-    let exp_cap2: u8 = u8::from(v3);
+    let exp_cap2: u8 = if v3 { 0x07 } else { 0x00 };
     let exp_info2 = [0xA0, 0x86, exp_cap2, fw_patch, 0, 0, 0, 0x00];
     let exp_f4: [u8; 8] = if v3 {
         [0xF4, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00]

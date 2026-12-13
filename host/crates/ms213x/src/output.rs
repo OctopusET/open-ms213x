@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use ms213x_chip::{
     ChipInfo, DryRunReport, EdidReadResult, EdidRuntimeReport, FirmwareDump, FlashReport,
-    LiveStatus, TelemetryMirror,
+    LiveStatus, OsdLiveReport, TelemetryMirror, TestgenReport,
 };
 use ms213x_hid::DeviceInfo;
 use ms213x_proto::audio::{
@@ -305,6 +305,75 @@ pub fn format_edid_runtime_report(rep: &EdidRuntimeReport) -> String {
     if let Some(ref summary) = rep.summary {
         format_edid_summary(&mut out, "  ", summary);
     }
+    out
+}
+
+pub fn format_testgen_report(rep: &TestgenReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "Mode:         {}", rep.mode);
+    let _ = writeln!(
+        out,
+        "Override:     {}",
+        if rep.force {
+            "force (overrides live HDMI)"
+        } else {
+            "no-signal only"
+        }
+    );
+    let _ = writeln!(
+        out,
+        "Active:       {}",
+        if rep.active { "yes" } else { "no" }
+    );
+    let fmt_name = match rep.cur_format {
+        1 => "YUY2 (1)",
+        2 => "NV12 (2)",
+        3 => "MJPEG (3)",
+        other => {
+            let _ = writeln!(out, "UVC Format:   {other}");
+            let _ = writeln!(out, "Persistence:  volatile (reverts on power cycle)");
+            return out;
+        }
+    };
+    let _ = writeln!(out, "UVC Format:   {fmt_name}");
+    let _ = writeln!(out, "Persistence:  volatile (reverts on power cycle)");
+    out
+}
+
+pub fn format_osd_live_report(rep: &OsdLiveReport, source: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(src) = source {
+        let _ = writeln!(out, "Source:       {src}");
+    }
+    let _ = writeln!(
+        out,
+        "Live Banner:  {}",
+        if rep.valid { "loaded in SDRAM" } else { "none" }
+    );
+    if rep.valid {
+        let _ = writeln!(
+            out,
+            "Override:     {}",
+            if rep.force {
+                "force (overrides live HDMI)"
+            } else {
+                "no-signal only"
+            }
+        );
+    }
+    if let Some(bytes) = rep.bytes_uploaded {
+        let method = rep.method.map_or("unknown", |m| m.as_str());
+        let _ = writeln!(
+            out,
+            "Uploaded:     {bytes} B via {method} (zero SPI flash wear)"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "SDRAM State:  ready={}  stream_busy={}  armed={}  rem={} B",
+        rep.sdram_ready, rep.stream_busy, rep.armed, rep.remaining_bytes
+    );
+    let _ = writeln!(out, "Persistence:  volatile (reverts on power cycle)");
     out
 }
 
