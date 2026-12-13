@@ -22,6 +22,7 @@ use ms213x_proto::wire::{
     validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
 };
 
+use crate::lock::{DEVICE_LOCK_TIMEOUT, DeviceLock};
 use crate::transport::{
     DeviceBackend, DeviceInfo, DeviceSelector, Transport, TransportError, TransportKind,
 };
@@ -535,6 +536,7 @@ pub struct HidTransport {
     lock_file: Option<std::fs::File>,
     #[cfg(target_os = "linux")]
     usb_lock_file: Option<std::fs::File>,
+    _device_lock: DeviceLock,
 }
 
 impl fmt::Debug for HidTransport {
@@ -640,15 +642,18 @@ where
 }
 
 impl HidTransport {
-    /// Resolve `selector`, open ONLY the matched HID node once, inspect its report descriptor,
-    /// and enforce the S-series Report ID 0 / Full Speed safety guard before returning.
+    /// Resolve `selector`, acquire the per-device advisory lockfile, open ONLY the matched HID
+    /// node once, inspect its report descriptor, and enforce the S-series Report ID 0 / Full
+    /// Speed safety guard before returning.
     pub fn open(selector: &DeviceSelector) -> Result<Self, TransportError> {
         let api = HidApi::new().map_err(|e| TransportError::Hid(e.to_string()))?;
         let candidates = collect_candidates(&api, selector.vid, selector.pid, false);
+        let selected = select_single_device(candidates, selector)?;
+        let device_lock = DeviceLock::acquire(&selected, DEVICE_LOCK_TIMEOUT)?;
 
         let (device, info, dinfo) = open_selected_with(
-            candidates,
-            selector,
+            vec![selected],
+            &DeviceSelector::default(),
             |path| {
                 let cpath = CString::new(path).map_err(|_| {
                     TransportError::Hid("device path contains interior NUL byte".into())
@@ -665,10 +670,11 @@ impl HidTransport {
             },
         )?;
 
-        Self::from_opened(device, info, dinfo)
+        Self::from_opened(device, info, dinfo, device_lock)
     }
 
     pub fn open_node(node: &DeviceInfo) -> Result<Self, TransportError> {
+        let device_lock = DeviceLock::acquire(node, DEVICE_LOCK_TIMEOUT)?;
         let api = HidApi::new().map_err(|e| TransportError::Hid(e.to_string()))?;
         let cpath = CString::new(node.path.as_str())
             .map_err(|_| TransportError::Hid("device path contains interior NUL byte".into()))?;
@@ -688,13 +694,14 @@ impl HidTransport {
         info.has_bulk_report3 = Some(dinfo.has_bulk_report3);
         info.descriptor_error = None;
 
-        Self::from_opened(device, info, dinfo)
+        Self::from_opened(device, info, dinfo, device_lock)
     }
 
     fn from_opened(
         device: HidDevice,
         info: DeviceInfo,
         dinfo: DescriptorInfo,
+        device_lock: DeviceLock,
     ) -> Result<Self, TransportError> {
         #[cfg(target_os = "linux")]
         let (lock_file, usb_lock_file) = if info.path.starts_with("/dev/hidraw") {
@@ -736,6 +743,7 @@ impl HidTransport {
             lock_file,
             #[cfg(target_os = "linux")]
             usb_lock_file,
+            _device_lock: device_lock,
         })
     }
 

@@ -22,6 +22,7 @@ use ms213x_proto::wire::{
     validate_xfer8_report,
 };
 
+use crate::lock::{DEVICE_LOCK_TIMEOUT, DeviceLock};
 use crate::transport::{DeviceInfo, Transport, TransportError, TransportKind};
 
 const USB_CTRL_TIMEOUT: Duration = Duration::from_millis(5000);
@@ -585,6 +586,7 @@ fn try_lock_nonblocking(path: &str) -> Result<std::fs::File, String> {
 }
 
 pub fn probe_report_descriptor(node: &DeviceInfo) -> Result<Vec<u8>, String> {
+    let _device_lock = DeviceLock::try_acquire(node).map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
     let _lock_file = if node.path.starts_with("/dev/bus/usb/") {
         Some(try_lock_nonblocking(&node.path)?)
@@ -617,6 +619,7 @@ pub struct UsbfsTransport {
     unshifted_report1: bool,
     #[cfg(target_os = "linux")]
     lock_file: Option<std::fs::File>,
+    _device_lock: DeviceLock,
 }
 
 impl fmt::Debug for UsbfsTransport {
@@ -645,6 +648,7 @@ impl UsbfsTransport {
     /// Open a discovered USB HID node via `nusb`, acquire advisory flock on Linux, read the
     /// exact-length HID report descriptor, and enforce the S-series Report ID 0 guard.
     pub fn open_node(node: &DeviceInfo) -> Result<Self, TransportError> {
+        let device_lock = DeviceLock::acquire(node, DEVICE_LOCK_TIMEOUT)?;
         let usb_dev = find_matching_nusb_device(node)?;
         let iface_num = u8::try_from(node.interface_number).unwrap_or(0);
 
@@ -697,6 +701,7 @@ impl UsbfsTransport {
             unshifted_report1: false,
             #[cfg(target_os = "linux")]
             lock_file,
+            _device_lock: device_lock,
         })
     }
 
