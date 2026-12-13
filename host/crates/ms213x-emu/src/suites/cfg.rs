@@ -4352,12 +4352,13 @@ fn check_audio_mixer_and_uac_out(
 
     if has_uac_out {
         script.push(HostStep::control_in("out_alt1", set_if_req(4, 1)));
+        // Fire XferNotReady immediately (before main loop clears aud_out_cfg_dirty)
+        // to ensure EP4 StartTransfer never drops an early host ISO OUT token.
+        script.push(HostStep::ep4_nrdy(0x1000));
         script.push(HostStep::control_in(
             "out_get_if1",
             [0x81, 0x0A, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00],
         ));
-        script.push(HostStep::wait(160_000));
-        script.push(HostStep::ep4_nrdy(0x1000));
         script.push(HostStep::wait(160_000));
         script.push(HostStep::snapshot("uac_out_active"));
         script.extend(hid_cfg_steps(
@@ -4584,29 +4585,34 @@ fn check_audio_mixer_and_uac_out(
         let x_on = &res.snapshot("uac_out_active")?.x;
         let x_mut = &res.snapshot("uac_out_muted")?.x;
         let x_off = &res.snapshot("uac_out_stopped")?.x;
-        if (x_on[0xD093] & 0x73) != 0x20
+        if (x_on[0xD090] & 0x03) != 0x02
+            || (x_on[0xD093] & 0x73) != 0x20
+            || (x_on[0xD095] & 0x20) != 0x00
             || (x_on[0xD096] & 0x77) != 0x11
+            || (x_on[0xD09C] & 0x08) != 0x00
+            || x_on[0xD09D] != 0x00
+            || (x_on[0xF0B0] & 0x04) != 0x00
             || x_on[0xD288] != 0x09
             || (x_on[0xD28E] & 0x0C) != 0x04
             || x_on[0xF740] != 0x0D
             || x_on[0xF74B] != 0x8A
         {
             return Err(EmuError::Assertion(format!(
-                "{target}: UAC OUT active HW mismatch: D093=0x{:02X} D096=0x{:02X} D288=0x{:02X} D28E=0x{:02X} F740=0x{:02X} F74B=0x{:02X}",
-                x_on[0xD093], x_on[0xD096], x_on[0xD288], x_on[0xD28E], x_on[0xF740], x_on[0xF74B]
+                "{target}: UAC OUT active HW mismatch: D090=0x{:02X} D093=0x{:02X} D095=0x{:02X} D096=0x{:02X} D09C=0x{:02X} D09D=0x{:02X} F0B0=0x{:02X} D288=0x{:02X} D28E=0x{:02X} F740=0x{:02X} F74B=0x{:02X}",
+                x_on[0xD090], x_on[0xD093], x_on[0xD095], x_on[0xD096], x_on[0xD09C], x_on[0xD09D], x_on[0xF0B0], x_on[0xD288], x_on[0xD28E], x_on[0xF740], x_on[0xF74B]
             )));
         }
-        if x_mut[0xD288] != 0x08 || x_off[0xF740] != 0x00 {
+        if x_mut[0xD288] != 0x08 || x_mut[0xD09D] != 0x01 || x_off[0xF740] != 0x00 {
             return Err(EmuError::Assertion(format!(
-                "{target}: UAC OUT mute/stop HW mismatch: mut_D288=0x{:02X} off_F740=0x{:02X}",
-                x_mut[0xD288], x_off[0xF740]
+                "{target}: UAC OUT mute/stop HW mismatch: mut_D288=0x{:02X} mut_D09D=0x{:02X} off_F740=0x{:02X}",
+                x_mut[0xD288], x_mut[0xD09D], x_off[0xF740]
             )));
         }
         let ep4_cfg = res
             .model
             .depcmd
             .iter()
-            .any(|&(_, ep, cmd, _, _, _)| ep == 4 && (cmd & 0x0F) == 1);
+            .any(|&(_, ep, cmd, _, par1, _)| ep == 4 && (cmd & 0x0F) == 1 && par1 == 0x0803_0600);
         let ep4_start = res
             .model
             .depcmd
@@ -4617,9 +4623,17 @@ fn check_audio_mixer_and_uac_out(
             .depcmd
             .iter()
             .any(|&(_, ep, cmd, _, _, _)| ep == 4 && (cmd & 0x0F) == 8);
-        if !ep4_cfg || !ep4_start || !ep4_end || !res.model.dwc3_violations.is_empty() {
+        let trb0_ctrl = u32::from_le_bytes(res.model.bm[0xF89C..0xF8A0].try_into().expect("4B"));
+        let trb1_ctrl = u32::from_le_bytes(res.model.bm[0xF8AC..0xF8B0].try_into().expect("4B"));
+        if !ep4_cfg
+            || !ep4_start
+            || !ep4_end
+            || trb0_ctrl != 0x0000_0469
+            || trb1_ctrl != 0x0000_0469
+            || !res.model.dwc3_violations.is_empty()
+        {
             return Err(EmuError::Assertion(format!(
-                "{target}: EP4 DWC3 lifecycle mismatch: cfg={ep4_cfg} start={ep4_start} end={ep4_end} violations={:?}",
+                "{target}: EP4 DWC3 lifecycle mismatch: cfg={ep4_cfg} start={ep4_start} end={ep4_end} trb0=0x{trb0_ctrl:08X} trb1=0x{trb1_ctrl:08X} violations={:?}",
                 res.model.dwc3_violations
             )));
         }

@@ -453,10 +453,10 @@ void dwc3_audio_out_enable(void) MS_NONBANKED
     }
 
     /* par0: ISOC(1<<1) | MPS(192<<3) | ACTION_INIT.
-     * par1: XFER_NOT_READY_EN(1<<10) | BINTERVAL_M1(3<<16) | EP_NUM(4<<25) = 0x08030400. */
+     * par1: XFER_IN_PROGRESS_EN(1<<9) | XFER_NOT_READY_EN(1<<10) | BINTERVAL_M1(3<<16) | EP_NUM(4<<25) = 0x08030600. */
     par0 = (1UL << 1) | ((uint32_t)DMA_AUD_OUT_PKT_LEN << 3) | DWC3_DEPCFG_ACTION_INIT;
     (void)dwc3_send_ep_cmd(DWC3_EP_AUDIO_OUT, DWC3_DEPCMD_SETEPCONFIG,
-                           par0, 0x08030400UL, 0UL);
+                           par0, 0x08030600UL, 0UL);
     dwc.eps[DWC3_EP_AUDIO_OUT].maxpacket = DMA_AUD_OUT_PKT_LEN;
     if (dwc.eps[DWC3_EP_AUDIO_OUT].flags & DWC3_EP_ENABLED)
         return;
@@ -492,8 +492,6 @@ void dwc3_audio_out_start(uint16_t cur_uframe) MS_NONBANKED
 {
     if (recovery_mode || alt_aud_out == 0U || usb_disconnecting() != 0U)
         return;
-    if (aud_out_cfg_dirty != 0U)
-        return;
     if (!(dwc.eps[DWC3_EP_AUDIO_OUT].flags & DWC3_EP_ENABLED))
         return;
     if (dwc.eps[DWC3_EP_AUDIO_OUT].flags
@@ -515,8 +513,8 @@ void dwc3_audio_out_start(uint16_t cur_uframe) MS_NONBANKED
     XBYTE[REG_AUD_OUT_SBLK_AUX]       = 0x8AU;
 
     dwc3_trb(DMA_EP4_LINK_TRB, DMA_EP4_TRB, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
-    dwc3_trb(DMA_EP4_TRB, DMA_AUD_OUT_A, DMA_AUD_OUT_PKT_LEN, (uint16_t)DWC3_TRB_CTRL_ISOC_FIRST);
-    dwc3_trb(DMA_EP4_TRB1, DMA_AUD_OUT_B, DMA_AUD_OUT_PKT_LEN, (uint16_t)DWC3_TRB_CTRL_ISOC_FIRST);
+    dwc3_trb(DMA_EP4_TRB, DMA_AUD_OUT_A, DMA_AUD_OUT_PKT_LEN, (uint16_t)DWC3_TRB_CTRL_ISOC_OUT_FIRST);
+    dwc3_trb(DMA_EP4_TRB1, DMA_AUD_OUT_B, DMA_AUD_OUT_PKT_LEN, (uint16_t)DWC3_TRB_CTRL_ISOC_OUT_FIRST);
 
     (void)dwc3_audio_ep_kick(DWC3_EP_AUDIO_OUT, DMA_EP4_TRB, cur_uframe);
     if (!(dwc.eps[DWC3_EP_AUDIO_OUT].flags & DWC3_EP_TRANSFER_STARTED))
@@ -940,6 +938,9 @@ void dwc3_disconnect(void) MS_NONBANKED
     uint8_t need_settle;
 
     need_settle = ((dwc.eps[DWC3_EP_AUDIO_IN].flags
+#if MS_IS_S_SERIES && MS_UAC_OUT
+                    | dwc.eps[DWC3_EP_AUDIO_OUT].flags
+#endif
                     | dwc.eps[DWC3_EP_HID_IN].flags)
                    & DWC3_EP_TRANSFER_STARTED) ? 1U : 0U;
     dwc3_disable_all_eps();

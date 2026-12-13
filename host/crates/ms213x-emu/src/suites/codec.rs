@@ -55,9 +55,10 @@ fn create_sim(
     let mirror_len = flash_bytes.len().min(0x30);
     cpu.x[0x1FD0..0x1FD0 + mirror_len].copy_from_slice(&flash_bytes[..mirror_len]);
     cpu.x[0x3F02] = 0x5A;
-    // Seed PIN_MUX[4]=1 (SPI boot ROM state) and 0xD2A1=0x24 (silicon reset with bit 2 set).
+    // Seed PIN_MUX[4]=1 (SPI boot ROM state), 0xD2A1=0x24, and 0xD095=0xF2 (bit 5 reset).
     cpu.x[0xF01F] = 0x10;
     cpu.x[0xD2A1] = 0x24;
+    cpu.x[0xD095] = 0xF2;
 
     (cpu, model)
 }
@@ -289,10 +290,13 @@ fn test_normal_boot_and_mic_debounce(
         format!("route 6 0xD28E=0x{:02X}, want 0x21", cpu.x[0xD28E]),
     )?;
     ensure(
-        (cpu.x[0xD090] & 0x03) == 0x02 && cpu.x[0xD096] == 0x21,
+        (cpu.x[0xD090] & 0x03) == 0x02
+            && cpu.x[0xD095] == 0xD2
+            && cpu.x[0xD096] == 0x21
+            && (cpu.x[0xD09C] & 0x08) == 0x00,
         format!(
-            "ASP not active for CJC8988: 0xD090=0x{:02X} 0xD096=0x{:02X}",
-            cpu.x[0xD090], cpu.x[0xD096]
+            "ASP not active for CJC8988: 0xD090=0x{:02X} 0xD095=0x{:02X} 0xD096=0x{:02X} 0xD09C=0x{:02X}",
+            cpu.x[0xD090], cpu.x[0xD095], cpu.x[0xD096], cpu.x[0xD09C]
         ),
     )?;
 

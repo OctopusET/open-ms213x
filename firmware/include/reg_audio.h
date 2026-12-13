@@ -8,6 +8,7 @@
 #define REG_ASP_CTRL            0xD090U
 #define REG_ASP_MCLK_BY_800     0xD091U
 #define REG_ASP_MCLK_RATIO      0xD093U
+#define REG_ASP_D095            0xD095U
 #define REG_ASP_FORMAT          0xD096U
 #define REG_ASP_D09B            0xD09BU
 #define REG_ASP_D09C            0xD09CU

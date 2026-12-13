@@ -9,6 +9,7 @@
 #include "cfg.h"
 #include "dwc3.h"
 #include "hdmi_rx.h"
+#include "uvc.h"
 #include "uac.h"
 #include "audio.h"
 #include "audio_internal.h"
@@ -45,12 +46,25 @@ void audio_mute_update(void)
 {
     uint8_t muted = OVERLAY_OR_ACTIVE(host_aud_mute != 0U || alt_aud == 0U
                                       || av_muted != 0U || dwc.dev_asleep != 0U) ? 1U : 0U;
+#if MS_IS_S_SERIES && MS_UAC_OUT
+    uint8_t out_muted = (host_aud_out_mute != 0U || dwc.dev_asleep != 0U) ? 1U : 0U;
 
+    /* Keep AUD_CTRL unmuted while UAC OUT playback is active, and drive 0xD09D
+     * (UAC_MUTE inside the 0xD090..0xD0AC ASP/OUT block) solely from UAC OUT mute. */
+    if (alt_aud_out != 0U && out_muted == 0U)
+        muted = 0U;
+    if (muted != 0U)
+        XBYTE[REG_AUD_CTRL] |= 0x04U;
+    else
+        XBYTE[REG_AUD_CTRL] &= (uint8_t)~0x04U;
+    XBYTE[REG_UAC_MUTE] = out_muted;
+#else
     if (muted != 0U)
         XBYTE[REG_AUD_CTRL] |= 0x04U;
     else
         XBYTE[REG_AUD_CTRL] &= (uint8_t)~0x04U;
     XBYTE[REG_UAC_MUTE] = muted;
+#endif
 }
 
 /* Keep n16 16-bit (400..781 must not wrap mod 256) and clamp pkt_size <= 0x100 with burst_sel = 6. */
@@ -148,20 +162,40 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
      * Bracket REG_SYS_F00C/F004 RMWs with EA=0 so usb_isr uvc_s_video_park_isr() never races. */
     saved_ea = EA ? 1U : 0U;
     EA = 0;
+#if MS_IS_S_SERIES
+    {
+        uint8_t f00c5 = XBYTE[REG_SYS_F00C] & 0x20U;
+        XBYTE[REG_ASP_D095] &= (uint8_t)~0x20U;
+        reg_apply_seq(asp_reset_seq, REG_SEQ_LEN(asp_reset_seq));
+        reg_write_le16(REG_ASP_MCLK_BY_800, cnt);
+        XBYTE[REG_ASP_MCLK_RATIO] = ratio_reg;
+#if MS_HAS_EXT_CODEC
+        XBYTE[REG_ASP_FORMAT]     = 0x21U; /* 2ch 24-bit I2S for CJC8988 */
+#else
+        XBYTE[REG_ASP_FORMAT]     = 0x11U; /* 2ch 16-bit */
+#endif
+        if (f00c5 != 0U && video_running != 0U)
+            XBYTE[REG_SYS_F00C]  |= 0x20U;
+    }
+#else
     reg_apply_seq(asp_reset_seq, REG_SEQ_LEN(asp_reset_seq));
     reg_write_le16(REG_ASP_MCLK_BY_800, cnt);
     XBYTE[REG_ASP_MCLK_RATIO] = ratio_reg;
-#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
-    XBYTE[REG_ASP_FORMAT]     = 0x21U; /* 2ch 24-bit I2S for CJC8988 */
-#else
     XBYTE[REG_ASP_FORMAT]     = 0x11U; /* 2ch 16-bit */
-#endif
     XBYTE[REG_SYS_F00C]      |= 0x20U;
     XBYTE[REG_ASP_D09C]      |= 0x08U;
+#endif
     if (saved_ea != 0U)
         EA = 1;
 
-    XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] & (uint8_t)~MS_SPDIF_PINMUX_CLR_MASK) | 0x10U;
+    {
+        uint8_t clr_mask = MS_SPDIF_PINMUX_CLR_MASK;
+#if MS_IS_S_SERIES && MS_UAC_OUT
+        if ((XBYTE[REG_AUD_MIX_D28E] & 0x0CU) == 0x08U)
+            clr_mask &= (uint8_t)~0x40U;
+#endif
+        XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] & (uint8_t)~clr_mask) | 0x10U;
+    }
 #if MS_SPDIF_PAD_MASK != 0
     if (cfg_live.spdif_out_mode != 0U) {
         XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
@@ -289,7 +323,12 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
 #endif
 #if MS_SPDIF_CAPABLE
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+#if MS_UAC_OUT
+    if (alt_aud_out == 0U)
+        audio_spdif_i2s_apply(iec958_fs_code);
+#else
     audio_spdif_i2s_apply(iec958_fs_code);
+#endif
 #else
     if (cfg_live.spdif_out_mode != 0U)
         audio_spdif_i2s_apply(iec958_fs_code);

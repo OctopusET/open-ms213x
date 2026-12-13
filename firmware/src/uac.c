@@ -150,6 +150,7 @@ void uac_on_set_interface_out(uint8_t alt) MS_NONBANKED
         dwc3_audio_out_enable();
     }
     aud_out_cfg_dirty = 1U;
+    aud_mute_dirty = 1U;
 }
 #endif
 
@@ -224,6 +225,7 @@ void uac_ac_out_complete(void) MS_NONBANKED
 #if MS_IS_S_SERIES && MS_UAC_OUT
     if (ent == UAC_ENTITY_FU_OUT) {
         host_aud_out_mute = (uac_reply[0] != 0U) ? 1U : 0U;
+        aud_mute_dirty = 1U;
         mixer_dirty |= (MIXER_DIRTY_ROUTE | MIXER_DIRTY_HP);
         return;
     }
