@@ -23,9 +23,9 @@ use ms213x_proto::regs::{
     REG_PDEC_AVI_HB, REG_PDEC_AVI_PB, REG_PDEC_DRM_HB, REG_PDEC_GCP_AVMUTE, REG_PDEC_STS,
     REG_PDEC_VSI_PAYLOAD0, REG_SRC_DETECT, REG_V2_MJPEG_BASE, REG_V3_AUD_MIX_COEFF,
     REG_V3_CLK_EN_1, REG_V3_MJPEG_BASE, REG_V3_PATH_FLAGS, REG_V3_SDRAM_FILL_CTRL,
-    REG_V3_UAC_RATE_BASE, REG_V3_VIDEO_MUTE, REG_Z6_OSD_ROW_IDX, TelemetryMirror,
-    V2_MJPEG_BLOCK_LEN, V3_MJPEG_BLOCK_LEN, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN,
-    decode_telemetry_mirror,
+    REG_V3_UAC_RATE_BASE, REG_V3_VIDEO_MUTE, REG_Z6_OSD_ROW_IDX, TelemetryExt, TelemetryMirror,
+    V2_MJPEG_BLOCK_LEN, V3_MJPEG_BLOCK_LEN, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_EXT_BASE,
+    XRAM_TELEMETRY_EXT_LEN, XRAM_TELEMETRY_LEN, decode_telemetry_ext, decode_telemetry_mirror,
 };
 use ms213x_proto::video::{
     HdmiTxStatus, MjpegStatus, OsdStatus, PictureControls, ScalerStatus, decode_hdmi_tx,
@@ -69,8 +69,20 @@ pub struct LiveStatus {
     pub hdmi_tx: Option<HdmiTxStatus>,
     pub osd: Option<OsdStatus>,
     pub telemetry: Option<TelemetryMirror>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_ext: Option<TelemetryExt>,
     pub torn_read_retries: u8,
     pub notes: Vec<String>,
+}
+
+/// Fast zero-MMIO telemetry snapshot combining the compact `"TM"` (`0x1F20..0x1F3F`) mirror
+/// and optional extended `"T2"` (`0x1F40..0x1F5F`) diagnostics block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetrySnapshot {
+    #[serde(flatten)]
+    pub mirror: TelemetryMirror,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<TelemetryExt>,
 }
 
 impl<T: Transport> Device<T> {
@@ -351,6 +363,15 @@ impl<T: Transport> Device<T> {
             .and_then(|b| <[u8; XRAM_TELEMETRY_LEN]>::try_from(b).ok())
             .and_then(|arr| decode_telemetry_mirror(&arr));
 
+        let telemetry_ext = if telemetry.is_some() {
+            self.read_xdata(XRAM_TELEMETRY_EXT_BASE, XRAM_TELEMETRY_EXT_LEN)
+                .ok()
+                .and_then(|b| <[u8; XRAM_TELEMETRY_EXT_LEN]>::try_from(b).ok())
+                .and_then(|arr| decode_telemetry_ext(&arr))
+        } else {
+            None
+        };
+
         // PDEC 0xE4C0..0xE4DF stays hardware-latched to the last DRM packet after returning to SDR.
         // Open firmware expires TelemetryMirror::hdr_valid cleanly; stock firmware has no mirror, so
         // keep unconditional 0xE4C0..0xE4DF read/decode when timing is locked.
@@ -377,6 +398,7 @@ impl<T: Transport> Device<T> {
             hdmi_tx,
             osd,
             telemetry,
+            telemetry_ext,
             torn_read_retries: retries,
             notes,
         })
@@ -403,5 +425,32 @@ impl<T: Transport> Device<T> {
         decode_telemetry_mirror(&arr).ok_or(ChipError::Unsupported(
             "open-firmware 0x1F20 telemetry mirror is not present (device is running stock or older firmware)",
         ))
+    }
+
+    /// Read the compact (`0x1F20..0x1F3F`) and optional extended (`0x1F40..0x1F5F`) open-firmware
+    /// XRAM telemetry mirrors in a single contiguous zero-MMIO read.
+    pub fn read_telemetry_snapshot(&mut self) -> Result<TelemetrySnapshot, ChipError> {
+        if self.info.family == ChipFamily::V1 {
+            return Err(ChipError::Unsupported(
+                "live telemetry is only supported on V2/V3 MS213x devices",
+            ));
+        }
+
+        let total_len = XRAM_TELEMETRY_LEN + XRAM_TELEMETRY_EXT_LEN;
+        let raw = self.read_xdata(XRAM_TELEMETRY_BASE, total_len)?;
+        let tm_arr: [u8; XRAM_TELEMETRY_LEN] = raw
+            .get(0..XRAM_TELEMETRY_LEN)
+            .and_then(|s| s.try_into().ok())
+            .ok_or(ChipError::Unsupported(
+                "open-firmware 0x1F20 telemetry mirror is not present (device is running stock or older firmware)",
+            ))?;
+        let mirror = decode_telemetry_mirror(&tm_arr).ok_or(ChipError::Unsupported(
+            "open-firmware 0x1F20 telemetry mirror is not present (device is running stock or older firmware)",
+        ))?;
+        let ext = raw
+            .get(XRAM_TELEMETRY_LEN..total_len)
+            .and_then(|s| <[u8; XRAM_TELEMETRY_EXT_LEN]>::try_from(s).ok())
+            .and_then(|arr| decode_telemetry_ext(&arr));
+        Ok(TelemetrySnapshot { mirror, ext })
     }
 }

@@ -43,7 +43,7 @@ sudo udevadm control --reload && sudo udevadm trigger
 | | `ms213x status [-w]` | Live HDMI input, output format, audio rate, and fps (`-w` watches) |
 | | `ms213x doctor` | Full read-only check (USB speed, permissions, firmware, HDMI, V4L2/ALSA) |
 | | `ms213x inspect <fw.bin>` | Inspect an offline `.bin` image (target, checksums, defaults, EDID, splash) |
-| Temporary (RAM) | `ms213x config <get\|set\|diff\|export\|import\|reset>` | Change open-firmware settings live in RAM (resets on unplug) |
+| Temporary (RAM) | `ms213x config <get\|set\|preset\|diff\|export\|import\|reset>` | Change open-firmware settings live in RAM (resets on unplug) |
 | | `ms213x edid [read\|presets\|write\|restore\|pulse]` | Read, test, or restore HDMI EDID and pulse HPD in RAM |
 | Permanent / Flash | `ms213x patch <in.bin> -o <out.bin> ...` | Bake permanent defaults, EDID, splash logo, or USB names offline |
 | | `ms213x dump -o <backup.bin> --recovery` | Back up SPI flash to a `.bin` file (read-only) |
@@ -68,6 +68,7 @@ Test settings or EDID temporarily in RAM (open firmware; resets on unplug):
 ```sh
 ms213x config get
 ms213x config set nosig_mode hold_stream
+ms213x config preset hsdaoh
 ms213x edid presets
 ms213x edid write --preset 1080p60-2ch
 ms213x config reset

@@ -30,6 +30,9 @@ extern const __code struct audio_rate_entry audio_rate_tbl[AUDIO_RATE_COUNT];
 
 extern __xdata uint8_t iec958_fs_code;
 extern __xdata uint32_t cur_audio_rate_hz;
+extern __xdata uint32_t aud_acr_cts;
+extern __xdata uint32_t aud_acr_n;
+extern __xdata uint8_t aud_acr_valid;
 
 void audio_init(void);
 void audio_mute_update(void);

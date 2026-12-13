@@ -13,7 +13,8 @@ use ms213x_proto::cfg::{
 };
 use ms213x_proto::image::{HEADER_LEN, MagicClass, V3_BANKED_CODE_LEN, compute_header_sum, sum16};
 use ms213x_proto::{
-    TelemetryMirror, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_LEN, decode_telemetry_mirror,
+    TelemetryExt, TelemetryMirror, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_EXT_BASE,
+    XRAM_TELEMETRY_EXT_LEN, XRAM_TELEMETRY_LEN, decode_telemetry_ext, decode_telemetry_mirror,
 };
 
 use crate::EmuError;
@@ -2796,6 +2797,19 @@ fn decode_tm_from_xram(x: &[u8], tag: &str) -> Result<TelemetryMirror, EmuError>
     })
 }
 
+fn decode_t2_from_xram(x: &[u8], tag: &str) -> Result<TelemetryExt, EmuError> {
+    let base = usize::from(XRAM_TELEMETRY_EXT_BASE);
+    let raw: [u8; XRAM_TELEMETRY_EXT_LEN] = x[base..base + XRAM_TELEMETRY_EXT_LEN]
+        .try_into()
+        .expect("32-byte extended telemetry mirror");
+    decode_telemetry_ext(&raw).ok_or_else(|| {
+        EmuError::Assertion(format!(
+            "{tag}: invalid extended telemetry mirror at 0x{XRAM_TELEMETRY_EXT_BASE:04X}: {}",
+            hex_str(&raw)
+        ))
+    })
+}
+
 fn check_v2_aspect_ratio(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -3303,6 +3317,8 @@ fn check_wave3a_edid_telemetry_interlace(
     }
 
     let tm_1080p = decode_tm_from_xram(&res.snapshot("tm_1080p")?.x[..], "tm_1080p")?;
+    let t2_ns0 = decode_t2_from_xram(&res.snapshot("tm_nosig0")?.x[..], "tm_nosig0")?;
+    let t2_1080p = decode_t2_from_xram(&res.snapshot("tm_1080p")?.x[..], "tm_1080p")?;
     if tm_1080p.rx_state != 4
         || !tm_1080p.signal_present
         || tm_1080p.in_hactive != 1920
@@ -3310,9 +3326,14 @@ fn check_wave3a_edid_telemetry_interlace(
         || tm_1080p.interlaced
         || tm_1080p.edid_override
         || tm_1080p.vsync_cnt <= tm_ns1.vsync_cnt
+        || t2_ns0.cable_present
+        || t2_ns0.lock_acq_cnt != 0
+        || !t2_1080p.cable_present
+        || t2_1080p.tmds_clk_10k == 0
+        || t2_1080p.lock_acq_cnt < 1
     {
         return Err(EmuError::Assertion(format!(
-            "{target}: 1080p telemetry mismatch: {tm_1080p:?}"
+            "{target}: 1080p telemetry mismatch: tm={tm_1080p:?} t2_ns0={t2_ns0:?} t2_1080p={t2_1080p:?}"
         )));
     }
 
@@ -3590,7 +3611,9 @@ fn check_wave3b_hdr_and_deinterlace(
     let tm_bad = decode_tm_from_xram(&res.snapshot("tm_hdr_bad")?.x[..], "tm_hdr_bad")?;
     let x_pq = &res.snapshot("tm_hdr_pq")?.x[..];
     let tm_pq = decode_tm_from_xram(x_pq, "tm_hdr_pq")?;
-    let tm_unplug = decode_tm_from_xram(&res.snapshot("tm_hdr_unplug")?.x[..], "tm_hdr_unplug")?;
+    let x_unplug = &res.snapshot("tm_hdr_unplug")?.x[..];
+    let tm_unplug = decode_tm_from_xram(x_unplug, "tm_hdr_unplug")?;
+    let t2_unplug = decode_t2_from_xram(x_unplug, "tm_hdr_unplug")?;
     let pdec_ists_pq = u32::from_le_bytes([x_pq[0xEF80], x_pq[0xEF81], x_pq[0xEF82], x_pq[0xEF83]]);
 
     if tm_sdr.hdr_valid || tm_sdr.hdr_eotf != 0xFF {
@@ -3608,9 +3631,14 @@ fn check_wave3b_hdr_and_deinterlace(
             "{target}: valid PQ DRM telemetry mismatch: tm={tm_pq:?}, pdec_ists=0x{pdec_ists_pq:08X}"
         )));
     }
-    if tm_unplug.hdr_valid || tm_unplug.hdr_eotf != 0xFF {
+    if tm_unplug.hdr_valid
+        || tm_unplug.hdr_eotf != 0xFF
+        || t2_unplug.lock_loss_cnt < 1
+        || t2_unplug.sig_loss_cnt < 1
+        || t2_unplug.hdr_max_cll != 0
+    {
         return Err(EmuError::Assertion(format!(
-            "{target}: HDR telemetry did not clear on unplug: {tm_unplug:?}"
+            "{target}: HDR/loss telemetry mismatch on unplug: tm={tm_unplug:?} t2={t2_unplug:?}"
         )));
     }
 

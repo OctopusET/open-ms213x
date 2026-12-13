@@ -2037,6 +2037,92 @@ impl MscfProfile {
     }
 }
 
+/// Built-in declarative configuration preset (for `ms213x config preset` and `ms213x patch --preset`).
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigPreset {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub description: &'static str,
+    profile_fn: fn() -> MscfProfile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfigPresetInfo {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub description: &'static str,
+    pub profile: MscfProfile,
+}
+
+impl ConfigPreset {
+    pub fn profile(&self) -> MscfProfile {
+        (self.profile_fn)()
+    }
+
+    pub fn info(&self) -> ConfigPresetInfo {
+        ConfigPresetInfo {
+            name: self.name,
+            summary: self.summary,
+            description: self.description,
+            profile: self.profile(),
+        }
+    }
+}
+
+fn preset_hsdaoh_profile() -> MscfProfile {
+    MscfProfile {
+        nosig_mode: Some(NosigMode::HoldStream),
+        raw_bypass_mode: Some(3),
+        sharpness: Some(false),
+        edid_mode: Some(EdidMode::Fallback),
+        pu_def: Some([50, 50, 50, 50]),
+        deinterlace: Some(DeinterlaceMode::Bypass),
+        ..Default::default()
+    }
+}
+
+fn preset_default_profile() -> MscfProfile {
+    MscfProfile {
+        nosig_mode: Some(NosigMode::Colorbar),
+        raw_bypass_mode: Some(0),
+        sharpness: Some(false),
+        mjpeg_q_default: Some(MjpegQDefault::Auto),
+        mjpeg_vehc_mode: Some(MjpegVehcMode::Neutral),
+        edid_mode: Some(EdidMode::Auto),
+        pu_def: Some([50, 50, 50, 50]),
+        deinterlace: Some(DeinterlaceMode::Auto),
+        ..Default::default()
+    }
+}
+
+pub const CONFIG_PRESETS: &[ConfigPreset] = &[
+    ConfigPreset {
+        name: "hsdaoh",
+        summary: "raw_bypass=3, sharpness=off, pu=50, nosig=hold_stream, edid=fallback, deinterlace=bypass",
+        description: "Bit-exact raw HDMI data streaming (hsdaoh / SDR / digital data capture)",
+        profile_fn: preset_hsdaoh_profile,
+    },
+    ConfigPreset {
+        name: "default",
+        summary: "raw_bypass=0, sharpness=off, pu=50, nosig=colorbar, edid=auto, deinterlace=auto",
+        description: "Standard open-firmware capture defaults",
+        profile_fn: preset_default_profile,
+    },
+];
+
+pub fn find_config_preset(name: &str) -> Option<&'static ConfigPreset> {
+    let needle = name.trim().to_ascii_lowercase();
+    CONFIG_PRESETS.iter().find(|p| p.name == needle)
+}
+
+pub fn config_preset_names_csv() -> String {
+    CONFIG_PRESETS
+        .iter()
+        .map(|p| p.name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Strictly validate a 256-byte replacement EDID (header + both 128-byte block checksums).
 pub fn validate_replacement_edid(edid: &[u8]) -> Result<EdidSummary, ProtoError> {
     if edid.len() != usize::from(MSCF_EDID_LEN) {
@@ -3550,5 +3636,37 @@ mod tests {
             full.to_string(),
             "cold_reset, audio_mixer, uac_out, testgen, live_osd"
         );
+    }
+
+    #[test]
+    fn config_presets_validate_and_hsdaoh_sets_raw_bit_exact_profile() {
+        assert!(!CONFIG_PRESETS.is_empty());
+        assert!(config_preset_names_csv().contains("hsdaoh"));
+        assert!(find_config_preset("nonexistent").is_none());
+
+        for preset in CONFIG_PRESETS {
+            let prof = preset.profile();
+            prof.validate().expect("preset must validate");
+            assert!(
+                prof.header_only_field_names().is_empty(),
+                "preset '{}' must only contain runtime-compatible policy keys",
+                preset.name
+            );
+            let toml_str = prof.to_toml_string().unwrap();
+            let parsed = MscfProfile::from_toml_str(&toml_str).unwrap();
+            assert_eq!(parsed, prof);
+        }
+
+        let hsdaoh = find_config_preset("HSDAOH").expect("case-insensitive hsdaoh lookup");
+        assert_eq!(hsdaoh.name, "hsdaoh");
+        let prof = hsdaoh.profile();
+        assert_eq!(prof.raw_bypass_mode, Some(3));
+        assert_eq!(prof.sharpness, Some(false));
+        assert_eq!(prof.pu_def, Some([50, 50, 50, 50]));
+        assert_eq!(prof.nosig_mode, Some(NosigMode::HoldStream));
+        assert_eq!(prof.edid_mode, Some(EdidMode::Fallback));
+        assert_eq!(prof.deinterlace, Some(DeinterlaceMode::Bypass));
+        assert_eq!(prof.spdif_out_mode, None);
+        assert_eq!(prof.aspect_mode, None);
     }
 }

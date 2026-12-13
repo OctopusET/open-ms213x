@@ -116,3 +116,17 @@ Active on TX chips when `cfg_live.edid_mode == 0` and `edid_runtime_override == 
   - **Audio / Speaker (tags 1, 4)**: Keeps LPCM (format 1) only, clamped to 2ch (or 6ch under `-Duac_6ch=true`), deduplicated; synthesizes missing ADB/Speaker/VSDB/VCDB (`0xE2 0x00`).
   - **Extended blocks (tag 7)**: Preserves colorimetry (`0x05`) and HDR static metadata (`0x06`) verbatim; sets `QS = 1` on VCDB (`0x00`).
   - **DVI sinks**: Synthesizes CTA-861 Rev 3 extension and sets `sink_caps.is_hdmi = 0`, `ycc = 0` for DVI RGB loop-out.
+
+## HDMI CEC Hardware Feasibility Audit
+
+Hardware HDMI CEC is **not supported** on MS2130, MS2131, MS2130S, or MS2131S silicon or reference boards:
+
+1. **DWC HDMI RX CEC register block omitted from XDATA aperture**:
+   - In the Synopsys DWC HDMI RX controller (and MacroSilicon's MS7200 SDK, `ms7200_drv_hdmi_rx_config.h`, where `MS7200_HDMI_RX_CONTROLLER_REGBASE = 0x2000`), the CEC controller registers (`REG_CEC_CTRL` `+0x1F00`, `REG_CEC_MASK` `+0x1F08`, `REG_CEC_ADDR_L/H` `+0x1F14`/`+0x1F18`, `REG_CEC_TX_CNT` `+0x1F1C`, `REG_CEC_RX_CNT` `+0x1F20`, `REG_CEC_TX_DATA_0..15` `+0x1F40..+0x1F7C`, `REG_CEC_RX_DATA_0..15` `+0x1F80..+0x1FBC`, `REG_CEC_LOCK` `+0x1FC0`, `REG_CEC_WAKEUPCTRL` `+0x1FC4`) sit at offsets **`+0x1F00..+0x1FC4`** (requiring an 8 KiB register space).
+   - Offsets `+0x0700..+0x07FF` (`0xE700..0xE7FF`) are **not** CEC in DWC HDMI RX (`+0x600..+0x610` are HDCP repeater registers, `+0x700..+0x7FF` is unallocated/reserved, and `+0x800..+0x828` is HDMI 2.0 / SCDC).
+   - MS213x maps only the lower 4 KiB (`+0x000..+0xFFF`) of the DWC HDMI RX controller at XDATA `0xE000..0xEFFF`. Addresses above `0xEFFF` belong to MS213x system/video/TX/chip-ID blocks (`0xF000..0xFFFF`, with `0xFF00..0xFF02` occupied by `REG_CHIP_ID`), so `+0x1F00..+0x1FC4` is completely unmapped.
+   - Although the DWC audio/CEC interrupt block (`+0xF90..+0xFA4` -> `0xEF90..0xEFA4`) falls inside `0xE000..0xEFFF`, zero stock firmware images (`ms2131`, `lib2027`, `b30s`, `b31s`, `z6`) reference `0xE700..0xE7FF` or `0xEF90..0xEFA4`.
+2. **No bonded CEC pin on any MS213x package or reference PCB**:
+   - None of the MS2130 (QFN-64), MS2131 (LQFP-100), MS2130S (QFN-64), or MS2131S (LQFP-100) datasheets bond out a CEC pin or mention CEC.
+   - Reference MS2131S schematic netlists leave both HDMI IN pin 13 (`J1.13`, CEC) and HDMI OUT pin 13 (`J2.13`, CEC) completely unconnected (NC).
+   - Custom PCBs that require CEC must attach an external CEC bridge MCU or wire HDMI pin 13 through an open-drain 5V-tolerant level shifter to a spare GPIO (`GPIO6`/`GPIO7` via `P2`/`P3` SFRs) for software bit-banging.

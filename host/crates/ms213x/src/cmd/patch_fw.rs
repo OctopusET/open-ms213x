@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use ms213x_proto::cfg::{
     AspectMode, DeinterlaceMode, EdidMode, MjpegQDefault, MjpegVehcMode, MscfProfile, NosigMode,
-    PatchChange, PatchOutput, PatchRequest, patch_firmware_image,
+    PatchChange, PatchOutput, PatchRequest, config_preset_names_csv, find_config_preset,
+    patch_firmware_image,
 };
 use ms213x_proto::edid_presets::{find_preset, preset_names_csv};
 use ms213x_proto::image::{
@@ -21,6 +22,7 @@ pub struct PatchFwOptions {
     pub input: PathBuf,
     pub out: PathBuf,
     pub force: bool,
+    pub preset: Option<String>,
     pub profile: Option<PathBuf>,
     pub edid: Option<PathBuf>,
     pub edid_preset: Option<String>,
@@ -173,7 +175,19 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
 
     let osd_input = load_osd_slot0(&opts)?;
 
-    let mut profile = if let Some(ref prof_path) = opts.profile {
+    let mut profile = if let Some(ref preset_name) = opts.preset {
+        let preset = find_config_preset(preset_name).ok_or_else(|| {
+            CliError::usage(format!(
+                "unknown config preset '{preset_name}' (available: {})",
+                config_preset_names_csv()
+            ))
+        })?;
+        preset.profile()
+    } else {
+        MscfProfile::default()
+    };
+
+    if let Some(ref prof_path) = opts.profile {
         let text = std::fs::read_to_string(prof_path).map_err(|e| {
             CliError::operational(format!(
                 "failed to read profile {}: {e}",
@@ -181,10 +195,10 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
             ))
         })?;
         let ext = prof_path.extension().and_then(|s| s.to_str());
-        MscfProfile::parse_auto(&text, ext).map_err(|e| CliError::operational(e.to_string()))?
-    } else {
-        MscfProfile::default()
-    };
+        let file_prof = MscfProfile::parse_auto(&text, ext)
+            .map_err(|e| CliError::operational(e.to_string()))?;
+        profile.merge_override(&file_prof);
+    }
 
     let cli_overrides = MscfProfile {
         vid: opts.vid,
@@ -236,7 +250,8 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
         ))
     })?;
 
-    let has_mscf_or_edid = opts.profile.is_some() || !profile.is_empty() || edid.is_some();
+    let has_mscf_or_edid =
+        opts.preset.is_some() || opts.profile.is_some() || !profile.is_empty() || edid.is_some();
 
     let (patched, osd_info) = if let (Some((slot0, source)), false) = (&osd_input, has_mscf_or_edid)
     {
