@@ -97,6 +97,8 @@ void audio_s_apply_out_alt(void)
     uint8_t saved_ea;
 
     if (alt_aud_out != 0U) {
+        if (alt_aud == 0U)
+            audio_s_rate_set(48000UL);
         saved_ea = EA ? 1U : 0U;
         EA = 0;
         XBYTE[REG_SYS_F004]      |= 0x20U;
@@ -112,6 +114,13 @@ void audio_s_apply_out_alt(void)
         audio_spdif_i2s_apply(iec958_fs_code);
     }
     audio_mixer_apply_route();
+    if (host_aud_out_mute != 0U) {
+        saved_ea = EA ? 1U : 0U;
+        EA = 0;
+        mixer_dirty |= MIXER_DIRTY_HP;
+        if (saved_ea != 0U)
+            EA = 1;
+    }
 }
 #endif
 

@@ -198,21 +198,26 @@ fn test_normal_boot_and_mic_debounce(
             ),
         )?;
 
-        let expected_init_pairs: [(u8, u8); 14] = [
-            (0x01, 0x23), // R0  +9 dB PGA
-            (0x03, 0x23), // R1  +9 dB PGA
+        let expected_init_pairs: [(u8, u8); 19] = [
+            (0x01, 0xA3), // R0  +9 dB PGA muted at boot
+            (0x03, 0xA3), // R1  +9 dB PGA muted at boot
+            (0x04, 0x80), // R2  LOUT1V analog mute + ZC=1
+            (0x07, 0x80), // R3  ROUT1V analog mute + ZC=1 + VU
             (0x0E, 0x0A), // R7  I2S 24-bit slave
-            (0x2B, 0xC3), // R21 LADC 0 dB
-            (0x2D, 0xC3), // R22 RADC 0 dB
+            (0x2B, 0x00), // R21 LADC muted at boot
+            (0x2D, 0x00), // R22 RADC muted at boot
+            (0x2E, 0x01), // R23 ADD1 TOEN=1
             (0x30, 0x00), // R24 ADCDAT driven
-            (0x33, 0x7C), // R25 VREF/AIN/ADC on
-            (0x35, 0xF8), // R26 DAC/LOUT1/LOUT2 on
+            (0x32, 0xC0), // R25 PWR1 VMIDSEL=01 (2x50k) + VREF, AIN/ADC off
+            (0x35, 0xE0), // R26 PWR2 DAC/LOUT1 only (LOUT2/ROUT2 off)
             (0x40, 0x50), // R32 LINPUT2 +13 dB mic boost
             (0x42, 0x50), // R33 RINPUT2 +13 dB mic boost
             (0x45, 0x52), // R34 LOUTM1 DAC-only
             (0x46, 0x50), // R35 LOUTM2 bypass off
             (0x48, 0x52), // R36 ROUTM1 bypass off
             (0x4B, 0x50), // R37 ROUTM2 DAC-only
+            (0x50, 0x80), // R40 LOUT2V unused muted + ZC
+            (0x53, 0x80), // R41 ROUT2V unused muted + ZC + VU
         ];
         for pair in expected_init_pairs {
             ensure(
@@ -221,55 +226,73 @@ fn test_normal_boot_and_mic_debounce(
             )?;
         }
 
-        ensure(
-            slave.reads.contains(&(0x14, 0x00)),
-            format!(
-                "expected R10 (0x14) read before ramp, got {:?}",
-                slave.reads
-            ),
-        )?;
-        let r10_vals: Vec<u8> = slave
+        let r2_vals: Vec<u8> = slave
             .writes
             .iter()
-            .filter(|&&(reg, _)| reg == 0x15)
+            .filter(|&&(reg, _)| reg == 0x04)
             .map(|&(_, val)| val)
             .collect();
-        let r11_vals: Vec<u8> = slave
+        let r3_vals: Vec<u8> = slave
             .writes
             .iter()
-            .filter(|&&(reg, _)| reg == 0x17)
+            .filter(|&&(reg, _)| reg == 0x07)
             .map(|&(_, val)| val)
             .collect();
         ensure(
-            r10_vals.first() == Some(&0x00) && r11_vals.first() == Some(&0x00),
-            "R10/R11 ramp must start at 0x00",
+            r2_vals.first() == Some(&0x80) && r3_vals.first() == Some(&0x80),
+            format!("R2/R3 ramp must start at analog mute 0x80: {r2_vals:?}"),
         )?;
         ensure(
-            r10_vals.last() == Some(&0xE8) && r11_vals.last() == Some(&0xE8),
+            r2_vals.last() == Some(&0xEE) && r3_vals.last() == Some(&0xEE),
             format!(
-                "final R10/R11={:?}/{:?}, want 0xE8",
-                r10_vals.last(),
-                r11_vals.last()
+                "final R2/R3={:?}/{:?}, want 0xEE (-11 dB + ZC)",
+                r2_vals.last(),
+                r3_vals.last()
             ),
         )?;
-        ensure(r10_vals == r11_vals, "R10 and R11 ramp steps diverged")?;
+        ensure(r2_vals == r3_vals, "R2 and R3 ramp steps diverged")?;
         ensure(
-            r10_vals.len() >= 8 && r10_vals.windows(2).all(|w| w[0] < w[1]),
-            format!("R10 ramp not strictly monotonic: {r10_vals:?}"),
+            r2_vals.len() >= 8 && r2_vals.windows(2).all(|w| w[0] < w[1]),
+            format!("R2 ramp not strictly monotonic: {r2_vals:?}"),
         )?;
         ensure(
-            slave.regs.get(&10) == Some(&0x1E8) && slave.regs.get(&11) == Some(&0x1E8),
-            "CJC8988 R10/R11 final 9-bit register mismatch",
+            r2_vals
+                .iter()
+                .all(|&v| (v & 0x80) == 0x80 && (v & 0x7F) <= 0x79),
+            format!("R2/R3 missing ZC or exceeded 0 dB (0x79): {r2_vals:?}"),
         )?;
         ensure(
-            slave.regs.get(&0) == Some(&0x123) && slave.regs.get(&1) == Some(&0x123),
+            slave.regs.get(&2) == Some(&0x0EE) && slave.regs.get(&3) == Some(&0x1EE),
+            format!(
+                "CJC8988 R2/R3 final 9-bit register mismatch: {:?}/{:?}",
+                slave.regs.get(&2),
+                slave.regs.get(&3)
+            ),
+        )?;
+        ensure(
+            slave.regs.get(&10) == Some(&0x0FE) && slave.regs.get(&11) == Some(&0x1FE),
+            format!(
+                "CJC8988 R10/R11 final 9-bit register mismatch: {:?}/{:?}",
+                slave.regs.get(&10),
+                slave.regs.get(&11)
+            ),
+        )?;
+        ensure(
+            slave.regs.get(&0) == Some(&0x1A3) && slave.regs.get(&1) == Some(&0x1A3),
             "CJC8988 R0/R1 final 9-bit register mismatch",
         )?;
         ensure(
             slave.regs.get(&7) == Some(&0x00A)
-                && slave.regs.get(&25) == Some(&0x17C)
-                && slave.regs.get(&26) == Some(&0x1F8),
-            "CJC8988 R7/R25/R26 final 9-bit register mismatch",
+                && slave.regs.get(&23) == Some(&0x001)
+                && slave.regs.get(&25) == Some(&0x0C0)
+                && slave.regs.get(&26) == Some(&0x1E0),
+            format!(
+                "CJC8988 R7/R23/R25/R26 mismatch: R7={:?} R23={:?} R25={:?} R26={:?}",
+                slave.regs.get(&7),
+                slave.regs.get(&23),
+                slave.regs.get(&25),
+                slave.regs.get(&26)
+            ),
         )?;
     }
 
@@ -326,7 +349,7 @@ fn test_normal_boot_and_mic_debounce(
     model.cfg.p0_val = Some(0x8B); // P0.6 = 0
     for tick_i in 1..=25 {
         ensure(
-            run_poll_tick(&mut cpu, &mut model, Some(poll_sym_pc), 60_000)?,
+            run_poll_tick(&mut cpu, &mut model, Some(poll_sym_pc), 250_000)?,
             format!("low poll {tick_i} did not run audio_codec_poll"),
         )?;
         if tick_i < 20 {
@@ -338,6 +361,10 @@ fn test_normal_boot_and_mic_debounce(
                 ),
             )?;
             ensure(cpu.x[0xD28E] == 0x21, "0xD28E changed before poll 20")?;
+            ensure(
+                model.p2_writes_post_ea1.is_empty(),
+                format!("P2 written before mic debounce completed at poll {tick_i}"),
+            )?;
         } else {
             ensure(
                 cpu.x[0xD284] == 0x09,
@@ -357,10 +384,31 @@ fn test_normal_boot_and_mic_debounce(
             )?;
         }
     }
+    {
+        let slave = model
+            .codec_slave
+            .as_ref()
+            .ok_or_else(|| EmuError::Assertion("missing codec_slave after mic plug".into()))?;
+        ensure(
+            slave.regs.get(&25) == Some(&0x0FC)
+                && slave.regs.get(&0) == Some(&0x123)
+                && slave.regs.get(&21) == Some(&0x1C3),
+            format!(
+                "mic plug did not power up R25/R0/R21: R25={:?} R0={:?} R21={:?}",
+                slave.regs.get(&25),
+                slave.regs.get(&0),
+                slave.regs.get(&21)
+            ),
+        )?;
+        ensure(
+            slave.bad_pin_mux.is_empty() && (cpu.x[0xF01F] & 0x10) == 0x10,
+            "I2C PIN_MUX hygiene violation on mic plug",
+        )?;
+    }
 
     model.cfg.p0_val = Some(0xCB); // P0.6 = 1
     ensure(
-        run_poll_tick(&mut cpu, &mut model, Some(poll_sym_pc), 60_000)?,
+        run_poll_tick(&mut cpu, &mut model, Some(poll_sym_pc), 250_000)?,
         "unplug poll did not run audio_codec_poll",
     )?;
     ensure(
@@ -374,13 +422,32 @@ fn test_normal_boot_and_mic_debounce(
         cpu.x[0xD28D] == 0x08 && cpu.x[0xD28E] == 0x21,
         "unplug 0xD28D/0xD28E mismatch",
     )?;
+    // Step one more main-loop poll so audio_mixer_sync() commits MIXER_DIRTY_MIC power-down.
     ensure(
-        model.p2_writes_post_ea1.is_empty(),
-        format!(
-            "P2 written after EA=1: {:?}",
-            &model.p2_writes_post_ea1[..model.p2_writes_post_ea1.len().min(4)]
-        ),
+        run_poll_tick(&mut cpu, &mut model, Some(poll_sym_pc), 250_000)?,
+        "post-unplug sync poll did not run audio_codec_poll",
     )?;
+    {
+        let slave = model
+            .codec_slave
+            .as_ref()
+            .ok_or_else(|| EmuError::Assertion("missing codec_slave after mic unplug".into()))?;
+        ensure(
+            slave.regs.get(&25) == Some(&0x0C0)
+                && slave.regs.get(&0) == Some(&0x1A3)
+                && slave.regs.get(&21) == Some(&0x100),
+            format!(
+                "mic unplug did not power down R25/R0/R21: R25={:?} R0={:?} R21={:?}",
+                slave.regs.get(&25),
+                slave.regs.get(&0),
+                slave.regs.get(&21)
+            ),
+        )?;
+        ensure(
+            slave.bad_pin_mux.is_empty() && (cpu.x[0xF01F] & 0x10) == 0x10,
+            "I2C PIN_MUX hygiene violation on mic unplug",
+        )?;
+    }
     ensure(
         cpu.movx_ri == 0,
         format!("executed MOVX @Ri: {}", cpu.movx_ri),
@@ -573,8 +640,8 @@ pub fn run(args: &CodecArgs) -> Result<(), EmuError> {
     test_recovery_isolation(&code, &flash_bytes, &args.map)?;
 
     println!(
-        "PASS fw-codec-ms2131s: i2c_writes={n_writes} (R15+29+ramp->0xE8), retry_writes={retry_writes}, \
-0xD2A1=0x20, 0xD28E=0x21, 0xD090=0x02, 0xD096=0x21, PIN_MUX[4]=1, P0.6_debounce(glitch+20->r11+unplug->r6)=OK, \
+        "PASS fw-codec-ms2131s: i2c_writes={n_writes} (R15+29+ana_ramp->0xEE/dac=0xFE), retry_writes={retry_writes}, \
+0xD2A1=0x20, 0xD28E=0x21, 0xD090=0x02, 0xD096=0x21, PIN_MUX[4]=1, P0.6_debounce(glitch+20->r11/R25=0xFC+unplug->r6/R25=0xC0)=OK, \
 bounded_boot(ack={boot_ic},nack={ic_nack},scl_low={ic_scl}), recovery(0_i2c,0_d28x)=OK"
     );
     Ok(())

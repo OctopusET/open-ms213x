@@ -513,6 +513,9 @@ void dwc3_audio_out_start(uint16_t cur_uframe) MS_NONBANKED
         & (DWC3_EP_TRANSFER_STARTED | DWC3_EP_END_TRANSFER_PENDING))
         return;
 
+    /* Clear stale PCM from prior playback session before arming hardware streamer. */
+    dwc3_audio_zero_bufs(DMA_AUD_OUT_A, DMA_AUD_OUT_B, DMA_AUD_OUT_PKT_LEN);
+
     /* Hardware audio OUT streamer (S-series 0xF740..0xF74B -> AUD_BUF -> MIX3 B / MUX5=2). */
     XBYTE[REG_SBLK_EVBUF_L]           = (uint8_t)DMA_EVENT_BUF;
     XBYTE[REG_SBLK_EVBUF_H]           = (uint8_t)(DMA_EVENT_BUF >> 8);

@@ -187,7 +187,7 @@ static const __code uint8_t mixer_param_max[8] = {
 };
 
 static const __code uint8_t mixer_param_dirty[8] = {
-    MIXER_DIRTY_ROUTE,
+    MIXER_DIRTY_ROUTE | MIXER_DIRTY_MIC,
 #if MS_UAC_OUT
     MIXER_DIRTY_ROUTE | MIXER_DIRTY_HP,
 #else

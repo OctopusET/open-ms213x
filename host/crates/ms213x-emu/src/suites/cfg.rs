@@ -4451,24 +4451,10 @@ fn check_audio_mixer_and_uac_out(
         true,
         hid_if,
     ));
-    script.push(HostStep::wait(120_000));
+    script.push(HostStep::wait(200_000));
     script.push(HostStep::snapshot("after_cap_mix"));
 
-    script.extend(hid_cfg_steps(
-        "set_cap_hdmi",
-        [0xA0, 0x08, 0, 1, 0, 0, 0, 0],
-        true,
-        hid_if,
-    ));
-    script.extend(hid_cfg_steps(
-        "set_mon_mix",
-        [0xA0, 0x08, 1, 1, 0, 0, 0, 0],
-        true,
-        hid_if,
-    ));
-    script.push(HostStep::wait(120_000));
-    script.push(HostStep::snapshot("after_cap_hdmi_mon_mix"));
-
+    // Exercise mic/HP gain and mute while capture=mix (mic ADC powered on via R25=0x0FC).
     script.extend(hid_cfg_steps(
         "set_mic_gain",
         [0xA0, 0x08, 3, 0x30, 0, 0, 0, 0],
@@ -4514,6 +4500,21 @@ fn check_audio_mixer_and_uac_out(
         hid_if,
     ));
     script.push(HostStep::wait(400_000));
+
+    script.extend(hid_cfg_steps(
+        "set_cap_hdmi",
+        [0xA0, 0x08, 0, 1, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "set_mon_mix",
+        [0xA0, 0x08, 1, 1, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    script.push(HostStep::wait(200_000));
+    script.push(HostStep::snapshot("after_cap_hdmi_mon_mix"));
 
     script.extend(hid_cfg_steps(
         "set_mon_usb",
@@ -4582,7 +4583,7 @@ fn check_audio_mixer_and_uac_out(
             "out_get_if0",
             [0x81, 0x0A, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00],
         ));
-        script.push(HostStep::wait(160_000));
+        script.push(HostStep::wait(250_000));
         script.push(HostStep::snapshot("uac_out_stopped"));
         script.extend(hid_cfg_steps(
             "get_p0_uac_off",
@@ -4699,18 +4700,26 @@ fn check_audio_mixer_and_uac_out(
         .as_ref()
         .ok_or_else(|| EmuError::Assertion("missing codec_slave in mixer test".into()))?;
     for expected_pair in [
-        (0x01u8, 0xB0u8),
-        (0x03, 0xB0),
-        (0x2B, 0x00),
-        (0x2D, 0x00),
-        (0x0A, 0x08),
-        (0x01, 0x30),
-        (0x03, 0x30),
-        (0x2B, 0x80),
-        (0x2D, 0x80),
-        (0x0A, 0x00),
-        (0x15, 0xD0),
-        (0x17, 0xD0),
+        (0x32u8, 0xFCu8), // R25 AIN/ADC on when capture=mic/mix
+        (0x32, 0xC0),     // R25 AIN/ADC off when mic muted or capture=hdmi/reset
+        (0x01, 0xB0),     // R0  mic muted (0x30 | 0x80)
+        (0x03, 0xB0),     // R1  mic muted
+        (0x2B, 0x00),     // R21 LADC muted
+        (0x2D, 0x00),     // R22 RADC muted
+        (0x04, 0x80),     // R2  LOUT1V analog muted + ZC
+        (0x07, 0x80),     // R3  ROUT1V analog muted + ZC + VU
+        (0x14, 0x00),     // R10 LDAC muted
+        (0x17, 0x00),     // R11 RDAC muted + VU
+        (0x0A, 0x08),     // R5  DACMU=1
+        (0x01, 0x30),     // R0  mic unmuted (0x30)
+        (0x03, 0x30),     // R1  mic unmuted
+        (0x2B, 0x80),     // R21 LADC 0x80
+        (0x2D, 0x80),     // R22 RADC 0x80
+        (0x0A, 0x00),     // R5  DACMU=0
+        (0x14, 0xFE),     // R10 LDAC -0.5 dB (hp_vol=0xD0 split)
+        (0x17, 0xFE),     // R11 RDAC -0.5 dB + VU
+        (0x04, 0xE2),     // R2  LOUT1V -23 dB (0x62 | ZC)
+        (0x07, 0xE2),     // R3  ROUT1V -23 dB (0x62 | ZC) + VU
     ] {
         if !slave.writes.contains(&expected_pair) {
             return Err(EmuError::Assertion(format!(
@@ -4787,13 +4796,16 @@ fn check_audio_mixer_and_uac_out(
             || (x_on[0xD09C] & 0x08) != 0x00
             || x_on[0xD09D] != 0x00
             || (x_on[0xF0B0] & 0x04) != 0x00
-            || x_on[0xD288] != 0x09
+            || x_on[0xF025] != 0x40
+            || x_on[0xF084] != 0x40
+            || x_on[0xD288] != 0x08
+            || x_on[0xD289] != 0xFF
             || (x_on[0xD28E] & 0x0C) != 0x04
             || x_on[0xF740] != 0x0D
             || x_on[0xF74B] != 0x8A
         {
             return Err(EmuError::Assertion(format!(
-                "{target}: UAC OUT active HW mismatch: D090=0x{:02X} D093=0x{:02X} D095=0x{:02X} D096=0x{:02X} D09C=0x{:02X} D09D=0x{:02X} F0B0=0x{:02X} D288=0x{:02X} D28E=0x{:02X} F740=0x{:02X} F74B=0x{:02X}",
+                "{target}: UAC OUT active HW mismatch: D090=0x{:02X} D093=0x{:02X} D095=0x{:02X} D096=0x{:02X} D09C=0x{:02X} D09D=0x{:02X} F0B0=0x{:02X} F025=0x{:02X} D288..89={:02X?} D28E=0x{:02X} F740=0x{:02X} F74B=0x{:02X}",
                 x_on[0xD090],
                 x_on[0xD093],
                 x_on[0xD095],
@@ -4801,16 +4813,30 @@ fn check_audio_mixer_and_uac_out(
                 x_on[0xD09C],
                 x_on[0xD09D],
                 x_on[0xF0B0],
-                x_on[0xD288],
+                x_on[0xF025],
+                &x_on[0xD288..0xD28A],
                 x_on[0xD28E],
                 x_on[0xF740],
                 x_on[0xF74B]
             )));
         }
-        if x_mut[0xD288] != 0x08 || x_mut[0xD09D] != 0x01 || x_off[0xF740] != 0x00 {
+        if x_mut[0xD288] != 0x08
+            || x_mut[0xD289] != 0x00
+            || x_mut[0xD09D] != 0x01
+            || x_off[0xF740] != 0x00
+        {
             return Err(EmuError::Assertion(format!(
-                "{target}: UAC OUT mute/stop HW mismatch: mut_D288=0x{:02X} mut_D09D=0x{:02X} off_F740=0x{:02X}",
-                x_mut[0xD288], x_mut[0xD09D], x_off[0xF740]
+                "{target}: UAC OUT mute/stop HW mismatch: mut_D288..89={:02X?} mut_D09D=0x{:02X} off_F740=0x{:02X}",
+                &x_mut[0xD288..0xD28A],
+                x_mut[0xD09D],
+                x_off[0xF740]
+            )));
+        }
+        if slave.regs.get(&3) != Some(&0x1EE) || slave.regs.get(&25) != Some(&0x0C0) {
+            return Err(EmuError::Assertion(format!(
+                "{target}: UAC OUT stop did not restore CJC8988 R3=0x1EE / R25=0x0C0: R3={:?} R25={:?}",
+                slave.regs.get(&3),
+                slave.regs.get(&25)
             )));
         }
         let ep4_cfg =

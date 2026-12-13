@@ -921,6 +921,19 @@ static uint8_t phy_mode_step(void) MS_SAMEBANK
     return 1U;
 }
 
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC && MS_UAC_OUT
+static void rx_notify_uac_out_route(void) MS_SAMEBANK
+{
+    if (alt_aud_out != 0U && mixer_state.monitor_user_set == 0U) {
+        EA = 0;
+        mixer_dirty |= MIXER_DIRTY_ROUTE;
+        if (host_aud_out_mute != 0U)
+            mixer_dirty |= MIXER_DIRTY_HP;
+        EA = 1;
+    }
+}
+#endif
+
 static void rx_drop_lock(void) MS_SAMEBANK
 {
     if (rx_state == RX_ST_LOCKED)
@@ -930,6 +943,9 @@ static void rx_drop_lock(void) MS_SAMEBANK
     rx_hdr_clear();
     video_mute_set(1U);
     audio_mute_update();
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC && MS_UAC_OUT
+    rx_notify_uac_out_route();
+#endif
     audio_watchdog_reset();
 #if MS_HAS_HDMI_TX
     hdmi_tx_stop();
@@ -955,6 +971,9 @@ static void rx_enter_nosig(void) MS_SAMEBANK
     rx_hdr_clear();
     video_mute_set(1U);
     audio_mute_update();
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC && MS_UAC_OUT
+    rx_notify_uac_out_route();
+#endif
     audio_watchdog_reset();
 #if MS_HAS_HDMI_TX
     hdmi_tx_stop();
@@ -1072,6 +1091,9 @@ static void rx_commit_lock(void) MS_SAMEBANK
     video_mute_set(1U);
     overlay_on_signal_lock(rx_hdcp_status);
     audio_mute_update();
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC && MS_UAC_OUT
+    rx_notify_uac_out_route();
+#endif
     rx_apply_video_stage();
 #if MS_HAS_OVERLAY
     if (was_overlay != 0U && overlay_active() == 0U && video_running != 0U)
