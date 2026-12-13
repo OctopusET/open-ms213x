@@ -121,6 +121,9 @@ SBIT(SPIM_DONE,  0xC8, 7);
 #else
 #define XRAM_REENUM_FLAG        0x7F02U
 #endif
+/* Warm-reset-preserved 6-byte boot-loop guard (0x3F04..0x3F09 V3, 0x7F04..0x7F09 V2):
+ * [0..3] = "BGRD", [4] = consecutive incomplete-boot strikes, [5] = strikes ^ 0xA5. */
+#define XRAM_BOOT_GUARD         (XRAM_REENUM_FLAG + 2U)
 
 /* Explicit endian helpers (zero unaligned or endian-punning casts) */
 #define get_le16_x(p) ((uint16_t)(p)[0] | ((uint16_t)(p)[1] << 8))

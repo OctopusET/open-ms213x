@@ -11,8 +11,8 @@ use crate::EmuError;
 use crate::fixtures::{
     CFG_DESC_RECOVERY, HID_REPORT_VS, gd, hid_get, hid_set, r16, set_if_req, utf16_desc, uvc_get,
 };
-use crate::periph::{ColdResetEventKind, HostStep, StepOutcome, WaitCond};
-use crate::runner::{ProfileResult, run_flash_profile};
+use crate::periph::{ChipModelConfig, ColdResetEventKind, HostStep, StepOutcome, WaitCond};
+use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile_with_hook};
 
 #[derive(Debug, Clone, Args)]
 pub struct FlashArgs {
@@ -1339,10 +1339,14 @@ fn test4_cold_reset_gating_and_sequence(
             res.cpu.x[0xF21E]
         )));
     }
-    if res.cpu.x[0xF051] != 0x00 || res.cpu.x[0xF058] != 0x00 || res.cpu.x[0x3F02] != 0x00 {
+    if res.cpu.x[0xF051] != 0x00
+        || res.cpu.x[0xF058] != 0x00
+        || res.cpu.x[0x3F02] != 0x00
+        || res.cpu.x[0x3F04] != 0x00
+    {
         return Err(EmuError::Assertion(format!(
-            "{target} dirty XDATA state at cold reset: F051=0x{:02X} F058=0x{:02X} 3F02=0x{:02X}",
-            res.cpu.x[0xF051], res.cpu.x[0xF058], res.cpu.x[0x3F02]
+            "{target} dirty XDATA state at cold reset: F051=0x{:02X} F058=0x{:02X} 3F02=0x{:02X} 3F04=0x{:02X}",
+            res.cpu.x[0xF051], res.cpu.x[0xF058], res.cpu.x[0x3F02], res.cpu.x[0x3F04]
         )));
     }
     if (res.cpu.x[0xF581] & 0x01) != 0
@@ -1635,6 +1639,132 @@ fn test5_active_stream_fc_recovery(
     Ok(())
 }
 
+fn test6_boot_loop_recovery_guard(
+    code: &[u8],
+    flash_bytes: &[u8],
+    target: &str,
+    spec: TargetSpec,
+) -> Result<(), EmuError> {
+    let v3 = spec.v3;
+    let guard_addr = usize::from(spec.reenum_addr) + 2;
+    let boot_with_seed = |seed: Option<[u8; 6]>| -> Result<ProfileResult, EmuError> {
+        let mut cfg = if v3 {
+            ChipModelConfig::v3(4)
+        } else {
+            ChipModelConfig::v2(4)
+        };
+        cfg.reenum_flag_addr = Some(spec.reenum_addr);
+        let opts = ProfileOptions {
+            cfg,
+            max_insns: Some(25_000_000),
+            poison_xram: true,
+            check_invariants: true,
+            check_forbidden_spi: false,
+            check_pin_mux: false,
+            check_canaries: true,
+            check_dwc3_protocol: true,
+            done_grace_insns: 15_000,
+            x3f02_canary: v3,
+            audit_ea0_and_banks: false,
+            bank_shadow_addr: None,
+            max_ea0_limit: None,
+            wait_for_idle_ring: true,
+        };
+        let script = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("cfg", gd(2, 0, 64, 0)),
+        ];
+        run_profile_with_hook(code, flash_bytes, script, opts, move |cpu, _model| {
+            if let Some(bytes) = seed {
+                cpu.x[guard_addr..guard_addr + 6].copy_from_slice(&bytes);
+            }
+        })
+    };
+
+    // 1. Cold boot (poisoned 0xA5 XRAM): boots normal mode, stamps BGRD with strikes=1.
+    let res1 = boot_with_seed(None)?;
+    let d1 = res1.first_bytes("dev")?;
+    if (r16(d1, 8), r16(d1, 10)) != (0x345F, spec.pid) {
+        return Err(EmuError::Assertion(format!(
+            "{target} cold boot VID:PID={:04X}:{:04X}, want 345F:{:04X}",
+            r16(d1, 8),
+            r16(d1, 10),
+            spec.pid
+        )));
+    }
+    let g1: [u8; 6] = res1.cpu.x[guard_addr..guard_addr + 6]
+        .try_into()
+        .expect("6-byte boot guard");
+    if g1 != [b'B', b'G', b'R', b'D', 1, 1 ^ 0xA5] {
+        return Err(EmuError::Assertion(format!(
+            "{target} cold boot guard={g1:02X?}, want BGRD strikes=1"
+        )));
+    }
+
+    // 2. First warm crash reset (strikes=1 preserved): still boots normal, increments strikes=2.
+    let res2 = boot_with_seed(Some(g1))?;
+    let d2 = res2.first_bytes("dev")?;
+    if (r16(d2, 8), r16(d2, 10)) != (0x345F, spec.pid) {
+        return Err(EmuError::Assertion(format!(
+            "{target} warm boot #2 VID:PID={:04X}:{:04X}, want 345F:{:04X}",
+            r16(d2, 8),
+            r16(d2, 10),
+            spec.pid
+        )));
+    }
+    let g2: [u8; 6] = res2.cpu.x[guard_addr..guard_addr + 6]
+        .try_into()
+        .expect("6-byte boot guard");
+    if g2 != [b'B', b'G', b'R', b'D', 2, 2 ^ 0xA5] {
+        return Err(EmuError::Assertion(format!(
+            "{target} warm boot #2 guard={g2:02X?}, want BGRD strikes=2"
+        )));
+    }
+
+    // 3. Second consecutive warm crash reset (strikes=2 preserved): auto-enters 345f:0001 recovery
+    //    and disarms strikes=0 so subsequent boots start clean.
+    let res3 = boot_with_seed(Some(g2))?;
+    let d3 = res3.first_bytes("dev")?;
+    if (r16(d3, 8), r16(d3, 10)) != (0x345F, 0x0001) {
+        return Err(EmuError::Assertion(format!(
+            "{target} boot-loop guard did not enter 345f:0001 recovery: got {:04X}:{:04X}",
+            r16(d3, 8),
+            r16(d3, 10)
+        )));
+    }
+    if res3.first_bytes("cfg")? != CFG_DESC_RECOVERY {
+        return Err(EmuError::Assertion(format!(
+            "{target} boot-loop guard recovery cfg descriptor mismatch"
+        )));
+    }
+    let g3: [u8; 6] = res3.cpu.x[guard_addr..guard_addr + 6]
+        .try_into()
+        .expect("6-byte boot guard");
+    if g3 != [b'B', b'G', b'R', b'D', 0, 0xA5] {
+        return Err(EmuError::Assertion(format!(
+            "{target} boot-loop recovery guard={g3:02X?}, want BGRD strikes=0"
+        )));
+    }
+
+    // 4. Healthy/disarmed warm reset (strikes=0 preserved): boots normal mode with strikes=1.
+    let res4 = boot_with_seed(Some(g3))?;
+    let d4 = res4.first_bytes("dev")?;
+    if (r16(d4, 8), r16(d4, 10)) != (0x345F, spec.pid) {
+        return Err(EmuError::Assertion(format!(
+            "{target} post-healthy boot VID:PID={:04X}:{:04X}, want 345F:{:04X}",
+            r16(d4, 8),
+            r16(d4, 10),
+            spec.pid
+        )));
+    }
+
+    println!(
+        "PASS Flash Test 6 ({target} warm-XRAM boot-loop guard @ 0x{guard_addr:04X}): cold->strikes=1 -> warm#1->strikes=2 -> warm#2->345f:0001 recovery (strikes=0) -> normal"
+    );
+    Ok(())
+}
+
 pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
     let spec = target_spec(&args.target)?;
     if args.v3 != spec.v3 {
@@ -1660,6 +1790,7 @@ pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
     test3_fc_hid_only_bulk_and_exit(&code, &flash_bytes, &args.target, spec)?;
     test4_cold_reset_gating_and_sequence(&code, &flash_bytes, &args.target, spec)?;
     test5_active_stream_fc_recovery(&code, &flash_bytes, &syms, &args.target, spec)?;
+    test6_boot_loop_recovery_guard(&code, &flash_bytes, &args.target, spec)?;
     println!("ALL FLASH CHECKS PASSED ({})", args.target);
     Ok(())
 }

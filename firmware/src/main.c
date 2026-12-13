@@ -23,6 +23,54 @@
 /* Compile date string recognized by ms213x inspect. */
 const __code char fw_compile_date[] = __DATE__;
 
+#define BOOT_GUARD_M0           0x42U   /* 'B' */
+#define BOOT_GUARD_M1           0x47U   /* 'G' */
+#define BOOT_GUARD_M2           0x52U   /* 'R' */
+#define BOOT_GUARD_M3           0x44U   /* 'D' */
+#define BOOT_GUARD_CHK_XOR      0xA5U
+#define BOOT_GUARD_STRIKE_LIMIT 2U
+#define BOOT_GUARD_HEALTHY_TICK 400U    /* 400 * 5 ms = 2.0 s healthy uptime */
+
+static __xdata uint8_t boot_guard_armed;
+
+static void boot_guard_disarm(void) MS_NONBANKED
+{
+    XBYTE[XRAM_BOOT_GUARD + 4U] = 0U;
+    XBYTE[XRAM_BOOT_GUARD + 5U] = BOOT_GUARD_CHK_XOR;
+    boot_guard_armed = 0U;
+}
+
+static void boot_guard_init(void) MS_NONBANKED
+{
+    uint8_t strikes;
+
+    if (XBYTE[XRAM_BOOT_GUARD] == BOOT_GUARD_M0
+        && XBYTE[XRAM_BOOT_GUARD + 1U] == BOOT_GUARD_M1
+        && XBYTE[XRAM_BOOT_GUARD + 2U] == BOOT_GUARD_M2
+        && XBYTE[XRAM_BOOT_GUARD + 3U] == BOOT_GUARD_M3
+        && XBYTE[XRAM_BOOT_GUARD + 5U] == (uint8_t)(XBYTE[XRAM_BOOT_GUARD + 4U] ^ BOOT_GUARD_CHK_XOR)) {
+        strikes = XBYTE[XRAM_BOOT_GUARD + 4U];
+        if (strikes >= BOOT_GUARD_STRIKE_LIMIT) {
+            /* Two consecutive warm resets occurred before reaching healthy uptime:
+             * boot directly into 345f:0001 HID-only recovery mode and reset strikes. */
+            hid_only = 1;
+            recovery_mode = 1;
+            boot_guard_disarm();
+            return;
+        }
+        strikes++;
+    } else {
+        XBYTE[XRAM_BOOT_GUARD]      = BOOT_GUARD_M0;
+        XBYTE[XRAM_BOOT_GUARD + 1U] = BOOT_GUARD_M1;
+        XBYTE[XRAM_BOOT_GUARD + 2U] = BOOT_GUARD_M2;
+        XBYTE[XRAM_BOOT_GUARD + 3U] = BOOT_GUARD_M3;
+        strikes = 1U;
+    }
+    XBYTE[XRAM_BOOT_GUARD + 4U] = strikes;
+    XBYTE[XRAM_BOOT_GUARD + 5U] = (uint8_t)(strikes ^ BOOT_GUARD_CHK_XOR);
+    boot_guard_armed = 1U;
+}
+
 #if MS_IS_S_SERIES
 extern void crt_bank0_select(void) MS_NONBANKED;
 
@@ -62,6 +110,7 @@ static void chip_cold_reset(void) MS_NONBANKED
     XBYTE[REG_RX_F58B] &= (uint8_t)~0x80U;
     XBYTE[REG_CAP_HOLD_F050] |= 0x01U;
     XBYTE[XRAM_REENUM_FLAG] = 0x00U;
+    XBYTE[XRAM_BOOT_GUARD] = 0x00U;
 
     /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) before Mask ROM 0x03. */
     spi_init();
@@ -137,6 +186,8 @@ static void usb_reenumerate(void) MS_NONBANKED
     }
     dwc3_disconnect();
     recovery_mode = hid_only;
+    if (recovery_mode)
+        boot_guard_disarm();
     EA = 1;
 
     /* Hold pull-up off ~400 ms (matching stock) so hosts detect disconnect. */
@@ -164,14 +215,18 @@ void main(void)
 
     board_init_clocks_timers();
     board_init_gpio_strap();
+    boot_guard_init();
     cfg_init();
-    uac_init();
-    video_init();
-    overlay_init();
+    if (!recovery_mode) {
+        uac_init();
+        video_init();
+        overlay_init();
+    }
     board_init_usb_pll();
     spi_init();
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
-    audio_codec_init();
+    if (!recovery_mode)
+        audio_codec_init();
 #endif
     hid_init();
     uvc_init();
@@ -204,6 +259,8 @@ void main(void)
             EA = 0;
             now_tick = tick_count;
             EA = 1;
+            if (boot_guard_armed != 0U && now_tick >= BOOT_GUARD_HEALTHY_TICK)
+                boot_guard_disarm();
             if ((uint16_t)(now_tick - last_rx_tick) >= 2U) {
                 last_rx_tick = now_tick;
                 hdmi_rx_poll();
