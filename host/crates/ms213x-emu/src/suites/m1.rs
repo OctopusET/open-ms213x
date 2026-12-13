@@ -10,8 +10,9 @@ use ms213x_fwtool::map::parse_map_symbols;
 use crate::EmuError;
 use crate::fixtures::{
     BOS_DESC, CFG_DESC_M1_HS, CFG_DESC_M1_SS, CFG_DESC_RECOVERY, DEV_DESC_M1_HS, DEV_DESC_M1_SS,
-    DEV_QUAL_DESC_M1, HID_REPORT_ALT, HID_REPORT_VS, SS_DEFAULT_PROBE, gd, hid_get, hid_set,
-    make_default_synth_v2_flash, make_vs_probe, r16, r24, utf16_desc, uvc_get, uvc_set,
+    DEV_QUAL_DESC_M1, HID_REPORT_ALT, HID_REPORT_VS, SS_DEFAULT_PROBE, cfg_desc_v2,
+    code_has_uvc_xu, gd, hid_get, hid_set, make_default_synth_v2_flash, make_vs_probe, r16, r24,
+    utf16_desc, uvc_get, uvc_set,
 };
 use crate::periph::{ChipModelConfig, HostStep, Snapshot, StepOutcome};
 use crate::runner::{
@@ -227,11 +228,12 @@ fn suite1_host1(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
         res.model.unarmed
     );
 
+    let exp_ss = cfg_desc_v2(&CFG_DESC_M1_SS, code_has_uvc_xu(code));
     let expected: [(usize, &str, StepOutcome); 19] = [
         (0, "dev", StepOutcome::Data(DEV_DESC_M1_SS.to_vec())),
         (1, "set_address", StepOutcome::Ok),
-        (2, "cfg9", StepOutcome::Data(CFG_DESC_M1_SS[..9].to_vec())),
-        (3, "cfg", StepOutcome::Data(CFG_DESC_M1_SS.to_vec())),
+        (2, "cfg9", StepOutcome::Data(exp_ss[..9].to_vec())),
+        (3, "cfg", StepOutcome::Data(exp_ss)),
         (4, "bos", StepOutcome::Data(BOS_DESC.to_vec())),
         (5, "str0", StepOutcome::Data(vec![0x04, 0x03, 0x09, 0x04])),
         (6, "str1", StepOutcome::Data(utf16_desc("open-ms213x"))),
@@ -533,21 +535,23 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
     opts.max_insns = Some(40_000_000);
     let res = run_profile(code, flash_bytes, script, opts)?;
 
+    let exp_ss = cfg_desc_v2(&CFG_DESC_M1_SS, code_has_uvc_xu(code));
+    let exp_ss_hid_ofs = exp_ss.len() - 22;
     ensure!(
         expect_data(&res, "dev")? == DEV_DESC_M1_SS,
         "SS dev desc mismatch"
     );
     ensure!(
-        expect_data(&res, "cfg9")? == &CFG_DESC_M1_SS[..9],
+        expect_data(&res, "cfg9")? == &exp_ss[..9],
         "SS cfg9 mismatch"
     );
     ensure!(
-        expect_data(&res, "cfg")? == CFG_DESC_M1_SS,
+        expect_data(&res, "cfg")? == exp_ss.as_slice(),
         "SS cfg mismatch"
     );
     ensure!(expect_data(&res, "bos")? == BOS_DESC, "BOS mismatch");
     ensure!(
-        expect_data(&res, "hid_desc")? == &CFG_DESC_M1_SS[698..707],
+        expect_data(&res, "hid_desc")? == &exp_ss[exp_ss_hid_ofs..exp_ss_hid_ofs + 9],
         "HID desc mismatch"
     );
     ensure!(
@@ -1021,19 +1025,20 @@ fn suite3_profile_b_hs(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> 
     ];
     let res = run_profile(code, flash_bytes, script, ProfileOptions::v2(0))?;
 
+    let exp_hs = cfg_desc_v2(&CFG_DESC_M1_HS, code_has_uvc_xu(code));
     ensure!(
         expect_data(&res, "dev")? == DEV_DESC_M1_HS,
         "HS dev mismatch"
     );
     ensure!(
-        expect_data(&res, "cfg")? == CFG_DESC_M1_HS,
+        expect_data(&res, "cfg")? == exp_hs.as_slice(),
         "HS cfg mismatch"
     );
     ensure!(
         expect_data(&res, "dev_qual")? == DEV_QUAL_DESC_M1,
         "dev_qual mismatch"
     );
-    let mut exp_other = CFG_DESC_M1_HS.to_vec();
+    let mut exp_other = exp_hs;
     exp_other[1] = 0x07;
     ensure!(
         expect_data(&res, "other_spd")? == exp_other.as_slice(),
@@ -1675,9 +1680,10 @@ fn suite5_stress_and_hold_stream(
         res_5d.model.setup_trb == Some(0xF800),
         "setup_trb != 0xF800 after mid-data reset"
     );
+    let exp_ss = cfg_desc_v2(&CFG_DESC_M1_SS, code_has_uvc_xu(code));
     ensure!(
         expect_data(&res_5d, "dev_after_mid_rst")? == DEV_DESC_M1_SS
-            && expect_data(&res_5d, "cfg_after_rst")? == CFG_DESC_M1_SS,
+            && expect_data(&res_5d, "cfg_after_rst")? == exp_ss.as_slice(),
         "post-mid-data-reset descriptors mismatch"
     );
 
@@ -2224,9 +2230,10 @@ fn suite7_crt_and_irq_stress(
     let res_irq = run_profile(code, flash_bytes, script_irq, opts_irq)?;
     let inj = res_irq.model.irq_injected;
 
+    let exp_ss = cfg_desc_v2(&CFG_DESC_M1_SS, code_has_uvc_xu(code));
     ensure!(
         expect_data(&res_irq, "dev")? == DEV_DESC_M1_SS
-            && expect_data(&res_irq, "cfg")? == CFG_DESC_M1_SS,
+            && expect_data(&res_irq, "cfg")? == exp_ss.as_slice(),
         "IRQ stress descriptors mismatch"
     );
     ensure!(

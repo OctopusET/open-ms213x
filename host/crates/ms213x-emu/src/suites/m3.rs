@@ -13,10 +13,10 @@ use crate::cpu::C51;
 use crate::fixtures::{
     BaseEdidParams, CFG_DESC_M1_HS, CFG_DESC_M1_SS, CFG_DESC_RECOVERY, HID_REPORT_ALT,
     HID_REPORT_VS, SS_DEFAULT_PROBE, build_base_edid_block0, build_dirty_hdmi20_edid_256,
-    build_dvi_edid_128, build_eddc_blockmap_384, edid_fix_checksum, expected_qtab_row, gd,
-    get_if_req, get_le32, hdmi_mode, hid_get, hid_set, load_edid_ref, make_default_synth_v2_flash,
-    make_vs_probe, make_vs_probe_q, parse_tlv, r16, r16_be, r24, run_edid_decode_check, set_if_req,
-    uac_get, uac_set, utf16_desc, uvc_get, uvc_set,
+    build_dvi_edid_128, build_eddc_blockmap_384, cfg_desc_v2, code_has_uvc_xu, edid_fix_checksum,
+    expected_qtab_row, gd, get_if_req, get_le32, hdmi_mode, hid_get, hid_set, load_edid_ref,
+    make_default_synth_v2_flash, make_vs_probe, make_vs_probe_q, parse_tlv, r16, r16_be, r24,
+    run_edid_decode_check, set_if_req, uac_get, uac_set, utf16_desc, uvc_get, uvc_set,
 };
 use crate::periph::{ChipModel, HostStep, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
@@ -123,13 +123,18 @@ fn check1_2_descriptors_and_regression(
     ];
     let res_ss = run_profile(code, flash_bytes, script_ss, ProfileOptions::v2(4))?;
 
+    let has_xu = code_has_uvc_xu(code);
+    let exp_ss = cfg_desc_v2(&CFG_DESC_M1_SS, has_xu);
+    let exp_hs = cfg_desc_v2(&CFG_DESC_M1_HS, has_xu);
+    let exp_ss_hid_ofs = exp_ss.len() - 22;
+
     let ss_cfg = expect_data(&res_ss, "cfg")?;
     ensure!(
-        ss_cfg == CFG_DESC_M1_SS && ss_cfg.len() == 720,
+        ss_cfg == exp_ss.as_slice() && ss_cfg.len() == exp_ss.len(),
         "SS cfg mismatch"
     );
     ensure!(
-        expect_data(&res_ss, "hid_desc")? == &CFG_DESC_M1_SS[698..707],
+        expect_data(&res_ss, "hid_desc")? == &exp_ss[exp_ss_hid_ofs..exp_ss_hid_ofs + 9],
         "SS hid_desc mismatch"
     );
     ensure!(
@@ -200,12 +205,12 @@ fn check1_2_descriptors_and_regression(
     );
     let hs_cfg = expect_data(&res_bhs, "cfg")?;
     ensure!(
-        hs_cfg == CFG_DESC_M1_HS && hs_cfg.len() == 652,
+        hs_cfg == exp_hs.as_slice() && hs_cfg.len() == exp_hs.len(),
         "HS cfg mismatch"
     );
     let osc = expect_data(&res_bhs, "osc")?;
     ensure!(
-        osc[0] == 9 && osc[1] == 7 && osc[2..] == CFG_DESC_M1_HS[2..],
+        osc[0] == 9 && osc[1] == 7 && osc[2..] == exp_hs[2..],
         "HS OTHER_SPEED_CONFIG mismatch"
     );
     ensure!(
@@ -214,8 +219,8 @@ fn check1_2_descriptors_and_regression(
     );
 
     for (label, cfg, exp_len, exp_vs_len) in [
-        ("SS", ss_cfg, 720usize, 0x01DBu16),
-        ("HS", hs_cfg, 652usize, 0x01A9u16),
+        ("SS", ss_cfg, exp_ss.len(), 0x01DBu16),
+        ("HS", hs_cfg, exp_hs.len(), 0x01A9u16),
     ] {
         let tlvs = parse_tlv(cfg)?;
         ensure!(

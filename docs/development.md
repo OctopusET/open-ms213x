@@ -59,16 +59,18 @@ cargo test --manifest-path host/Cargo.toml --workspace
 
 Options in [meson_options.txt](../meson_options.txt): `-Dhost`, `-Dfirmware`, `-Dcargo_profile=release|debug`, `-Dcargo_offline=true` (`--frozen`), `-Dsdcc_lib_huge=<dir>`, `-Dinstall_firmware=true`, `-Dchip=ms2130|ms2131|ms2130s|ms2131s` with `-Dxu`, `-Dosd`, `-Dsplash=<file>`, `-Dspdif`, `-Duac_6ch`, `-Duac_6ch_24bit`, `-Dnosig=colorbar|hold_stream|hud` (`hud` is V3-only and mutually exclusive with `-Dosd`/`-Dsplash`), `-Draw_bypass=0..3`, `-Dname=<basename>`.
 
-### Built-In Presets (18 Images)
+### Built-In Presets (6 Images)
 
-| Chip | Layout | Base Features | Presets |
+| Image | Chip | Layout | Features |
 |---|---|---|---|
-| MS2130 | V2 flat | YUY2/MJPEG, V2 HW aspect | `ms2130`, `-xu`, `-xu-hold`, `-raw3` |
-| MS2131 | V2 flat | +HDMI TX, runtime SPDIF | `ms2131`, `-xu`, `-xu-hold`, `-raw3` |
-| MS2130S | V3a (V3b w/ `-osd`) | +NV12/RGB24, raster Q-table | `ms2130s`, `-xu`, `-xu-osd`, `-xu-hold`, `-6ch` |
-| MS2131S | V3a (V3b w/ `-osd`) | +HDMI TX, NV12/RGB24, CJC8988, 48 MHz CPU, runtime SPDIF | `ms2131s`, `-xu`, `-xu-osd`, `-xu-osd-spdif-hold`, `-6ch` |
+| `ms2130.bin` | MS2130 | V2 flat | YUY2/MJPEG, V2 HW aspect, UVC XU, runtime config/EDID/nosig, boot-loop guard |
+| `ms2131.bin` | MS2131 | V2 flat | +HDMI TX, runtime SPDIF, UVC XU |
+| `ms2130s.bin` | MS2130S | V3b (+OSD) | +NV12/RGB24, raster Q-table, UVC XU, V3b OSD splash, testgen, live OSD |
+| `ms2131s.bin` | MS2131S | V3b (+OSD) | +HDMI TX, CJC8988, 48 MHz CPU, runtime SPDIF, UVC XU, V3b OSD splash, UAC OUT, mixer, testgen, live OSD |
+| `ms2131s-6ch.bin` | MS2131S | V3b (+OSD) | 6ch (5.1) 16-bit UAC IN Alt 1 + 6ch EDID, UVC XU, V3b OSD splash |
+| `ms2131s-hud.bin` | MS2131S | V3a | Live no-signal diagnostic HUD overlay (mutually exclusive with OSD), UVC XU, UAC OUT |
 
-Suffixes: `-xu` (`UVC_XU`), `-osd` (V3b splash slot), `-spdif` (boot-default SPDIF/I2S ON), `-hold` (`nosig=hold_stream`), `-6ch` (6ch-only UAC Alt 1 + 6ch EDID), `-raw3` (`raw_bypass=3`). Full preset builds also compile/test `ms2131s-6ch24` (`-Duac_6ch_24bit=true`) and `ms2131s-hud` (`-Dnosig=hud`).
+Custom combinations (such as `-Duac_6ch_24bit=true`, `-Dnosig=hold_stream`, `-Dspdif=true`, `-Draw_bypass=3`, or custom `-Dsplash=<file>`) are built with `-Dchip=<ms2130|ms2131|ms2130s|ms2131s>`.
 
 ### Selective Test Suites and Emulator Subcommands
 
@@ -187,8 +189,8 @@ ms213x edid pulse --hold-ms 250
 ms213x edid restore
 
 # Offline inspection and patching (zero USB access)
-ms213x inspect build/firmware/artifacts/ms2131s-xu-osd.bin --extract-edid fw_edid.bin
-ms213x patch build/firmware/artifacts/ms2131s-xu-osd.bin -o custom.bin \
+ms213x inspect build/firmware/artifacts/ms2131s.bin --extract-edid fw_edid.bin
+ms213x patch build/firmware/artifacts/ms2131s.bin -o custom.bin \
   --nosig hold_stream --deinterlace bypass --edid custom_edid.bin \
   --splash logo.png --splash-fit contain --splash-dither
 ```

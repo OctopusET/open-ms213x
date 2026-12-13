@@ -2256,6 +2256,10 @@ fn check_uvc_xu(
     }
     let flash_bytes = make_flash_with_serial(v3);
 
+    let has_uac_out = v3 && syms.contains_key("_alt_aud_out");
+    let ep0_base: u32 = if has_uac_out { 0xDC00 } else { 0xF000 };
+    let ep0_end: u32 = ep0_base + 0x0800;
+
     let res_hs = run_emu(
         code,
         &flash_bytes,
@@ -2263,7 +2267,10 @@ fn check_uvc_xu(
             HostStep::control_in("dev", gd(1, 0, 18, 0)),
             HostStep::control_in("cfg", gd(2, 0, buf_cap as u16, 0)),
             HostStep::control_in("osc", gd(7, 0, buf_cap as u16, 0)),
-            HostStep::control_in("hid_desc", [0x81, 0x06, 0x00, 0x21, 0x04, 0x00, 0x09, 0x00]),
+            HostStep::control_in(
+                "hid_desc",
+                [0x81, 0x06, 0x00, 0x21, hid_if, 0x00, 0x09, 0x00],
+            ),
         ],
         v3,
         0,
@@ -2275,10 +2282,12 @@ fn check_uvc_xu(
     let uac_6ch = v3 && is_v3_uac_6ch_cfg(hs_cfg);
     let ss_trim = if uac_6ch { 98 } else { 0 };
     let hs_trim = if uac_6ch { 86 } else { 0 };
-    let exp_ss_len: usize = if v3 { 1520 - ss_trim } else { 746 };
-    let exp_hs_len: usize = if v3 { 1176 - hs_trim } else { 678 };
-    let exp_ss_hid: usize = if v3 { 1498 - ss_trim } else { 724 };
-    let exp_hs_hid: usize = if v3 { 1160 - hs_trim } else { 662 };
+    let ss_out = if has_uac_out { 90 } else { 0 };
+    let hs_out = if has_uac_out { 84 } else { 0 };
+    let exp_ss_len: usize = if v3 { 1520 - ss_trim + ss_out } else { 746 };
+    let exp_hs_len: usize = if v3 { 1176 - hs_trim + hs_out } else { 678 };
+    let exp_ss_hid: usize = exp_ss_len - 22;
+    let exp_hs_hid: usize = exp_hs_len - 16;
     audit_xu_cfg_descriptor(
         hs_cfg,
         res_hs.first_bytes("hid_desc")?,
@@ -2292,7 +2301,7 @@ fn check_uvc_xu(
     }
     if v3 {
         for &(bpl, sz) in &res_hs.model.ep0_in_trbs {
-            if bpl != 0xF000 || bpl + sz > 0xF800 {
+            if bpl != ep0_base || bpl + sz > ep0_end {
                 return Err(EmuError::Assertion(format!(
                     "HS EP0 IN TRB out of bounds: bpl=0x{bpl:04X} sz={sz}"
                 )));
@@ -2303,7 +2312,10 @@ fn check_uvc_xu(
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("cfg", gd(2, 0, buf_cap as u16, 0)),
-        HostStep::control_in("hid_desc", [0x81, 0x06, 0x00, 0x21, 0x04, 0x00, 0x09, 0x00]),
+        HostStep::control_in(
+            "hid_desc",
+            [0x81, 0x06, 0x00, 0x21, hid_if, 0x00, 0x09, 0x00],
+        ),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::wait(40_000),
@@ -2514,7 +2526,7 @@ fn check_uvc_xu(
     }
     if v3 {
         for &(bpl, sz) in &res.model.ep0_in_trbs {
-            if bpl != 0xF000 || bpl + sz > 0xF800 {
+            if bpl != ep0_base || bpl + sz > ep0_end {
                 return Err(EmuError::Assertion(format!(
                     "SS EP0 IN TRB out of bounds: bpl=0x{bpl:04X} sz={sz}"
                 )));

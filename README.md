@@ -19,12 +19,27 @@ Firmware-only build (no Rust/Cargo):
 meson setup build-fw -Dhost=disabled && meson compile -C build-fw && meson test -C build-fw
 ```
 
-Single custom image (see [meson_options.txt](meson_options.txt)):
+Single custom image (compose any chip/feature combination with `-Dchip=...`; see [meson_options.txt](meson_options.txt)):
 
 ```sh
 meson setup build-custom -Dchip=ms2131s -Dxu=true -Dsplash=splash.png
 meson compile -C build-custom && meson test -C build-custom
 ```
+
+### Firmware Presets
+
+Default builds and releases produce 6 images in `build/firmware/artifacts/`:
+
+| Image | Chip | USB ID | Flash | Highlights |
+|---|---|---|---|---|
+| `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2, MJPEG, UVC XU, runtime config/EDID/nosig, boot-loop guard |
+| `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2, MJPEG, HDMI TX loop-out, SPDIF, UVC XU, runtime config/EDID/nosig |
+| `ms2130s.bin` | MS2130S | 345f:2132 | V3b | YUY2, MJPEG, NV12, RGB24, UVC XU, V3b OSD splash, testgen, live OSD |
+| `ms2131s.bin` | MS2131S | 345f:2133 | V3b | Flagship all-in-one: HDMI TX, SPDIF, UVC XU, V3b OSD splash, UAC OUT (CJC8988 DAC), mixer, testgen, live OSD |
+| `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b | 5.1 surround UAC IN descriptor + 6ch EDID, UVC XU, V3b OSD splash, HDMI TX, CJC8988 |
+| `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a | Live no-signal diagnostic HUD overlay, UVC XU, UAC OUT (CJC8988 DAC), HDMI TX, mixer, testgen |
+
+Need a different combination (for example `-Duac_6ch_24bit=true`, `-Dnosig=hold_stream`, `-Dspdif=true`, or `-Draw_bypass=3`)? Use `ms213x patch` for runtime-configurable defaults or build a single custom image with `-Dchip=<chip>`.
 
 ## Usage
 

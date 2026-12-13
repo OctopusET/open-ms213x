@@ -1337,6 +1337,43 @@ pub fn find_s51() -> Option<PathBuf> {
     None
 }
 
+pub fn code_has_uvc_xu(code: &[u8]) -> bool {
+    let lim = code.len().min(0x10000);
+    let mut pos = 0usize;
+    while pos + 48 <= lim {
+        if let Some(rel) = code[pos..lim].windows(4).position(|w| w == b"MSCF") {
+            let off = pos + rel;
+            if off + 48 <= lim && code[off + 4] == 1 && code[off + 5] == 48 {
+                return (code[off + 7] & 0x08) != 0;
+            }
+            pos = off + 4;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+pub fn cfg_desc_v2(base: &[u8], has_xu: bool) -> Vec<u8> {
+    if !has_xu {
+        return base.to_vec();
+    }
+    const XU_DESC: [u8; 26] = [
+        0x1A, 0x24, 0x06, 0x04, b'M', b'S', b'2', b'1', b'3', b'X', b'C', b'F', b'G', b'X', b'U',
+        b'0', b'0', b'0', b'0', b'1', 0x08, 0x01, 0x02, 0x01, 0xFF, 0x00,
+    ];
+    let mut out = Vec::with_capacity(base.len() + XU_DESC.len());
+    out.extend_from_slice(&base[..68]);
+    out.extend_from_slice(&XU_DESC);
+    out.extend_from_slice(&base[68..]);
+    let tot = u16::from_le_bytes([out[2], out[3]]) + XU_DESC.len() as u16;
+    out[2..4].copy_from_slice(&tot.to_le_bytes());
+    let vc_tot = u16::from_le_bytes([out[31], out[32]]) + XU_DESC.len() as u16;
+    out[31..33].copy_from_slice(&vc_tot.to_le_bytes());
+    out[68 + XU_DESC.len() + 7] = 0x04;
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1371,5 +1408,11 @@ mod tests {
         assert_eq!(CFG_DESC_M1_HS.len(), 652);
         assert!(parse_tlv(&CFG_DESC_M1_SS).is_ok());
         assert!(parse_tlv(&CFG_DESC_M1_HS).is_ok());
+        let ss_xu = cfg_desc_v2(&CFG_DESC_M1_SS, true);
+        let hs_xu = cfg_desc_v2(&CFG_DESC_M1_HS, true);
+        assert_eq!(ss_xu.len(), 746);
+        assert_eq!(hs_xu.len(), 678);
+        assert!(parse_tlv(&ss_xu).is_ok());
+        assert!(parse_tlv(&hs_xu).is_ok());
     }
 }

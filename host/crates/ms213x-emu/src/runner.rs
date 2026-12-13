@@ -164,7 +164,7 @@ pub fn host1_script() -> Vec<HostStep> {
     ]
 }
 
-pub fn host_s_script() -> Vec<HostStep> {
+pub fn host_s_script_for_hid(hid_if: u8) -> Vec<HostStep> {
     vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_address", [0, 5, 7, 0, 0, 0, 0, 0]),
@@ -176,22 +176,26 @@ pub fn host_s_script() -> Vec<HostStep> {
         HostStep::control_in("str2", gd(3, 2, 255, 0x0409)),
         HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
         HostStep::control_in("set_config", [0, 9, 1, 0, 0, 0, 0, 0]),
-        HostStep::control_in("hid_report_desc", [0x81, 6, 0, 0x22, 4, 0, 255, 0]),
+        HostStep::control_in("hid_report_desc", [0x81, 6, 0, 0x22, hid_if, 0, 255, 0]),
         HostStep::control_in("uvc_probe_get_cur", [0xA1, 0x81, 0, 1, 1, 0, 26, 0]),
         HostStep::control_out(
             "hid_set_report_peek_1FC1",
-            [0x21, 9, 1, 3, 4, 0, 9, 0],
+            [0x21, 9, 1, 3, hid_if, 0, 9, 0],
             vec![1, 0xB5, 0x1F, 0xC1, 0, 0, 0, 0, 0],
         ),
-        HostStep::control_in("hid_get_report", [0xA1, 1, 1, 3, 4, 0, 9, 0]),
+        HostStep::control_in("hid_get_report", [0xA1, 1, 1, 3, hid_if, 0, 9, 0]),
         HostStep::control_out(
             "hid_set_report_peek_F007",
-            [0x21, 9, 1, 3, 4, 0, 9, 0],
+            [0x21, 9, 1, 3, hid_if, 0, 9, 0],
             vec![1, 0xB5, 0xF0, 0x07, 0, 0, 0, 0, 0],
         ),
-        HostStep::control_in("hid_get_report", [0xA1, 1, 1, 3, 4, 0, 9, 0]),
+        HostStep::control_in("hid_get_report", [0xA1, 1, 1, 3, hid_if, 0, 9, 0]),
         HostStep::control_in("bogus_vendor_req", [0xC0, 0x77, 0, 0, 0, 0, 4, 0]),
     ]
+}
+
+pub fn host_s_script() -> Vec<HostStep> {
+    host_s_script_for_hid(4)
 }
 
 #[derive(Debug, Clone)]

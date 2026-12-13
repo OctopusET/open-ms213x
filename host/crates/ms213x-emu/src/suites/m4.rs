@@ -733,18 +733,23 @@ fn stress_s_usb_hotplug(
     let vrun_addr = sym_u16(syms, "_video_running")?;
     let slive_addr = sym_u16(syms, "_stream_live")?;
     let has_xu = (cap_flags & 0x08) != 0;
+    let has_uac_out = v3 && syms.contains_key("_alt_aud_out");
     let buf_cap: u16 = if v3 { 2048 } else { 768 };
-    let ep0_base: u32 = if v3 { 0xF000 } else { 0xFD00 };
-    let ep0_end: u32 = if v3 { 0xF800 } else { 0x10000 };
+    let ep0_base: u32 = if v3 {
+        if has_uac_out { 0xDC00 } else { 0xF000 }
+    } else {
+        0xFD00
+    };
+    let ep0_end: u32 = if v3 { ep0_base + 0x0800 } else { 0x10000 };
     let exp_ss_cfg: usize = if v3 {
-        if has_xu { 1520 } else { 1494 }
+        1494 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 }
     } else if has_xu {
         746
     } else {
         720
     };
     let exp_hs_cfg: usize = if v3 {
-        if has_xu { 1176 } else { 1150 }
+        1150 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 }
     } else if has_xu {
         678
     } else {
@@ -1050,7 +1055,12 @@ fn stress_s_loop_edid(
         }
         if kind == "dvi_m" {
             let xm = &res.snapshot(&format!("plug_muted_{i}"))?.x;
-            if xm[0xD09D] != 1 || (xm[0xF0B0] & 0x04) != 0x04 {
+            let exp_d09d: u8 = if v3 && syms.contains_key("_alt_aud_out") {
+                0
+            } else {
+                1
+            };
+            if xm[0xD09D] != exp_d09d || (xm[0xF0B0] & 0x04) != 0x04 {
                 return Err(EmuError::Assertion(format!(
                     "{target} S-LOOP-EDID {i} DVI mute state mismatch"
                 )));
@@ -1148,16 +1158,21 @@ fn stress_s_hid_concurrency(
         c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[mute_reg] & 1) == 0
     });
 
+    let hid_if: u8 = if v3 && syms.contains_key("_alt_aud_out") {
+        5
+    } else {
+        4
+    };
     let b5_steps = |name: &str, addr: u16| -> [HostStep; 2] {
         hid_cfg_steps(
             name,
             [0xB5, (addr >> 8) as u8, (addr & 0xFF) as u8, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         )
     };
     let c5_steps = |name: &str, sfr: u8| -> [HostStep; 2] {
-        hid_cfg_steps(name, [0xC5, sfr, 0, 0, 0, 0, 0, 0], numbered, 4)
+        hid_cfg_steps(name, [0xC5, sfr, 0, 0, 0, 0, 0, 0], numbered, hid_if)
     };
 
     let mut script = vec![
@@ -1206,34 +1221,34 @@ fn stress_s_hid_concurrency(
             &format!("a0_info_{r}"),
             [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
         script.extend(hid_cfg_steps(
             &format!("a0_live_{r}"),
             [0xA0, 0x01, ((r * 4) % 24) as u8, 0, 0, 0, 0, 0],
             numbered,
-            4,
+            hid_if,
         ));
         if r.is_multiple_of(3) {
             script.extend(hid_cfg_steps(
                 &format!("a0_set_{r}"),
                 [0xA0, 0x03, 2, (r & 1) as u8, 0, 0, 0, 0],
                 numbered,
-                4,
+                hid_if,
             ));
         } else if r % 3 == 1 {
             script.extend(hid_cfg_steps(
                 &format!("a0_set_{r}"),
                 [0xA0, 0x03, 3, ((r % 4) + 1) as u8, 0, 0, 0, 0],
                 numbered,
-                4,
+                hid_if,
             ));
         } else {
             script.extend(hid_cfg_steps(
                 &format!("a0_set_{r}"),
                 [0xA0, 0x03, 0, (r & 1) as u8, 0, 0, 0, 0],
                 numbered,
-                4,
+                hid_if,
             ));
         }
         let mute_v = u8::from(r.is_multiple_of(2));
@@ -1243,7 +1258,7 @@ fn stress_s_hid_concurrency(
                 "a0_rst",
                 [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
                 numbered,
-                4,
+                hid_if,
             ));
         }
         script.push(HostStep::wait(25_000));
@@ -1258,7 +1273,7 @@ fn stress_s_hid_concurrency(
         "a0_rst_fin",
         [0xA0, 0x04, 0, 0, 0, 0, 0, 0],
         numbered,
-        4,
+        hid_if,
     ));
     script.push(HostStep::wait(50_000));
     script.push(HostStep::m4_irq_rand(None));

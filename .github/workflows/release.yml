@@ -84,13 +84,21 @@ jobs:
           art_dir = Path("build/firmware/artifacts")
           stamp = Path("build/firmware/artifacts.stamp")
           ms213x = Path("build/host/ms213x")
-          expected = sorted(
+          expected = [
+              "ms2130.bin",
+              "ms2130s.bin",
+              "ms2131.bin",
+              "ms2131s-6ch.bin",
+              "ms2131s-hud.bin",
+              "ms2131s.bin",
+          ]
+          stamp_bins = sorted(
               line.strip() for line in stamp.read_text(encoding="utf-8").splitlines() if line.strip()
           )
           bins = sorted(art_dir.glob("*.bin"))
-          if not expected or [b.name for b in bins] != expected:
+          if stamp_bins != expected or [b.name for b in bins] != expected:
               raise SystemExit(
-                  f"staged firmware mismatch: expected {expected}, found {[b.name for b in bins]}"
+                  f"staged firmware mismatch: expected {expected}, stamp {stamp_bins}, found {[b.name for b in bins]}"
               )
 
           variants = []
@@ -189,24 +197,18 @@ jobs:
 
             ### Firmware images
 
-            | Chip | USB ID | Flash | Base features | Images (`.bin`) |
+            | Image | Chip | USB ID | Flash | Features |
             |---|---|---|---|---|
-            | MS2130 | 345f:2130 | V2 | YUY2, MJPEG | `ms2130`, `-xu`, `-xu-hold`, `-raw3` |
-            | MS2131 | 345f:2131 | V2 | YUY2, MJPEG, HDMI TX, SPDIF | `ms2131`, `-xu`, `-xu-hold`, `-raw3` |
-            | MS2130S | 345f:2132 | V3 | YUY2, MJPEG, NV12, RGB24 | `ms2130s`, `-xu`, `-xu-osd`, `-xu-hold`, `-6ch` |
-            | MS2131S | 345f:2133 | V3 | YUY2, MJPEG, NV12, RGB24, HDMI TX, CJC8988, SPDIF | `ms2131s`, `-xu`, `-xu-osd`, `-xu-osd-spdif-hold`, `-6ch`, `-6ch24`, `-hud`, `-uac-out` |
+            | `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2, MJPEG, UVC XU, runtime config/EDID/nosig, boot-loop guard |
+            | `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2, MJPEG, HDMI TX, SPDIF, UVC XU, runtime config/EDID/nosig |
+            | `ms2130s.bin` | MS2130S | 345f:2132 | V3b | YUY2, MJPEG, NV12, RGB24, UVC XU, V3b OSD splash, testgen, live OSD |
+            | `ms2131s.bin` | MS2131S | 345f:2133 | V3b | All-in-one flagship: YUY2, MJPEG, NV12, RGB24, HDMI TX, SPDIF, UVC XU, V3b OSD splash, UAC OUT (CJC8988 DAC), mixer, testgen, live OSD |
+            | `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b | 5.1 surround 16-bit UAC IN Alt 1 + 6ch EDID, UVC XU, V3b OSD splash, HDMI TX, CJC8988 |
+            | `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a | Live no-signal diagnostic HUD overlay, UVC XU, UAC OUT (CJC8988 DAC), HDMI TX, mixer, testgen |
 
-            Suffixes:
-
-            - `-xu`: UVC Extension Unit (`0xA0` config over UVC)
-            - `-osd`: V3b no-signal splash (customizable via `ms213x patch --splash`)
-            - `-hud`: live SDRAM no-signal diagnostic HUD overlay
-            - `-spdif`: SPDIF/I2S on at boot (MS2131/MS2131S images always support runtime toggle)
-            - `-hold`: hold stream on signal loss instead of colorbars
-            - `-6ch`: 6ch (5.1) 16-bit UAC Alt 1 + 6ch EDID
-            - `-6ch24`: 6ch (5.1) 24-bit UAC Alt 1 + 6ch EDID
-            - `-uac-out`: UAC 1.0 Audio OUT (EP `0x02` -> CJC8988 headphone DAC)
-            - `-raw3`: `raw_bypass=3` (raw 4:2:2/RGB24 for `hsdaoh`)
+            Customize boot defaults, EDID, splash image, or USB names offline with `ms213x patch`,
+            or build custom feature combinations from source with `meson setup -Dchip=<chip> ...`
+            (see `meson_options.txt`).
 
             ### Other assets
 

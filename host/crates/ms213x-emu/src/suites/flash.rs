@@ -31,6 +31,8 @@ struct TargetSpec {
     pid: u16,
     rec_prod: &'static str,
     reenum_addr: u16,
+    norm_hid_if: u8,
+    norm_num_if: u8,
 }
 
 fn target_spec(target: &str) -> Result<TargetSpec, EmuError> {
@@ -40,24 +42,32 @@ fn target_spec(target: &str) -> Result<TargetSpec, EmuError> {
             pid: 0x2130,
             rec_prod: "MS2130 Recovery",
             reenum_addr: 0x7F02,
+            norm_hid_if: 4,
+            norm_num_if: 5,
         }),
         "ms2131" => Ok(TargetSpec {
             v3: false,
             pid: 0x2131,
             rec_prod: "MS2131 Recovery",
             reenum_addr: 0x7F02,
+            norm_hid_if: 4,
+            norm_num_if: 5,
         }),
         "ms2130s" => Ok(TargetSpec {
             v3: true,
             pid: 0x2132,
             rec_prod: "MS2130S Recovery",
             reenum_addr: 0x3F02,
+            norm_hid_if: 4,
+            norm_num_if: 5,
         }),
         "ms2131s" => Ok(TargetSpec {
             v3: true,
             pid: 0x2133,
             rec_prod: "MS2131S Recovery",
             reenum_addr: 0x3F02,
+            norm_hid_if: 4,
+            norm_num_if: 5,
         }),
         other => Err(EmuError::Assertion(format!("unknown target '{other}'"))),
     }
@@ -218,6 +228,7 @@ fn test1_p21_boot_normal(
     spec: TargetSpec,
 ) -> Result<(), EmuError> {
     let v3 = spec.v3;
+    let hid_if = spec.norm_hid_if;
     let mut bad_r2 = vec![0x02];
     bad_r2.extend(std::iter::repeat_n(0xAA, 63));
     let mut bad_r3 = vec![0x03];
@@ -229,33 +240,33 @@ fn test1_p21_boot_normal(
         HostStep::control_in("cfg9", gd(2, 0, 9, 0)),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("uvc_probe", uvc_get(0x81, 1, 0, 1, 26, 0)),
-        hid_set_step("bad_0302_set", 0x0302, 4, &bad_r2),
-        hid_set_step("bad_0303_set", 0x0303, 4, &bad_r3),
-        HostStep::control_in("bad_0302_get", hid_get(0x0302, 4, 64)),
-        HostStep::control_in("bad_0303_get", hid_get(0x0303, 4, 64)),
+        hid_set_step("bad_0302_set", 0x0302, hid_if, &bad_r2),
+        hid_set_step("bad_0303_set", 0x0303, hid_if, &bad_r3),
+        HostStep::control_in("bad_0302_get", hid_get(0x0302, hid_if, 64)),
+        HostStep::control_in("bad_0303_get", hid_get(0x0303, hid_if, 64)),
     ];
     if v3 {
         script.push(hid_set_step(
             "s_bad_0300_set",
             0x0300,
-            4,
+            hid_if,
             &[0xF4, 0, 0, 0, 0, 0, 0, 0],
         ));
         script.push(HostStep::control_in(
             "s_bad_0300_get",
-            hid_get(0x0300, 4, 8),
+            hid_get(0x0300, hid_if, 8),
         ));
         script.push(hid_set_step(
             "s_bad_op_f0",
             0x0301,
-            4,
+            hid_if,
             &[1, 0xF0, 0, 0, 0, 0, 0, 0, 0],
         ));
     } else {
         script.push(hid_set_step(
             "ns_bad_0301_9b",
             0x0301,
-            4,
+            hid_if,
             &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0],
         ));
     }
@@ -281,10 +292,10 @@ fn test1_p21_boot_normal(
         )));
     }
     let cfg9 = res.first_bytes("cfg9")?;
-    if cfg9[4] != 5 {
+    if cfg9[4] != spec.norm_num_if {
         return Err(EmuError::Assertion(format!(
-            "{target} expected 5 interfaces in normal mode, got {}",
-            cfg9[4]
+            "{target} expected {} interfaces in normal mode, got {}",
+            spec.norm_num_if, cfg9[4]
         )));
     }
     let uvc_probe = res.first_bytes("uvc_probe")?;
@@ -346,16 +357,18 @@ fn test2_ms213x_flash_normal(
     spec: TargetSpec,
 ) -> Result<(), EmuError> {
     let v3 = spec.v3;
+    let hid_if = spec.norm_hid_if;
     let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
     let norm_get_len: u16 = if v3 { 64 } else { 8 };
     let page_data = pattern_bytes(512, 0x1234_5678);
 
     let norm_set = |name: String, p8: [u8; 8]| -> HostStep {
         let pkt = cmd_pkt(v3, p8);
-        hid_set_step(name, 0x0301, 4, &pkt)
+        hid_set_step(name, 0x0301, hid_if, &pkt)
     };
-    let norm_get =
-        |name: String| -> HostStep { HostStep::control_in(name, hid_get(0x0301, 4, norm_get_len)) };
+    let norm_get = |name: String| -> HostStep {
+        HostStep::control_in(name, hid_get(0x0301, hid_if, norm_get_len))
+    };
     let rec_set = |name: String, p8: [u8; 8]| -> HostStep {
         let pkt = cmd_pkt(true, p8);
         hid_set_step(name, 0x0301, 0, &pkt)
@@ -404,11 +417,11 @@ fn test2_ms213x_flash_normal(
             "norm_e7_arm".into(),
             [0xE7, 0x00, 0x00, 0x10, 0x00, 0x00, 0x40, 0],
         ),
-        hid_set_step("norm_r3_out_stall", 0x0303, 4, &norm_r3_out),
+        hid_set_step("norm_r3_out_stall", 0x0303, hid_if, &norm_r3_out),
         hid_set_step(
             "fc_enter_t2",
             norm_wval,
-            4,
+            hid_if,
             &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
         ),
         HostStep::wait_reenum(2),
@@ -654,7 +667,7 @@ fn test3_fc_hid_only_bulk_and_exit(
         hid_set_step(
             "fc_enter",
             norm_wval,
-            4,
+            spec.norm_hid_if,
             &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
         ),
         HostStep::wait_reenum(2),
@@ -744,7 +757,7 @@ fn test3_fc_hid_only_bulk_and_exit(
         hid_set_step(
             "fc_enter2",
             norm_wval,
-            4,
+            spec.norm_hid_if,
             &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
         ),
         HostStep::wait_reenum(4),
@@ -1446,20 +1459,20 @@ fn test5_active_stream_fc_recovery(
         hid_set_step(
             "e7_live_arm",
             norm_wval,
-            4,
+            spec.norm_hid_if,
             &cmd_pkt(v3, [0xE7, 0x00, 0x02, 0x00, 0x00, 0x0F, 0xFF, 0]),
         ),
-        HostStep::control_in("r3_live_stall", hid_get(0x0303, 4, 4096)),
+        HostStep::control_in("r3_live_stall", hid_get(0x0303, spec.norm_hid_if, 4096)),
         hid_set_step(
             "fd_live_disarm",
             norm_wval,
-            4,
+            spec.norm_hid_if,
             &cmd_pkt(v3, [0xFD, 0, 0, 0, 0, 0, 0, 0]),
         ),
         hid_set_step(
             "fc_enter_live",
             norm_wval,
-            4,
+            spec.norm_hid_if,
             &cmd_pkt(v3, [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
         ),
         HostStep::wait_reenum(2),
@@ -1567,7 +1580,15 @@ fn test5_active_stream_fc_recovery(
             disc.cap_path, disc.cap_ctl
         )));
     }
-    if disc.uac_mute != 1 || (disc.aud_ctrl & 0x04) == 0 || (v3 && (disc.aud_ctrl & 0x01) != 0) {
+    let exp_uac_mute: u8 = if v3 && syms.contains_key("_alt_aud_out") {
+        0
+    } else {
+        1
+    };
+    if disc.uac_mute != exp_uac_mute
+        || (disc.aud_ctrl & 0x04) == 0
+        || (v3 && (disc.aud_ctrl & 0x01) != 0)
+    {
         return Err(EmuError::Assertion(format!(
             "{target} hardware audio not muted/stopped at DCTL.RUN_STOP=0: uac_mute=0x{:02X} f0b0=0x{:02X}",
             disc.uac_mute, disc.aud_ctrl
@@ -1798,6 +1819,11 @@ pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
         source,
     })?;
     let syms = parse_map_symbols_file(&args.map)?;
+    let mut spec = spec;
+    if spec.v3 && syms.contains_key("_alt_aud_out") {
+        spec.norm_hid_if = 5;
+        spec.norm_num_if = 6;
+    }
     let flash_bytes = make_seed_flash(&bin_bytes, spec.v3);
 
     test1_p21_boot_normal(&code, &flash_bytes, &args.target, spec)?;

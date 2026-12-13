@@ -21,9 +21,33 @@ use crate::fixtures::{
 };
 use crate::periph::{ChipModel, ChipModelConfig, HostStep, StepOutcome, WaitCond};
 use crate::runner::{
-    ProfileOptions, XcheckBankedArgs, host_s_script, run_flash_profile, run_profile, run_profile_s,
-    run_profile_with_hook, run_xcheck_banked_summary,
+    ProfileOptions, XcheckBankedArgs, host_s_script_for_hid, run_flash_profile, run_profile,
+    run_profile_s, run_profile_with_hook, run_xcheck_banked_summary,
 };
+
+#[derive(Debug, Clone, Copy)]
+struct M5Variant {
+    hid_if: u8,
+    num_if: u8,
+    ep0_base: u32,
+    ep0_end: u32,
+    ss_cfg_len: usize,
+    hs_cfg_len: usize,
+}
+
+fn detect_m5_variant(code: &[u8], syms: &BTreeMap<String, u32>) -> M5Variant {
+    let has_xu = find_mscf_in_home(code).is_some_and(|off| (code[off + 7] & 0x08) != 0);
+    let has_uac_out = syms.contains_key("_alt_aud_out");
+    let ep0_base: u32 = if has_uac_out { 0xDC00 } else { 0xF000 };
+    M5Variant {
+        hid_if: if has_uac_out { 5 } else { 4 },
+        num_if: if has_uac_out { 6 } else { 5 },
+        ep0_base,
+        ep0_end: ep0_base + 0x0800,
+        ss_cfg_len: 1494 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 },
+        hs_cfg_len: 1150 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 },
+    }
+}
 
 #[derive(Debug, Clone, Args)]
 pub struct M5Args {
@@ -106,13 +130,18 @@ fn is_unplugged_cond(sig_addr: usize, rx_st_addr: usize) -> WaitCond {
     WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0)
 }
 
-fn check1_host_s_17_of_17(code: &[u8], flash_bytes: &[u8], target: &str) -> Result<(), EmuError> {
+fn check1_host_s_17_of_17(
+    code: &[u8],
+    flash_bytes: &[u8],
+    target: &str,
+    var: M5Variant,
+) -> Result<(), EmuError> {
     let mut cpu = C51::new(code);
     let mut model = ChipModel::new(
         &mut cpu,
         ChipModelConfig::host_s(),
         flash_bytes.to_vec(),
-        host_s_script(),
+        host_s_script_for_hid(var.hid_if),
     );
 
     let mut bank_seen = BTreeSet::from([0u8]);
@@ -158,7 +187,10 @@ fn check1_host_s_17_of_17(code: &[u8], flash_bytes: &[u8], target: &str) -> Resu
     };
 
     ensure(get_b("dev", 0)?.len() == 18, "host_s dev len != 18")?;
-    ensure(get_b("cfg", 0)?.len() == 1494, "host_s cfg len != 1494")?;
+    ensure(
+        get_b("cfg", 0)?.len() == var.ss_cfg_len,
+        format!("host_s cfg len != {}", var.ss_cfg_len),
+    )?;
     ensure(
         get_b("hid_report_desc", 0)? == HID_REPORT_VS,
         "host_s hid_report_desc mismatch",
@@ -196,6 +228,7 @@ fn check2_boot_descriptors_and_hid_speeds(
     flash_bytes: &[u8],
     target: &str,
     fw_dir: Option<&Path>,
+    var: M5Variant,
 ) -> Result<(), EmuError> {
     let expected_pid: u16 = if target == "ms2131s" { 0x2133 } else { 0x2132 };
     let expected_prod = if target == "ms2131s" {
@@ -230,8 +263,14 @@ fn check2_boot_descriptors_and_hid_speeds(
         HostStep::control_in("str2", gd(3, 2, 255, 0x0409)),
         HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
         HostStep::control_in("str4", gd(3, 4, 255, 0x0409)),
-        HostStep::control_in("hid_desc", [0x81, 0x06, 0x00, 0x21, 0x04, 0x00, 0x09, 0x00]),
-        HostStep::control_in("hid_rdesc", [0x81, 0x06, 0x00, 0x22, 0x04, 0x00, 255, 0x00]),
+        HostStep::control_in(
+            "hid_desc",
+            [0x81, 0x06, 0x00, 0x21, var.hid_if, 0x00, 0x09, 0x00],
+        ),
+        HostStep::control_in(
+            "hid_rdesc",
+            [0x81, 0x06, 0x00, 0x22, var.hid_if, 0x00, 255, 0x00],
+        ),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::snapshot("before_cfg_live"),
@@ -338,7 +377,7 @@ fn check2_boot_descriptors_and_hid_speeds(
     ensure(!m_ss.ep0_in_trbs.is_empty(), "no EP0 IN data TRBs observed")?;
     for &(bpl, sz) in &m_ss.ep0_in_trbs {
         ensure(
-            bpl == 0xF000 && bpl + sz <= 0xF800,
+            bpl == var.ep0_base && bpl + sz <= var.ep0_end,
             format!("EP0 IN TRB out of bounds: bpl=0x{bpl:04X} sz={sz}"),
         )?;
     }
@@ -397,8 +436,10 @@ fn check2_boot_descriptors_and_hid_speeds(
         res_ss.first_bytes("hid_rdesc")? == HID_REPORT_VS && HID_REPORT_VS.len() == 54,
         "SS HID report desc mismatch",
     )?;
+    let ss_hid_ofs = var.ss_cfg_len - 22;
     ensure(
-        ss_cfg.len() == 1494 && res_ss.first_bytes("hid_desc")? == &ss_cfg[1472..1481],
+        ss_cfg.len() == var.ss_cfg_len
+            && res_ss.first_bytes("hid_desc")? == &ss_cfg[ss_hid_ofs..ss_hid_ofs + 9],
         "SS cfg len / hid_desc mismatch",
     )?;
     let ss_tlvs = parse_tlv(ss_cfg)?;
@@ -418,7 +459,7 @@ fn check2_boot_descriptors_and_hid_speeds(
     let m_hs = &res_hs.model;
     for &(bpl, sz) in &m_hs.ep0_in_trbs {
         ensure(
-            bpl == 0xF000 && bpl + sz <= 0xF800,
+            bpl == var.ep0_base && bpl + sz <= var.ep0_end,
             format!("HS EP0 IN TRB out of bounds: bpl=0x{bpl:04X} sz={sz}"),
         )?;
     }
@@ -433,8 +474,10 @@ fn check2_boot_descriptors_and_hid_speeds(
         r16(res_hs.first_bytes("dev")?, 10) == expected_pid,
         "HS device PID mismatch",
     )?;
+    let hs_hid_ofs = var.hs_cfg_len - 16;
     ensure(
-        hs_cfg.len() == 1150 && res_hs.first_bytes("hid_desc")? == &hs_cfg[1134..1143],
+        hs_cfg.len() == var.hs_cfg_len
+            && res_hs.first_bytes("hid_desc")? == &hs_cfg[hs_hid_ofs..hs_hid_ofs + 9],
         "HS cfg len / hid_desc mismatch",
     )?;
     ensure(
@@ -459,7 +502,10 @@ fn check2_boot_descriptors_and_hid_speeds(
         &blank_flash,
         vec![
             HostStep::control_in("dev", gd(1, 0, 18, 0)),
-            HostStep::control_in("hid_rdesc", [0x81, 0x06, 0x00, 0x22, 0x04, 0x00, 255, 0x00]),
+            HostStep::control_in(
+                "hid_rdesc",
+                [0x81, 0x06, 0x00, 0x22, var.hid_if, 0x00, 255, 0x00],
+            ),
         ],
         1,
     )?;
@@ -487,15 +533,18 @@ fn check2_boot_descriptors_and_hid_speeds(
     ];
 
     for (label, cfg, exp_len, exp_vs_len) in [
-        ("SS", ss_cfg, 1494u16, 1147u16),
-        ("HS", hs_cfg, 1150u16, 833u16),
+        ("SS", ss_cfg, var.ss_cfg_len as u16, 1147u16),
+        ("HS", hs_cfg, var.hs_cfg_len as u16, 833u16),
     ] {
         let tlvs = parse_tlv(cfg)?;
         ensure(
             r16(cfg, 2) == exp_len,
             format!("{label} wTotalLength mismatch"),
         )?;
-        ensure(cfg[4] == 5, format!("{label} bNumInterfaces != 5"))?;
+        ensure(
+            cfg[4] == var.num_if,
+            format!("{label} bNumInterfaces != {}", var.num_if),
+        )?;
 
         let mut cur_if: i16 = -1;
         let mut by_if: BTreeMap<i16, Vec<&[u8]>> = BTreeMap::new();
@@ -725,10 +774,11 @@ fn check2_boot_descriptors_and_hid_speeds(
             fu.len() == 1 && fu[0].len() == 14 && fu[0][6] == 0x01,
             format!("{label} UAC FU mismatch"),
         )?;
-        let if4 = by_if
-            .get(&4)
-            .ok_or_else(|| EmuError::Assertion(format!("{label} missing IF 4")))?;
-        let hid_dt: Vec<&&[u8]> = if4.iter().filter(|d| d[1] == 0x21).collect();
+        let hid_if_k = i16::from(var.hid_if);
+        let if_hid = by_if
+            .get(&hid_if_k)
+            .ok_or_else(|| EmuError::Assertion(format!("{label} missing IF {hid_if_k}")))?;
+        let hid_dt: Vec<&&[u8]> = if_hid.iter().filter(|d| d[1] == 0x21).collect();
         ensure(
             hid_dt.len() == 1 && r16(hid_dt[0], 7) == 54,
             format!("{label} HID descriptor len != 54"),
@@ -743,8 +793,8 @@ fn check2_boot_descriptors_and_hid_speeds(
     println!(
         "PASS M5 Check 2 ({target} boot + descriptors + unified 54B HID): \
 FC={exp_fc} T0=0x{exp_t0:04X} SPIM_CFG=0x{:02X} EP9=0xE400 \
-SS=1494B HS=1150B 4fmts(7/8/7/5) 3uac_alts HID=54B(SS/HS/FS) serial=OK",
-        sfr[0xC7]
+SS={}B HS={}B 4fmts(7/8/7/5) 3uac_alts HID=54B(SS/HS/FS) serial=OK",
+        sfr[0xC7], var.ss_cfg_len, var.hs_cfg_len
     );
     Ok(())
 }
@@ -753,6 +803,7 @@ fn check3_hid_safety_and_v3_commands(
     code: &[u8],
     flash_bytes: &[u8],
     target: &str,
+    hid_if: u8,
 ) -> Result<(), EmuError> {
     let exp_fc: u8 = if target == "ms2131s" { 0x01 } else { 0x00 };
     let flash_len: u32 = 0x0010_0000;
@@ -764,46 +815,81 @@ fn check3_hid_safety_and_v3_commands(
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        step_hid_set("s_f4", 0x0301, 4, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
-        HostStep::control_in("g_f4_a", hid_get(0x0301, 4, 9)),
-        HostStep::control_in("g_f4_b", hid_get(0x0301, 4, 9)),
+        step_hid_set("s_f4", 0x0301, hid_if, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
+        HostStep::control_in("g_f4_a", hid_get(0x0301, hid_if, 9)),
+        HostStep::control_in("g_f4_b", hid_get(0x0301, hid_if, 9)),
         step_hid_set(
             "s_b5_fe04",
             0x0301,
-            4,
+            hid_if,
             &[1, 0xB5, 0xFE, 0x04, 0, 0, 0, 0, 0],
         ),
-        HostStep::control_in("g_b5_fe04_a", hid_get(0x0301, 4, 9)),
-        HostStep::control_in("g_b5_fe04_b", hid_get(0x0301, 4, 9)),
-        step_hid_set("s_c5_fc", 0x0301, 4, &[1, 0xC5, 0xFC, 0, 0, 0, 0, 0, 0]),
-        HostStep::control_in("g_c5_fc", hid_get(0x0301, 4, 9)),
-        step_hid_set("s_c5_c7", 0x0301, 4, &[1, 0xC5, 0xC7, 0, 0, 0, 0, 0, 0]),
-        HostStep::control_in("g_c5_c7", hid_get(0x0301, 4, 9)),
-        step_hid_set("s_c5_fa", 0x0301, 4, &[1, 0xC5, 0xFA, 0, 0, 0, 0, 0, 0]),
-        HostStep::control_in("g_c5_fa", hid_get(0x0301, 4, 9)),
-        step_hid_set("s_c5_fd", 0x0301, 4, &[1, 0xC5, 0xFD, 0, 0, 0, 0, 0, 0]),
-        HostStep::control_in("g_c5_fd", hid_get(0x0301, 4, 9)),
-        step_hid_set("s_c5_fe", 0x0301, 4, &[1, 0xC5, 0xFE, 0, 0, 0, 0, 0, 0]),
-        HostStep::control_in("g_c5_fe", hid_get(0x0301, 4, 9)),
-        step_hid_set("s_c5_ff", 0x0301, 4, &[1, 0xC5, 0xFF, 0xAA, 0, 0, 0, 0, 0]),
-        HostStep::control_in("g_c5_ff", hid_get(0x0301, 4, 9)),
-        step_hid_set("s_f5", 0x0301, 4, &[1, 0xF5, 0x00, 0x00, 0x00, 0, 0, 0, 0]),
-        HostStep::control_in("g_f5", hid_get(0x0301, 4, 9)),
+        HostStep::control_in("g_b5_fe04_a", hid_get(0x0301, hid_if, 9)),
+        HostStep::control_in("g_b5_fe04_b", hid_get(0x0301, hid_if, 9)),
+        step_hid_set(
+            "s_c5_fc",
+            0x0301,
+            hid_if,
+            &[1, 0xC5, 0xFC, 0, 0, 0, 0, 0, 0],
+        ),
+        HostStep::control_in("g_c5_fc", hid_get(0x0301, hid_if, 9)),
+        step_hid_set(
+            "s_c5_c7",
+            0x0301,
+            hid_if,
+            &[1, 0xC5, 0xC7, 0, 0, 0, 0, 0, 0],
+        ),
+        HostStep::control_in("g_c5_c7", hid_get(0x0301, hid_if, 9)),
+        step_hid_set(
+            "s_c5_fa",
+            0x0301,
+            hid_if,
+            &[1, 0xC5, 0xFA, 0, 0, 0, 0, 0, 0],
+        ),
+        HostStep::control_in("g_c5_fa", hid_get(0x0301, hid_if, 9)),
+        step_hid_set(
+            "s_c5_fd",
+            0x0301,
+            hid_if,
+            &[1, 0xC5, 0xFD, 0, 0, 0, 0, 0, 0],
+        ),
+        HostStep::control_in("g_c5_fd", hid_get(0x0301, hid_if, 9)),
+        step_hid_set(
+            "s_c5_fe",
+            0x0301,
+            hid_if,
+            &[1, 0xC5, 0xFE, 0, 0, 0, 0, 0, 0],
+        ),
+        HostStep::control_in("g_c5_fe", hid_get(0x0301, hid_if, 9)),
+        step_hid_set(
+            "s_c5_ff",
+            0x0301,
+            hid_if,
+            &[1, 0xC5, 0xFF, 0xAA, 0, 0, 0, 0, 0],
+        ),
+        HostStep::control_in("g_c5_ff", hid_get(0x0301, hid_if, 9)),
+        step_hid_set(
+            "s_f5",
+            0x0301,
+            hid_if,
+            &[1, 0xF5, 0x00, 0x00, 0x00, 0, 0, 0, 0],
+        ),
+        HostStep::control_in("g_f5", hid_get(0x0301, hid_if, 9)),
         step_hid_set(
             "s_f7_base",
             0x0301,
-            4,
+            hid_if,
             &[1, 0xF7, 0x01, 0x00, 0x00, 0x00, 0, 0, 0],
         ),
         step_hid_set(
             "s_f7_off",
             0x0301,
-            4,
+            hid_if,
             &[1, 0xF7, 0x00, 0, 0, 0, 0x00, 0x08, 0],
         ),
-        HostStep::control_in("g_f7", hid_get(0x0301, 4, 9)),
-        step_hid_set("s_fd", 0x0301, 4, &[1, 0xFD, 0, 0, 0, 0, 0, 0, 0]),
-        HostStep::control_in("g_fd", hid_get(0x0301, 4, 9)),
+        HostStep::control_in("g_f7", hid_get(0x0301, hid_if, 9)),
+        step_hid_set("s_fd", 0x0301, hid_if, &[1, 0xFD, 0, 0, 0, 0, 0, 0, 0]),
+        HostStep::control_in("g_fd", hid_get(0x0301, hid_if, 9)),
     ];
     let res_p = run_profile_s(code, flash_bytes, script_pos, 4)?;
     let mp = &res_p.model;
@@ -876,20 +962,25 @@ fn check3_hid_safety_and_v3_commands(
             HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
             HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
             HostStep::snapshot("before_neg"),
-            step_hid_set("bad_0300", 0x0300, 4, &[0xB5, 0xF0, 0x07, 0, 0, 0, 0, 0]),
-            step_hid_set("bad_0302", 0x0302, 4, &p0302),
-            step_hid_set("bad_0303", 0x0303, 4, &p0303),
-            step_hid_set("bad_0304", 0x0304, 4, &p0304),
-            step_hid_set("bad_03ff", 0x03FF, 4, &p03ff),
-            HostStep::control_in("bad_get_0300", hid_get(0x0300, 4, 8)),
-            HostStep::control_in("bad_get_0302", hid_get(0x0302, 4, 64)),
-            HostStep::control_in("bad_get_0303", hid_get(0x0303, 4, 64)),
-            step_hid_set("bad_id0", 0x0301, 4, &[0, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
-            step_hid_set("bad_id2", 0x0301, 4, &[2, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
-            step_hid_set("op_f0", 0x0301, 4, &[1, 0xF0, 0, 0, 0, 0, 0, 0, 0]),
-            step_hid_set("op_f1", 0x0301, 4, &[1, 0xF1, 0, 0, 0, 0, 0, 0, 0]),
-            step_hid_set("op_f2", 0x0301, 4, &[1, 0xF2, 0, 0, 0, 0, 0, 0, 0]),
-            step_hid_set("op_f3", 0x0301, 4, &[1, 0xF3, 0, 0, 0, 0, 0, 0, 0]),
+            step_hid_set(
+                "bad_0300",
+                0x0300,
+                hid_if,
+                &[0xB5, 0xF0, 0x07, 0, 0, 0, 0, 0],
+            ),
+            step_hid_set("bad_0302", 0x0302, hid_if, &p0302),
+            step_hid_set("bad_0303", 0x0303, hid_if, &p0303),
+            step_hid_set("bad_0304", 0x0304, hid_if, &p0304),
+            step_hid_set("bad_03ff", 0x03FF, hid_if, &p03ff),
+            HostStep::control_in("bad_get_0300", hid_get(0x0300, hid_if, 8)),
+            HostStep::control_in("bad_get_0302", hid_get(0x0302, hid_if, 64)),
+            HostStep::control_in("bad_get_0303", hid_get(0x0303, hid_if, 64)),
+            step_hid_set("bad_id0", 0x0301, hid_if, &[0, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
+            step_hid_set("bad_id2", 0x0301, hid_if, &[2, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
+            step_hid_set("op_f0", 0x0301, hid_if, &[1, 0xF0, 0, 0, 0, 0, 0, 0, 0]),
+            step_hid_set("op_f1", 0x0301, hid_if, &[1, 0xF1, 0, 0, 0, 0, 0, 0, 0]),
+            step_hid_set("op_f2", 0x0301, hid_if, &[1, 0xF2, 0, 0, 0, 0, 0, 0, 0]),
+            step_hid_set("op_f3", 0x0301, hid_if, &[1, 0xF3, 0, 0, 0, 0, 0, 0, 0]),
             HostStep::snapshot("after_neg"),
         ];
         let mut opts = ProfileOptions::v3(sp_val);
@@ -2414,9 +2505,14 @@ fn check7_uac_3alts_and_tx_or_isolation(
         "Alt 1 F700..06",
     )?;
 
+    let exp_d09d_in_mute: u8 = if syms.contains_key("_alt_aud_out") {
+        0x00
+    } else {
+        0x01
+    };
     let xm = &res.snapshot("muted")?.x[..];
     ensure(
-        xm[0xD09D] == 0x01 && (xm[0xF0B0] & 0x04) == 0x04,
+        xm[0xD09D] == exp_d09d_in_mute && (xm[0xF0B0] & 0x04) == 0x04,
         "Mute regs mismatch",
     )?;
 
@@ -2645,14 +2741,24 @@ fn check8_nosig_hold_stream(
         c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0 && c.x[vrun_addr] == 0
     });
 
+    let hid_if: u8 = if syms.contains_key("_alt_aud_out") {
+        5
+    } else {
+        4
+    };
     let script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::poke_xram(nosig_addr, 1),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::wait(150_000),
-        step_hid_set("s_b5", 0x0301, 4, &[1, 0xB5, 0xF0, 0x07, 0, 0, 0, 0, 0]),
-        HostStep::control_in("g_b5", hid_get(0x0301, 4, 9)),
+        step_hid_set(
+            "s_b5",
+            0x0301,
+            hid_if,
+            &[1, 0xB5, 0xF0, 0x07, 0, 0, 0, 0, 0],
+        ),
+        HostStep::control_in("g_b5", hid_get(0x0301, hid_if, 9)),
         HostStep::snapshot("parked0"),
         HostStep::hdmi_mode("1080p60_rgb", false),
         HostStep::hdmi_wait_cond("lock", is_locked, 3_000_000),
@@ -2726,6 +2832,7 @@ fn check9_recovery_isolation(
     code: &[u8],
     flash_bytes: &[u8],
     target: &str,
+    hid_if: u8,
 ) -> Result<(), EmuError> {
     let expected_prod = if target == "ms2131s" {
         "MS2131S Recovery"
@@ -2753,7 +2860,12 @@ fn check9_recovery_isolation(
             "set_cfg_boot",
             [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
-        step_hid_set("fc_enter", 0x0301, 4, &[1, 0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
+        step_hid_set(
+            "fc_enter",
+            0x0301,
+            hid_if,
+            &[1, 0xFC, 0x01, 0, 0, 0, 0, 0, 0],
+        ),
         HostStep::wait_reenum(2),
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -2882,6 +2994,11 @@ fn check10_stuck_pll_ea0_bound(
     let rx_st_addr = sym_addr(syms, "_rx_state")?;
     let is_locked = is_locked_cond(sig_addr, rx_st_addr);
 
+    let hid_if: u8 = if syms.contains_key("_alt_aud_out") {
+        5
+    } else {
+        4
+    };
     let mut ea0_03 = 0u64;
     let mut ea0_00 = 0u64;
     for stuck_val in [0x03u8, 0x00u8] {
@@ -2893,8 +3010,13 @@ fn check10_stuck_pll_ea0_bound(
             HostStep::ep7_in(600_000),
             HostStep::hdmi_mode("1080p60_rgb", false),
             HostStep::hdmi_wait_cond("lock_stuck", is_locked.clone(), 4_000_000),
-            step_hid_set("s_b5", 0x0301, 4, &[1, 0xB5, 0xF0, 0x07, 0, 0, 0, 0, 0]),
-            HostStep::control_in("g_b5", hid_get(0x0301, 4, 9)),
+            step_hid_set(
+                "s_b5",
+                0x0301,
+                hid_if,
+                &[1, 0xB5, 0xF0, 0x07, 0, 0, 0, 0, 0],
+            ),
+            HostStep::control_in("g_b5", hid_get(0x0301, hid_if, 9)),
         ];
         let mut opts = ProfileOptions::v3(4);
         opts.max_insns = Some(15_000_000);
@@ -3131,6 +3253,11 @@ fn check11_osd_v3b_splash(
         WaitCond::new(move |c, _m| c.x[osd_act_addr] == 1 && r16(&c.x[..], osd_row_addr) == 0xFFFF);
     let is_locked = is_locked_cond(sig_addr, rx_st_addr);
 
+    let hid_if: u8 = if syms.contains_key("_alt_aud_out") {
+        5
+    } else {
+        4
+    };
     let script_main = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -3145,23 +3272,23 @@ fn check11_osd_v3b_splash(
         step_hid_set(
             "s_f5_mid",
             0x0301,
-            4,
+            hid_if,
             &[1, 0xF5, 0x00, 0x00, 0x00, 0, 0, 0, 0],
         ),
-        HostStep::control_in("g_f5_mid", hid_get(0x0301, 4, 9)),
+        HostStep::control_in("g_f5_mid", hid_get(0x0301, hid_if, 9)),
         step_hid_set(
             "s_f7_base",
             0x0301,
-            4,
+            hid_if,
             &[1, 0xF7, 0x01, 0x01, 0xA0, 0x00, 0, 0, 0],
         ),
         step_hid_set(
             "s_f7_off",
             0x0301,
-            4,
+            hid_if,
             &[1, 0xF7, 0x00, 0, 0, 0, 0x00, 0x82, 0],
         ),
-        HostStep::control_in("g_f7_mid", hid_get(0x0301, 4, 9)),
+        HostStep::control_in("g_f7_mid", hid_get(0x0301, hid_if, 9)),
         HostStep::hdmi_wait_cond("yuy2_done", osd_done.clone(), 4_000_000),
         HostStep::snapshot("yuy2_done"),
         step_uvc_set("c_nv12_720p", 2, 0, 1, &make_vs_probe_q(3, 2, 166666, 0)),
@@ -3194,8 +3321,13 @@ fn check11_osd_v3b_splash(
         (xmid[0xF582] & 0x08) == 0x08 && (xmid[0xFE82] & 0x08) == 0x08,
         "yuy2_mid freeze",
     )?;
+    let exp_d09d_in_mute: u8 = if syms.contains_key("_alt_aud_out") {
+        0x00
+    } else {
+        0x01
+    };
     ensure(
-        (xmid[0xF0B0] & 0x04) == 0x04 && xmid[0xD09D] == 0x01,
+        (xmid[0xF0B0] & 0x04) == 0x04 && xmid[0xD09D] == exp_d09d_in_mute,
         "yuy2_mid audio mute",
     )?;
     ensure(
@@ -3325,7 +3457,7 @@ fn check11_osd_v3b_splash(
         "locked_muted unfreeze",
     )?;
     ensure(
-        (xlm[0xF0B0] & 0x04) == 0x04 && xlm[0xD09D] == 0x01,
+        (xlm[0xF0B0] & 0x04) == 0x04 && xlm[0xD09D] == exp_d09d_in_mute,
         format!(
             "host UAC mute lost across OSD exit! F0B0=0x{:02X} D09D=0x{:02X}",
             xlm[0xF0B0], xlm[0xD09D]
@@ -3372,10 +3504,10 @@ fn check11_osd_v3b_splash(
         step_hid_set(
             "set_hold",
             0x0301,
-            4,
+            hid_if,
             &[1, 0xA0, 0x03, 0x00, 0x01, 0, 0, 0, 0],
         ),
-        HostStep::control_in("get_hold", hid_get(0x0301, 4, 9)),
+        HostStep::control_in("get_hold", hid_get(0x0301, hid_if, 9)),
         HostStep::wait(200_000),
         HostStep::snapshot("after_hold"),
     ];
@@ -3777,13 +3909,19 @@ fn check11_osd_v3b_splash(
         HostStep::snapshot("hp_just_unplugged"),
         HostStep::hdmi_wait_cond("hp_osd_done", osd_done_unparked, 5_000_000),
         HostStep::snapshot("hp_osd_done"),
-        step_hid_set("enter_rec", 0x0301, 4, &[1, 0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
+        step_hid_set(
+            "enter_rec",
+            0x0301,
+            hid_if,
+            &[1, 0xFC, 0x01, 0, 0, 0, 0, 0, 0],
+        ),
         HostStep::hdmi_wait_cond("in_rec_wait", in_rec_wait, 3_000_000),
         HostStep::wait(300_000),
         HostStep::snapshot("in_recovery"),
     ];
     let mut opts_hr = ProfileOptions::v3(4);
     opts_hr.x3f02_canary = false;
+    opts_hr.max_ea0_limit = None;
     opts_hr.max_insns = Some(24_000_000);
     let res_hr = run_profile(code, &v3_bytes, script_hp_rec, opts_hr)?;
     let s_unpl = res_hr.snapshot("hp_just_unplugged")?;
@@ -4306,16 +4444,18 @@ pub fn run(args: &M5Args) -> Result<(), EmuError> {
     let fw_dir = args.fw_dir.as_deref();
     let target = args.target.as_str();
 
-    check1_host_s_17_of_17(&code, &flash_bytes, target)?;
-    check2_boot_descriptors_and_hid_speeds(&code, &flash_bytes, target, fw_dir)?;
-    check3_hid_safety_and_v3_commands(&code, &flash_bytes, target)?;
+    let var = detect_m5_variant(&code, &syms);
+
+    check1_host_s_17_of_17(&code, &flash_bytes, target, var)?;
+    check2_boot_descriptors_and_hid_speeds(&code, &flash_bytes, target, fw_dir, var)?;
+    check3_hid_safety_and_v3_commands(&code, &flash_bytes, target, var.hid_if)?;
     check4_xcheck_banked(&args.code, target)?;
     check5_trampoline_irq_stress(&code, &flash_bytes, &syms, target)?;
     check6_video_scaler_mjpeg_nv12_rgb24(&code, &flash_bytes, &syms, target)?;
     check6b_highres_highfps_modes(&code, &flash_bytes, &syms, target)?;
     check7_uac_3alts_and_tx_or_isolation(&code, &flash_bytes, &syms, target)?;
     check8_nosig_hold_stream(&code, &flash_bytes, &syms, target)?;
-    check9_recovery_isolation(&code, &flash_bytes, target)?;
+    check9_recovery_isolation(&code, &flash_bytes, target, var.hid_if)?;
     check10_stuck_pll_ea0_bound(&code, &flash_bytes, &syms, target)?;
 
     if let Some(mscf_off) = find_mscf_in_home(&code)

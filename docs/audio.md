@@ -132,7 +132,7 @@ All targets expose UAC 1.0 IF 2 (AC) + IF 3 (AS) on Sync Iso IN EP5 (`0x82`, `bm
 
 ### 6-Channel Host and Channel-Order Notes
 
-- **Composite UVC+UAC+HID preserved**: `-Duac_6ch=true` (`ms2130s-6ch`, `ms2131s-6ch`) and `-Duac_6ch_24bit=true` drop only the stereo UAC alts from IF 3 and pair with a 6ch LPCM (`0x0D`) + 5.1 (`0x0F`) fallback EDID.
+- **Composite UVC+UAC+HID preserved**: `-Duac_6ch=true` (`ms2131s-6ch`, or custom `-Dchip=ms2130s -Duac_6ch=true`) and `-Duac_6ch_24bit=true` drop only the stereo UAC alts from IF 3 and pair with a 6ch LPCM (`0x0D`) + 5.1 (`0x0F`) fallback EDID.
 - **SMPTE 5.1 default**: With `0xF0BA = 0x23`, slots are `0:FL, 1:FR, 2:FC, 3:LFE, 4:BL, 5:BR` (no software channel swap needed). To restore raw CEA-861 (`LFE`/`FC`) order at runtime:
   ```sh
   ms213x write --apply xdata 0xF0BA 0x32
