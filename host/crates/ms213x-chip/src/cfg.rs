@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Open-firmware volatile RAM configuration over HID opcode `0xA0` (subcommands `0x00..=0x08`).
+//! Open-firmware volatile RAM configuration over HID opcode `0xA0` (subcommands `0x00..=0x0A`).
 //!
 //! Safety invariant: EVERY mutating call (`set_cfg_key`, `reset_ram_cfg`, `apply_cfg_profile`,
 //! `upload_runtime_edid`, `restore_runtime_edid`, `pulse_hpd`, `set_mixer_param`, `reset_mixer`)
@@ -8,24 +8,31 @@
 //! with `ChipError::StockFirmwareConfigRefused` on stock firmware or `ChipError::OpenCfgRecoveryMode`
 //! in recovery mode BEFORE ever transmitting any mutating command.
 
+use std::thread;
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
-use ms213x_hid::{Transport, TransportError};
+use ms213x_hid::{Transport, TransportError, TransportKind};
 use ms213x_proto::ProtoError;
 use ms213x_proto::audio::{MixerMonitorSource, MixerParam, MixerState};
 use ms213x_proto::cfg::{
     AspectMode, CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile,
-    MscfSource, XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks, prepare_runtime_edid,
-    validate_cfg_key_value,
+    MscfSource, OsdLiveAction, TestgenMode, XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks,
+    prepare_runtime_edid, validate_cfg_key_value,
 };
 use ms213x_proto::chip::ChipFamily;
 use ms213x_proto::edid::EdidSummary;
+use ms213x_proto::image::OSD_LOGO_RAW_LEN;
 use ms213x_proto::wire::{
-    OpenCfgInfo, OpenCfgInfo2, cfg_edid_cmd_req, cfg_get_default_req, cfg_get_info_req,
-    cfg_get_info2_req, cfg_get_live_req, cfg_mixer_get_req, cfg_mixer_set_req, cfg_reset_ram_req,
-    cfg_set_key_req, decode_cfg_edid_cmd, decode_cfg_get_default, decode_cfg_get_info,
-    decode_cfg_get_info2, decode_cfg_get_live, decode_cfg_mixer_get, decode_cfg_mixer_set,
-    decode_cfg_reset_ram, decode_cfg_set_key, encode_edid_stage_write_report, reply_payload,
+    BULK_CHUNK_MAX, BULK_REPORT_ID, OSD_LIVE_REPORT2_CHUNK_MAX, OSD_LIVE_REPORT2_ID,
+    OSD_LIVE_STREAM_CHUNK_MAX, OpenCfgInfo, OpenCfgInfo2, OsdLiveState, TestgenState,
+    cfg_edid_cmd_req, cfg_get_default_req, cfg_get_info_req, cfg_get_info2_req, cfg_get_live_req,
+    cfg_mixer_get_req, cfg_mixer_set_req, cfg_osd_cmd_req, cfg_reset_ram_req, cfg_set_key_req,
+    cfg_testgen_get_req, cfg_testgen_set_req, decode_cfg_edid_cmd, decode_cfg_get_default,
+    decode_cfg_get_info, decode_cfg_get_info2, decode_cfg_get_live, decode_cfg_mixer_get,
+    decode_cfg_mixer_set, decode_cfg_osd_cmd, decode_cfg_reset_ram, decode_cfg_set_key,
+    decode_cfg_testgen, encode_edid_stage_write_report, reply_payload,
 };
 
 use crate::device::Device;
@@ -55,6 +62,80 @@ pub struct EdidRuntimeReport {
     pub volatile: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<EdidSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestgenReport {
+    pub mode: TestgenMode,
+    pub force: bool,
+    pub active: bool,
+    pub cur_format: u8,
+    pub volatile: bool,
+}
+
+impl From<TestgenState> for TestgenReport {
+    fn from(s: TestgenState) -> Self {
+        Self {
+            mode: s.mode,
+            force: s.force,
+            active: s.active,
+            cur_format: s.cur_format,
+            volatile: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsdUploadMethod {
+    Report3,
+    Report3Stream,
+    Report2,
+}
+
+impl OsdUploadMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Report3 => "report3",
+            Self::Report3Stream => "report3_stream",
+            Self::Report2 => "report2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsdLiveReport {
+    pub valid: bool,
+    pub armed: bool,
+    pub force: bool,
+    pub stream_busy: bool,
+    pub sdram_ready: bool,
+    pub remaining_bytes: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_uploaded: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<OsdUploadMethod>,
+    pub volatile: bool,
+}
+
+impl OsdLiveReport {
+    fn from_state(
+        s: OsdLiveState,
+        bytes_uploaded: Option<usize>,
+        method: Option<OsdUploadMethod>,
+    ) -> Self {
+        Self {
+            valid: s.valid,
+            armed: s.rx_armed,
+            force: s.force,
+            stream_busy: s.stream_busy,
+            sdram_ready: s.sdram_ready,
+            remaining_bytes: s.rx_remaining,
+            bytes_uploaded,
+            method,
+            volatile: true,
+        }
+    }
 }
 
 impl<T: Transport> Device<T> {
@@ -397,5 +478,182 @@ impl<T: Transport> Device<T> {
     pub fn reset_mixer(&mut self) -> Result<(), ChipError> {
         let _ = self.set_mixer_param(MixerParam::Reset, 0)?;
         Ok(())
+    }
+
+    fn require_testgen_cap(&mut self, writable: bool) -> Result<(), ChipError> {
+        if writable {
+            let _ = self.require_open_cfg_writable()?;
+        } else {
+            let _ = self.require_open_cfg_readable()?;
+        }
+        let info2 = self
+            .probe_open_cfg2()?
+            .ok_or(ChipError::OpenCfgUnsupportedFeature(
+                "hardware test pattern generator requires CAP2_TESTGEN (S-series V3 open firmware)",
+            ))?;
+        if !info2.caps2.testgen {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "hardware test pattern generator requires CAP2_TESTGEN (S-series V3 open firmware)",
+            ));
+        }
+        Ok(())
+    }
+
+    fn require_live_osd_cap(&mut self, writable: bool) -> Result<(), ChipError> {
+        if writable {
+            let _ = self.require_open_cfg_writable()?;
+        } else {
+            let _ = self.require_open_cfg_readable()?;
+        }
+        let info2 = self
+            .probe_open_cfg2()?
+            .ok_or(ChipError::OpenCfgUnsupportedFeature(
+                "live SDRAM OSD banner requires CAP2_LIVE_OSD (S-series V3 open firmware)",
+            ))?;
+        if !info2.caps2.live_osd {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "live SDRAM OSD banner requires CAP2_LIVE_OSD (S-series V3 open firmware)",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Read current hardware AV test pattern generator state via `0xA0 0x07` (`action=0`).
+    pub fn get_testgen(&mut self) -> Result<TestgenReport, ChipError> {
+        self.require_testgen_cap(false)?;
+        let req = cfg_testgen_get_req(self.info.framing);
+        let rep = self.transport.xfer8(&req)?;
+        let state = decode_cfg_testgen(&reply_payload(&rep))?;
+        Ok(TestgenReport::from(state))
+    }
+
+    /// Select or disable hardware AV test pattern generator via `0xA0 0x07` (`action=1`).
+    pub fn set_testgen(
+        &mut self,
+        mode: TestgenMode,
+        force: bool,
+    ) -> Result<TestgenReport, ChipError> {
+        self.require_testgen_cap(true)?;
+        let req = cfg_testgen_set_req(self.info.framing, mode, force);
+        let rep = self.transport.xfer8(&req)?;
+        let state = decode_cfg_testgen(&reply_payload(&rep))?;
+        Ok(TestgenReport::from(state))
+    }
+
+    fn send_osd_cmd_unchecked(
+        &mut self,
+        action: OsdLiveAction,
+        arg_be16: u16,
+    ) -> Result<OsdLiveState, ChipError> {
+        let req = cfg_osd_cmd_req(self.info.framing, action, arg_be16)?;
+        let rep = self.transport.xfer8(&req)?;
+        Ok(decode_cfg_osd_cmd(&reply_payload(&rep))?)
+    }
+
+    /// Query live SDRAM OSD banner state via `0xA0 0x08` (`STATUS`).
+    pub fn get_live_osd_status(&mut self) -> Result<OsdLiveReport, ChipError> {
+        self.require_live_osd_cap(false)?;
+        let state = self.send_osd_cmd_unchecked(OsdLiveAction::Status, 0)?;
+        Ok(OsdLiveReport::from_state(state, None, None))
+    }
+
+    fn wait_live_osd_sdram_ready(
+        &mut self,
+        mut state: OsdLiveState,
+    ) -> Result<OsdLiveState, ChipError> {
+        for _ in 0..30 {
+            if state.sdram_ready {
+                return Ok(state);
+            }
+            thread::sleep(Duration::from_millis(10));
+            state = self.send_osd_cmd_unchecked(OsdLiveAction::Status, 0)?;
+        }
+        if state.sdram_ready {
+            Ok(state)
+        } else {
+            Err(ChipError::FlashOp(
+                "SDRAM did not become ready for live OSD upload within 300 ms".into(),
+            ))
+        }
+    }
+
+    fn stream_osd_chunks(
+        &mut self,
+        raw_4bpp: &[u8],
+        report_id: u8,
+        chunk_max: usize,
+    ) -> Result<(), TransportError> {
+        let mut buf = Vec::with_capacity(chunk_max + 1);
+        for chunk in raw_4bpp.chunks(chunk_max) {
+            buf.clear();
+            buf.push(report_id);
+            buf.extend_from_slice(chunk);
+            self.transport.send_osd_bulk_report(&buf)?;
+        }
+        Ok(())
+    }
+
+    /// Upload a 260x77 4bpp banner (`1..=10010` bytes) directly into live SDRAM staging
+    /// (`0x1FE000`) via HID `0xA0 0x08` + Report 3 / Report 2 bulk writes without touching SPI flash.
+    pub fn upload_live_osd(
+        &mut self,
+        raw_4bpp: &[u8],
+        force: bool,
+    ) -> Result<OsdLiveReport, ChipError> {
+        if raw_4bpp.is_empty() || raw_4bpp.len() > OSD_LOGO_RAW_LEN {
+            return Err(ChipError::Proto(ProtoError::InvalidOsdLiveLen(
+                u16::try_from(raw_4bpp.len()).unwrap_or(u16::MAX),
+            )));
+        }
+        let total_len = raw_4bpp.len() as u16;
+        self.require_live_osd_cap(true)?;
+
+        let begin = self.send_osd_cmd_unchecked(OsdLiveAction::Begin, total_len)?;
+        let begin = self.wait_live_osd_sdram_ready(begin)?;
+
+        let (primary_method, primary_id, primary_chunk) = if !begin.stream_busy
+            && self.info.has_bulk_report3
+        {
+            (OsdUploadMethod::Report3, BULK_REPORT_ID, BULK_CHUNK_MAX)
+        } else if self.info.usb.transport_kind == TransportKind::Usbfs && self.info.has_bulk_report3
+        {
+            (
+                OsdUploadMethod::Report3Stream,
+                BULK_REPORT_ID,
+                OSD_LIVE_STREAM_CHUNK_MAX,
+            )
+        } else {
+            (
+                OsdUploadMethod::Report2,
+                OSD_LIVE_REPORT2_ID,
+                OSD_LIVE_REPORT2_CHUNK_MAX,
+            )
+        };
+
+        let method = match self.stream_osd_chunks(raw_4bpp, primary_id, primary_chunk) {
+            Ok(()) => primary_method,
+            Err(_) if primary_method != OsdUploadMethod::Report2 => {
+                // Re-arm from byte 0 and fall back to streaming-safe 64-byte Report ID 2.
+                let rearm = self.send_osd_cmd_unchecked(OsdLiveAction::Begin, total_len)?;
+                let _ = self.wait_live_osd_sdram_ready(rearm)?;
+                self.stream_osd_chunks(raw_4bpp, OSD_LIVE_REPORT2_ID, OSD_LIVE_REPORT2_CHUNK_MAX)?;
+                OsdUploadMethod::Report2
+            }
+            Err(e) => return Err(ChipError::Transport(e)),
+        };
+
+        let committed = self.send_osd_cmd_unchecked(OsdLiveAction::Commit, u16::from(force))?;
+        Ok(OsdLiveReport::from_state(
+            committed,
+            Some(raw_4bpp.len()),
+            Some(method),
+        ))
+    }
+
+    /// Clear any live SDRAM OSD banner and fall back to the compiled flash OSD/colorbar (`0xA0 0x0A` `CLEAR`).
+    pub fn clear_live_osd(&mut self) -> Result<OsdLiveReport, ChipError> {
+        self.require_live_osd_cap(true)?;
+        let state = self.send_osd_cmd_unchecked(OsdLiveAction::Clear, 0)?;
+        Ok(OsdLiveReport::from_state(state, None, None))
     }
 }

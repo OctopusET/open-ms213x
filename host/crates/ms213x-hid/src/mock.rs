@@ -11,13 +11,15 @@ use ms213x_proto::audio::{
     MIXER_FLAG_UAC_OUT_ACTIVE, MixerCaptureSource, MixerMonitorSource, MixerParam, MixerState,
 };
 use ms213x_proto::cfg::{
-    CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_S_SERIES, CAP_SPDIF_OUT, CAP2_AUDIO_MIXER, CAP2_UAC_OUT,
-    MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, validate_cfg_key_value,
+    CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_S_SERIES, CAP_SPDIF_OUT, CAP2_AUDIO_MIXER, CAP2_LIVE_OSD,
+    CAP2_TESTGEN, CAP2_UAC_OUT, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, OsdLiveAction,
+    TestgenMode, validate_cfg_key_value,
 };
 use ms213x_proto::chip::{
     ChipFamily, ChipModel, is_hid_only_pid, is_s_series_pid, lookup_known_device,
 };
 use ms213x_proto::edid::{EDID_HEADER, block_checksum_valid};
+use ms213x_proto::image::OSD_LOGO_RAW_LEN;
 use ms213x_proto::regs::{
     PIN_MUX_SPI_BIT, REG_EDID_RAM, REG_PIN_MUX, SFR_P3, SFR_SPIM_CFG, SPIM_CFG_ENABLE_MASK,
     TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_EDID_SHADOW, XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN,
@@ -25,12 +27,14 @@ use ms213x_proto::regs::{
 };
 use ms213x_proto::wire::{
     BULK_CHUNK_MAX, BULK_REPORT_ID, BULK_REPORT_LEN, CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2,
-    CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, FEATURE_REPORT_LEN, FLASH_BURST_MAX, Framing,
-    OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR, OP_FLASH_SIZE, OP_HID_ONLY_SET,
-    OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA,
-    OP_WRITE_FLASH_1, OP_WRITE_FLASH_4, OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT,
-    OPEN_CFG_SUB_GET_INFO, OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY,
-    PAYLOAD_LEN, SECTOR_SIZE, classify_report_descriptor, is_sfr_readable, is_sfr_writable,
+    CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, CFG_SUB_OSD_CMD, CFG_SUB_TESTGEN, FEATURE_REPORT_LEN,
+    FLASH_BURST_MAX, Framing, OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR,
+    OP_FLASH_SIZE, OP_HID_ONLY_SET, OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8,
+    OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA, OP_WRITE_FLASH_1, OP_WRITE_FLASH_4,
+    OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT, OPEN_CFG_SUB_GET_INFO,
+    OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY, OSD_LIVE_REPORT2_ID,
+    OSD_LIVE_REPORT2_LEN, OSD_LIVE_STREAM_REPORT3_LEN, PAYLOAD_LEN, SECTOR_SIZE,
+    TESTGEN_FLAG_FORCE, classify_report_descriptor, is_sfr_readable, is_sfr_writable,
     validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
 };
 
@@ -63,6 +67,19 @@ pub struct MockOpenCfg {
     pub hpd_pulse_count: usize,
     pub fallback_edid: Option<[u8; XRAM_EDID_STAGE_LEN]>,
     pub mixer: MixerState,
+    pub testgen_mode: u8,
+    pub testgen_flags: u8,
+    pub testgen_active: u8,
+    pub cur_format: u8,
+    pub osd_live_valid: bool,
+    pub osd_live_force: bool,
+    pub osd_rx_armed: bool,
+    pub osd_rx_rem: u16,
+    pub osd_stream_busy: bool,
+    pub osd_sdram_ready: bool,
+    pub osd_live_buf: Vec<u8>,
+    pub osd_rx_staging: Vec<u8>,
+    pub osd_bulk_reports: Vec<(u8, usize)>,
 }
 
 impl MockOpenCfg {
@@ -87,7 +104,7 @@ impl MockOpenCfg {
             cap2_flags: None,
             fw_major,
             fw_minor,
-            fw_patch: 2,
+            fw_patch: 0,
             recovery: false,
             hard_fallback: false,
             default_body: raw,
@@ -97,6 +114,19 @@ impl MockOpenCfg {
             hpd_pulse_count: 0,
             fallback_edid: None,
             mixer,
+            testgen_mode: 0,
+            testgen_flags: 0,
+            testgen_active: 0,
+            cur_format: 3,
+            osd_live_valid: false,
+            osd_live_force: false,
+            osd_rx_armed: false,
+            osd_rx_rem: 0,
+            osd_stream_busy: false,
+            osd_sdram_ready: true,
+            osd_live_buf: Vec::new(),
+            osd_rx_staging: Vec::new(),
+            osd_bulk_reports: Vec::new(),
         }
     }
 
@@ -108,8 +138,27 @@ impl MockOpenCfg {
         self
     }
 
+    pub fn with_cap2_flags(self, cap2_flags: u8) -> Self {
+        self.with_cap2(cap2_flags)
+    }
+
     pub fn with_mixer(mut self, mixer: MixerState) -> Self {
         self.mixer = mixer;
+        self
+    }
+
+    pub fn with_fw_patch(mut self, fw_patch: u8) -> Self {
+        self.fw_patch = fw_patch;
+        self
+    }
+
+    pub fn with_osd_stream_busy(mut self, busy: bool) -> Self {
+        self.osd_stream_busy = busy;
+        self
+    }
+
+    pub fn with_osd_sdram_ready(mut self, ready: bool) -> Self {
+        self.osd_sdram_ready = ready;
         self
     }
 
@@ -893,6 +942,9 @@ impl Transport for MockTransport {
                         } else {
                             cfg.live_body = cfg.default_body;
                             cfg.edid_runtime_override = false;
+                            cfg.testgen_mode = 0;
+                            cfg.testgen_flags = 0;
+                            cfg.testgen_active = 0;
                             let tm_base = usize::from(XRAM_TELEMETRY_BASE);
                             if self.xdata[tm_base..tm_base + 2] == TELEMETRY_MAGIC
                                 && self.xdata[tm_base + 2] == TELEMETRY_VER
@@ -1123,6 +1175,115 @@ impl Transport for MockTransport {
                                 }
                             }
                         }
+                    }
+                    CFG_SUB_TESTGEN => {
+                        let act = p[2];
+                        let mode = p[3];
+                        let flags = p[4];
+                        let mut err = 0u8;
+                        if (cfg.cap2_flags.unwrap_or(0) & CAP2_TESTGEN) == 0 {
+                            err = 3; // unsupported
+                        } else if cfg.recovery {
+                            err = 4; // recovery
+                        } else if act == 1 {
+                            if TestgenMode::from_raw(mode).is_none()
+                                || (flags & !TESTGEN_FLAG_FORCE) != 0
+                            {
+                                err = 2; // range
+                            } else {
+                                cfg.testgen_mode = mode;
+                                cfg.testgen_flags = if mode == 0 { 0 } else { flags };
+                                cfg.testgen_active = u8::from(mode != 0);
+                            }
+                        } else if act != 0 {
+                            err = 2; // range
+                        }
+                        p = [
+                            OP_OPEN_CFG,
+                            CFG_SUB_TESTGEN | OPEN_CFG_ACK_MASK,
+                            cfg.testgen_mode,
+                            cfg.testgen_flags,
+                            cfg.testgen_active,
+                            cfg.cur_format,
+                            0,
+                            err,
+                        ];
+                    }
+                    CFG_SUB_OSD_CMD => {
+                        let act = p[2];
+                        let mut err = 0u8;
+                        if (cfg.cap2_flags.unwrap_or(0) & CAP2_LIVE_OSD) == 0 {
+                            err = 3; // unsupported
+                        } else if cfg.recovery {
+                            err = 4; // recovery
+                        } else {
+                            match OsdLiveAction::from_raw(act) {
+                                Some(OsdLiveAction::Status) => {}
+                                Some(OsdLiveAction::Begin) => {
+                                    let req_len = u16::from_be_bytes([p[3], p[4]]);
+                                    if req_len == 0 || usize::from(req_len) > OSD_LOGO_RAW_LEN {
+                                        err = 2; // range
+                                    } else {
+                                        cfg.osd_rx_armed = true;
+                                        cfg.osd_rx_rem = req_len;
+                                        cfg.osd_rx_staging.clear();
+                                        cfg.osd_sdram_ready = true;
+                                    }
+                                }
+                                Some(OsdLiveAction::Commit) => {
+                                    let flags = p[3];
+                                    if !cfg.osd_rx_armed
+                                        || cfg.osd_rx_rem != 0
+                                        || (flags & !TESTGEN_FLAG_FORCE) != 0
+                                    {
+                                        err = 2; // range
+                                    } else {
+                                        cfg.osd_rx_armed = false;
+                                        cfg.osd_live_valid = true;
+                                        cfg.osd_live_force = (flags & TESTGEN_FLAG_FORCE) != 0;
+                                        cfg.osd_live_buf = cfg.osd_rx_staging.clone();
+                                    }
+                                }
+                                Some(OsdLiveAction::Clear) => {
+                                    cfg.osd_rx_armed = false;
+                                    cfg.osd_rx_rem = 0;
+                                    cfg.osd_rx_staging.clear();
+                                    cfg.osd_live_valid = false;
+                                    cfg.osd_live_force = false;
+                                    cfg.osd_live_buf.clear();
+                                }
+                                None => {
+                                    err = 2; // range
+                                }
+                            }
+                        }
+                        let mut state = 0u8;
+                        if cfg.osd_live_valid {
+                            state |= 0x01;
+                        }
+                        if cfg.osd_rx_armed {
+                            state |= 0x02;
+                        }
+                        if cfg.osd_live_force {
+                            state |= 0x04;
+                        }
+                        if cfg.osd_stream_busy {
+                            state |= 0x08;
+                        }
+                        if cfg.osd_sdram_ready {
+                            state |= 0x10;
+                        }
+                        let rem = cfg.osd_rx_rem.to_be_bytes();
+                        p = [
+                            OP_OPEN_CFG,
+                            CFG_SUB_OSD_CMD | OPEN_CFG_ACK_MASK,
+                            state,
+                            rem[0],
+                            rem[1],
+                            0,
+                            0,
+                            err,
+                        ];
                     }
                     other => {
                         return Err(TransportError::Proto(ProtoError::ForbiddenOpenCfgSub(
@@ -1372,6 +1533,49 @@ impl Transport for MockTransport {
         self.apply_write_data(report);
         Ok(())
     }
+
+    fn send_osd_bulk_report(&mut self, report: &[u8]) -> Result<(), TransportError> {
+        if self.framing != Framing::NumberedReport1 {
+            return Err(TransportError::UnsupportedBulkWrite);
+        }
+        let Some(ref mut cfg) = self.open_cfg else {
+            return Err(TransportError::Hid(
+                "mock STALL on live OSD report (stock firmware)".into(),
+            ));
+        };
+        if cfg.recovery || !cfg.osd_rx_armed || cfg.osd_rx_rem == 0 {
+            return Err(TransportError::Hid(
+                "mock STALL on live OSD report (not armed)".into(),
+            ));
+        }
+        let rep_id = report.first().copied().unwrap_or(0);
+        match rep_id {
+            OSD_LIVE_REPORT2_ID if (2..=OSD_LIVE_REPORT2_LEN).contains(&report.len()) => {}
+            BULK_REPORT_ID if (2..=BULK_REPORT_LEN).contains(&report.len()) => {
+                if !self.has_bulk_report3 {
+                    return Err(TransportError::UnsupportedBulkWrite);
+                }
+                if self.fail_bulk_write
+                    || (cfg.osd_stream_busy && report.len() > OSD_LIVE_STREAM_REPORT3_LEN)
+                {
+                    return Err(TransportError::Hid(
+                        "simulated EP0 STALL on live OSD Report 3 write".into(),
+                    ));
+                }
+            }
+            _ => {
+                return Err(TransportError::Hid(format!(
+                    "invalid mock live OSD report (id=0x{rep_id:02x}, len={})",
+                    report.len()
+                )));
+            }
+        }
+        let take = (report.len() - 1).min(usize::from(cfg.osd_rx_rem));
+        cfg.osd_rx_staging.extend_from_slice(&report[1..1 + take]);
+        cfg.osd_rx_rem -= take as u16;
+        cfg.osd_bulk_reports.push((rep_id, take));
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1486,6 +1690,13 @@ impl Transport for MockHandle {
             .lock()
             .expect("mock device lock")
             .send_raw_device_feature(req_type, w_index, report)
+    }
+
+    fn send_osd_bulk_report(&mut self, report: &[u8]) -> Result<(), TransportError> {
+        self.inner
+            .lock()
+            .expect("mock device lock")
+            .send_osd_bulk_report(report)
     }
 }
 

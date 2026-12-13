@@ -128,6 +128,20 @@ pub enum ProtoError {
     )]
     ForbiddenOpenCfgSub(u8),
 
+    #[error("invalid testgen action 0x{0:02x} (expected 0=get, 1=set)")]
+    InvalidTestgenAction(u8),
+
+    #[error(
+        "invalid testgen mode 0x{0:02x} (expected 0=off, 1=smpte, 2=checker, 3=ramp, 4=avsync)"
+    )]
+    InvalidTestgenMode(u8),
+
+    #[error("invalid live OSD action 0x{0:02x} (expected 0=status, 1=begin, 2=commit, 3=clear)")]
+    InvalidOsdLiveAction(u8),
+
+    #[error("invalid live OSD payload length {0} bytes (expected 1..=10010)")]
+    InvalidOsdLiveLen(u16),
+
     #[error("invalid runtime EDID action 0x{0:02x} (expected 0=restore, 1=commit, 2=hpd_pulse)")]
     InvalidEdidAction(u8),
 

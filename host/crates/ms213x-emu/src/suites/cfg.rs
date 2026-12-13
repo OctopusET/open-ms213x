@@ -811,8 +811,9 @@ fn check_hid_0xa0_and_recovery(
     let fw_patch = code[mscf_off + 10];
     let has_uac_out = syms.contains_key("_alt_aud_out");
     let has_mixer = v3 && (cap_flags & 0x04) != 0;
-    let exp_cap2: u8 =
-        u8::from(v3) | if has_mixer { 0x02 } else { 0 } | if has_uac_out { 0x04 } else { 0 };
+    let exp_cap2: u8 = if v3 { 0x19 } else { 0x00 }
+        | if has_mixer { 0x02 } else { 0 }
+        | if has_uac_out { 0x04 } else { 0 };
     let compiled_body: [u8; 24] = code[mscf_off + 22..mscf_off + 46]
         .try_into()
         .expect("24-byte body");
@@ -878,7 +879,86 @@ fn check_hid_0xa0_and_recovery(
 
     script.extend(hid_cfg_steps(
         "sub_bad",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "tg_get0",
         [0xA0, 0x09, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "tg_set_smpte",
+        [0xA0, 0x09, 1, 1, 1, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "tg_set_avsync",
+        [0xA0, 0x09, 1, 4, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "tg_set_oor",
+        [0xA0, 0x09, 1, 5, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "tg_set_off",
+        [0xA0, 0x09, 1, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "osd_st0",
+        [0xA0, 0x0A, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "osd_begin_zero",
+        [0xA0, 0x0A, 1, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "osd_begin_big",
+        [0xA0, 0x0A, 1, 0x27, 0x1B, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "osd_begin_8",
+        [0xA0, 0x0A, 1, 0x00, 0x08, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    if v3 {
+        let mut rep2 = [0u8; 64];
+        rep2[0] = 0x02;
+        rep2[1..9].copy_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+        let (setup, data) = hid_set(0x0302, hid_if, &rep2);
+        script.push(HostStep::control_out("osd_rep2_chunk", setup, data));
+    }
+    script.extend(hid_cfg_steps(
+        "osd_st_after_rx",
+        [0xA0, 0x0A, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "osd_commit",
+        [0xA0, 0x0A, 2, 1, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "osd_clear",
+        [0xA0, 0x0A, 3, 0, 0, 0, 0, 0],
         numbered,
         hid_if,
     ));
@@ -1151,7 +1231,7 @@ fn check_hid_0xa0_and_recovery(
             ]
         || hid_cfg_reply(&res, "live_oob", numbered)? != [0xA0, 0x81, 24, 0, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "def_oob", numbered)? != [0xA0, 0x82, 24, 0, 0, 0, 0, 2]
-        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x89, 0, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x8B, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "edid_bad_act", numbered)? != [0xA0, 0x85, 3, 15, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
@@ -1168,6 +1248,72 @@ fn check_hid_0xa0_and_recovery(
         if rep != [0xA0, 0x83, k, 0, 0, 0, 0, 2] {
             return Err(EmuError::Assertion(format!("oor_{k}: {}", hex_str(rep))));
         }
+    }
+    if v3 {
+        let tg0 = hid_cfg_reply(&res, "tg_get0", numbered)?;
+        let tg1 = hid_cfg_reply(&res, "tg_set_smpte", numbered)?;
+        let tg4 = hid_cfg_reply(&res, "tg_set_avsync", numbered)?;
+        let tg_oor = hid_cfg_reply(&res, "tg_set_oor", numbered)?;
+        let tg_off = hid_cfg_reply(&res, "tg_set_off", numbered)?;
+        if tg0[0..4] != [0xA0, 0x89, 0, 0]
+            || tg0[7] != 0
+            || tg1[0..4] != [0xA0, 0x89, 1, 1]
+            || tg1[7] != 0
+            || tg4[0..4] != [0xA0, 0x89, 4, 0]
+            || tg4[7] != 0
+            || tg_oor[7] != 2
+            || tg_off[0..4] != [0xA0, 0x89, 0, 0]
+            || tg_off[7] != 0
+        {
+            return Err(EmuError::Assertion(format!(
+                "V3 0xA0 0x09 testgen reply mismatch: {} / {} / {} / {} / {}",
+                hex_str(tg0),
+                hex_str(tg1),
+                hex_str(tg4),
+                hex_str(tg_oor),
+                hex_str(tg_off),
+            )));
+        }
+        let osd0 = hid_cfg_reply(&res, "osd_st0", numbered)?;
+        let osd_z = hid_cfg_reply(&res, "osd_begin_zero", numbered)?;
+        let osd_big = hid_cfg_reply(&res, "osd_begin_big", numbered)?;
+        let osd_b8 = hid_cfg_reply(&res, "osd_begin_8", numbered)?;
+        let osd_rx = hid_cfg_reply(&res, "osd_st_after_rx", numbered)?;
+        let osd_cm = hid_cfg_reply(&res, "osd_commit", numbered)?;
+        let osd_cl = hid_cfg_reply(&res, "osd_clear", numbered)?;
+        if osd0[0..2] != [0xA0, 0x8A]
+            || osd0[7] != 0
+            || (osd0[2] & 0x07) != 0
+            || osd_z[7] != 2
+            || osd_big[7] != 2
+            || osd_b8[7] != 0
+            || (osd_b8[2] & 0x02) == 0
+            || [osd_b8[3], osd_b8[4]] != [0x00, 0x08]
+            || osd_rx[7] != 0
+            || (osd_rx[2] & 0x02) == 0
+            || [osd_rx[3], osd_rx[4]] != [0x00, 0x00]
+            || osd_cm[7] != 0
+            || (osd_cm[2] & 0x07) != 0x05
+            || osd_cl[7] != 0
+            || (osd_cl[2] & 0x07) != 0
+        {
+            return Err(EmuError::Assertion(format!(
+                "V3 0xA0 0x0A live OSD reply mismatch: st0={} z={} big={} b8={} rx={} cm={} cl={}",
+                hex_str(osd0),
+                hex_str(osd_z),
+                hex_str(osd_big),
+                hex_str(osd_b8),
+                hex_str(osd_rx),
+                hex_str(osd_cm),
+                hex_str(osd_cl),
+            )));
+        }
+    } else if hid_cfg_reply(&res, "tg_get0", numbered)? != [0xA0, 0x89, 0, 0, 0, 0, 0, 3]
+        || hid_cfg_reply(&res, "osd_st0", numbered)? != [0xA0, 0x8A, 0, 0, 0, 0, 0, 3]
+    {
+        return Err(EmuError::Assertion(
+            "V2 0xA0 0x09/0x0A must return CFG_ERR_UNSUPPORTED (3)".into(),
+        ));
     }
     if hid_cfg_reply(&res, "deint_1", numbered)? != [0xA0, 0x83, 20, 1, 0, 0, 0, 0]
         || hid_cfg_reply(&res, "deint_0", numbered)? != [0xA0, 0x83, 20, 0, 0, 0, 0, 0]
@@ -1346,6 +1492,18 @@ fn check_hid_0xa0_and_recovery(
         true,
         0,
     ));
+    script_rec.extend(hid_cfg_steps(
+        "tg_rec",
+        [0xA0, 0x09, 1, 1, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    script_rec.extend(hid_cfg_steps(
+        "osd_rec",
+        [0xA0, 0x0A, 1, 0, 8, 0, 0, 0],
+        true,
+        0,
+    ));
     script_rec.push(HostStep::snapshot("rec_a0_end"));
 
     let res_rec = run_flash_profile(
@@ -1379,6 +1537,8 @@ fn check_hid_0xa0_and_recovery(
         || hid_cfg_reply(&res_rec, "edid_rec", true)? != [0xA0, 0x85, 1, 15, 0, 0, 0, 4]
         || hid_cfg_reply(&res_rec, "mixer_set_rec", true)?
             != [0xA0, 0x88, 0, 0, 0, 0, 0, if has_mixer { 4 } else { 3 }]
+        || hid_cfg_reply(&res_rec, "tg_rec", true)?[7] != (if v3 { 4 } else { 3 })
+        || hid_cfg_reply(&res_rec, "osd_rec", true)?[7] != (if v3 { 4 } else { 3 })
     {
         return Err(EmuError::Assertion(
             "HID-only 0xA0 recovery reply mismatch".into(),

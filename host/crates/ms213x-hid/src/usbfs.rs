@@ -16,10 +16,10 @@ use ms213x_proto::ProtoError;
 use ms213x_proto::chip::{ChipFamily, is_hid_only_pid, is_s_series_pid, lookup_known_device};
 use ms213x_proto::wire::{
     BULK_REPORT_ID, BULK_REPORT_LEN, FEATURE_REPORT_LEN, Framing, HID_MAX_DESCRIPTOR_SIZE,
-    OP_BULK_FLASH_ARM, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_WRITE_DATA, PAYLOAD_LEN,
-    ReadOnlyCmd, bulk_report3_wire_len, classify_report_descriptor, encode_feature_report,
-    parse_hid_report_desc_len_from_config, validate_bulk_arm_report, validate_flash_report,
-    validate_xfer8_report,
+    OP_BULK_FLASH_ARM, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_WRITE_DATA, OSD_LIVE_REPORT2_ID,
+    OSD_LIVE_REPORT2_LEN, PAYLOAD_LEN, ReadOnlyCmd, bulk_report3_wire_len,
+    classify_report_descriptor, encode_feature_report, parse_hid_report_desc_len_from_config,
+    validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
 };
 
 use crate::lock::{DEVICE_LOCK_TIMEOUT, DeviceLock};
@@ -1024,6 +1024,40 @@ impl Transport for UsbfsTransport {
     ) -> Result<(), TransportError> {
         let (control_type, recipient) = validate_raw_device_feature(req_type, report, &self.info)?;
         self.set_feature_wire(control_type, recipient, w_index, report)
+    }
+
+    fn send_osd_bulk_report(&mut self, report: &[u8]) -> Result<(), TransportError> {
+        if self.framing != Framing::NumberedReport1 {
+            return Err(TransportError::UnsupportedBulkWrite);
+        }
+        match report.first().copied() {
+            Some(OSD_LIVE_REPORT2_ID) if (2..=OSD_LIVE_REPORT2_LEN).contains(&report.len()) => {
+                let mut wire = [0u8; OSD_LIVE_REPORT2_LEN];
+                wire[..report.len()].copy_from_slice(report);
+                self.set_feature_wire(
+                    ControlType::Class,
+                    Recipient::Interface,
+                    u16::from(self.iface_num),
+                    &wire,
+                )
+            }
+            Some(BULK_REPORT_ID) if (2..=BULK_REPORT_LEN).contains(&report.len()) => {
+                if !self.has_bulk_report3 {
+                    return Err(TransportError::UnsupportedBulkWrite);
+                }
+                self.set_feature_wire(
+                    ControlType::Class,
+                    Recipient::Interface,
+                    u16::from(self.iface_num),
+                    report,
+                )
+            }
+            _ => Err(TransportError::Usb(format!(
+                "invalid live OSD report (len={}, id=0x{:02x})",
+                report.len(),
+                report.first().copied().unwrap_or(0)
+            ))),
+        }
     }
 }
 

@@ -17,9 +17,10 @@ use ms213x_proto::ProtoError;
 use ms213x_proto::chip::{is_hid_only_pid, is_s_series_pid, lookup_known_device};
 use ms213x_proto::wire::{
     BULK_REPORT_ID, BULK_REPORT_LEN, DescriptorInfo, FEATURE_REPORT_LEN, Framing,
-    OP_BULK_FLASH_ARM, OP_READ_FLASH_8, OP_READ_FLASH_BURST, PAYLOAD_LEN, ReadOnlyCmd,
-    bulk_report3_wire_len, classify_report_descriptor, encode_feature_report,
-    validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
+    OP_BULK_FLASH_ARM, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OSD_LIVE_REPORT2_ID,
+    OSD_LIVE_REPORT2_LEN, PAYLOAD_LEN, ReadOnlyCmd, bulk_report3_wire_len,
+    classify_report_descriptor, encode_feature_report, validate_bulk_arm_report,
+    validate_flash_report, validate_xfer8_report,
 };
 
 use crate::lock::{DEVICE_LOCK_TIMEOUT, DeviceLock};
@@ -961,6 +962,40 @@ impl Transport for HidTransport {
             }
         }
     }
+
+    fn send_osd_bulk_report(&mut self, report: &[u8]) -> Result<(), TransportError> {
+        if self.framing != Framing::NumberedReport1 {
+            return Err(TransportError::UnsupportedBulkWrite);
+        }
+        match report.first().copied() {
+            Some(OSD_LIVE_REPORT2_ID) if (2..=OSD_LIVE_REPORT2_LEN).contains(&report.len()) => {
+                let mut wire = [0u8; OSD_LIVE_REPORT2_LEN];
+                wire[..report.len()].copy_from_slice(report);
+                self.device
+                    .send_feature_report(&wire)
+                    .map_err(|e| TransportError::Hid(format!("OSD Report 2 write failed: {e}")))
+            }
+            Some(BULK_REPORT_ID) if (2..=BULK_REPORT_LEN).contains(&report.len()) => {
+                if !self.has_bulk_report3 {
+                    return Err(TransportError::UnsupportedBulkWrite);
+                }
+                let wire_len = self
+                    .report3_payload_len
+                    .and_then(bulk_report3_wire_len)
+                    .ok_or(TransportError::UnsupportedBulkWrite)?;
+                let mut wire = vec![0u8; wire_len];
+                wire[..report.len()].copy_from_slice(report);
+                self.device
+                    .send_feature_report(&wire)
+                    .map_err(|e| TransportError::Hid(format!("OSD Report 3 write failed: {e}")))
+            }
+            _ => Err(TransportError::Hid(format!(
+                "invalid live OSD report (len={}, id=0x{:02x})",
+                report.len(),
+                report.first().copied().unwrap_or(0)
+            ))),
+        }
+    }
 }
 
 /// Unified hardware transport dispatching between OS HID (`hidapi`) and direct USB control
@@ -1092,6 +1127,13 @@ impl Transport for UnifiedTransport {
         match self {
             Self::Hid(t) => t.send_raw_device_feature(req_type, w_index, report),
             Self::Usb(t) => t.send_raw_device_feature(req_type, w_index, report),
+        }
+    }
+
+    fn send_osd_bulk_report(&mut self, report: &[u8]) -> Result<(), TransportError> {
+        match self {
+            Self::Hid(t) => t.send_osd_bulk_report(report),
+            Self::Usb(t) => t.send_osd_bulk_report(report),
         }
     }
 }

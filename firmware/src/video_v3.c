@@ -306,8 +306,10 @@ static void s_win_pll2_rearm(void) MS_SAMEBANK
         XBYTE[base + 0x01U] &= (uint8_t)~0x01U;
         XBYTE[base + 0x0BU] &= (uint8_t)~0x80U;
     }
-    pll_s_program(2U, 20000U);
-    (void)source_scan();
+    if (osd_sdram_awake == 0U) {
+        pll_s_program(2U, 20000U);
+        (void)source_scan();
+    }
     XBYTE[REG_RX_BLOCK] |= 0x01U;
     if (pm != 0x20U) {
         XBYTE[base + 0x01U] |= 0x01U;
@@ -461,7 +463,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
             pll3_cur_10k = pclk;
         }
     }
-    pll_s_program(2U, 20000U);
+    if (osd_sdram_awake == 0U)
+        pll_s_program(2U, 20000U);
     if (rx_info.color_space == HDMI_YUV420 && signal_present != 0U) {
         pll_s_fixed_5();
         XBYTE[REG_CAPTURE_CTL] |= 0x10U;
@@ -617,12 +620,21 @@ void video_path_stop(void)
     mjpeg_encoder_disable();
     reg_apply_seq(vid_stop_mid_seq, REG_SEQ_LEN(vid_stop_mid_seq));
     delay_units(5U);
-    f5ed_f5cf_enable(0U);
-    /* Power down video PLL2/PLL3 while preserving 0xF00D (UAC audio) and HDMI TX PHY. */
-    pll_s_enable(2U, 0U);
+    /* Power down video PLL2/PLL3 while preserving 0xF00D (UAC audio), HDMI TX PHY,
+     * and SDRAM refresh when a live SDRAM OSD banner is resident or uploading. */
     pll_s_enable(3U, 0U);
     pll3_cur_10k = 0U;
-    reg_apply_seq(vid_stop_gate_seq, REG_SEQ_LEN(vid_stop_gate_seq));
+    if (osd_live_valid != 0U || osd_rx_armed != 0U) {
+        XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0xB8U;
+        XBYTE[REG_SYS_F003]    &= (uint8_t)~0xB8U;
+        XBYTE[REG_SYS_F00C]    &= (uint8_t)~0x5FU;
+        XBYTE[REG_SYS_F004]    &= (uint8_t)~0x5FU;
+    } else {
+        f5ed_f5cf_enable(0U);
+        pll_s_enable(2U, 0U);
+        osd_sdram_awake = 0U;
+        reg_apply_seq(vid_stop_gate_seq, REG_SEQ_LEN(vid_stop_gate_seq));
+    }
 }
 
 void video_capture_pause_hw(void)

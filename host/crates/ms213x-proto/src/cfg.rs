@@ -14,7 +14,10 @@ use crate::image::{
     parse_image, sum16,
 };
 pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
-pub use crate::wire::{CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2, CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET};
+pub use crate::wire::{
+    CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2, CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, CFG_SUB_OSD_CMD,
+    CFG_SUB_TESTGEN,
+};
 
 pub const MSCF_MAGIC: [u8; 4] = *b"MSCF";
 pub const MSCF_SCHEMA_VER: u8 = 1;
@@ -63,6 +66,8 @@ pub const CAP_ASPECT_MODE: u8 = 0x80;
 pub const CAP2_COLD_RESET: u8 = 0x01;
 pub const CAP2_AUDIO_MIXER: u8 = 0x02;
 pub const CAP2_UAC_OUT: u8 = 0x04;
+pub const CAP2_TESTGEN: u8 = 0x08;
+pub const CAP2_LIVE_OSD: u8 = 0x10;
 
 /// Compute CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, no reflect, xorout `0x0000`).
 pub fn crc16_ccitt_false(data: &[u8]) -> u16 {
@@ -220,6 +225,10 @@ pub struct MscfCaps2 {
     pub audio_mixer: bool,
     #[serde(default)]
     pub uac_out: bool,
+    #[serde(default)]
+    pub testgen: bool,
+    #[serde(default)]
+    pub live_osd: bool,
 }
 
 impl MscfCaps2 {
@@ -229,6 +238,8 @@ impl MscfCaps2 {
             cold_reset: (bits & CAP2_COLD_RESET) != 0,
             audio_mixer: (bits & CAP2_AUDIO_MIXER) != 0,
             uac_out: (bits & CAP2_UAC_OUT) != 0,
+            testgen: (bits & CAP2_TESTGEN) != 0,
+            live_osd: (bits & CAP2_LIVE_OSD) != 0,
         }
     }
 
@@ -246,6 +257,12 @@ impl MscfCaps2 {
         }
         if self.uac_out {
             names.push("uac_out");
+        }
+        if self.testgen {
+            names.push("testgen");
+        }
+        if self.live_osd {
+            names.push("live_osd");
         }
         names
     }
@@ -578,6 +595,115 @@ impl EdidRuntimeAction {
 }
 
 impl fmt::Display for EdidRuntimeAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Runtime hardware AV test pattern generator mode for HID `0xA0 0x07` (`CFG_SUB_TESTGEN`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum TestgenMode {
+    #[default]
+    Off = 0,
+    Smpte = 1,
+    Checker = 2,
+    Ramp = 3,
+    Avsync = 4,
+}
+
+impl TestgenMode {
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Smpte,
+        Self::Checker,
+        Self::Ramp,
+        Self::Avsync,
+    ];
+
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Off),
+            1 => Some(Self::Smpte),
+            2 => Some(Self::Checker),
+            3 => Some(Self::Ramp),
+            4 => Some(Self::Avsync),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Smpte => "smpte",
+            Self::Checker => "checker",
+            Self::Ramp => "ramp",
+            Self::Avsync => "avsync",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, ProtoError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "none" => Ok(Self::Off),
+            "1" | "smpte" | "bars" => Ok(Self::Smpte),
+            "2" | "checker" | "sharpness" | "chroma" => Ok(Self::Checker),
+            "3" | "ramp" | "gradient" => Ok(Self::Ramp),
+            "4" | "avsync" | "av-sync" | "sync" => Ok(Self::Avsync),
+            _ => Err(ProtoError::InvalidMscf(format!(
+                "invalid testgen mode '{s}' (expected off, smpte, checker, ramp, or avsync)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for TestgenMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Live SDRAM OSD banner action for HID `0xA0 0x08` (`CFG_SUB_OSD_CMD`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum OsdLiveAction {
+    Status = 0,
+    Begin = 1,
+    Commit = 2,
+    Clear = 3,
+}
+
+impl OsdLiveAction {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Status),
+            1 => Some(Self::Begin),
+            2 => Some(Self::Commit),
+            3 => Some(Self::Clear),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Begin => "begin",
+            Self::Commit => "commit",
+            Self::Clear => "clear",
+        }
+    }
+}
+
+impl fmt::Display for OsdLiveAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -3407,12 +3533,22 @@ mod tests {
         assert!(!extra.uac_out);
         assert_eq!(extra.labels(), vec!["cold_reset"]);
 
-        let full = MscfCaps2::from_bits(CAP2_COLD_RESET | CAP2_AUDIO_MIXER | CAP2_UAC_OUT);
-        assert_eq!(full.raw, 0x07);
+        let full = MscfCaps2::from_bits(
+            CAP2_COLD_RESET | CAP2_AUDIO_MIXER | CAP2_UAC_OUT | CAP2_TESTGEN | CAP2_LIVE_OSD,
+        );
+        assert_eq!(full.raw, 0x1F);
         assert!(full.cold_reset);
         assert!(full.audio_mixer);
         assert!(full.uac_out);
-        assert_eq!(full.labels(), vec!["cold_reset", "audio_mixer", "uac_out"]);
-        assert_eq!(full.to_string(), "cold_reset, audio_mixer, uac_out");
+        assert!(full.testgen);
+        assert!(full.live_osd);
+        assert_eq!(
+            full.labels(),
+            vec!["cold_reset", "audio_mixer", "uac_out", "testgen", "live_osd"]
+        );
+        assert_eq!(
+            full.to_string(),
+            "cold_reset, audio_mixer, uac_out, testgen, live_osd"
+        );
     }
 }
