@@ -102,14 +102,14 @@ void audio_s_apply_out_alt(void)
         saved_ea = EA ? 1U : 0U;
         EA = 0;
         XBYTE[REG_SYS_F004]      |= 0x20U;
+        if (saved_ea != 0U)
+            EA = 1;
         XBYTE[REG_ASP_D095]      &= (uint8_t)~0x20U;
         XBYTE[REG_ASP_CTRL]       = (XBYTE[REG_ASP_CTRL] | 0x02U) & (uint8_t)~0x01U;
         XBYTE[REG_ASP_D0AA]       = 0x01U;
         reg_write_le16(REG_ASP_MCLK_BY_800, 0x3C00U);
         XBYTE[REG_ASP_MCLK_RATIO] = (XBYTE[REG_ASP_MCLK_RATIO] & (uint8_t)~0x73U) | 0x20U;
         XBYTE[REG_ASP_FORMAT]     = (XBYTE[REG_ASP_FORMAT] & (uint8_t)~0x77U) | 0x11U;
-        if (saved_ea != 0U)
-            EA = 1;
     } else {
         audio_spdif_i2s_apply(iec958_fs_code);
     }

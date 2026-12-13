@@ -129,15 +129,6 @@ static const __code struct reg8_op asp_bringup_seq[] = {
     REG8_RMW(REG_ASP_D0A7, 0xF0U, 0xB0U),
 };
 
-static const __code struct reg8_op asp_reset_seq[] = {
-    REG8_CLR(REG_SYS_F00C, 0x20U),
-    REG8_SET(REG_SYS_F004, 0x20U),
-    REG8_SET(REG_SYS_GATE, 0x10U),
-    REG8_CLR(REG_UNIT_OFF, 0x14U),
-    REG8_SET(REG_ASP_CTRL, 0x02U),
-    REG8_CLR(REG_ASP_CTRL, 0x01U),
-};
-
 void audio_spdif_i2s_apply(uint8_t iec_fs)
 {
     uint8_t i;
@@ -162,12 +153,20 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     /* Reset pulse on 0xF00C[5] around 0xF004[5] and ASP_CTRL (reset 0x01 -> active 0x02).
      * Bracket REG_SYS_F00C/F004 RMWs with EA=0 so usb_isr uvc_s_video_park_isr() never races. */
     saved_ea = EA ? 1U : 0U;
-    EA = 0;
 #if MS_IS_S_SERIES
     {
-        uint8_t f00c5 = XBYTE[REG_SYS_F00C] & 0x20U;
+        uint8_t f00c5;
         XBYTE[REG_ASP_D095] &= (uint8_t)~0x20U;
-        reg_apply_seq(asp_reset_seq, REG_SEQ_LEN(asp_reset_seq));
+        EA = 0;
+        f00c5 = XBYTE[REG_SYS_F00C] & 0x20U;
+        XBYTE[REG_SYS_F00C] &= (uint8_t)~0x20U;
+        XBYTE[REG_SYS_F004] |= 0x20U;
+        if (saved_ea != 0U)
+            EA = 1;
+        XBYTE[REG_SYS_GATE] |= 0x10U;
+        XBYTE[REG_UNIT_OFF] &= (uint8_t)~0x14U;
+        XBYTE[REG_ASP_CTRL] |= 0x02U;
+        XBYTE[REG_ASP_CTRL] &= (uint8_t)~0x01U;
         reg_write_le16(REG_ASP_MCLK_BY_800, cnt);
         XBYTE[REG_ASP_MCLK_RATIO] = ratio_reg;
 #if MS_HAS_EXT_CODEC
@@ -175,19 +174,31 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
 #else
         XBYTE[REG_ASP_FORMAT]     = 0x11U; /* 2ch 16-bit */
 #endif
+        EA = 0;
         if (f00c5 != 0U && video_running != 0U)
             XBYTE[REG_SYS_F00C]  |= 0x20U;
+        if (saved_ea != 0U)
+            EA = 1;
     }
 #else
-    reg_apply_seq(asp_reset_seq, REG_SEQ_LEN(asp_reset_seq));
+    EA = 0;
+    XBYTE[REG_SYS_F00C] &= (uint8_t)~0x20U;
+    XBYTE[REG_SYS_F004] |= 0x20U;
+    if (saved_ea != 0U)
+        EA = 1;
+    XBYTE[REG_SYS_GATE] |= 0x10U;
+    XBYTE[REG_UNIT_OFF] &= (uint8_t)~0x14U;
+    XBYTE[REG_ASP_CTRL] |= 0x02U;
+    XBYTE[REG_ASP_CTRL] &= (uint8_t)~0x01U;
     reg_write_le16(REG_ASP_MCLK_BY_800, cnt);
     XBYTE[REG_ASP_MCLK_RATIO] = ratio_reg;
     XBYTE[REG_ASP_FORMAT]     = 0x11U; /* 2ch 16-bit */
+    EA = 0;
     XBYTE[REG_SYS_F00C]      |= 0x20U;
-    XBYTE[REG_ASP_D09C]      |= 0x08U;
-#endif
     if (saved_ea != 0U)
         EA = 1;
+    XBYTE[REG_ASP_D09C]      |= 0x08U;
+#endif
 
     {
         uint8_t clr_mask = MS_SPDIF_PINMUX_CLR_MASK;
