@@ -1366,7 +1366,7 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         HostStep::hdmi_raw_mode("1080p_10b", mode_1080p_10b),
         HostStep::hdmi_wait_cond("lock_1080p_10b", is_locked_unmuted.clone(), 2_000_000),
         HostStep::snapshot("dc_1080p_10b"),
-        // Pure-GCP transition to 12-bit (no AVI_CKS_CHG_ISTS / no CLK_CHANGE_ISTS)
+        // Pure-GCP transition to 12-bit (no RX_IRQ_PKT_AVI_CHG / no RX_IRQ_LINK_TMDS_CHG)
         HostStep::poke_xram(0xE0BF, 0x60),
         HostStep::poke_xram(0xE380, 0x60),
         HostStep::hdmi_wait_cond(

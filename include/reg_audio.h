@@ -76,9 +76,9 @@
 #define REG_AUPLL_FC0F          0xFC0FU
 #define REG_AUPLL_FC10          0xFC10U
 #define REG_AUPLL_LOCK          0xFC16U
-#define REG_AUPLL_CFG_COEF      0xFC21U
-#define REG_AUPLL_UPD_TIMER_L   0xFC22U
-#define REG_AUPLL_UPD_TIMER_M   0xFC23U
-#define REG_AUPLL_F0_LATCH      0xFC3BU
+#define REG_AUPLL_COEF          0xFC21U
+#define REG_AUPLL_STEP_LO       0xFC22U
+#define REG_AUPLL_STEP_HI       0xFC23U
+#define REG_AUPLL_FIFO_EN       0xFC3BU
 
 #endif /* REG_AUDIO_H */

@@ -142,11 +142,11 @@ void audio_clk_div_config(uint16_t rate, uint8_t x2)
 
 void hdmi_rx_audio_fifo_reset(uint8_t hold)
 {
-    hdmi_rx_modify_bool32(REG_AUD_FIFO_CTRL, 1UL, hold);
+    hdmi_rx_modify_bool32(RX_AFIFO_CTRL, 1UL, hold);
     if (hold != 0U)
-        XBYTE[REG_AUPLL_F0_LATCH] &= (uint8_t)~0x01U;
+        XBYTE[REG_AUPLL_FIFO_EN] &= (uint8_t)~0x01U;
     else
-        XBYTE[REG_AUPLL_F0_LATCH] |= 0x01U;
+        XBYTE[REG_AUPLL_FIFO_EN] |= 0x01U;
 }
 
 #if MS_SPDIF_CAPABLE
@@ -175,8 +175,8 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
         }
     }
 
-    /* Keep S/PDIF ([4:1]) and I2S ([10:5]) enabled in DWC HDMI RX AUD_SAO_CTRL. */
-    hdmi_rx_clear_bits32(REG_AUD_SAO_CTRL, 0x000007FEUL);
+    /* Keep S/PDIF ([4:1]) and I2S ([10:5]) enabled in HDMI RX audio output control. */
+    hdmi_rx_clear_bits32(RX_ASAO_CTRL, (0x3FFUL << 1));
 
     /* 0xD090..0xD0AC serial port bring-up; leave 0xD097..0xD09A at silicon reset 10 32 54 76. */
     reg_apply_seq(asp_bringup_seq, REG_SEQ_LEN(asp_bringup_seq));
@@ -310,10 +310,10 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
     uint8_t acr_valid;
 
     /* Require live audio packet or FIFO activity before trusting ACR (guards stale ACR). */
-    acr_valid = ((hdmi_rx_read32(REG_PDEC_AUD_STS) & 0x80UL) != 0UL
-                 || (hdmi_rx_read32(REG_AUD_FIFO_STS) & 0x1FUL) != 0UL) ? 1U : 0U;
-    aud_acr_cts = hdmi_rx_read32(REG_PDEC_ACR_CTS) & 0x000FFFFFUL;
-    aud_acr_n   = hdmi_rx_read32(REG_PDEC_ACR_N)   & 0x000FFFFFUL;
+    acr_valid = ((hdmi_rx_read32(RX_PKT_AUD_STS) & 0x80UL) != 0UL
+                 || (hdmi_rx_read32(RX_AFIFO_STS) & 0x1FUL) != 0UL) ? 1U : 0U;
+    aud_acr_cts = hdmi_rx_read32(RX_PKT_ACR_CTS) & 0x000FFFFFUL;
+    aud_acr_n   = hdmi_rx_read32(RX_PKT_ACR_N)   & 0x000FFFFFUL;
     aud_acr_valid = (acr_valid != 0U && aud_acr_cts != 0UL && aud_acr_n != 0UL) ? 1U : 0U;
 
     if (acr_valid == 0U || aud_acr_cts == 0UL || aud_acr_n == 0UL || tmds_10khz == 0U) {

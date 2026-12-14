@@ -85,38 +85,38 @@ pub const REG_AUD_RATE_STS_V2: u16 = 0xF841;
 pub const REG_AUD_RATE_HZ_V2: u16 = 0xF842;
 
 // HDMI RX 32-bit LE register block (identical offsets on V2 and V3)
-pub const REG_HDMI_CKM_RESULT: u16 = 0xE09C;
-pub const REG_HDMI_VM_CFG_CH_0_1: u16 = 0xE0B0;
-pub const REG_HDMI_VM_CFG_CH_2: u16 = 0xE0B4;
-pub const REG_HDMI_STS: u16 = 0xE0BC;
-pub const REG_HDCP_STS: u16 = 0xE0FC;
-pub const REG_MD_HT0: u16 = 0xE148;
-pub const REG_MD_HT1: u16 = 0xE14C;
-pub const REG_MD_VSC: u16 = 0xE15C;
-pub const REG_MD_VTC: u16 = 0xE160;
-pub const REG_MD_VAL: u16 = 0xE168;
-pub const REG_MD_VTL: u16 = 0xE170;
-pub const REG_MD_STS: u16 = 0xE180;
-pub const REG_MD_HTIMING1: u16 = 0xE184;
-pub const REG_MD_HTIMING2: u16 = 0xE188;
-pub const REG_MD_VTIMING1: u16 = 0xE18C;
-pub const REG_MD_VTIMING2: u16 = 0xE190;
-pub const REG_MD_VTIMING3: u16 = 0xE194;
-pub const REG_MD_HTIMING1_LL: u16 = 0xE198;
-pub const REG_MD_HTIMING2_LL: u16 = 0xE19C;
-pub const REG_AUD_FIFO_STS: u16 = 0xE27C;
-pub const REG_PDEC_STS: u16 = 0xE360;
-pub const REG_PDEC_AUD_STS: u16 = 0xE364;
-pub const PDEC_AUD_STS_ACTIVE_BIT: u32 = 1 << 7;
-pub const REG_PDEC_VSI_PAYLOAD0: u16 = 0xE368;
-pub const REG_PDEC_GCP_AVMUTE: u16 = 0xE380;
-pub const REG_PDEC_ACR_CTS: u16 = 0xE390;
-pub const REG_PDEC_ACR_N: u16 = 0xE394;
-pub const REG_PDEC_AVI_HB: u16 = 0xE3A0;
-pub const REG_PDEC_AVI_PB: u16 = 0xE3A4;
-pub const REG_PDEC_AIF_PB0: u16 = 0xE3C8;
-pub const REG_PDEC_DRM_HB: u16 = 0xE4C0;
-pub const PDEC_DRM_LEN: usize = 32;
+pub const RX_CLKMON_VAL: u16 = 0xE09C;
+pub const RX_MUTE_CH01: u16 = 0xE0B0;
+pub const RX_MUTE_CH2: u16 = 0xE0B4;
+pub const RX_LINK_STS: u16 = 0xE0BC;
+pub const RX_HDCP_STS: u16 = 0xE0FC;
+pub const RX_TIM_HPER: u16 = 0xE148;
+pub const RX_TIM_HTOT: u16 = 0xE14C;
+pub const RX_TIM_VSC: u16 = 0xE15C;
+pub const RX_TIM_VCNT: u16 = 0xE160;
+pub const RX_TIM_VACT: u16 = 0xE168;
+pub const RX_TIM_VTOT: u16 = 0xE170;
+pub const RX_TIM_STS: u16 = 0xE180;
+pub const RX_TIM_HACT_RAW: u16 = 0xE184;
+pub const RX_TIM_HFP_RAW: u16 = 0xE188;
+pub const RX_TIM_VACT_BLK: u16 = 0xE18C;
+pub const RX_TIM_VSYNC: u16 = 0xE190;
+pub const RX_TIM_VBACK: u16 = 0xE194;
+pub const RX_TIM_HACT_BLK: u16 = 0xE198;
+pub const RX_TIM_HFP_SYNC: u16 = 0xE19C;
+pub const RX_AFIFO_STS: u16 = 0xE27C;
+pub const RX_PKT_STS: u16 = 0xE360;
+pub const RX_PKT_AUD_STS: u16 = 0xE364;
+pub const RX_PKT_AUD_ACTIVE_BIT: u32 = 1 << 7;
+pub const RX_PKT_VSI0: u16 = 0xE368;
+pub const RX_PKT_GCP: u16 = 0xE380;
+pub const RX_PKT_ACR_CTS: u16 = 0xE390;
+pub const RX_PKT_ACR_N: u16 = 0xE394;
+pub const RX_PKT_AVI_HDR: u16 = 0xE3A0;
+pub const RX_PKT_AVI_DATA: u16 = 0xE3A4;
+pub const RX_PKT_AIF0: u16 = 0xE3C8;
+pub const RX_PKT_DRM_HDR: u16 = 0xE4C0;
+pub const RX_PKT_DRM_LEN: usize = 32;
 
 // V2 scaler, OTG, picture controls, and MJPEG
 pub const REG_V2_SCALER_IN_W: u16 = 0xF604;
@@ -185,10 +185,10 @@ pub const REG_Z6_OSD_AREA_H: u16 = 0x28E6;
 pub const REG_Z6_OSD_STATE: u16 = 0x28E8;
 
 // HDMI TX loop-out shell (MS2131 / MS2131S)
-pub const REG_HD_TX_SHELL_STATUS: u16 = 0xFB02;
-pub const REG_HD_TX_SHELL_DVI: u16 = 0xFB03;
-pub const REG_HD_TX_SHELL_AVMUTE: u16 = 0xFB07;
-pub const REG_HD_TX_SHELL_MODE: u16 = 0xFB08;
+pub const REG_TX_STATUS: u16 = 0xFB02;
+pub const REG_TX_DVI_MODE: u16 = 0xFB03;
+pub const REG_TX_AVMUTE: u16 = 0xFB07;
+pub const REG_TX_VID_FMT: u16 = 0xFB08;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InfoBlock {

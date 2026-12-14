@@ -18,7 +18,7 @@ for memory map, banking, PLLs, and bus bridges.
 ### Access Hazards and Non-Readable Windows
 
 - **HDMI RX (`0xE000..0xEFFF`)**: 32-bit LE; latches reads and commits writes on byte `+3`. Firmware accesses `+0..+3` ascending with `EA = 0` ([hdmi_rx.c](../src/hdmi_rx.c)). HID `0xB5` ([hid.c](../src/hid.c)) pre-reads aligned `addr` + 4 NOPs before reading 4 B (or double-reads aligned base on unaligned reads, stride 1). Single-byte host writes split transactions and require `--force`.
-- **PHY Gen3 indirect reads (`0xE2C8..0xE2D4`)**: Clear `REG_HDMI_ICLR` (`0xEFE8`) `= 0x70000000` before `IREG_CMD = 2`, then poll `REG_HDMI_ISTS` (`0xEFE0[30:28] == 1`) before reading `REG_IREG_RDATA` (`0xE2D0`).
+- **PHY Gen3 indirect reads (`0xE2C8..0xE2D4`)**: Clear `RX_IRQ_LINK_CLR` (`0xEFE8`) `= 0x70000000` before `IREG_CMD = 2`, then poll `RX_IRQ_LINK_STS` (`0xEFE0[30:28] == 1`) before reading `RX_PHY_I2C_RDATA` (`0xE2D0`).
 - **Double-read HID `0xB5` windows** (`xdata_read_stride()` in [wire.rs](../host/crates/ms213x-proto/src/wire.rs)):
   - `0xF300..0xF4FF` (all): 2 reads with 1 ms delay (stride 1).
   - `0xF800..0xF83F` (V2 MJPEG): 2 reads + 4 NOPs (stride 1; stock V2 has 1-transfer pipeline lag).
@@ -140,78 +140,78 @@ Identical on V2/V3; commits on byte `+3`; counters use 24 MHz XTAL / 384 MHz bas
 
 | Addr (V2 & V3) | Symbol (`ms213x.h` / `regs.rs`) | Access | Description |
 |---|---|---|---|
-| `0xE000` | `REG_HDMI_SETUP_CTRL` | R/W | Bit 0: HDMI RX HPD assert (`1` = asserted) |
-| `0xE080` | `REG_HDMI_MODE_RECOVER` | R/W | HDMI/DVI mode recovery thresholds (`0x30150020`) |
-| `0xE084` | `REG_HDMI_ERROR_PROTECT` | R/W | Error protection config (`0x00003F18`) |
-| `0xE090` | `REG_HDMI_SYNC_CTRL` | R/W | `[29:28]` data sync enable (`0x10000000` on, `0x20000000` off) |
-| `0xE094` | `REG_HDMI_CKM_EVLTM` | R/W | TMDS clock measurement evaluation window |
-| `0xE098` | `REG_HDMI_CKM_F` | R/W | TMDS clock measurement min/max range |
-| `0xE09C` | `REG_HDMI_CKM_RESULT` | R | Bit 17 stable; `[15:0]` count: `f_TMDS = count * 24 MHz / 4095` |
-| `0xE0A8` | `REG_HDMI_DCM_CTRL` | R/W | Deep-color mode control (`[5:2] = 2` clear after 2 frames) |
-| `0xE0B0` | `REG_HDMI_VM_CFG_CH_0_1` | R/W | Video mute fill color ch 0/1 (bit 15 = `0x8000` mid-chroma for YCbCr) |
-| `0xE0B4` | `REG_HDMI_VM_CFG_CH_2` | R/W | Video mute fill color ch 2 (bit 15 = `0x8000` mid-chroma for YCbCr) |
-| `0xE0BC` | `REG_HDMI_STS` | R | `[31:28]` color depth (`4`=8b, `5`=10b, `6`=12b, `7`=16b), `[9:8]` H/V sync polarity |
-| `0xE0FC` | `REG_HDCP_STS` | R | Bit 9: HDCP active status |
-| `0xE144` | `REG_MD_HCTRL2` | R/W | Mode-detect horizontal control (`0x0000223A`) |
-| `0xE148` | `REG_MD_HT0` | R | `[31:16]` line period in 384 MHz ticks (`hfreq = 384e6 / val`) |
-| `0xE14C` | `REG_MD_HT1` | R | `[31:16]` raw TMDS `htotal` (`h * bpc / 8` in deep color) |
-| `0xE15C` | `REG_MD_VSC` | R | Vertical sync width in 24 MHz clocks |
-| `0xE160` | `REG_MD_VTC` | R | 24-bit frame period in 24 MHz clocks (`fps = 24e6 / val`) |
-| `0xE168` | `REG_MD_VAL` | R | `[15:0]` vertical active lines |
-| `0xE16C` | `REG_MD_VTH` | R/W | Vertical mode-detect thresholds (`0x00000A92`) |
-| `0xE170` | `REG_MD_VTL` | R | `[15:0]` vertical total lines |
-| `0xE174` | `REG_MD_IL_CTRL` | R/W | Interlace detection control (`[31:24] = 0x11`) |
-| `0xE180` | `REG_MD_STS` | R | Sync valid when `(val & 0x1107) == 0x1107`; bit 3 = interlaced |
-| `0xE184` | `REG_MD_HTIMING1` | R | Raw TMDS clocks: `[15:0]` h active, `[31:16]` h blank |
-| `0xE188` | `REG_MD_HTIMING2` | R | Raw TMDS clocks: `[15:0]` h front porch, `[31:16]` h sync |
-| `0xE18C` | `REG_MD_VTIMING1` | R | `[15:0]` v active, `[31:16]` v blank |
-| `0xE190` | `REG_MD_VTIMING2` | R | `[15:0]` v front porch, `[31:16]` v sync |
-| `0xE194` | `REG_MD_VTIMING3` | R | `[15:0]` v back porch |
-| `0xE198` | `REG_MD_HTIMING1_LL` | R | Post-divider pixel clocks (deep-color safe): `[15:0]` h active, `[31:16]` h blank |
-| `0xE19C` | `REG_MD_HTIMING2_LL` | R | Post-divider pixel clocks (deep-color safe): `[15:0]` h front porch, `[31:16]` h sync |
-| `0xE240` | `REG_AUD_FIFO_CTRL` | R/W | Bit 0: audio FIFO reset pulse; V3 also sets bit 17 during RX init |
-| `0xE258` | `REG_AUD_MUTE_CTRL` | R/W | `[6:5]` auto-mute select (cleared during RX init) |
-| `0xE260` | `REG_AUD_SAO_CTRL` | R/W | `[10:1]` I2S/SPDIF output disable mask (keep clear for SPDIFOUT) |
-| `0xE27C` | `REG_AUD_FIFO_STS` | R | `[4:0]` audio FIFO status (`0x00` silent, `0x06` active PCM, `0x1D` high-rate wedge) |
-| `0xE2C0` | `REG_SNPS_PHYG3_CTRL` | R/W | PHY Gen3 control (`0x52` reprogram, `0x50` normal) |
-| `0xE2C8` | `REG_IREG_INDEX` | R/W | Indirect PHY Gen3 8-bit register index |
-| `0xE2CC` | `REG_IREG_WDATA` | W | Indirect PHY Gen3 16-bit write data |
-| `0xE2D0` | `REG_IREG_RDATA` | R | Indirect PHY Gen3 16-bit read data (valid when `0xEFE0[30:28] == 1`) |
-| `0xE2D4` | `REG_IREG_CMD` | W | Indirect PHY Gen3 trigger: `1` = write, `2` = read |
-| `0xE2E0` | `REG_I2CM_PHYG3_SS_CNTS` | R/W | PHY I2CM SCL timing: `0x0018001A` (24 MHz CPU) / `0x00300034` (48 MHz CPU) |
-| `0xE2E4` | `REG_PHY_MODE` | R/W | Active PHY band/mode index (low nibble) |
-| `0xE330` | `REG_PDEC_ACRM_CTRL` | R/W | `[4:2] = 5` CTS change interrupt threshold |
-| `0xE33C` | `REG_PDEC_ERR_FILTER` | R/W | `[11:0]` packet error filter enable |
-| `0xE360` | `REG_PDEC_STS` | R | Bit 28 = `DVIDET` (`1` = DVI, `0` = HDMI) |
-| `0xE364` | `REG_PDEC_AUD_STS` | R | Bit 7 = live HDMI audio present (use to gate stale ACR) |
-| `0xE368` | `REG_PDEC_VSI_PAYLOAD0` | R | HDMI VSI InfoFrame (`[7:5]` format, `[15:8]` HDMI VIC, `[23:20]` 3D) |
-| `0xE380` | `REG_PDEC_GCP_AVMUTE` | R | Bit 1 = AVMUTE, `[7:4]` deep-color code |
-| `0xE390` | `REG_PDEC_ACR_CTS` | R | 20-bit ACR CTS (latched; remains stale after audio stops) |
-| `0xE394` | `REG_PDEC_ACR_N` | R | 20-bit ACR N (latched; remains stale after audio stops) |
-| `0xE3A0` | `REG_PDEC_AVI_HB` | R | AVI InfoFrame header (`[27:24]` pixel repetition PR, `[31:30]` YQ) |
-| `0xE3A4` | `REG_PDEC_AVI_PB` | R | AVI InfoFrame PB1..PB4 (`[30:24]` VIC, `[19:18]` RGB quantization Q) |
-| `0xE3C8` | `REG_PDEC_AIF_PB0` | R | Audio InfoFrame PB0 (`[2:0]` CC, `[9:8]` SS, `[12:10]` SF, `[31:24]` CA) |
-| `0xE400` | `REG_CEAVID_CONFIG` | R/W | Bit 31 video FIFO reset; bit 1 mode control |
-| `0xE4C0` | `REG_PDEC_DRM_HB` | R | HDR10 Dynamic Range and Mastering InfoFrame (`0x87`) header |
-| `0xE4C4..0xE4DC` | `REG_PDEC_DRM_PAYLOAD0..6` | R | HDR10 DRM payload bytes (`PAYLOAD0[15:8]` = EOTF: `0` SDR, `2` PQ/HDR10, `3` HLG) |
-| `0xE800` | `REG_HDMI20_CONTROL` | R/W | Character error detector control (`[12:8]` read en, bit 15 clear) |
-| `0xE808` | `REG_SCDC_CONFIG` | R/W | Bit 0 errdet enable; bit 1 pulsed on HPD drop to clear stale SCDC state |
-| `0xE824` | `REG_SCDC_REGS1` | R | `[31:16]` TMDS ch 0 character error count (bit 31 valid) |
-| `0xE828` | `REG_SCDC_REGS2` | R | `[15:0]` ch 1, `[31:16]` ch 2 character error counts |
-| `0xEF80` / `0xEF88` | `REG_PDEC_ISTS` / `REG_PDEC_ICLR` | R / W1C | PDEC IRQ status/clear (bit 18 AVI, 22 ACR CTS, 23 ACR N, 24 AVI CKS, 27 VSI CKS, 30 DRM RCV, 31 DRM CKS) |
-| `0xEFB0` / `0xEFB8` | `REG_AFIFO_ISTS` / `REG_AFIFO_ICLR` | R / W1C | Audio FIFO IRQ status/clear (`0x18` overflow/underflow) |
-| `0xEFC8` / `0xEFD0` | `REG_MD_ISTS` / `REG_MD_ICLR` | R / W1C | Mode-detect IRQ status/clear |
-| `0xEFE0` / `0xEFE8` | `REG_HDMI_ISTS` / `REG_HDMI_ICLR` | R / W1C | HDMI IRQ status/clear (bit 6 clock change; `[30:28]` IREG completion) |
-| `0xEFF0` | `REG_SW_RST` | W | Controller soft reset (`0x01` main, `0x02` modet, `0x04` HDMI, `0x10` audio on V3) |
+| `0xE000` | `RX_SETUP_CTRL` | R/W | Bit 0: HDMI RX HPD assert (`1` = asserted) |
+| `0xE080` | `RX_MODE_CTRL` | R/W | HDMI/DVI mode recovery thresholds (`0x30150020`) |
+| `0xE084` | `RX_ERR_PROTECT` | R/W | Error protection config (`0x00003F18`) |
+| `0xE090` | `RX_SYNC_CTRL` | R/W | `[29:28]` data sync enable (`0x10000000` on, `0x20000000` off) |
+| `0xE094` | `RX_CLKMON_CFG` | R/W | TMDS clock measurement evaluation window |
+| `0xE098` | `RX_CLKMON_RANGE` | R/W | TMDS clock measurement min/max range |
+| `0xE09C` | `RX_CLKMON_VAL` | R | Bit 17 stable; `[15:0]` count: `f_TMDS = count * 24 MHz / 4095` |
+| `0xE0A8` | `RX_DEEPCOLOR_CTRL` | R/W | Deep-color mode control (`[5:2] = 2` clear after 2 frames) |
+| `0xE0B0` | `RX_MUTE_CH01` | R/W | Video mute fill color ch 0/1 (bit 15 = `0x8000` mid-chroma for YCbCr) |
+| `0xE0B4` | `RX_MUTE_CH2` | R/W | Video mute fill color ch 2 (bit 15 = `0x8000` mid-chroma for YCbCr) |
+| `0xE0BC` | `RX_LINK_STS` | R | `[31:28]` color depth (`4`=8b, `5`=10b, `6`=12b, `7`=16b), `[9:8]` H/V sync polarity |
+| `0xE0FC` | `RX_HDCP_STS` | R | Bit 9: HDCP active status |
+| `0xE144` | `RX_TIM_HCTRL` | R/W | Mode-detect horizontal control (`0x0000223A`) |
+| `0xE148` | `RX_TIM_HPER` | R | `[31:16]` line period in 384 MHz ticks (`hfreq = 384e6 / val`) |
+| `0xE14C` | `RX_TIM_HTOT` | R | `[31:16]` raw TMDS `htotal` (`h * bpc / 8` in deep color) |
+| `0xE15C` | `RX_TIM_VSC` | R | Vertical sync width in 24 MHz clocks |
+| `0xE160` | `RX_TIM_VCNT` | R | 24-bit frame period in 24 MHz clocks (`fps = 24e6 / val`) |
+| `0xE168` | `RX_TIM_VACT` | R | `[15:0]` vertical active lines |
+| `0xE16C` | `RX_TIM_VTHRESH` | R/W | Vertical mode-detect thresholds (`0x00000A92`) |
+| `0xE170` | `RX_TIM_VTOT` | R | `[15:0]` vertical total lines |
+| `0xE174` | `RX_TIM_ILACE` | R/W | Interlace detection control (`[31:24] = 0x11`) |
+| `0xE180` | `RX_TIM_STS` | R | Sync valid when `(val & 0x1107) == 0x1107`; bit 3 = interlaced |
+| `0xE184` | `RX_TIM_HACT_RAW` | R | Raw TMDS clocks: `[15:0]` h active, `[31:16]` h blank |
+| `0xE188` | `RX_TIM_HFP_RAW` | R | Raw TMDS clocks: `[15:0]` h front porch, `[31:16]` h sync |
+| `0xE18C` | `RX_TIM_VACT_BLK` | R | `[15:0]` v active, `[31:16]` v blank |
+| `0xE190` | `RX_TIM_VSYNC` | R | `[15:0]` v front porch, `[31:16]` v sync |
+| `0xE194` | `RX_TIM_VBACK` | R | `[15:0]` v back porch |
+| `0xE198` | `RX_TIM_HACT_BLK` | R | Post-divider pixel clocks (deep-color safe): `[15:0]` h active, `[31:16]` h blank |
+| `0xE19C` | `RX_TIM_HFP_SYNC` | R | Post-divider pixel clocks (deep-color safe): `[15:0]` h front porch, `[31:16]` h sync |
+| `0xE240` | `RX_AFIFO_CTRL` | R/W | Bit 0: audio FIFO reset pulse; V3 also sets bit 17 during RX init |
+| `0xE258` | `RX_AMUTE_CTRL` | R/W | `[6:5]` auto-mute select (cleared during RX init) |
+| `0xE260` | `RX_ASAO_CTRL` | R/W | `[10:1]` I2S/SPDIF output disable mask (keep clear for SPDIFOUT) |
+| `0xE27C` | `RX_AFIFO_STS` | R | `[4:0]` audio FIFO status (`0x00` silent, `0x06` active PCM, `0x1D` high-rate wedge) |
+| `0xE2C0` | `RX_PHY_CTRL` | R/W | PHY Gen3 control (`0x52` reprogram, `0x50` normal) |
+| `0xE2C8` | `RX_PHY_I2C_ADDR` | R/W | Indirect PHY Gen3 8-bit register index |
+| `0xE2CC` | `RX_PHY_I2C_WDATA` | W | Indirect PHY Gen3 16-bit write data |
+| `0xE2D0` | `RX_PHY_I2C_RDATA` | R | Indirect PHY Gen3 16-bit read data (valid when `0xEFE0[30:28] == 1`) |
+| `0xE2D4` | `RX_PHY_I2C_CMD` | W | Indirect PHY Gen3 trigger: `1` = write, `2` = read |
+| `0xE2E0` | `RX_PHY_I2C_TIMING` | R/W | PHY I2CM SCL timing: `0x0018001A` (24 MHz CPU) / `0x00300034` (48 MHz CPU) |
+| `0xE2E4` | `RX_PHY_EQ_SLOT` | R/W | Active PHY band/mode index (low nibble) |
+| `0xE330` | `RX_PKT_ACR_CTRL` | R/W | `[4:2] = 5` CTS change interrupt threshold |
+| `0xE33C` | `RX_PKT_ERR_FILT` | R/W | `[11:0]` packet error filter enable |
+| `0xE360` | `RX_PKT_STS` | R | Bit 28 = `DVIDET` (`1` = DVI, `0` = HDMI) |
+| `0xE364` | `RX_PKT_AUD_STS` | R | Bit 7 = live HDMI audio present (use to gate stale ACR) |
+| `0xE368` | `RX_PKT_VSI0` | R | HDMI VSI InfoFrame (`[7:5]` format, `[15:8]` HDMI VIC, `[23:20]` 3D) |
+| `0xE380` | `RX_PKT_GCP` | R | Bit 1 = AVMUTE, `[7:4]` deep-color code |
+| `0xE390` | `RX_PKT_ACR_CTS` | R | 20-bit ACR CTS (latched; remains stale after audio stops) |
+| `0xE394` | `RX_PKT_ACR_N` | R | 20-bit ACR N (latched; remains stale after audio stops) |
+| `0xE3A0` | `RX_PKT_AVI_HDR` | R | AVI InfoFrame header (`[27:24]` pixel repetition PR, `[31:30]` YQ) |
+| `0xE3A4` | `RX_PKT_AVI_DATA` | R | AVI InfoFrame PB1..PB4 (`[30:24]` VIC, `[19:18]` RGB quantization Q) |
+| `0xE3C8` | `RX_PKT_AIF0` | R | Audio InfoFrame PB0 (`[2:0]` CC, `[9:8]` SS, `[12:10]` SF, `[31:24]` CA) |
+| `0xE400` | `RX_VID_OUT_CFG` | R/W | Bit 31 video FIFO reset; bit 1 mode control |
+| `0xE4C0` | `RX_PKT_DRM_HDR` | R | HDR10 Dynamic Range and Mastering InfoFrame (`0x87`) header |
+| `0xE4C4..0xE4DC` | `RX_PKT_DRM0..6` | R | HDR10 DRM payload bytes (`PAYLOAD0[15:8]` = EOTF: `0` SDR, `2` PQ/HDR10, `3` HLG) |
+| `0xE800` | `RX_HDMI20_CFG` | R/W | Character error detector control (`[12:8]` read en, bit 15 clear) |
+| `0xE808` | `RX_SCDC_CFG` | R/W | Bit 0 errdet enable; bit 1 pulsed on HPD drop to clear stale SCDC state |
+| `0xE824` | `RX_SCDC_ERR0` | R | `[31:16]` TMDS ch 0 character error count (bit 31 valid) |
+| `0xE828` | `RX_SCDC_ERR1` | R | `[15:0]` ch 1, `[31:16]` ch 2 character error counts |
+| `0xEF80` / `0xEF88` | `RX_IRQ_PKT_STS` / `RX_IRQ_PKT_CLR` | R / W1C | PDEC IRQ status/clear (bit 18 AVI, 22 ACR CTS, 23 ACR N, 24 AVI CKS, 27 VSI CKS, 30 DRM RCV, 31 DRM CKS) |
+| `0xEFB0` / `0xEFB8` | `RX_IRQ_AFIFO_STS` / `RX_IRQ_AFIFO_CLR` | R / W1C | Audio FIFO IRQ status/clear (`0x18` overflow/underflow) |
+| `0xEFC8` / `0xEFD0` | `RX_IRQ_TIM_STS` / `RX_IRQ_TIM_CLR` | R / W1C | Mode-detect IRQ status/clear |
+| `0xEFE0` / `0xEFE8` | `RX_IRQ_LINK_STS` / `RX_IRQ_LINK_CLR` | R / W1C | HDMI IRQ status/clear (bit 6 clock change; `[30:28]` IREG completion) |
+| `0xEFF0` | `RX_SW_RST` | W | Controller soft reset (`0x01` main, `0x02` modet, `0x04` HDMI, `0x10` audio on V3) |
 
-Indirect PHY Gen3 registers via `REG_IREG_INDEX` (`0xE2C8`, [hdmi_rx.c](../src/hdmi_rx.c)):
+Indirect PHY Gen3 registers via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c](../src/hdmi_rx.c)):
 
 | IREG Index | Symbol (`hdmi_rx.c`) | Role |
 |---|---|---|
-| `0x02` | `PHY_CMU_CONFIG` | Clock management unit config |
-| `0x03` | `PHY_SYSTEM_CONFIG` | `[6:5]` deep color depth (`0x0100 \| (cd << 5)`) |
-| `0x08` | `PHY_MAIN_FSM_OVERRIDE2` | Rewritten during non-disruptive high-rate audio FIFO wedge recovery |
-| `0x0D` | `PHY_OVL_PROT_CTRL` | Overload protection control |
+| `0x02` | `PHY_REG_CMU_CFG` | Clock management unit config |
+| `0x03` | `PHY_REG_SYS_CFG` | `[6:5]` deep color depth (`0x0100 \| (cd << 5)`) |
+| `0x08` | `PHY_REG_FSM_OVR2` | Rewritten during non-disruptive high-rate audio FIFO wedge recovery |
+| `0x0D` | `PHY_REG_OVL_CTRL` | Overload protection control |
 | `0x27..0x2D` | `PHY_MPLL_PARAMETERS2..8` | TMDS MPLL range parameters |
 | `0x31`, `0x51`, `0x71` | `PHY_EQ_CH0..2` | Per-channel equalizer word (`0x111F`, `0x011F`, `0x211F`) |
 | `0x32`, `0x52`, `0x72` | `PHY_EQCTRL1_CH0..2` | Per-channel equalizer control 1 |
@@ -406,21 +406,21 @@ V3 adds Stage 2 (`0xF622..0xF637`) and shifts OTG to `0xF638..0xF65D`; `0xF622..
 
 | Addr (V2 & V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|
-| `0xFB02` | `REG_HD_TX_SHELL_STATUS` | 8 R | Bit 0: downstream HDMI sink HPD detect |
-| `0xFB03` | `REG_HD_TX_SHELL_DVI` | 8 R/W | Bit 0: `1` = DVI mode, `0` = HDMI mode |
-| `0xFB05` | `REG_HD_TX_SHELL_DC_DBG` | 8 R/W | Deep-color debug / init bit 0 |
-| `0xFB06` | `REG_HD_TX_SHELL_SWRST` | 8 R/W | `[2:1]` TX audio software reset |
-| `0xFB07` | `REG_HD_TX_SHELL_AVMUTE` | 8 R/W | Bit 1 video mute, bit 2 audio mute (`0x00` unmuted) |
-| `0xFB08` | `REG_HD_TX_SHELL_MODE` | 8 R/W | `[7:6]` color space, `[2:0]` color depth |
-| `0xFB09..0xFB0B` | `REG_HD_TX_INFO_VER/TYPE/LEN` | 8 R/W | TX InfoFrame version, type (`0x81` VSIF, `0x82` AVI, `0x84` Audio; no DRM `0x87` slot), length |
-| `0xFB0D` | `REG_HD_TX_INFO_PACK` | 8 W | TX InfoFrame checksum + payload FIFO write port |
-| `0xFB0E` | `REG_HD_TX_SHELL_CTRL` | 8 R/W | Bit 6 AVI send enable, bit 5 Audio InfoFrame send enable |
-| `0xFB0F` | `REG_HD_TX_SHELL_CFG` | 8 R/W | Bit 0 VSIF send enable |
-| `0xFB30` | `REG_HD_TX_AUDIO_CFG` | 8 R/W | Bit 0: `1` = SPDIF, `0` = I2S |
-| `0xFB31` | `REG_HD_TX_AUDIO_RATE` | 8 R/W | Bit 7 enable; `[6:0]` one-hot rate (`0x01` 192k, `0x02` 96k, `0x04` 44.1/48k, `0x08` 176.4k, `0x10` 88.2k, `0x40` 32k) |
-| `0xFB32` | `REG_HD_TX_AUDIO_CH_EN` | 8 R/W | `[3:0]` I2S channel pair enable mask (`1`, `3`, `7`, `15`) |
-| `0xFB35` | `REG_HD_TX_AUDIO_I2S` | 8 R/W | `[5:4]` I2S sample word length |
-| `0xFB70` | `REG_HD_TX_VOL_CFG0` | 8 R/W | TX volume/audio shell init bit 0 |
+| `0xFB02` | `REG_TX_STATUS` | 8 R | Bit 0: downstream HDMI sink HPD detect |
+| `0xFB03` | `REG_TX_DVI_MODE` | 8 R/W | Bit 0: `1` = DVI mode, `0` = HDMI mode |
+| `0xFB05` | `REG_TX_DC_CTRL` | 8 R/W | Deep-color debug / init bit 0 |
+| `0xFB06` | `REG_TX_SW_RST` | 8 R/W | `[2:1]` TX audio software reset |
+| `0xFB07` | `REG_TX_AVMUTE` | 8 R/W | Bit 1 video mute, bit 2 audio mute (`0x00` unmuted) |
+| `0xFB08` | `REG_TX_VID_FMT` | 8 R/W | `[7:6]` color space, `[2:0]` color depth |
+| `0xFB09..0xFB0B` | `REG_TX_PKT_VER/TYPE/LEN` | 8 R/W | TX InfoFrame version, type (`0x81` VSIF, `0x82` AVI, `0x84` Audio; no DRM `0x87` slot), length |
+| `0xFB0D` | `REG_TX_PKT_DATA` | 8 W | TX InfoFrame checksum + payload FIFO write port |
+| `0xFB0E` | `REG_TX_PKT_CTRL` | 8 R/W | Bit 6 AVI send enable, bit 5 Audio InfoFrame send enable |
+| `0xFB0F` | `REG_TX_PKT_CFG` | 8 R/W | Bit 0 VSIF send enable |
+| `0xFB30` | `REG_TX_AUD_CFG` | 8 R/W | Bit 0: `1` = SPDIF, `0` = I2S |
+| `0xFB31` | `REG_TX_AUD_RATE` | 8 R/W | Bit 7 enable; `[6:0]` one-hot rate (`0x01` 192k, `0x02` 96k, `0x04` 44.1/48k, `0x08` 176.4k, `0x10` 88.2k, `0x40` 32k) |
+| `0xFB32` | `REG_TX_AUD_CH_MASK` | 8 R/W | `[3:0]` I2S channel pair enable mask (`1`, `3`, `7`, `15`) |
+| `0xFB35` | `REG_TX_AUD_I2S` | 8 R/W | `[5:4]` I2S sample word length |
+| `0xFB70` | `REG_TX_TMDS_CFG` | 8 R/W | TX volume/audio shell init bit 0 |
 
 ### `0xFC00..0xFC3B`: Audio PLL (AUPLL) and Divider
 
@@ -430,19 +430,19 @@ V3 adds Stage 2 (`0xF622..0xF637`) and shifts OTG to `0xF638..0xF65D`; `0xF622..
 | `0xFC01` | `REG_AUPLL_FC01` | 8 R/W | AUPLL control: keep bit 4 clear (`0x06`); setting bit 4 unlocks AUPLL |
 | `0xFC03`, `0xFC05`, `0xFC07`, `0xFC08`, `0xFC0F`, `0xFC10` | `REG_AUPLL_FC*` | 8 R/W | AUPLL divider and enable registers (V3 clears `0xFC07[5]`) |
 | `0xFC16` | `REG_AUPLL_LOCK` | 8 R | AUPLL lock status (`0x07` or `(& 0x03) == 0x03` locked, `0x00` idle) |
-| `0xFC21` | `REG_AUPLL_CFG_COEF` | 8 R/W | Loop filter coefficient (`0x0A`) |
-| `0xFC22..0xFC23` | `REG_AUPLL_UPD_TIMER_L/M` | 8 R/W | Update timer (`0x00`, `0x03`) |
-| `0xFC3B` | `REG_AUPLL_F0_LATCH` | 8 R/W | Bit 0 toggled `!hold` on RX audio FIFO reset (`0x03` active) |
+| `0xFC21` | `REG_AUPLL_COEF` | 8 R/W | Loop filter coefficient (`0x0A`) |
+| `0xFC22..0xFC23` | `REG_AUPLL_STEP_LO/M` | 8 R/W | Update timer (`0x00`, `0x03`) |
+| `0xFC3B` | `REG_AUPLL_FIFO_EN` | 8 R/W | Bit 0 toggled `!hold` on RX audio FIFO reset (`0x03` active) |
 
 ### `0xFD00..0xFDEE`: HDMI TX Misc, Hardware DDC Master, and TX Serial Master
 
 | Addr (V2 & V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|
-| `0xFD00` | `REG_HD_TX_MISC_CLK` | 8 R/W | Bits 0 and 2: TX video/audio clock enables (`0x05` active) |
-| `0xFD01` | `REG_HD_TX_MISC_RST` | 8 R/W | `[1:0]` TX video/audio reset release (`1` = released), bit 2 audio mode |
-| `0xFD02` | `REG_HD_TX_MISC_ACLK` | 8 R/W | `[1:0]` TX audio clock source select |
+| `0xFD00` | `REG_TX_CLK_EN` | 8 R/W | Bits 0 and 2: TX video/audio clock enables (`0x05` active) |
+| `0xFD01` | `REG_TX_RST_CTRL` | 8 R/W | `[1:0]` TX video/audio reset release (`1` = released), bit 2 audio mode |
+| `0xFD02` | `REG_TX_AUD_CLK` | 8 R/W | `[1:0]` TX audio clock source select |
 | `0xFD04` | `REG_SERM_MODE` | 8 R/W | `[1:0]` TX PHY serial master mode (`1` hold, `0`/`2` run) |
-| `0xFD05..0xFD06` | `REG_HD_TX_FD05/FD06` | 8 R/W | TX misc init (`FD05[3:0] = 0xF`, `FD06 = 0x55` on TX parts) |
+| `0xFD05..0xFD06` | `REG_TX_FD05/FD06` | 8 R/W | TX misc init (`FD05[3:0] = 0xF`, `FD06 = 0x55` on TX parts) |
 | `0xFD17` | `REG_DDC_STATUS` | 8 R | `[1:0]` HW DDC transaction status (`2` = valid; ack via `0xFD20 = 0x0C`) |
 | `0xFD1C` | `REG_SERM_STATUS` | 8 R | `[1:0]` TX serial master status (`2` = valid; ack via `0xFD20 = 0x03`) |
 | `0xFD1F` | `REG_SERIAL_STATUS_EN` | 8 W | Status enable (`0x0F` on TX parts) |
@@ -570,7 +570,7 @@ Updated alongside `0x1F20..0x1F3F` every 10 ms by `hdmi_rx_poll()`. Decoded by `
 | `+0x16` | `0x1F56` | `u8` | `hdr_aif` | `[2:0]` DRM `metadata_id`, `[6:4]` AIF `CC` (`+1` ch when non-zero), b7 `acr_active` |
 | `+0x17` | `0x1F57` | `u8` | `cfg_bits` | b0 `nosig_hold`, b1 `sharpness`, b2 `edid_fallback`, b3 `deinterlace_bypass` |
 | `+0x18..0x1D` | `0x1F58..0x1F5D` | 2 x `LE24` | `acr_n`, `acr_cts` | 20-bit HDMI ACR `N` and `CTS` (`0` when `!acr_active`) |
-| `+0x1E..0x1F` | `0x1F5E..0x1F5F` | `LE16` | `clk_chg_cnt` | Monotonic TMDS `CLK_CHANGE_ISTS` events while locked |
+| `+0x1E..0x1F` | `0x1F5E..0x1F5F` | `LE16` | `clk_chg_cnt` | Monotonic TMDS `RX_IRQ_LINK_TMDS_CHG` events while locked |
 
 ### Boot Info Block (`0x1FC0..0x1FFF`)
 

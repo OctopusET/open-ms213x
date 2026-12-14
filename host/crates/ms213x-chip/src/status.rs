@@ -13,19 +13,18 @@ use ms213x_proto::hdmi::{
     decode_hdmi_rx,
 };
 use ms213x_proto::regs::{
-    EDID_GATE_OPEN_BIT, EDID_XDATA_SCAN_END, EDID_XDATA_SCAN_START, FWDATE_MARK_Z6, PDEC_DRM_LEN,
-    REG_ASP_FORMAT, REG_AUD_CTRL, REG_AUD_FIFO_STS, REG_AUD_RATE_HZ_V2, REG_AUD_RATE_STS_V2,
-    REG_EDID_GATE, REG_FRAME_BYTES_V2, REG_HD_TX_SHELL_STATUS, REG_HDCP_STS, REG_HDMI_CKM_RESULT,
-    REG_HDMI_STS, REG_HDMI_VM_CFG_CH_0_1, REG_HDMI_VM_CFG_CH_2, REG_MD_HT0, REG_MD_HT1,
-    REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2, REG_MD_HTIMING2_LL, REG_MD_STS,
-    REG_MD_VAL, REG_MD_VSC, REG_MD_VTC, REG_MD_VTIMING1, REG_MD_VTIMING2, REG_MD_VTIMING3,
-    REG_MD_VTL, REG_PDEC_ACR_CTS, REG_PDEC_ACR_N, REG_PDEC_AIF_PB0, REG_PDEC_AUD_STS,
-    REG_PDEC_AVI_HB, REG_PDEC_AVI_PB, REG_PDEC_DRM_HB, REG_PDEC_GCP_AVMUTE, REG_PDEC_STS,
-    REG_PDEC_VSI_PAYLOAD0, REG_SRC_DETECT, REG_V2_MJPEG_BASE, REG_V3_AUD_MIX_COEFF,
-    REG_V3_CLK_EN_1, REG_V3_MJPEG_BASE, REG_V3_PATH_FLAGS, REG_V3_SDRAM_FILL_CTRL,
-    REG_V3_UAC_RATE_BASE, REG_V3_VIDEO_MUTE, REG_Z6_OSD_ROW_IDX, TelemetryExt, TelemetryMirror,
-    V2_MJPEG_BLOCK_LEN, V3_MJPEG_BLOCK_LEN, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_EXT_BASE,
-    XRAM_TELEMETRY_EXT_LEN, XRAM_TELEMETRY_LEN, decode_telemetry_ext, decode_telemetry_mirror,
+    EDID_GATE_OPEN_BIT, EDID_XDATA_SCAN_END, EDID_XDATA_SCAN_START, FWDATE_MARK_Z6, REG_ASP_FORMAT,
+    REG_AUD_CTRL, REG_AUD_RATE_HZ_V2, REG_AUD_RATE_STS_V2, REG_EDID_GATE, REG_FRAME_BYTES_V2,
+    REG_SRC_DETECT, REG_TX_STATUS, REG_V2_MJPEG_BASE, REG_V3_AUD_MIX_COEFF, REG_V3_CLK_EN_1,
+    REG_V3_MJPEG_BASE, REG_V3_PATH_FLAGS, REG_V3_SDRAM_FILL_CTRL, REG_V3_UAC_RATE_BASE,
+    REG_V3_VIDEO_MUTE, REG_Z6_OSD_ROW_IDX, RX_AFIFO_STS, RX_CLKMON_VAL, RX_HDCP_STS, RX_LINK_STS,
+    RX_MUTE_CH01, RX_MUTE_CH2, RX_PKT_ACR_CTS, RX_PKT_ACR_N, RX_PKT_AIF0, RX_PKT_AUD_STS,
+    RX_PKT_AVI_DATA, RX_PKT_AVI_HDR, RX_PKT_DRM_HDR, RX_PKT_DRM_LEN, RX_PKT_GCP, RX_PKT_STS,
+    RX_PKT_VSI0, RX_TIM_HACT_BLK, RX_TIM_HACT_RAW, RX_TIM_HFP_RAW, RX_TIM_HFP_SYNC, RX_TIM_HPER,
+    RX_TIM_HTOT, RX_TIM_STS, RX_TIM_VACT, RX_TIM_VACT_BLK, RX_TIM_VBACK, RX_TIM_VCNT, RX_TIM_VSC,
+    RX_TIM_VSYNC, RX_TIM_VTOT, TelemetryExt, TelemetryMirror, V2_MJPEG_BLOCK_LEN,
+    V3_MJPEG_BLOCK_LEN, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_EXT_BASE, XRAM_TELEMETRY_EXT_LEN,
+    XRAM_TELEMETRY_LEN, decode_telemetry_ext, decode_telemetry_mirror,
 };
 use ms213x_proto::video::{
     HdmiTxStatus, MjpegStatus, OsdStatus, PictureControls, ScalerStatus, decode_hdmi_tx,
@@ -148,47 +147,47 @@ impl<T: Transport> Device<T> {
         &mut self,
         src_detect: Option<u8>,
     ) -> Result<(u32, HdmiRxRegs, AudioRegs, u32), ChipError> {
-        let md_sts_before = self.read_xdata_u32_le(REG_MD_STS)?;
+        let md_sts_before = self.read_xdata_u32_le(RX_TIM_STS)?;
 
-        let ckm_result = self.read_xdata_u32_le(REG_HDMI_CKM_RESULT)?;
-        let vm_cfg_ch_0_1 = self.read_xdata_u32_le(REG_HDMI_VM_CFG_CH_0_1)?;
-        let vm_cfg_ch_2 = self.read_xdata_u32_le(REG_HDMI_VM_CFG_CH_2)?;
-        let hdmi_sts = self.read_xdata_u32_le(REG_HDMI_STS)?;
-        let hdcp_sts = self.read_xdata_u32_le(REG_HDCP_STS)?;
+        let ckm_result = self.read_xdata_u32_le(RX_CLKMON_VAL)?;
+        let vm_cfg_ch_0_1 = self.read_xdata_u32_le(RX_MUTE_CH01)?;
+        let vm_cfg_ch_2 = self.read_xdata_u32_le(RX_MUTE_CH2)?;
+        let hdmi_sts = self.read_xdata_u32_le(RX_LINK_STS)?;
+        let hdcp_sts = self.read_xdata_u32_le(RX_HDCP_STS)?;
 
-        let md_ht0 = self.read_xdata_u32_le(REG_MD_HT0)?;
-        let md_ht1 = self.read_xdata_u32_le(REG_MD_HT1)?;
-        let md_vsc = self.read_xdata_u32_le(REG_MD_VSC)?;
-        let md_vtc = self.read_xdata_u32_le(REG_MD_VTC)?;
-        let md_val = self.read_xdata_u32_le(REG_MD_VAL)?;
-        let md_vtl = self.read_xdata_u32_le(REG_MD_VTL)?;
+        let md_ht0 = self.read_xdata_u32_le(RX_TIM_HPER)?;
+        let md_ht1 = self.read_xdata_u32_le(RX_TIM_HTOT)?;
+        let md_vsc = self.read_xdata_u32_le(RX_TIM_VSC)?;
+        let md_vtc = self.read_xdata_u32_le(RX_TIM_VCNT)?;
+        let md_val = self.read_xdata_u32_le(RX_TIM_VACT)?;
+        let md_vtl = self.read_xdata_u32_le(RX_TIM_VTOT)?;
 
-        let porch = self.read_xdata(REG_MD_STS, 32)?;
+        let porch = self.read_xdata(RX_TIM_STS, 32)?;
         let p_u32 = |addr: u16| -> u32 {
-            let off = usize::from(addr - REG_MD_STS);
+            let off = usize::from(addr - RX_TIM_STS);
             u32::from_le_bytes([porch[off], porch[off + 1], porch[off + 2], porch[off + 3]])
         };
-        let md_sts = p_u32(REG_MD_STS);
-        let md_htiming1 = p_u32(REG_MD_HTIMING1);
-        let md_htiming2 = p_u32(REG_MD_HTIMING2);
-        let md_vtiming1 = p_u32(REG_MD_VTIMING1);
-        let md_vtiming2 = p_u32(REG_MD_VTIMING2);
-        let md_vtiming3 = p_u32(REG_MD_VTIMING3);
-        let md_htiming1_ll = p_u32(REG_MD_HTIMING1_LL);
-        let md_htiming2_ll = p_u32(REG_MD_HTIMING2_LL);
+        let md_sts = p_u32(RX_TIM_STS);
+        let md_htiming1 = p_u32(RX_TIM_HACT_RAW);
+        let md_htiming2 = p_u32(RX_TIM_HFP_RAW);
+        let md_vtiming1 = p_u32(RX_TIM_VACT_BLK);
+        let md_vtiming2 = p_u32(RX_TIM_VSYNC);
+        let md_vtiming3 = p_u32(RX_TIM_VBACK);
+        let md_htiming1_ll = p_u32(RX_TIM_HACT_BLK);
+        let md_htiming2_ll = p_u32(RX_TIM_HFP_SYNC);
 
-        let fifo_sts = self.read_xdata_u32_le(REG_AUD_FIFO_STS)?;
-        let pdec_sts = self.read_xdata_u32_le(REG_PDEC_STS)?;
-        let pdec_aud_sts = self.read_xdata_u32_le(REG_PDEC_AUD_STS)?;
-        let pdec_vsi_payload0 = self.read_xdata_u32_le(REG_PDEC_VSI_PAYLOAD0)?;
-        let pdec_gcp_avmute = self.read_xdata_u32_le(REG_PDEC_GCP_AVMUTE)?;
-        let acr_cts = self.read_xdata_u32_le(REG_PDEC_ACR_CTS)?;
-        let acr_n = self.read_xdata_u32_le(REG_PDEC_ACR_N)?;
-        let pdec_avi_hb = self.read_xdata_u32_le(REG_PDEC_AVI_HB)?;
-        let pdec_avi_pb = self.read_xdata_u32_le(REG_PDEC_AVI_PB)?;
-        let aif_pb0 = self.read_xdata_u32_le(REG_PDEC_AIF_PB0)?;
+        let fifo_sts = self.read_xdata_u32_le(RX_AFIFO_STS)?;
+        let pdec_sts = self.read_xdata_u32_le(RX_PKT_STS)?;
+        let pdec_aud_sts = self.read_xdata_u32_le(RX_PKT_AUD_STS)?;
+        let pdec_vsi_payload0 = self.read_xdata_u32_le(RX_PKT_VSI0)?;
+        let pdec_gcp_avmute = self.read_xdata_u32_le(RX_PKT_GCP)?;
+        let acr_cts = self.read_xdata_u32_le(RX_PKT_ACR_CTS)?;
+        let acr_n = self.read_xdata_u32_le(RX_PKT_ACR_N)?;
+        let pdec_avi_hb = self.read_xdata_u32_le(RX_PKT_AVI_HDR)?;
+        let pdec_avi_pb = self.read_xdata_u32_le(RX_PKT_AVI_DATA)?;
+        let aif_pb0 = self.read_xdata_u32_le(RX_PKT_AIF0)?;
 
-        let md_sts_after = self.read_xdata_u32_le(REG_MD_STS)?;
+        let md_sts_after = self.read_xdata_u32_le(RX_TIM_STS)?;
 
         let hdmi_regs = HdmiRxRegs {
             src_detect,
@@ -327,8 +326,8 @@ impl<T: Transport> Device<T> {
         };
 
         let hdmi_tx = if self.info.model.has_loop_out() {
-            let tx_bytes = self.read_xdata(REG_HD_TX_SHELL_STATUS, 7)?;
-            decode_hdmi_tx(REG_HD_TX_SHELL_STATUS, &tx_bytes)
+            let tx_bytes = self.read_xdata(REG_TX_STATUS, 7)?;
+            decode_hdmi_tx(REG_TX_STATUS, &tx_bytes)
         } else {
             None
         };
@@ -376,9 +375,9 @@ impl<T: Transport> Device<T> {
         // Open firmware expires TelemetryMirror::hdr_valid cleanly; stock firmware has no mirror, so
         // keep unconditional 0xE4C0..0xE4DF read/decode when timing is locked.
         let hdr = if hdmi_rx.timing_locked && telemetry.as_ref().is_none_or(|tm| tm.hdr_valid) {
-            self.read_xdata(REG_PDEC_DRM_HB, PDEC_DRM_LEN)
+            self.read_xdata(RX_PKT_DRM_HDR, RX_PKT_DRM_LEN)
                 .ok()
-                .and_then(|b| <[u8; PDEC_DRM_LEN]>::try_from(b).ok())
+                .and_then(|b| <[u8; RX_PKT_DRM_LEN]>::try_from(b).ok())
                 .and_then(|arr| decode_drm_infoframe(&arr))
         } else {
             None

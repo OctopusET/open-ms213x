@@ -49,7 +49,7 @@ S-series routing constraints:
 
 ## HDMI RX ACR Recovery and Errata
 
-Sample rate is recovered from 20-bit `REG_PDEC_ACR_CTS` (`0xE390`), `REG_PDEC_ACR_N` (`0xE394`), and raw `locked_tmds` (10 kHz units, never deep-color divided):
+Sample rate is recovered from 20-bit `RX_PKT_ACR_CTS` (`0xE390`), `RX_PKT_ACR_N` (`0xE394`), and raw `locked_tmds` (10 kHz units, never deep-color divided):
 
 ```text
 fs_100hz = (((tmds_10khz * 100) >> 7) * N) / CTS
@@ -69,9 +69,9 @@ fs_100hz = (((tmds_10khz * 100) >> 7) * N) / CTS
 
 ### ACR Errata
 
-1. **Stale latched ACR across silence**: `PDEC_ACR_N`/`CTS` stay latched after audio stops or mode changes. Gate validity on `(REG_PDEC_AUD_STS & 0x80) != 0 || (REG_AUD_FIFO_STS & 0x1F) != 0` (`0xE364` / `0xE27C`). When invalid, program fallback 48 kHz AUPLL (`AUDIO_RATE_FALLBACK = 4800`) while keeping `locked_audio_fs_100hz = 0` so the first real packet forces reconfiguration.
-2. **CTS jitter hysteresis (+/-2%)**: Minor +/-1..2 CTS drift raises `ACR_CTS_CHG_ISTS` (`REG_PDEC_ISTS[22]`). When `ACR_N_CHG_ISTS` is clear, `acr_within_hysteresis()` suppresses AUPLL/FIFO resets if `aud_fs_100hz` is within `+/- ref / 50` of `locked_audio_fs_100hz`. `rx_step_locked()` still polls `REG_AFIFO_ISTS` (`0xEFB0`, mask `0x18`) and resets the FIFO on overflow/underflow.
-3. **High-rate (88.2..192 kHz) FIFO wedge (`0xE27C == 0x1D`)**: `REG_AUD_FIFO_STS[4:0]` can latch `0x1D` (zero fill, permanently wedged) while video and ACR remain valid. When `0x1D` persists for 5 ticks (50 ms), `rx_afifo_wedge_poll()` (`hdmi_rx.c`) performs a non-disruptive PHY CDR kick: write `PHY_MAIN_FSM_OVERRIDE2` (`0x08`) `= 0x0020`, rewrite active EQ preset to ch 0..2 (`0x31`, `0x51`, `0x71`), clear `REG_AFIFO_ICLR` (`0x18`), pulse `hdmi_rx_audio_fifo_reset(1 -> 0)` (`AUD_FIFO_CTRL[0] = 1` + `REG_AUPLL_F0_LATCH[0] = 0` for `delay_units(100)`), then wait 100 ticks (1 s) cooldown.
+1. **Stale latched ACR across silence**: `PDEC_ACR_N`/`CTS` stay latched after audio stops or mode changes. Gate validity on `(RX_PKT_AUD_STS & 0x80) != 0 || (RX_AFIFO_STS & 0x1F) != 0` (`0xE364` / `0xE27C`). When invalid, program fallback 48 kHz AUPLL (`AUDIO_RATE_FALLBACK = 4800`) while keeping `locked_audio_fs_100hz = 0` so the first real packet forces reconfiguration.
+2. **CTS jitter hysteresis (+/-2%)**: Minor +/-1..2 CTS drift raises `RX_IRQ_PKT_CTS_CHG` (`RX_IRQ_PKT_STS[22]`). When `RX_IRQ_PKT_N_CHG` is clear, `acr_within_hysteresis()` suppresses AUPLL/FIFO resets if `aud_fs_100hz` is within `+/- ref / 50` of `locked_audio_fs_100hz`. `rx_step_locked()` still polls `RX_IRQ_AFIFO_STS` (`0xEFB0`, mask `0x18`) and resets the FIFO on overflow/underflow.
+3. **High-rate (88.2..192 kHz) FIFO wedge (`0xE27C == 0x1D`)**: `RX_AFIFO_STS[4:0]` can latch `0x1D` (zero fill, permanently wedged) while video and ACR remain valid. When `0x1D` persists for 5 ticks (50 ms), `rx_afifo_wedge_poll()` (`hdmi_rx.c`) performs a non-disruptive PHY CDR kick: write `PHY_REG_FSM_OVR2` (`0x08`) `= 0x0020`, rewrite active EQ preset to ch 0..2 (`0x31`, `0x51`, `0x71`), clear `RX_IRQ_AFIFO_CLR` (`0x18`), pulse `hdmi_rx_audio_fifo_reset(1 -> 0)` (`AUD_FIFO_CTRL[0] = 1` + `REG_AUPLL_FIFO_EN[0] = 0` for `delay_units(100)`), then wait 100 ticks (1 s) cooldown.
 
 ## AUPLL Clock Generator (`0xFC00..0xFC3B`)
 
@@ -86,7 +86,7 @@ fs_100hz = (((tmds_10khz * 100) >> 7) * N) / CTS
 | `0xFC0F` / `0xFC10` | `REG_AUPLL_FC0F/10` | `0x00`, then `0x01` commit strobe |
 | `0xFC16` | `REG_AUPLL_LOCK` | R/O lock (`0x07` locked; watchdog checks `(val & 0x03) == 0x03`) |
 | `0xFC21..0xFC23` | `CFG_COEF`, `UPD_TIMER` | Loop filter `0x0A`, update timer `0x0300` |
-| `0xFC3B` | `REG_AUPLL_F0_LATCH` | b0 tracks `!fifo_reset` (`0` reset, `1` active) |
+| `0xFC3B` | `REG_AUPLL_FIFO_EN` | b0 tracks `!fifo_reset` (`0` reset, `1` active) |
 
 Rules enforced in `audio_clk_div_config()`:
 - **Never set `0xFC01[4]`**: Unlocks AUPLL (`0xFC16` drops to `0x01`), breaking RX FIFO clocking and HDMI TX CTS. Keep `0xFC01 &= ~0x50` (live `0x06`).
@@ -164,7 +164,7 @@ Enabled by `-Dspdif=true` (`MS_ENABLE_SPDIF_I2S_OUT=1`, `MS_CAP_SPDIF_OUT = 0x02
 
 ### MS2131 Pin 73 (`SPDIFOUT`) Enable Sequence
 
-1. Clear `REG_AUD_SAO_CTRL` (`0xE260[10:1]`, mask `0x000007FE`) to unmask S/PDIF (`[4:1]`) and I2S (`[10:5]`).
+1. Clear `RX_ASAO_CTRL` (`0xE260[10:1]`, mask `0x000007FE`) to unmask S/PDIF (`[4:1]`) and I2S (`[10:5]`).
 2. Keep channel map `0xD097..0xD09A` at reset (`10 32 54 76`); set `0xD0AB = 0x03`, `0xD0AC = 0x00`, `0xD0AA = 0x01`, `0xD09B = 0xFF`, `0xD0A8 = 0x30`, `0xD0A9 = 0x20`, `0xD0A7[7:4] = 0xB`.
 3. Assert reset and power on: `0xF00C &= ~0x20`, `0xF004 |= 0x20`, `0xF005 |= 0x10`, `0xF015 &= ~0x14`.
 4. Move `REG_ASP_CTRL` (`0xD090`) from reset `0x01` to `0x02` (`|= 0x02`, then `&= ~0x01`).

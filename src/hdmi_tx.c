@@ -74,7 +74,7 @@ void hdmi_tx_set_audio_rate(uint8_t iec_fs)
             break;
         }
     }
-    XBYTE[REG_HD_TX_AUDIO_RATE] = (XBYTE[REG_HD_TX_AUDIO_RATE] & 0x80U) | sel;
+    XBYTE[REG_TX_AUD_RATE] = (XBYTE[REG_TX_AUD_RATE] & 0x80U) | sel;
 }
 
 static void tx_send_infoframe(uint8_t type, uint8_t ver, uint8_t len) MS_SAMEBANK
@@ -87,12 +87,12 @@ static void tx_send_infoframe(uint8_t type, uint8_t ver, uint8_t len) MS_SAMEBAN
         sum = (uint8_t)(sum + tx_if_buf[i]);
     sum = (uint8_t)(0U - sum);
 
-    XBYTE[REG_HD_TX_INFO_TYPE] = type;
-    XBYTE[REG_HD_TX_INFO_VER]  = ver;
-    XBYTE[REG_HD_TX_INFO_LEN]  = len;
-    XBYTE[REG_HD_TX_INFO_PACK] = sum;
+    XBYTE[REG_TX_PKT_TYPE] = type;
+    XBYTE[REG_TX_PKT_VER]  = ver;
+    XBYTE[REG_TX_PKT_LEN]  = len;
+    XBYTE[REG_TX_PKT_DATA] = sum;
     for (i = 0U; i < len; i++)
-        XBYTE[REG_HD_TX_INFO_PACK] = tx_if_buf[i];
+        XBYTE[REG_TX_PKT_DATA] = tx_if_buf[i];
 }
 
 static void tx_send_avi(uint8_t tx_cs, uint8_t clamped) MS_SAMEBANK
@@ -100,7 +100,7 @@ static void tx_send_avi(uint8_t tx_cs, uint8_t clamped) MS_SAMEBANK
     uint8_t i;
     uint8_t col;
 
-    XBYTE[REG_HD_TX_SHELL_CTRL] &= (uint8_t)~0x40U;
+    XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x40U;
     for (i = 0U; i < 13U; i++)
         tx_if_buf[i] = 0U;
 
@@ -142,28 +142,28 @@ static void tx_send_avi(uint8_t tx_cs, uint8_t clamped) MS_SAMEBANK
     }
 
     tx_send_infoframe(INFO_TYPE_AVI, 2U, 13U);
-    XBYTE[REG_HD_TX_SHELL_CTRL] |= 0x40U;
+    XBYTE[REG_TX_PKT_CTRL] |= 0x40U;
 }
 
 static void tx_send_audio(void) MS_SAMEBANK
 {
     uint8_t i;
 
-    XBYTE[REG_HD_TX_SHELL_CTRL] &= (uint8_t)~0x20U;
+    XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x20U;
     for (i = 0U; i < 10U; i++)
         tx_if_buf[i] = 0U;
     /* Forward CTA-861 channel count (CC) and speaker allocation (CA); default 2ch. */
     tx_if_buf[0] = (rx_info.audio_channels != 0U) ? (rx_info.audio_channels & 0x07U) : 0x01U;
     tx_if_buf[3] = rx_info.audio_ca;
     tx_send_infoframe(INFO_TYPE_AUDIO, 1U, 10U);
-    XBYTE[REG_HD_TX_SHELL_CTRL] |= 0x20U;
+    XBYTE[REG_TX_PKT_CTRL] |= 0x20U;
 }
 
 static void tx_send_vsif(void) MS_SAMEBANK
 {
     uint8_t i;
 
-    XBYTE[REG_HD_TX_SHELL_CFG] &= (uint8_t)~0x01U;
+    XBYTE[REG_TX_PKT_CFG] &= (uint8_t)~0x01U;
     if (rx_info.video_format == 0U)
         return;
 
@@ -177,13 +177,13 @@ static void tx_send_vsif(void) MS_SAMEBANK
                  ? rx_info.hdmi_vic
                  : (uint8_t)(rx_info.structure_3d << 4);
     tx_send_infoframe(INFO_TYPE_VSIF, 1U, 27U);
-    XBYTE[REG_HD_TX_SHELL_CFG] |= 0x01U;
+    XBYTE[REG_TX_PKT_CFG] |= 0x01U;
 }
 
 static const __code struct reg8_op tx_stop_seq[] = {
-    REG8_SET(REG_HD_TX_SHELL_AVMUTE, 0x06U),
-    REG8_CLR(REG_HD_TX_MISC_CLK, 0x05U),
-    REG8_CLR(REG_HD_TX_MISC_RST, 0x03U),
+    REG8_SET(REG_TX_AVMUTE, 0x06U),
+    REG8_CLR(REG_TX_CLK_EN, 0x05U),
+    REG8_CLR(REG_TX_RST_CTRL, 0x03U),
 };
 
 static const __code struct reg8_op tx_init_seq[] = {
@@ -209,12 +209,12 @@ static const __code struct reg8_op tx_init_seq[] = {
     REG8_W(REG_DDC_TIMING_B, 0x02U),
     REG8_W(REG_DDC_TIMING_B + 1U, 0x34U),
 #endif
-    REG8_W(REG_HD_TX_FD06, 0x55U),
+    REG8_W(REG_TX_FD06, 0x55U),
     REG8_W(REG_SERM_BASE, 0x55U),
     REG8_W(REG_SERIAL_STATUS_EN, 0x0FU),
     REG8_SET(REG_DDC_PAD_F016, 0x40U),
-    REG8_RMW(REG_HD_TX_MISC_ACLK, 0x04U, 0x10U),
-    REG8_SET(REG_HD_TX_FD05, 0x0FU),
+    REG8_RMW(REG_TX_AUD_CLK, 0x04U, 0x10U),
+    REG8_SET(REG_TX_FD05, 0x0FU),
     REG8_SET(REG_SERM_MODE, 0x04U),
 };
 
@@ -233,11 +233,11 @@ static const __code struct tx_phy_band tx_phy_bands[4] = {
 };
 
 static const __code struct reg8_op tx_shell_init_seq[] = {
-    REG8_CLR(REG_HD_TX_MISC_RST, 0x03U),
-    REG8_SET(REG_HD_TX_VOL_CFG0, 0x01U),
-    REG8_SET(REG_HD_TX_SHELL_DC_DBG, 0x01U),
-    REG8_SET(REG_HD_TX_MISC_CLK, 0x05U),
-    REG8_SET(REG_HD_TX_AUDIO_RATE, 0x80U),
+    REG8_CLR(REG_TX_RST_CTRL, 0x03U),
+    REG8_SET(REG_TX_TMDS_CFG, 0x01U),
+    REG8_SET(REG_TX_DC_CTRL, 0x01U),
+    REG8_SET(REG_TX_CLK_EN, 0x05U),
+    REG8_SET(REG_TX_AUD_RATE, 0x80U),
 };
 
 void hdmi_tx_stop(void)
@@ -290,7 +290,7 @@ void hdmi_tx_apply(void)
     uint16_t clk;
     uint8_t band;
 
-    if (rx_state != RX_ST_LOCKED || (XBYTE[REG_HD_TX_SHELL_STATUS] & 0x01U) == 0U)
+    if (rx_state != RX_ST_LOCKED || (XBYTE[REG_TX_STATUS] & 0x01U) == 0U)
         return;
 
     tx_cs = rx_info.color_space;
@@ -349,34 +349,34 @@ void hdmi_tx_apply(void)
     reg_apply_seq(tx_shell_init_seq, REG_SEQ_LEN(tx_shell_init_seq));
 
     if (tx_hdmi != 0U)
-        XBYTE[REG_HD_TX_SHELL_DVI] &= (uint8_t)~0x01U;
+        XBYTE[REG_TX_DVI_MODE] &= (uint8_t)~0x01U;
     else
-        XBYTE[REG_HD_TX_SHELL_DVI] |= 0x01U;
+        XBYTE[REG_TX_DVI_MODE] |= 0x01U;
 
     shell_cs = (tx_cs == HDMI_YCBCR422 && rx_info.color_depth != 0U) ? HDMI_RGB : tx_cs;
-    XBYTE[REG_HD_TX_SHELL_MODE] = (uint8_t)((shell_cs << 6)
-                                            | ((rx_info.color_depth != 0U) ? 0x04U : 0x00U)
-                                            | (rx_info.color_depth & 0x03U));
+    XBYTE[REG_TX_VID_FMT] = (uint8_t)((shell_cs << 6)
+                                      | ((rx_info.color_depth != 0U) ? 0x04U : 0x00U)
+                                      | (rx_info.color_depth & 0x03U));
 
-    XBYTE[REG_HD_TX_MISC_ACLK] &= (uint8_t)~0x03U;
-    XBYTE[REG_HD_TX_AUDIO_CFG] &= (uint8_t)~0x01U;
+    XBYTE[REG_TX_AUD_CLK] &= (uint8_t)~0x03U;
+    XBYTE[REG_TX_AUD_CFG] &= (uint8_t)~0x01U;
     hdmi_tx_set_audio_rate(iec958_fs_code);
-    XBYTE[REG_HD_TX_AUDIO_I2S] &= (uint8_t)~0x30U;
-    XBYTE[REG_HD_TX_AUDIO_CH_EN] = (XBYTE[REG_HD_TX_AUDIO_CH_EN] & 0xF0U)
-                                 | ((rx_info.audio_channels > 1U) ? 0x0FU : 0x01U);
+    XBYTE[REG_TX_AUD_I2S] &= (uint8_t)~0x30U;
+    XBYTE[REG_TX_AUD_CH_MASK] = (XBYTE[REG_TX_AUD_CH_MASK] & 0xF0U)
+                              | ((rx_info.audio_channels > 1U) ? 0x0FU : 0x01U);
 
-    XBYTE[REG_HD_TX_MISC_RST] |= 0x03U;
+    XBYTE[REG_TX_RST_CTRL] |= 0x03U;
 
     if (tx_hdmi != 0U) {
         tx_send_avi(tx_cs, clamped);
         tx_send_audio();
         tx_send_vsif();
     } else {
-        XBYTE[REG_HD_TX_SHELL_CTRL] &= (uint8_t)~0x60U;
-        XBYTE[REG_HD_TX_SHELL_CFG]  &= (uint8_t)~0x01U;
+        XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x60U;
+        XBYTE[REG_TX_PKT_CFG]  &= (uint8_t)~0x01U;
     }
 
-    XBYTE[REG_HD_TX_SHELL_AVMUTE] &= (uint8_t)~0x06U;
+    XBYTE[REG_TX_AVMUTE] &= (uint8_t)~0x06U;
 #if !MS_IS_S_SERIES
     fracpll_pulse_on();
 #endif

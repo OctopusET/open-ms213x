@@ -7,11 +7,11 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::regs::{
-    PDEC_DRM_LEN, REG_HDCP_STS, REG_HDMI_CKM_RESULT, REG_HDMI_STS, REG_HDMI_VM_CFG_CH_0_1,
-    REG_HDMI_VM_CFG_CH_2, REG_MD_HT0, REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL,
-    REG_MD_HTIMING2, REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL, REG_MD_VSC, REG_MD_VTC,
-    REG_MD_VTIMING1, REG_MD_VTIMING2, REG_MD_VTIMING3, REG_MD_VTL, REG_PDEC_AVI_HB,
-    REG_PDEC_AVI_PB, REG_PDEC_GCP_AVMUTE, REG_PDEC_STS, REG_PDEC_VSI_PAYLOAD0, SRC_DETECT_BIT,
+    RX_CLKMON_VAL, RX_HDCP_STS, RX_LINK_STS, RX_MUTE_CH01, RX_MUTE_CH2, RX_PKT_AVI_DATA,
+    RX_PKT_AVI_HDR, RX_PKT_DRM_LEN, RX_PKT_GCP, RX_PKT_STS, RX_PKT_VSI0, RX_TIM_HACT_BLK,
+    RX_TIM_HACT_RAW, RX_TIM_HFP_RAW, RX_TIM_HFP_SYNC, RX_TIM_HPER, RX_TIM_HTOT, RX_TIM_STS,
+    RX_TIM_VACT, RX_TIM_VACT_BLK, RX_TIM_VBACK, RX_TIM_VCNT, RX_TIM_VSC, RX_TIM_VSYNC, RX_TIM_VTOT,
+    SRC_DETECT_BIT,
 };
 
 pub const DRM_INFOFRAME_TYPE: u8 = 0x87;
@@ -63,30 +63,30 @@ impl HdmiRxRegs {
 
         Some(Self {
             src_detect,
-            ckm_result: read_u32(REG_HDMI_CKM_RESULT)?,
-            vm_cfg_ch_0_1: read_u32(REG_HDMI_VM_CFG_CH_0_1)?,
-            vm_cfg_ch_2: read_u32(REG_HDMI_VM_CFG_CH_2)?,
-            hdmi_sts: read_u32(REG_HDMI_STS)?,
-            hdcp_sts: read_u32(REG_HDCP_STS)?,
-            md_ht0: read_u32(REG_MD_HT0)?,
-            md_ht1: read_u32(REG_MD_HT1)?,
-            md_vsc: read_u32(REG_MD_VSC)?,
-            md_vtc: read_u32(REG_MD_VTC)?,
-            md_val: read_u32(REG_MD_VAL)?,
-            md_vtl: read_u32(REG_MD_VTL)?,
-            md_sts: read_u32(REG_MD_STS)?,
-            md_htiming1: read_u32(REG_MD_HTIMING1)?,
-            md_htiming2: read_u32(REG_MD_HTIMING2)?,
-            md_vtiming1: read_u32(REG_MD_VTIMING1)?,
-            md_vtiming2: read_u32(REG_MD_VTIMING2)?,
-            md_vtiming3: read_u32(REG_MD_VTIMING3)?,
-            md_htiming1_ll: read_u32(REG_MD_HTIMING1_LL)?,
-            md_htiming2_ll: read_u32(REG_MD_HTIMING2_LL)?,
-            pdec_sts: read_u32(REG_PDEC_STS)?,
-            pdec_vsi_payload0: read_u32(REG_PDEC_VSI_PAYLOAD0)?,
-            pdec_gcp_avmute: read_u32(REG_PDEC_GCP_AVMUTE)?,
-            pdec_avi_hb: read_u32(REG_PDEC_AVI_HB)?,
-            pdec_avi_pb: read_u32(REG_PDEC_AVI_PB)?,
+            ckm_result: read_u32(RX_CLKMON_VAL)?,
+            vm_cfg_ch_0_1: read_u32(RX_MUTE_CH01)?,
+            vm_cfg_ch_2: read_u32(RX_MUTE_CH2)?,
+            hdmi_sts: read_u32(RX_LINK_STS)?,
+            hdcp_sts: read_u32(RX_HDCP_STS)?,
+            md_ht0: read_u32(RX_TIM_HPER)?,
+            md_ht1: read_u32(RX_TIM_HTOT)?,
+            md_vsc: read_u32(RX_TIM_VSC)?,
+            md_vtc: read_u32(RX_TIM_VCNT)?,
+            md_val: read_u32(RX_TIM_VACT)?,
+            md_vtl: read_u32(RX_TIM_VTOT)?,
+            md_sts: read_u32(RX_TIM_STS)?,
+            md_htiming1: read_u32(RX_TIM_HACT_RAW)?,
+            md_htiming2: read_u32(RX_TIM_HFP_RAW)?,
+            md_vtiming1: read_u32(RX_TIM_VACT_BLK)?,
+            md_vtiming2: read_u32(RX_TIM_VSYNC)?,
+            md_vtiming3: read_u32(RX_TIM_VBACK)?,
+            md_htiming1_ll: read_u32(RX_TIM_HACT_BLK)?,
+            md_htiming2_ll: read_u32(RX_TIM_HFP_SYNC)?,
+            pdec_sts: read_u32(RX_PKT_STS)?,
+            pdec_vsi_payload0: read_u32(RX_PKT_VSI0)?,
+            pdec_gcp_avmute: read_u32(RX_PKT_GCP)?,
+            pdec_avi_hb: read_u32(RX_PKT_AVI_HDR)?,
+            pdec_avi_pb: read_u32(RX_PKT_AVI_DATA)?,
         })
     }
 
@@ -450,11 +450,11 @@ pub struct HdrStaticMetadata {
     pub max_fall: u16,
 }
 
-/// Decode a 32-byte `PDEC_DRM_HB` + `PDEC_DRM_PAYLOAD0..6` snapshot (`0xE4C0..0xE4DF`).
+/// Decode a 32-byte `RX_PKT_DRM_HDR` + `RX_PKT_DRM0..6` snapshot (`0xE4C0..0xE4DF`).
 ///
 /// Verifies version `0x01` (`raw[0]`), length `0x1A` (`raw[1]`, 26 payload bytes), and the
 /// CTA-861 InfoFrame checksum `(0x87 + 0x01 + 0x1A + sum(raw[4..31])) & 0xFF == 0`.
-pub fn decode_drm_infoframe(raw: &[u8; PDEC_DRM_LEN]) -> Option<HdrStaticMetadata> {
+pub fn decode_drm_infoframe(raw: &[u8; RX_PKT_DRM_LEN]) -> Option<HdrStaticMetadata> {
     if raw[0] != DRM_INFOFRAME_VER || raw[1] != DRM_INFOFRAME_LEN {
         return None;
     }
@@ -825,23 +825,23 @@ mod tests {
             buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
         };
         data[usize::from(REG_SRC_DETECT)] = SRC_DETECT_BIT;
-        put_u32(&mut data, REG_HDMI_CKM_RESULT, 0x0003_6301);
-        put_u32(&mut data, REG_HDMI_STS, 0x0F00_4740);
-        put_u32(&mut data, REG_MD_HT0, 0x1680_0000);
-        put_u32(&mut data, REG_MD_HT1, 2200u32 << 16);
-        put_u32(&mut data, REG_MD_VTC, 400_000);
-        put_u32(&mut data, REG_MD_VAL, 1080);
-        put_u32(&mut data, REG_MD_VTL, 1125);
-        put_u32(&mut data, REG_MD_STS, 0x0000_7F07);
-        put_u32(&mut data, REG_MD_HTIMING1, (280u32 << 16) | 1920);
-        put_u32(&mut data, REG_MD_HTIMING2, (44u32 << 16) | 88);
-        put_u32(&mut data, REG_MD_VTIMING1, (45u32 << 16) | 1080);
-        put_u32(&mut data, REG_MD_VTIMING2, (5u32 << 16) | 4);
-        put_u32(&mut data, REG_MD_VTIMING3, 36);
-        put_u32(&mut data, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
-        put_u32(&mut data, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
-        put_u32(&mut data, REG_PDEC_AVI_HB, 0x00E5_0D02);
-        put_u32(&mut data, REG_PDEC_AVI_PB, 0x1000_6812);
+        put_u32(&mut data, RX_CLKMON_VAL, 0x0003_6301);
+        put_u32(&mut data, RX_LINK_STS, 0x0F00_4740);
+        put_u32(&mut data, RX_TIM_HPER, 0x1680_0000);
+        put_u32(&mut data, RX_TIM_HTOT, 2200u32 << 16);
+        put_u32(&mut data, RX_TIM_VCNT, 400_000);
+        put_u32(&mut data, RX_TIM_VACT, 1080);
+        put_u32(&mut data, RX_TIM_VTOT, 1125);
+        put_u32(&mut data, RX_TIM_STS, 0x0000_7F07);
+        put_u32(&mut data, RX_TIM_HACT_RAW, (280u32 << 16) | 1920);
+        put_u32(&mut data, RX_TIM_HFP_RAW, (44u32 << 16) | 88);
+        put_u32(&mut data, RX_TIM_VACT_BLK, (45u32 << 16) | 1080);
+        put_u32(&mut data, RX_TIM_VSYNC, (5u32 << 16) | 4);
+        put_u32(&mut data, RX_TIM_VBACK, 36);
+        put_u32(&mut data, RX_TIM_HACT_BLK, (280u32 << 16) | 1920);
+        put_u32(&mut data, RX_TIM_HFP_SYNC, (44u32 << 16) | 88);
+        put_u32(&mut data, RX_PKT_AVI_HDR, 0x00E5_0D02);
+        put_u32(&mut data, RX_PKT_AVI_DATA, 0x1000_6812);
 
         let regs = HdmiRxRegs::from_xdata_slice(0, &data, Some(data[usize::from(REG_SRC_DETECT)]))
             .unwrap();
@@ -942,7 +942,7 @@ mod tests {
     fn decode_drm_infoframe_silicon_capture_and_full_hdr10_metadata() {
         // Exact MS2130 silicon capture from 0xE4C0..0xE4DF during live HDR10 output:
         // ver=0x01, len=0x1A, checksum=0x5C, eotf=0x02 (PQ/HDR10), metadata_id=0x00 (Type 1).
-        let mut raw = [0u8; PDEC_DRM_LEN];
+        let mut raw = [0u8; RX_PKT_DRM_LEN];
         raw[0..16].copy_from_slice(&[
             0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x00,
@@ -961,7 +961,7 @@ mod tests {
         assert_eq!(hdr.max_fall, 0);
 
         // Full CTA-861-G Static Metadata Type 1 with Display P3 / BT.2020 primaries + luminance.
-        let mut full = [0u8; PDEC_DRM_LEN];
+        let mut full = [0u8; RX_PKT_DRM_LEN];
         full[0] = 0x01;
         full[1] = 0x1A;
         full[5] = 0x02; // PQ
@@ -1006,7 +1006,7 @@ mod tests {
             (3, HdrEotf::Hlg),
             (5, HdrEotf::Unknown(5)),
         ] {
-            let mut v = [0u8; PDEC_DRM_LEN];
+            let mut v = [0u8; RX_PKT_DRM_LEN];
             v[0] = 0x01;
             v[1] = 0x1A;
             v[5] = code;
@@ -1021,7 +1021,7 @@ mod tests {
             assert_eq!(d.eotf.to_raw(), code);
         }
 
-        assert_eq!(decode_drm_infoframe(&[0u8; PDEC_DRM_LEN]), None);
+        assert_eq!(decode_drm_infoframe(&[0u8; RX_PKT_DRM_LEN]), None);
         let mut bad_ver = raw;
         bad_ver[0] = 0x02;
         assert_eq!(decode_drm_infoframe(&bad_ver), None);

@@ -1545,11 +1545,11 @@ mod tests {
     use ms213x_hid::MockTransport;
     use ms213x_proto::chip::ChipModel;
     use ms213x_proto::regs::{
-        REG_AUD_CTRL, REG_PDEC_STS, REG_V3_AUD_MIX_COEFF, REG_V3_CAP_MODE, REG_V3_CLK_EN_1,
-        REG_V3_MJPEG_BASE, REG_V3_PATH_FLAGS, REG_V3_RST_CTRL_0, REG_V3_RST_CTRL_1,
-        REG_V3_S1_OUT_H, REG_V3_S1_OUT_W, REG_V3_S2_H_CTRL, REG_V3_S2_OUT_H, REG_V3_S2_OUT_W,
-        REG_V3_S2_V_CTRL, REG_V3_SCALE_WIN_H, REG_V3_SCALE_WIN_W, REG_V3_SCALER_IN_H,
-        REG_V3_SCALER_IN_W, REG_V3_UAC_RATE_BASE, SFR_SPIM_CFG,
+        REG_AUD_CTRL, REG_V3_AUD_MIX_COEFF, REG_V3_CAP_MODE, REG_V3_CLK_EN_1, REG_V3_MJPEG_BASE,
+        REG_V3_PATH_FLAGS, REG_V3_RST_CTRL_0, REG_V3_RST_CTRL_1, REG_V3_S1_OUT_H, REG_V3_S1_OUT_W,
+        REG_V3_S2_H_CTRL, REG_V3_S2_OUT_H, REG_V3_S2_OUT_W, REG_V3_S2_V_CTRL, REG_V3_SCALE_WIN_H,
+        REG_V3_SCALE_WIN_W, REG_V3_SCALER_IN_H, REG_V3_SCALER_IN_W, REG_V3_UAC_RATE_BASE,
+        RX_PKT_STS, SFR_SPIM_CFG,
     };
 
     #[test]
@@ -1572,7 +1572,7 @@ mod tests {
         mock.xdata_mut()[usize::from(REG_V3_RST_CTRL_0)] = 0xFF;
         mock.xdata_mut()[usize::from(REG_V3_RST_CTRL_1)] = 0x7B;
         mock.xdata_mut()[usize::from(REG_V3_PATH_FLAGS)] = 0x06;
-        mock.xdata_mut()[usize::from(REG_PDEC_STS)..usize::from(REG_PDEC_STS) + 4]
+        mock.xdata_mut()[usize::from(RX_PKT_STS)..usize::from(RX_PKT_STS) + 4]
             .copy_from_slice(&(1u32 << 28).to_le_bytes());
         mock.xdata_mut()[usize::from(REG_V3_S2_OUT_W)..usize::from(REG_V3_S2_OUT_W) + 2]
             .copy_from_slice(&640u16.to_le_bytes());
@@ -2054,12 +2054,11 @@ mod tests {
     fn format_live_status_displays_hdr_line_concise_and_with_luminance_and_json() {
         use ms213x_proto::hdmi::{DRM_INFOFRAME_TYPE, HdrEotf, MD_STS_SYNC_VALID};
         use ms213x_proto::regs::{
-            PDEC_DRM_LEN, REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2,
-            REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL, REG_MD_VTIMING1, REG_MD_VTL,
-            REG_PDEC_DRM_HB,
+            RX_PKT_DRM_HDR, RX_PKT_DRM_LEN, RX_TIM_HACT_BLK, RX_TIM_HACT_RAW, RX_TIM_HFP_RAW,
+            RX_TIM_HFP_SYNC, RX_TIM_HTOT, RX_TIM_STS, RX_TIM_VACT, RX_TIM_VACT_BLK, RX_TIM_VTOT,
         };
 
-        let make_locked = |drm: &[u8; PDEC_DRM_LEN]| -> LiveStatus {
+        let make_locked = |drm: &[u8; RX_PKT_DRM_LEN]| -> LiveStatus {
             let mut mock = MockTransport::for_model(ChipModel::Ms2130);
             let put_u32 = |x: &mut [u8], addr: u16, val: u32| {
                 let off = usize::from(addr);
@@ -2067,36 +2066,36 @@ mod tests {
             };
             {
                 let x = mock.xdata_mut();
-                put_u32(x, REG_MD_STS, MD_STS_SYNC_VALID);
-                put_u32(x, REG_MD_HT1, 2200u32 << 16);
-                put_u32(x, REG_MD_HTIMING1, (280u32 << 16) | 1920);
-                put_u32(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
-                put_u32(x, REG_MD_HTIMING2, (44u32 << 16) | 88);
-                put_u32(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
-                put_u32(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
-                put_u32(x, REG_MD_VAL, 1080);
-                put_u32(x, REG_MD_VTL, 1125);
-                x[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + PDEC_DRM_LEN]
+                put_u32(x, RX_TIM_STS, MD_STS_SYNC_VALID);
+                put_u32(x, RX_TIM_HTOT, 2200u32 << 16);
+                put_u32(x, RX_TIM_HACT_RAW, (280u32 << 16) | 1920);
+                put_u32(x, RX_TIM_HACT_BLK, (280u32 << 16) | 1920);
+                put_u32(x, RX_TIM_HFP_RAW, (44u32 << 16) | 88);
+                put_u32(x, RX_TIM_HFP_SYNC, (44u32 << 16) | 88);
+                put_u32(x, RX_TIM_VACT_BLK, (45u32 << 16) | 1080);
+                put_u32(x, RX_TIM_VACT, 1080);
+                put_u32(x, RX_TIM_VTOT, 1125);
+                x[usize::from(RX_PKT_DRM_HDR)..usize::from(RX_PKT_DRM_HDR) + RX_PKT_DRM_LEN]
                     .copy_from_slice(drm);
             }
             let mut dev = Device::probe(mock).unwrap();
             dev.read_status().unwrap()
         };
 
-        let sdr_st = make_locked(&[0u8; PDEC_DRM_LEN]);
+        let sdr_st = make_locked(&[0u8; RX_PKT_DRM_LEN]);
         assert_eq!(sdr_st.hdr, None);
         assert!(!format_live_status(&sdr_st).contains("HDR:"));
         let sdr_json = serde_json::to_value(&sdr_st).unwrap();
         assert!(sdr_json.get("hdr").is_none());
 
-        let mut concise = [0u8; PDEC_DRM_LEN];
+        let mut concise = [0u8; RX_PKT_DRM_LEN];
         concise[0..6].copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
         let concise_st = make_locked(&concise);
         assert_eq!(concise_st.hdr.unwrap().eotf, HdrEotf::Pq);
         let concise_txt = format_live_status(&concise_st);
         assert!(concise_txt.contains("HDR:          PQ/HDR10 (metadata=Type1)\n"));
 
-        let mut full = [0u8; PDEC_DRM_LEN];
+        let mut full = [0u8; RX_PKT_DRM_LEN];
         full[0] = 0x01;
         full[1] = 0x1A;
         full[5] = 0x02;
@@ -2133,16 +2132,16 @@ mod tests {
         };
         {
             let x = expired_mock.xdata_mut();
-            put_u32(x, REG_MD_STS, MD_STS_SYNC_VALID);
-            put_u32(x, REG_MD_HT1, 2200u32 << 16);
-            put_u32(x, REG_MD_HTIMING1, (280u32 << 16) | 1920);
-            put_u32(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
-            put_u32(x, REG_MD_HTIMING2, (44u32 << 16) | 88);
-            put_u32(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
-            put_u32(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
-            put_u32(x, REG_MD_VAL, 1080);
-            put_u32(x, REG_MD_VTL, 1125);
-            x[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + PDEC_DRM_LEN]
+            put_u32(x, RX_TIM_STS, MD_STS_SYNC_VALID);
+            put_u32(x, RX_TIM_HTOT, 2200u32 << 16);
+            put_u32(x, RX_TIM_HACT_RAW, (280u32 << 16) | 1920);
+            put_u32(x, RX_TIM_HACT_BLK, (280u32 << 16) | 1920);
+            put_u32(x, RX_TIM_HFP_RAW, (44u32 << 16) | 88);
+            put_u32(x, RX_TIM_HFP_SYNC, (44u32 << 16) | 88);
+            put_u32(x, RX_TIM_VACT_BLK, (45u32 << 16) | 1080);
+            put_u32(x, RX_TIM_VACT, 1080);
+            put_u32(x, RX_TIM_VTOT, 1125);
+            x[usize::from(RX_PKT_DRM_HDR)..usize::from(RX_PKT_DRM_HDR) + RX_PKT_DRM_LEN]
                 .copy_from_slice(&concise);
             let tm = usize::from(XRAM_TELEMETRY_BASE);
             x[tm..tm + 2].copy_from_slice(&TELEMETRY_MAGIC);
@@ -2350,12 +2349,11 @@ mod tests {
     fn format_telemetry_snapshot_and_live_status_render_rich_hdmi_diag_and_stream_counters() {
         use ms213x_proto::hdmi::MD_STS_SYNC_VALID;
         use ms213x_proto::regs::{
-            REG_AUD_FIFO_STS, REG_HDMI_CKM_RESULT, REG_HDMI_STS, REG_MD_HT1, REG_MD_HTIMING1,
-            REG_MD_HTIMING1_LL, REG_MD_HTIMING2, REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL,
-            REG_MD_VTIMING1, REG_MD_VTL, REG_PDEC_ACR_CTS, REG_PDEC_ACR_N, REG_PDEC_AUD_STS,
-            REG_PDEC_AVI_HB, REG_PDEC_AVI_PB, REG_PDEC_GCP_AVMUTE, REG_PDEC_VSI_PAYLOAD0,
-            TELEMETRY_EXT_MAGIC, TELEMETRY_EXT_VER, TELEMETRY_MAGIC, TELEMETRY_VER,
-            XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_EXT_BASE,
+            RX_AFIFO_STS, RX_CLKMON_VAL, RX_LINK_STS, RX_PKT_ACR_CTS, RX_PKT_ACR_N, RX_PKT_AUD_STS,
+            RX_PKT_AVI_DATA, RX_PKT_AVI_HDR, RX_PKT_GCP, RX_PKT_VSI0, RX_TIM_HACT_BLK,
+            RX_TIM_HACT_RAW, RX_TIM_HFP_RAW, RX_TIM_HFP_SYNC, RX_TIM_HTOT, RX_TIM_STS, RX_TIM_VACT,
+            RX_TIM_VACT_BLK, RX_TIM_VTOT, TELEMETRY_EXT_MAGIC, TELEMETRY_EXT_VER, TELEMETRY_MAGIC,
+            TELEMETRY_VER, XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_EXT_BASE,
         };
 
         let mut mock = MockTransport::for_model(ChipModel::Ms2131s);
@@ -2366,21 +2364,21 @@ mod tests {
         {
             let x = mock.xdata_mut();
             // Locked 1080p60 10-bit Deep Color YCbCr 4:4:4 BT.2020 Full Range, 16:9, Game ITC, VSI 4K VIC 1
-            put_u32(x, REG_HDMI_CKM_RESULT, 0x0002_7BC1); // ~185.68 MHz TMDS
-            put_u32(x, REG_HDMI_STS, 0x5200_0752); // 10bpc +H+V
-            put_u32(x, REG_MD_STS, MD_STS_SYNC_VALID);
-            put_u32(x, REG_MD_HT1, 2750u32 << 16);
-            put_u32(x, REG_MD_HTIMING1, (350u32 << 16) | 2400);
-            put_u32(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
-            put_u32(x, REG_MD_HTIMING2, (55u32 << 16) | 110);
-            put_u32(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
-            put_u32(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
-            put_u32(x, REG_MD_VAL, 1080);
-            put_u32(x, REG_MD_VTL, 1125);
-            put_u32(x, REG_PDEC_GCP_AVMUTE, 0x0000_0050);
+            put_u32(x, RX_CLKMON_VAL, 0x0002_7BC1); // ~185.68 MHz TMDS
+            put_u32(x, RX_LINK_STS, 0x5200_0752); // 10bpc +H+V
+            put_u32(x, RX_TIM_STS, MD_STS_SYNC_VALID);
+            put_u32(x, RX_TIM_HTOT, 2750u32 << 16);
+            put_u32(x, RX_TIM_HACT_RAW, (350u32 << 16) | 2400);
+            put_u32(x, RX_TIM_HACT_BLK, (280u32 << 16) | 1920);
+            put_u32(x, RX_TIM_HFP_RAW, (55u32 << 16) | 110);
+            put_u32(x, RX_TIM_HFP_SYNC, (44u32 << 16) | 88);
+            put_u32(x, RX_TIM_VACT_BLK, (45u32 << 16) | 1080);
+            put_u32(x, RX_TIM_VACT, 1080);
+            put_u32(x, RX_TIM_VTOT, 1125);
+            put_u32(x, RX_PKT_GCP, 0x0000_0050);
             put_u32(
                 x,
-                REG_PDEC_AVI_PB,
+                RX_PKT_AVI_DATA,
                 2u32 | (2u32 << 5)
                     | (2u32 << 12)
                     | (3u32 << 14)
@@ -2388,12 +2386,12 @@ mod tests {
                     | (1u32 << 23)
                     | (16u32 << 24),
             );
-            put_u32(x, REG_PDEC_AVI_HB, (3u32 << 28) | (1u32 << 30));
-            put_u32(x, REG_PDEC_VSI_PAYLOAD0, (1u32 << 5) | (1u32 << 8));
-            put_u32(x, REG_AUD_FIFO_STS, 0x06);
-            put_u32(x, REG_PDEC_AUD_STS, 0x81);
-            put_u32(x, REG_PDEC_ACR_N, 6144);
-            put_u32(x, REG_PDEC_ACR_CTS, 185_625);
+            put_u32(x, RX_PKT_AVI_HDR, (3u32 << 28) | (1u32 << 30));
+            put_u32(x, RX_PKT_VSI0, (1u32 << 5) | (1u32 << 8));
+            put_u32(x, RX_AFIFO_STS, 0x06);
+            put_u32(x, RX_PKT_AUD_STS, 0x81);
+            put_u32(x, RX_PKT_ACR_N, 6144);
+            put_u32(x, RX_PKT_ACR_CTS, 185_625);
 
             // TM mirror (0x1F20..0x1F3F)
             let tm = usize::from(XRAM_TELEMETRY_BASE);

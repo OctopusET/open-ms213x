@@ -669,7 +669,7 @@ void edid_filter_on_runtime_cmd(uint8_t action, uint8_t hold_ticks)
 
 void edid_task(void)
 {
-    uint8_t sink_hpd = (XBYTE[REG_HD_TX_SHELL_STATUS] & 0x01U) ? 1U : 0U;
+    uint8_t sink_hpd = (XBYTE[REG_TX_STATUS] & 0x01U) ? 1U : 0U;
     uint8_t src_det;
     uint8_t ok;
 

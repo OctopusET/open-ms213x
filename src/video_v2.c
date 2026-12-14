@@ -720,19 +720,19 @@ static void capture_restart(void) MS_SAMEBANK
     reg_apply_seq(cap_v2_resume_tail_seq, REG_SEQ_LEN(cap_v2_resume_tail_seq));
 }
 
-/* Poll DWC HDMI RX PDEC_ISTS bit 18 (AVI InfoFrame arrival, once per input frame). */
+/* Poll HDMI RX packet IRQ bit 18 (AVI InfoFrame arrival, once per input frame). */
 static uint8_t gl_avi_event(void) MS_SAMEBANK
 {
     uint8_t hit;
 
     EA = 0;
-    (void)XBYTE[REG_PDEC_ISTS];
-    hit = XBYTE[REG_PDEC_ISTS + 2U] & 0x04U;
+    (void)XBYTE[RX_IRQ_PKT_STS];
+    hit = XBYTE[RX_IRQ_PKT_STS + 2U] & 0x04U;
     if (hit != 0U) {
-        XBYTE[REG_PDEC_ICLR]      = 0x00U;
-        XBYTE[REG_PDEC_ICLR + 1U] = 0x00U;
-        XBYTE[REG_PDEC_ICLR + 2U] = 0x04U;
-        XBYTE[REG_PDEC_ICLR + 3U] = 0x00U;
+        XBYTE[RX_IRQ_PKT_CLR]      = 0x00U;
+        XBYTE[RX_IRQ_PKT_CLR + 1U] = 0x00U;
+        XBYTE[RX_IRQ_PKT_CLR + 2U] = 0x04U;
+        XBYTE[RX_IRQ_PKT_CLR + 3U] = 0x00U;
     }
     EA = 1;
     return hit;
@@ -884,9 +884,9 @@ static uint8_t video_genlock_poll(void) MS_SAMEBANK
 
     uf = dwc3_soffn();
     EA = 0;
-    vtc_lo = (uint16_t)XBYTE[REG_MD_VTC] | ((uint16_t)XBYTE[REG_MD_VTC + 1U] << 8);
-    vtc_hi = XBYTE[REG_MD_VTC + 2U];
-    (void)XBYTE[REG_MD_VTC + 3U];
+    vtc_lo = (uint16_t)XBYTE[RX_TIM_VCNT] | ((uint16_t)XBYTE[RX_TIM_VCNT + 1U] << 8);
+    vtc_hi = XBYTE[RX_TIM_VCNT + 2U];
+    (void)XBYTE[RX_TIM_VCNT + 3U];
     EA = 1;
 
     if (gl_flags == 0U) {

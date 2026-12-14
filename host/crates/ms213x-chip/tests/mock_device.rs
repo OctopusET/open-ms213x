@@ -17,14 +17,14 @@ use ms213x_proto::image::{
     OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END, V3_BANKED_CODE_LEN, V3_TRAILER_END, compute_header_sum,
 };
 use ms213x_proto::regs::{
-    REG_AUD_CTRL, REG_EDID_GATE, REG_HD_TX_SHELL_STATUS, REG_HDMI_CKM_RESULT, REG_HDMI_STS,
-    REG_MD_HT0, REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2,
-    REG_MD_HTIMING2_LL, REG_MD_STS, REG_MD_VAL, REG_MD_VTC, REG_MD_VTIMING1, REG_MD_VTIMING2,
-    REG_MD_VTIMING3, REG_MD_VTL, REG_PDEC_AVI_HB, REG_PDEC_AVI_PB, REG_PIN_MUX, REG_SRC_DETECT,
-    REG_V3_AUD_MIX_COEFF, REG_V3_CLK_EN_1, REG_V3_OTG_HSYNC, REG_V3_OTG_HTOTAL, REG_V3_OTG_VSYNC,
-    REG_V3_OTG_VTOTAL, REG_V3_OUT_FMT_0, REG_V3_OUT_FMT_1, REG_V3_PATH_FLAGS, REG_V3_RST_CTRL_0,
-    REG_V3_RST_CTRL_1, REG_V3_S2_H_CTRL, REG_V3_S2_OUT_H, REG_V3_S2_OUT_W, REG_V3_S2_V_CTRL,
-    REG_V3_UAC_RATE_BASE, SFR_SPIM_CFG, SRC_DETECT_BIT, V3_AUD_COEFF_2CH,
+    REG_AUD_CTRL, REG_EDID_GATE, REG_PIN_MUX, REG_SRC_DETECT, REG_TX_STATUS, REG_V3_AUD_MIX_COEFF,
+    REG_V3_CLK_EN_1, REG_V3_OTG_HSYNC, REG_V3_OTG_HTOTAL, REG_V3_OTG_VSYNC, REG_V3_OTG_VTOTAL,
+    REG_V3_OUT_FMT_0, REG_V3_OUT_FMT_1, REG_V3_PATH_FLAGS, REG_V3_RST_CTRL_0, REG_V3_RST_CTRL_1,
+    REG_V3_S2_H_CTRL, REG_V3_S2_OUT_H, REG_V3_S2_OUT_W, REG_V3_S2_V_CTRL, REG_V3_UAC_RATE_BASE,
+    RX_CLKMON_VAL, RX_LINK_STS, RX_PKT_AVI_DATA, RX_PKT_AVI_HDR, RX_TIM_HACT_BLK, RX_TIM_HACT_RAW,
+    RX_TIM_HFP_RAW, RX_TIM_HFP_SYNC, RX_TIM_HPER, RX_TIM_HTOT, RX_TIM_STS, RX_TIM_VACT,
+    RX_TIM_VACT_BLK, RX_TIM_VBACK, RX_TIM_VCNT, RX_TIM_VSYNC, RX_TIM_VTOT, SFR_SPIM_CFG,
+    SRC_DETECT_BIT, V3_AUD_COEFF_2CH,
 };
 use ms213x_proto::wire::{
     Framing, OP_BULK_FLASH_ARM, OP_FLASH_SIZE, OP_READ_FLASH_8, OP_READ_FLASH_BURST, ReadOnlyCmd,
@@ -222,25 +222,25 @@ fn replay_synthetic_ms2131_1080p60_and_edid_scan() {
     let mut xdata = vec![0u8; 0x10000];
     xdata[0xFF00..0xFF03].copy_from_slice(&[0xA7, 0x13, 0x0A]);
     xdata[usize::from(REG_SRC_DETECT)] = SRC_DETECT_BIT;
-    put_u32_le(&mut xdata, REG_HDMI_CKM_RESULT, 0x0003_6301);
-    put_u32_le(&mut xdata, REG_HDMI_STS, 0x0F00_4740);
-    put_u32_le(&mut xdata, REG_MD_HT0, 0x1680_0000);
-    put_u32_le(&mut xdata, REG_MD_HT1, 2200u32 << 16);
-    put_u32_le(&mut xdata, REG_MD_VTC, 400_000);
-    put_u32_le(&mut xdata, REG_MD_VAL, 1080);
-    put_u32_le(&mut xdata, REG_MD_VTL, 1125);
-    put_u32_le(&mut xdata, REG_MD_STS, 0x0000_7F07);
-    put_u32_le(&mut xdata, REG_MD_HTIMING1, (280u32 << 16) | 1920);
-    put_u32_le(&mut xdata, REG_MD_HTIMING2, (44u32 << 16) | 88);
-    put_u32_le(&mut xdata, REG_MD_VTIMING1, (45u32 << 16) | 1080);
-    put_u32_le(&mut xdata, REG_MD_VTIMING2, (5u32 << 16) | 4);
-    put_u32_le(&mut xdata, REG_MD_VTIMING3, 36);
-    put_u32_le(&mut xdata, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
-    put_u32_le(&mut xdata, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
-    put_u32_le(&mut xdata, REG_PDEC_AVI_HB, 0x00E5_0D02);
-    put_u32_le(&mut xdata, REG_PDEC_AVI_PB, 0x1000_6812);
+    put_u32_le(&mut xdata, RX_CLKMON_VAL, 0x0003_6301);
+    put_u32_le(&mut xdata, RX_LINK_STS, 0x0F00_4740);
+    put_u32_le(&mut xdata, RX_TIM_HPER, 0x1680_0000);
+    put_u32_le(&mut xdata, RX_TIM_HTOT, 2200u32 << 16);
+    put_u32_le(&mut xdata, RX_TIM_VCNT, 400_000);
+    put_u32_le(&mut xdata, RX_TIM_VACT, 1080);
+    put_u32_le(&mut xdata, RX_TIM_VTOT, 1125);
+    put_u32_le(&mut xdata, RX_TIM_STS, 0x0000_7F07);
+    put_u32_le(&mut xdata, RX_TIM_HACT_RAW, (280u32 << 16) | 1920);
+    put_u32_le(&mut xdata, RX_TIM_HFP_RAW, (44u32 << 16) | 88);
+    put_u32_le(&mut xdata, RX_TIM_VACT_BLK, (45u32 << 16) | 1080);
+    put_u32_le(&mut xdata, RX_TIM_VSYNC, (5u32 << 16) | 4);
+    put_u32_le(&mut xdata, RX_TIM_VBACK, 36);
+    put_u32_le(&mut xdata, RX_TIM_HACT_BLK, (280u32 << 16) | 1920);
+    put_u32_le(&mut xdata, RX_TIM_HFP_SYNC, (44u32 << 16) | 88);
+    put_u32_le(&mut xdata, RX_PKT_AVI_HDR, 0x00E5_0D02);
+    put_u32_le(&mut xdata, RX_PKT_AVI_DATA, 0x1000_6812);
     // HDMI TX loop-out shell status: sink HPD high (bit 0).
-    xdata[usize::from(REG_HD_TX_SHELL_STATUS)] = 0x01;
+    xdata[usize::from(REG_TX_STATUS)] = 0x01;
     // Loop-out in-RAM EDID buffer inside XDATA 0x2000..0x2900.
     xdata[0x22F0..0x22F0 + OPEN_OMS_EDID.len()].copy_from_slice(&OPEN_OMS_EDID);
 
@@ -825,12 +825,11 @@ fn v2_mjpeg_f800_pipeline_lag_double_request_decodes_true_enc_size() {
 fn v3_live_hdmi_fixes_clock_gated_mjpeg_stale_acr_dual_pixel_and_uac() {
     use ms213x_proto::audio::IEC958_FS_48000;
     use ms213x_proto::regs::{
-        REG_AUD_CTRL, REG_AUD_FIFO_STS, REG_HDMI_CKM_RESULT, REG_PDEC_ACR_CTS, REG_PDEC_ACR_N,
-        REG_PDEC_AUD_STS, REG_V3_AUD_MIX_COEFF, REG_V3_CAP_MODE, REG_V3_CLK_EN_1,
-        REG_V3_MJPEG_BASE, REG_V3_PATH_FLAGS, REG_V3_RST_CTRL_0, REG_V3_RST_CTRL_1,
-        REG_V3_S1_OUT_H, REG_V3_S1_OUT_W, REG_V3_S2_H_CTRL, REG_V3_S2_OUT_H, REG_V3_S2_OUT_W,
-        REG_V3_S2_V_CTRL, REG_V3_SCALE_WIN_H, REG_V3_SCALE_WIN_W, REG_V3_SCALER_IN_H,
-        REG_V3_SCALER_IN_W, REG_V3_UAC_RATE_BASE,
+        REG_AUD_CTRL, REG_V3_AUD_MIX_COEFF, REG_V3_CAP_MODE, REG_V3_CLK_EN_1, REG_V3_MJPEG_BASE,
+        REG_V3_PATH_FLAGS, REG_V3_RST_CTRL_0, REG_V3_RST_CTRL_1, REG_V3_S1_OUT_H, REG_V3_S1_OUT_W,
+        REG_V3_S2_H_CTRL, REG_V3_S2_OUT_H, REG_V3_S2_OUT_W, REG_V3_S2_V_CTRL, REG_V3_SCALE_WIN_H,
+        REG_V3_SCALE_WIN_W, REG_V3_SCALER_IN_H, REG_V3_SCALER_IN_W, REG_V3_UAC_RATE_BASE,
+        RX_AFIFO_STS, RX_CLKMON_VAL, RX_PKT_ACR_CTS, RX_PKT_ACR_N, RX_PKT_AUD_STS,
     };
 
     // 1. Stopped V3 with stuck 0x01 and 0xFF in 0xFE00..0xFE6F + stale ACR at 640x480.
@@ -843,15 +842,15 @@ fn v3_live_hdmi_fixes_clock_gated_mjpeg_stale_acr_dual_pixel_and_uac() {
             .fill(stuck);
         // 640x480 TMDS (0x000310CD -> 25.21 MHz) with stale ACR (N=6144, CTS=148502),
         // E27C=0x00, E364=0x01 (audio inactive).
-        mock.xdata_mut()[usize::from(REG_HDMI_CKM_RESULT)..usize::from(REG_HDMI_CKM_RESULT) + 4]
+        mock.xdata_mut()[usize::from(RX_CLKMON_VAL)..usize::from(RX_CLKMON_VAL) + 4]
             .copy_from_slice(&0x0003_10CDu32.to_le_bytes());
-        mock.xdata_mut()[usize::from(REG_AUD_FIFO_STS)..usize::from(REG_AUD_FIFO_STS) + 4]
+        mock.xdata_mut()[usize::from(RX_AFIFO_STS)..usize::from(RX_AFIFO_STS) + 4]
             .copy_from_slice(&0u32.to_le_bytes());
-        mock.xdata_mut()[usize::from(REG_PDEC_AUD_STS)..usize::from(REG_PDEC_AUD_STS) + 4]
+        mock.xdata_mut()[usize::from(RX_PKT_AUD_STS)..usize::from(RX_PKT_AUD_STS) + 4]
             .copy_from_slice(&0x01u32.to_le_bytes());
-        mock.xdata_mut()[usize::from(REG_PDEC_ACR_CTS)..usize::from(REG_PDEC_ACR_CTS) + 4]
+        mock.xdata_mut()[usize::from(RX_PKT_ACR_CTS)..usize::from(RX_PKT_ACR_CTS) + 4]
             .copy_from_slice(&148_502u32.to_le_bytes());
-        mock.xdata_mut()[usize::from(REG_PDEC_ACR_N)..usize::from(REG_PDEC_ACR_N) + 4]
+        mock.xdata_mut()[usize::from(RX_PKT_ACR_N)..usize::from(RX_PKT_ACR_N) + 4]
             .copy_from_slice(&6144u32.to_le_bytes());
 
         let mut dev = Device::probe(mock).unwrap();
@@ -882,15 +881,15 @@ fn v3_live_hdmi_fixes_clock_gated_mjpeg_stale_acr_dual_pixel_and_uac() {
         x[usize::from(REG_V3_RST_CTRL_1)] = 0x7B;
 
         // Live 1080p60 TMDS (0x000362FF -> 148.53 MHz) + 48 kHz PCM (E364=0x81, E27C=0x06).
-        x[usize::from(REG_HDMI_CKM_RESULT)..usize::from(REG_HDMI_CKM_RESULT) + 4]
+        x[usize::from(RX_CLKMON_VAL)..usize::from(RX_CLKMON_VAL) + 4]
             .copy_from_slice(&0x0003_62FFu32.to_le_bytes());
-        x[usize::from(REG_AUD_FIFO_STS)..usize::from(REG_AUD_FIFO_STS) + 4]
+        x[usize::from(RX_AFIFO_STS)..usize::from(RX_AFIFO_STS) + 4]
             .copy_from_slice(&0x06u32.to_le_bytes());
-        x[usize::from(REG_PDEC_AUD_STS)..usize::from(REG_PDEC_AUD_STS) + 4]
+        x[usize::from(RX_PKT_AUD_STS)..usize::from(RX_PKT_AUD_STS) + 4]
             .copy_from_slice(&0x81u32.to_le_bytes());
-        x[usize::from(REG_PDEC_ACR_CTS)..usize::from(REG_PDEC_ACR_CTS) + 4]
+        x[usize::from(RX_PKT_ACR_CTS)..usize::from(RX_PKT_ACR_CTS) + 4]
             .copy_from_slice(&148_500u32.to_le_bytes());
-        x[usize::from(REG_PDEC_ACR_N)..usize::from(REG_PDEC_ACR_N) + 4]
+        x[usize::from(RX_PKT_ACR_N)..usize::from(RX_PKT_ACR_N) + 4]
             .copy_from_slice(&6144u32.to_le_bytes());
 
         // UAC Alt 3: 48 kHz / 16-bit / 6-ch.
@@ -1581,8 +1580,8 @@ fn read_status_decodes_telemetry_mirror_and_stays_readonly_on_stock_and_open() {
 fn read_status_decodes_hdr_drm_infoframe_when_locked_only() {
     use ms213x_proto::hdmi::{HdrEotf, MD_STS_SYNC_VALID};
     use ms213x_proto::regs::{
-        REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2, REG_MD_HTIMING2_LL,
-        REG_MD_STS, REG_MD_VAL, REG_MD_VTIMING1, REG_MD_VTL, REG_PDEC_DRM_HB,
+        RX_PKT_DRM_HDR, RX_TIM_HACT_BLK, RX_TIM_HACT_RAW, RX_TIM_HFP_RAW, RX_TIM_HFP_SYNC,
+        RX_TIM_HTOT, RX_TIM_STS, RX_TIM_VACT, RX_TIM_VACT_BLK, RX_TIM_VTOT,
     };
 
     let put_u32 = |x: &mut [u8], addr: u16, val: u32| {
@@ -1591,7 +1590,7 @@ fn read_status_decodes_hdr_drm_infoframe_when_locked_only() {
     };
 
     let mut unlocked = MockTransport::for_model(ChipModel::Ms2130);
-    unlocked.xdata_mut()[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + 6]
+    unlocked.xdata_mut()[usize::from(RX_PKT_DRM_HDR)..usize::from(RX_PKT_DRM_HDR) + 6]
         .copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
     let mut unlocked_dev = Device::probe(unlocked).unwrap();
     let unlocked_st = unlocked_dev.read_status().unwrap();
@@ -1602,16 +1601,16 @@ fn read_status_decodes_hdr_drm_infoframe_when_locked_only() {
     let mut locked = MockTransport::for_model(ChipModel::Ms2130);
     {
         let x = locked.xdata_mut();
-        put_u32(x, REG_MD_STS, MD_STS_SYNC_VALID);
-        put_u32(x, REG_MD_HT1, 2200u32 << 16);
-        put_u32(x, REG_MD_HTIMING1, (280u32 << 16) | 1920);
-        put_u32(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
-        put_u32(x, REG_MD_HTIMING2, (44u32 << 16) | 88);
-        put_u32(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
-        put_u32(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
-        put_u32(x, REG_MD_VAL, 1080);
-        put_u32(x, REG_MD_VTL, 1125);
-        x[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + 6]
+        put_u32(x, RX_TIM_STS, MD_STS_SYNC_VALID);
+        put_u32(x, RX_TIM_HTOT, 2200u32 << 16);
+        put_u32(x, RX_TIM_HACT_RAW, (280u32 << 16) | 1920);
+        put_u32(x, RX_TIM_HACT_BLK, (280u32 << 16) | 1920);
+        put_u32(x, RX_TIM_HFP_RAW, (44u32 << 16) | 88);
+        put_u32(x, RX_TIM_HFP_SYNC, (44u32 << 16) | 88);
+        put_u32(x, RX_TIM_VACT_BLK, (45u32 << 16) | 1080);
+        put_u32(x, RX_TIM_VACT, 1080);
+        put_u32(x, RX_TIM_VTOT, 1125);
+        x[usize::from(RX_PKT_DRM_HDR)..usize::from(RX_PKT_DRM_HDR) + 6]
             .copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
     }
     let mut locked_dev = Device::probe(locked).unwrap();
@@ -1627,25 +1626,25 @@ fn read_status_decodes_hdr_drm_infoframe_when_locked_only() {
 fn read_status_gates_stale_hdr_on_open_fw_telemetry_mirror() {
     use ms213x_proto::hdmi::{HdrEotf, MD_STS_SYNC_VALID};
     use ms213x_proto::regs::{
-        REG_MD_HT1, REG_MD_HTIMING1, REG_MD_HTIMING1_LL, REG_MD_HTIMING2, REG_MD_HTIMING2_LL,
-        REG_MD_STS, REG_MD_VAL, REG_MD_VTIMING1, REG_MD_VTL, REG_PDEC_DRM_HB, TELEMETRY_MAGIC,
+        RX_PKT_DRM_HDR, RX_TIM_HACT_BLK, RX_TIM_HACT_RAW, RX_TIM_HFP_RAW, RX_TIM_HFP_SYNC,
+        RX_TIM_HTOT, RX_TIM_STS, RX_TIM_VACT, RX_TIM_VACT_BLK, RX_TIM_VTOT, TELEMETRY_MAGIC,
         TELEMETRY_VER, XRAM_TELEMETRY_BASE,
     };
 
     let make_locked_pq_mock = |telemetry_hdr: Option<(bool, u8)>| -> MockTransport {
         let mut mock = MockTransport::for_model(ChipModel::Ms2130);
         let x = mock.xdata_mut();
-        put_u32_le(x, REG_MD_STS, MD_STS_SYNC_VALID);
-        put_u32_le(x, REG_MD_HT1, 2200u32 << 16);
-        put_u32_le(x, REG_MD_HTIMING1, (280u32 << 16) | 1920);
-        put_u32_le(x, REG_MD_HTIMING1_LL, (280u32 << 16) | 1920);
-        put_u32_le(x, REG_MD_HTIMING2, (44u32 << 16) | 88);
-        put_u32_le(x, REG_MD_HTIMING2_LL, (44u32 << 16) | 88);
-        put_u32_le(x, REG_MD_VTIMING1, (45u32 << 16) | 1080);
-        put_u32_le(x, REG_MD_VAL, 1080);
-        put_u32_le(x, REG_MD_VTL, 1125);
+        put_u32_le(x, RX_TIM_STS, MD_STS_SYNC_VALID);
+        put_u32_le(x, RX_TIM_HTOT, 2200u32 << 16);
+        put_u32_le(x, RX_TIM_HACT_RAW, (280u32 << 16) | 1920);
+        put_u32_le(x, RX_TIM_HACT_BLK, (280u32 << 16) | 1920);
+        put_u32_le(x, RX_TIM_HFP_RAW, (44u32 << 16) | 88);
+        put_u32_le(x, RX_TIM_HFP_SYNC, (44u32 << 16) | 88);
+        put_u32_le(x, RX_TIM_VACT_BLK, (45u32 << 16) | 1080);
+        put_u32_le(x, RX_TIM_VACT, 1080);
+        put_u32_le(x, RX_TIM_VTOT, 1125);
         // Hardware-latched PQ/HDR10 DRM InfoFrame in 0xE4C0..0xE4DF.
-        x[usize::from(REG_PDEC_DRM_HB)..usize::from(REG_PDEC_DRM_HB) + 6]
+        x[usize::from(RX_PKT_DRM_HDR)..usize::from(RX_PKT_DRM_HDR) + 6]
             .copy_from_slice(&[0x01, 0x1A, 0x00, 0x00, 0x5C, 0x02]);
         if let Some((hdr_valid, hdr_eotf)) = telemetry_hdr {
             let tm = usize::from(XRAM_TELEMETRY_BASE);

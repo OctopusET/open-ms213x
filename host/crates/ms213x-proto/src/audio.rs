@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::ProtoError;
 use crate::regs::{
-    AUD_CTRL_6CH_BIT, AUD_CTRL_24BIT_BIT, AUD_CTRL_ACTIVE_BIT, AUD_CTRL_MUTE_BIT,
-    PDEC_AUD_STS_ACTIVE_BIT, REG_ASP_FORMAT, REG_AUD_CTRL, REG_AUD_FIFO_STS, REG_AUD_RATE_HZ_V2,
-    REG_AUD_RATE_STS_V2, REG_PDEC_ACR_CTS, REG_PDEC_ACR_N, REG_PDEC_AIF_PB0, REG_PDEC_AUD_STS,
-    REG_V3_AUD_MIX_COEFF, REG_V3_UAC_RATE_BASE, V3_AUD_COEFF_2CH, V3_AUD_COEFF_6CH,
+    AUD_CTRL_6CH_BIT, AUD_CTRL_24BIT_BIT, AUD_CTRL_ACTIVE_BIT, AUD_CTRL_MUTE_BIT, REG_ASP_FORMAT,
+    REG_AUD_CTRL, REG_AUD_RATE_HZ_V2, REG_AUD_RATE_STS_V2, REG_V3_AUD_MIX_COEFF,
+    REG_V3_UAC_RATE_BASE, RX_AFIFO_STS, RX_PKT_ACR_CTS, RX_PKT_ACR_N, RX_PKT_AIF0,
+    RX_PKT_AUD_ACTIVE_BIT, RX_PKT_AUD_STS, V3_AUD_COEFF_2CH, V3_AUD_COEFF_6CH,
 };
 
 // Plausible HDMI IEC 60958 audio sample rate bounds (32..192 kHz with crystal tolerance).
@@ -115,11 +115,11 @@ impl AudioRegs {
 
         Some(Self {
             tmds_clock_hz,
-            acr_cts: read_u32(REG_PDEC_ACR_CTS)?,
-            acr_n: read_u32(REG_PDEC_ACR_N)?,
-            aif_pb0: read_u32(REG_PDEC_AIF_PB0)?,
-            fifo_sts: read_u32(REG_AUD_FIFO_STS)?,
-            pdec_aud_sts: read_u32(REG_PDEC_AUD_STS)?,
+            acr_cts: read_u32(RX_PKT_ACR_CTS)?,
+            acr_n: read_u32(RX_PKT_ACR_N)?,
+            aif_pb0: read_u32(RX_PKT_AIF0)?,
+            fifo_sts: read_u32(RX_AFIFO_STS)?,
+            pdec_aud_sts: read_u32(RX_PKT_AUD_STS)?,
             aud_ctrl: read_u8(REG_AUD_CTRL),
             asp_format: read_u8(REG_ASP_FORMAT),
             uac_rate_triplet_v3,
@@ -171,7 +171,7 @@ pub fn decode_audio(regs: &AudioRegs) -> AudioStatus {
     let fifo_status = (regs.fifo_sts & 0x1F) as u8;
     // DWC HDMI RX keeps stale ACR N/CTS latched across silence and mode switches while
     // AUD_FIFO_STS[4:0] == 0 and PDEC_AUD_STS[7] == 0.
-    let audio_present = fifo_status != 0 || (regs.pdec_aud_sts & PDEC_AUD_STS_ACTIVE_BIT) != 0;
+    let audio_present = fifo_status != 0 || (regs.pdec_aud_sts & RX_PKT_AUD_ACTIVE_BIT) != 0;
 
     let (measured_rate_hz, snapped_rate_hz, iec958_fs_code) =
         if audio_present && regs.tmds_clock_hz > 0 && acr_cts > 0 && acr_n > 0 {
@@ -700,7 +700,7 @@ impl MixerState {
 mod tests {
     use super::*;
     use crate::hdmi::{HdmiRxRegs, decode_hdmi_rx};
-    use crate::regs::REG_HDMI_CKM_RESULT;
+    use crate::regs::RX_CLKMON_VAL;
 
     fn make_hdmi_audio_xdata_e000(
         ckm_result: u32,
@@ -713,12 +713,12 @@ mod tests {
             let off = usize::from(addr - 0xE000);
             data[off..off + 4].copy_from_slice(&val.to_le_bytes());
         };
-        put_u32(&mut buf, REG_HDMI_CKM_RESULT, ckm_result);
-        put_u32(&mut buf, REG_AUD_FIFO_STS, 0x06);
-        put_u32(&mut buf, REG_PDEC_AUD_STS, PDEC_AUD_STS_ACTIVE_BIT | 0x01);
-        put_u32(&mut buf, REG_PDEC_ACR_CTS, acr_cts);
-        put_u32(&mut buf, REG_PDEC_ACR_N, acr_n);
-        put_u32(&mut buf, REG_PDEC_AIF_PB0, aif_pb0);
+        put_u32(&mut buf, RX_CLKMON_VAL, ckm_result);
+        put_u32(&mut buf, RX_AFIFO_STS, 0x06);
+        put_u32(&mut buf, RX_PKT_AUD_STS, RX_PKT_AUD_ACTIVE_BIT | 0x01);
+        put_u32(&mut buf, RX_PKT_ACR_CTS, acr_cts);
+        put_u32(&mut buf, RX_PKT_ACR_N, acr_n);
+        put_u32(&mut buf, RX_PKT_AIF0, aif_pb0);
         buf
     }
 

@@ -1074,7 +1074,7 @@ fn check4_xcheck_banked(code_path: &Path, target: &str) -> Result<(), EmuError> 
     )?;
 
     println!(
-        "PASS M5 Check 4 ({target} xcheck_banked c51emu vs s51): pieces={}, differing={}, seq={}",
+        "PASS M5 Check 4 ({target} xcheck_banked emu vs s51): pieces={}, differing={}, seq={}",
         summary.pieces, summary.differing, summary.bank_seq
     );
     Ok(())

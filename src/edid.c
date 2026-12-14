@@ -34,18 +34,18 @@ void edid_poll_hpd(void) { }
 static __xdata uint8_t hpd_hold_ticks;
 static __xdata uint8_t src_det_last;
 
-/* HPD control: dropping HPD also pulses SCDC_CONFIG bit 1 to clear stale SCDC state. */
+/* HPD control: dropping HPD also pulses RX_SCDC_CFG bit 1 to clear stale SCDC state. */
 void hdmi_rx_hpd_set(uint8_t ready)
 {
     if (ready != 0U) {
         XBYTE[REG_RX_SYS_F063] |= HPD_PIN_BIT;
-        hdmi_rx_set_bits32(REG_HDMI_SETUP_CTRL, HDMI_SETUP_HPD_BIT);
+        hdmi_rx_set_bits32(RX_SETUP_CTRL, HDMI_SETUP_HPD_BIT);
     } else {
         XBYTE[REG_RX_SYS_F063] &= (uint8_t)~HPD_PIN_BIT;
-        hdmi_rx_clear_bits32(REG_HDMI_SETUP_CTRL, HDMI_SETUP_HPD_BIT);
-        hdmi_rx_set_bits32(REG_SCDC_CONFIG, SCDC_RESET_BIT);
+        hdmi_rx_clear_bits32(RX_SETUP_CTRL, HDMI_SETUP_HPD_BIT);
+        hdmi_rx_set_bits32(RX_SCDC_CFG, SCDC_RESET_BIT);
         delay_units(10U);
-        hdmi_rx_clear_bits32(REG_SCDC_CONFIG, SCDC_RESET_BIT);
+        hdmi_rx_clear_bits32(RX_SCDC_CFG, SCDC_RESET_BIT);
     }
 }
 
@@ -163,7 +163,7 @@ void edid_poll_hpd(void)
         hpd_hold_ticks--;
         if (hpd_hold_ticks == 0U) {
             src_det_last = src_det;
-            if (src_det != 0U || (hdmi_rx_read32(REG_HDMI_SETUP_CTRL) & HDMI_SETUP_HPD_BIT) != 0UL)
+            if (src_det != 0U || (hdmi_rx_read32(RX_SETUP_CTRL) & HDMI_SETUP_HPD_BIT) != 0UL)
                 hdmi_rx_hpd_set(src_det);
         }
         return;
