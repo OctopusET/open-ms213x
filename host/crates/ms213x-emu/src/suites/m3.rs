@@ -109,7 +109,7 @@ fn check1_2_descriptors_and_regression(
 
     let script_ss = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
-        HostStep::control_in("cfg", gd(2, 0, 768, 0)),
+        HostStep::control_in("cfg", gd(2, 0, 1024, 0)),
         HostStep::control_in("str1", gd(3, 1, 255, 0x0409)),
         HostStep::control_in("str2", gd(3, 2, 255, 0x0409)),
         HostStep::control_in("str4", gd(3, 4, 255, 0x0409)),
@@ -171,7 +171,7 @@ fn check1_2_descriptors_and_regression(
 
     let script_blank = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
-        HostStep::control_in("cfg", gd(2, 0, 768, 0)),
+        HostStep::control_in("cfg", gd(2, 0, 1024, 0)),
         HostStep::control_in("str2", gd(3, 2, 255, 0x0409)),
         HostStep::control_in("str4", gd(3, 4, 255, 0x0409)),
     ];
@@ -196,7 +196,7 @@ fn check1_2_descriptors_and_regression(
     );
 
     let mut script_hs = script_blank;
-    script_hs.push(HostStep::control_in("osc", gd(7, 0, 768, 0)));
+    script_hs.push(HostStep::control_in("osc", gd(7, 0, 1024, 0)));
     let res_bhs = run_profile(code, &blank_flash, script_hs, ProfileOptions::v2(0))?;
     let pid_hs = u16_le(expect_data(&res_bhs, "dev")?, 10);
     ensure!(
@@ -219,8 +219,8 @@ fn check1_2_descriptors_and_regression(
     );
 
     for (label, cfg, exp_len, exp_vs_len) in [
-        ("SS", ss_cfg, exp_ss.len(), 0x01DBu16),
-        ("HS", hs_cfg, exp_hs.len(), 0x01A9u16),
+        ("SS", ss_cfg, exp_ss.len(), 0x01F9u16),
+        ("HS", hs_cfg, exp_hs.len(), 0x01C7u16),
     ] {
         let tlvs = parse_tlv(cfg)?;
         ensure!(
@@ -272,7 +272,7 @@ fn check1_2_descriptors_and_regression(
             "{label} yuy2_frames={yuy2_frames:?}"
         );
         ensure!(
-            mjpg_frames == [1, 2, 3, 4, 5],
+            mjpg_frames == [1, 2, 3, 4, 5, 6],
             "{label} mjpg_frames={mjpg_frames:?}"
         );
 
@@ -2436,7 +2436,7 @@ fn check16_bringup_regressions(
 
     let script_ss = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
-        HostStep::control_in("cfg", gd(2, 0, 768, 0)),
+        HostStep::control_in("cfg", gd(2, 0, 1024, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("vs_commit_min", uvc_get(0x82, 2, 0, 1, 26, 0)),
@@ -2743,6 +2743,9 @@ fn check17_native_1440p30(
         uvc_set_step("c_1440_again", 2, 0, 1, &make_vs_probe(1, 6, 333_333, 0)),
         HostStep::wait(500_000),
         HostStep::snapshot("s_1440_cached"),
+        uvc_set_step("c_1440_mjpeg", 2, 0, 1, &make_vs_probe(2, 6, 333_333, 0)),
+        HostStep::wait(500_000),
+        HostStep::snapshot("s_1440_mjpeg"),
     ];
 
     let mut opts = ProfileOptions::v2(4);
@@ -2765,10 +2768,15 @@ fn check17_native_1440p30(
     );
     let gpmj6 = expect_data(&res, "gp_mj6")?;
     ensure!(
-        gpmj6[2] == 2 && gpmj6[3] == 1,
-        "MJPEG frame 6 did not clamp to 1: fmt={} frm={}",
+        gpmj6[2] == 2
+            && gpmj6[3] == 6
+            && u32_le(gpmj6, 4) == 333_333
+            && u32_le(gpmj6, 18) == 7_372_800,
+        "1440p MJPEG probe mismatch: fmt={} frm={} iv={} sz={}",
         gpmj6[2],
-        gpmj6[3]
+        gpmj6[3],
+        u32_le(gpmj6, 4),
+        u32_le(gpmj6, 18)
     );
 
     let x14 = &res.snapshot("s_1440_1to1")?.x[..];
@@ -2911,6 +2919,31 @@ fn check17_native_1440p30(
         res.model.eq_sweep_taps.len()
     );
 
+    let xm = &res.snapshot("s_1440_mjpeg")?.x[..];
+    let mj_h = u16::from_be_bytes([xm[0xF804], xm[0xF805]]);
+    let mj_mcu = u16::from_be_bytes([xm[0xF80A], xm[0xF80B]]);
+    let mj_w = u16::from_be_bytes([xm[0xF80C], xm[0xF80D]]);
+    ensure!(
+        (xm[0xF04C] & 0x02) != 0
+            && xm[0xF803] == 0x01
+            && mj_w == 2560
+            && mj_h == 1440
+            && mj_mcu == 0x707F
+            && r16(xm, 0xF821) == 2560
+            && r16(xm, 0xF823) == 1440
+            && xm[0xD123] == 69
+            && r16(xm, 0xF597) == 1280,
+        "1440p MJPEG regs mismatch: F04C={:02X} HEAD3={:02X} {}x{} mcu={:04X} enc={}x{} D123={}",
+        xm[0xF04C],
+        xm[0xF803],
+        mj_w,
+        mj_h,
+        mj_mcu,
+        r16(xm, 0xF821),
+        r16(xm, 0xF823),
+        xm[0xD123]
+    );
+
     let res_hs = run_profile(
         code,
         flash_bytes,
@@ -2920,6 +2953,8 @@ fn check17_native_1440p30(
             HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
             uvc_set_step("p_hs6", 1, 0, 1, &make_vs_probe(1, 6, 333_333, 0)),
             HostStep::control_in("gp_hs6", uvc_get(0x81, 1, 0, 1, 26, 0)),
+            uvc_set_step("p_hsmj6", 1, 0, 1, &make_vs_probe(2, 6, 166_666, 0)),
+            HostStep::control_in("gp_hsmj6", uvc_get(0x81, 1, 0, 1, 26, 0)),
         ],
         ProfileOptions::v2(0),
     )?;
@@ -2931,9 +2966,17 @@ fn check17_native_1440p30(
         gphs6[3],
         u32_le(gphs6, 4)
     );
+    let gphsmj6 = expect_data(&res_hs, "gp_hsmj6")?;
+    ensure!(
+        gphsmj6[2] == 2 && gphsmj6[3] == 6 && u32_le(gphsmj6, 4) == 333_333,
+        "HS MJPEG frame 6 probe mismatch: fmt={} frm={} iv={}",
+        gphsmj6[2],
+        gphsmj6[3],
+        u32_le(gphsmj6, 4)
+    );
 
     println!(
-        "PASS M3 Check 17 ({target} native 2560x1440@30 YUY2): PLL2 210MHz+tap25, 1-buf 0x1FFFFF, pitch 1280, 2636x1518/hs=60/F006=3, <=2048 shrink cap, 1080p60 restore (180MHz+tap14+0x0FFFFF+960+F006=2) OK"
+        "PASS M3 Check 17 ({target} native 2560x1440@30 YUY2+MJPEG): PLL2 210MHz+tap25, 1-buf 0x1FFFFF, pitch 1280, 2636x1518/hs=60/F006=3, MJPEG 0x707F, <=2048 shrink cap, 1080p60 restore OK"
     );
     Ok(())
 }

@@ -516,7 +516,7 @@ Private 64 KiB DMA RAM ([dwc3.h](../include/dwc3.h)), separate from XDATA. `DMA_
 | `0x7800` | `0x7400` | `DMA_VIDEO_B` | `0x7400` / `0x7000` | EP7 video ping-pong half B |
 | `0xEC00` | `0xE400` | `DMA_HID_IN_BUF` | 1,024 B | Dedicated EP9 HID interrupt IN buffer |
 | `0xF000` / `0xF200` | `0xE800` / `0xEC00` | `DMA_AUD_IN_A` / `DMA_AUD_IN_B` | 2 x 512 B (V2) / 2 x 1,024 B (V3) | EP5 UAC isochronous IN ping-pong ring (`DMA_AUD_IN_RING_LEN`: `0x0400` V2 / `0x0800` V3) |
-| `0xFD00` | `0xF000` | `DMA_EP0_IN_BUF` | 768 B (V2) / 2,048 B (V3) | EP0 IN control data stage (descriptors, GET_REPORT) |
+| `0xF400` | `0xF000` | `DMA_EP0_IN_BUF` | 1,024 B (V2) / 2,048 B (V3) | EP0 IN control data stage (descriptors, GET_REPORT) |
 | `0xF800` | `0xF800` | `DMA_EP0_TRB` | 48 B | EP0 control TRB pool |
 | `0xF8C0..0xF8EF` | `0xF8C0..0xF8EF` | `DMA_EP5_TRB`, `TRB1`, `LINK_TRB` | 48 B (3 x 16 B) | EP5 audio IN TRB ring |
 | `0xF920..0xF94F` | `0xF920..0xF94F` | `DMA_EP7_TRB`, `TRB1`, `LINK_TRB` | 48 B (3 x 16 B) | EP7 video bulk IN TRB ring (rewrite `LINK_TRB` on every re-arm) |

@@ -199,8 +199,8 @@ jobs:
 
             | Image | Chip | USB ID | Flash | Features |
             |---|---|---|---|---|
-            | `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2 (up to 2560x1440@30), MJPEG, UVC XU, runtime config/EDID/nosig, cold reset |
-            | `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2 (up to 2560x1440@30), MJPEG, HDMI TX, SPDIF, UVC XU, runtime config/EDID/nosig, cold reset |
+            | `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2/MJPEG (up to 2560x1440@30), UVC XU, runtime config/EDID/nosig, cold reset |
+            | `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2/MJPEG (up to 2560x1440@30), HDMI TX, SPDIF, UVC XU, runtime config/EDID/nosig, cold reset |
             | `ms2130s.bin` | MS2130S | 345f:2132 | V3b | YUY2, MJPEG, NV12, RGB24, UVC XU, V3b OSD splash, testgen, live OSD |
             | `ms2131s.bin` | MS2131S | 345f:2133 | V3b | YUY2, MJPEG, NV12, RGB24, HDMI TX, SPDIF, UVC XU, V3b OSD splash, UAC OUT (CJC8988), mixer, testgen, live OSD |
             | `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b | 5.1 surround 16-bit UAC IN Alt 1 + 6ch EDID, UVC XU, V3b OSD splash, HDMI TX, CJC8988 |

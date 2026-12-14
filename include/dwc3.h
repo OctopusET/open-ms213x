@@ -58,7 +58,7 @@ enum dwc3_depcmd_off {
 #define DMA_AUD_IN_A                    0xF000U
 #define DMA_AUD_IN_B                    0xF200U
 #define DMA_AUD_IN_RING_LEN             0x0400U
-#define DMA_EP0_IN_BUF                  0xFD00U
+#define DMA_EP0_IN_BUF                  0xF400U
 #endif
 #define DMA_AUD_IN_PKT_LEN              0x00C0U
 #define DMA_EP0_TRB                     0xF800U

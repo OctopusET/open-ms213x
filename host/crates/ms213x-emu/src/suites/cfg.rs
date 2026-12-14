@@ -2241,7 +2241,7 @@ fn check_uvc_xu(
     let numbered = v3;
     let hid_if = normal_hid_if(syms);
     let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
-    let buf_cap: usize = if v3 { 2048 } else { 768 };
+    let buf_cap: usize = if v3 { 2048 } else { 1024 };
 
     let mscf_off = find_mscf(code, v3)?;
     let compiled_body = &code[mscf_off + 22..mscf_off + 46];
@@ -2284,8 +2284,8 @@ fn check_uvc_xu(
     let hs_trim = if uac_6ch { 86 } else { 0 };
     let ss_out = if has_uac_out { 90 } else { 0 };
     let hs_out = if has_uac_out { 84 } else { 0 };
-    let exp_ss_len: usize = if v3 { 1520 - ss_trim + ss_out } else { 746 };
-    let exp_hs_len: usize = if v3 { 1176 - hs_trim + hs_out } else { 678 };
+    let exp_ss_len: usize = if v3 { 1520 - ss_trim + ss_out } else { 776 };
+    let exp_hs_len: usize = if v3 { 1176 - hs_trim + hs_out } else { 708 };
     let exp_ss_hid: usize = exp_ss_len - 22;
     let exp_hs_hid: usize = exp_hs_len - 16;
     audit_xu_cfg_descriptor(

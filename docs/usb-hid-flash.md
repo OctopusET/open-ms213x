@@ -37,7 +37,7 @@ DWC3 rules enforced in `dwc3.c` and `uvc.c`:
 
 Normal mode exposes 5 composite interfaces (IAD `EF/02/01`):
 - **IF 0 (VC) + IF 1 (VS, Bulk IN `0x83`)**: `IT(1) -> PU(2) -> [optional XU(4)] -> OT(3)`.
-  - Formats (`bFormatIndex`): `1` YUY2 (V2: 6 frames `<= 2560x1440@30`; V3 SS: 7 frames `<= 4K30/25`), `2` MJPEG (V2: 5 `<= 1080p60`; V3 SS: 8 `<= 1080p240 / 1440p144 / DCI 4K60`), `3` NV12 (V3: 7 `<= 1080p120 / 1440p60 / 4K30`), `4` RGB24 (V3: 5 `<= 1080p60`).
+  - Formats (`bFormatIndex`): `1` YUY2 (V2: 6 frames `<= 2560x1440@30`; V3 SS: 7 frames `<= 4K30/25`), `2` MJPEG (V2: 6 `<= 2560x1440@30`; V3 SS: 8 `<= 1080p240 / 1440p144 / DCI 4K60`), `3` NV12 (V3: 7 `<= 1080p120 / 1440p60 / 4K30`), `4` RGB24 (V3: 5 `<= 1080p60`).
   - `PU(2)`: Brightness (`0x02`), Contrast (`0x03`), Hue (`0x06`), Saturation (`0x07`) on `0..100` (def 50); Sharpness (`0x08`) on `0..1`.
   - Optional `XU(4)` (`-Dxu=true`, GUID ASCII `"MS213XCFGXU00001"`): 8 single-byte controls mapped 1:1 to `MSCF` keys:
 

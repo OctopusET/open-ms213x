@@ -296,7 +296,7 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
             [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
         HostStep::control_in("cfg9", gd(2, 0, 9, 0)),
-        HostStep::control_in("cfg", gd(2, 0, 768, 0)),
+        HostStep::control_in("cfg", gd(2, 0, 1024, 0)),
         HostStep::control_in("bos", gd(15, 0, 22, 0)),
         HostStep::control_in("str0", gd(3, 0, 255, 0)),
         HostStep::control_in("str1", gd(3, 1, 255, 0x0409)),
@@ -992,9 +992,9 @@ fn suite3_profile_b_hs(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> 
             "set_address",
             [0x00, 0x05, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
-        HostStep::control_in("cfg", gd(2, 0, 768, 0)),
+        HostStep::control_in("cfg", gd(2, 0, 1024, 0)),
         HostStep::control_in("dev_qual", gd(6, 0, 10, 0)),
-        HostStep::control_in("other_spd", gd(7, 0, 768, 0)),
+        HostStep::control_in("other_spd", gd(7, 0, 1024, 0)),
         HostStep::control_in("bos_stall", gd(15, 0, 22, 0)),
         HostStep::control_in("str3_hs", gd(3, 3, 255, 0x0409)),
         HostStep::control_in(
@@ -1665,7 +1665,7 @@ fn suite5_stress_and_hold_stream(
             "set_addr_after_rst",
             [0x00, 0x05, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
-        HostStep::control_in("cfg_after_rst", gd(2, 0, 768, 0)),
+        HostStep::control_in("cfg_after_rst", gd(2, 0, 1024, 0)),
     ];
     let mut opts_5d = ProfileOptions::v2(4);
     opts_5d.cfg.mid_data_reset_step = Some("aborted_dev".into());
@@ -2200,7 +2200,7 @@ fn suite7_crt_and_irq_stress(
     let script_irq = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        HostStep::control_in("cfg", gd(2, 0, 768, 0)),
+        HostStep::control_in("cfg", gd(2, 0, 1024, 0)),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         uvc_set_step(
             "commit_1080p10",

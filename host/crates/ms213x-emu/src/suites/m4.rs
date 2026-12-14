@@ -733,26 +733,26 @@ fn stress_s_usb_hotplug(
     let slive_addr = sym_u16(syms, "_stream_live")?;
     let has_xu = (cap_flags & 0x08) != 0;
     let has_uac_out = v3 && syms.contains_key("_alt_aud_out");
-    let buf_cap: u16 = if v3 { 2048 } else { 768 };
+    let buf_cap: u16 = if v3 { 2048 } else { 1024 };
     let ep0_base: u32 = if v3 {
         if has_uac_out { 0xDC00 } else { 0xF000 }
     } else {
-        0xFD00
+        0xF400
     };
-    let ep0_end: u32 = if v3 { ep0_base + 0x0800 } else { 0x10000 };
+    let ep0_end: u32 = ep0_base + if v3 { 0x0800 } else { 0x0400 };
     let exp_ss_cfg: usize = if v3 {
         1494 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 }
     } else if has_xu {
-        746
+        776
     } else {
-        720
+        750
     };
     let exp_hs_cfg: usize = if v3 {
         1150 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 }
     } else if has_xu {
-        678
+        708
     } else {
-        652
+        682
     };
 
     let mut script = Vec::new();
