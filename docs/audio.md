@@ -100,7 +100,7 @@ Rules enforced in `audio_clk_div_config()`:
 
 - FIFO watermarks: `0xF0B4 = 0xFF`, `0xF0B5 = 0x1F` (1/8), `0xF0B6 = 0xDF` (7/8), `0xF0B8 = 0x1F`; `REG_AUD_CTRL` (`0xF0B0 = 0x05`, active + muted until UAC starts).
 - Mixer routes HDMI RX direct to USB: `MIX1 = 0x09 0x80`, `MIX2 = 0x08 0xFF`, `MIX3 = 0x08 0x00`, `0xF0A6 |= 0x01`.
-- Fixed 48 kHz triplet `0x40, 0x71, 0x02` in `0xF084..0xF086`; `audio_rate_publish()` mirrors active rate + 192 kHz ref to `0xF841..0xF847`.
+- Nominal 48 kHz N/M triplet `0x40, 0x71, 0x02` (`64/625`) in `0xF084..0xF086`; while `alt_aud != 0`, `audio_v2_servo_poll()` compares Timer 0 ticks against `DWC3_DSTS.SOFFN` and steps `0xF084..0xF086` across a 10-entry exact N<=94/M<=1023 LUT (-186..+178 ppm) to absorb XTAL-vs-host SOF drift, resetting to `64/625` when `alt_aud == 0`. `audio_rate_publish()` mirrors active rate + 192 kHz ref to `0xF841..0xF847`.
 
 ### S-Series (V3) (`0xD280..0xD2A7`, `0xF0B0..0xF0BB`)
 

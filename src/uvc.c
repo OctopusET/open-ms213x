@@ -82,6 +82,9 @@ __xdata uint8_t stream_fps;
 __xdata uint8_t uvc_qtab_req;
 __xdata uint8_t pu_val[4];
 __xdata uint8_t pu_sharpness_def;
+#if MS_ASPECT_CAPABLE
+__xdata uint8_t pu_aspect_def;
+#endif
 
 static __xdata uint8_t vs_probe[UVC_PROBE_LEN];
 static __xdata uint8_t vs_commit[UVC_PROBE_LEN];
@@ -439,6 +442,9 @@ static int8_t pu_selector_index(uint8_t cs) MS_NONBANKED
     case UVC_PU_HUE_CONTROL:        return 2;
     case UVC_PU_SATURATION_CONTROL: return 3;
     case UVC_PU_SHARPNESS_CONTROL:  return 4;
+#if MS_ASPECT_CAPABLE
+    case UVC_PU_BACKLIGHT_COMP_CONTROL: return 5;
+#endif
     default:                        return -1;
     }
 }
@@ -845,19 +851,33 @@ void uvc_vc_setup(void) MS_NONBANKED
 
     switch (req) {
     case UVC_GET_CUR:
-        val16 = (idx == 4) ? cfg_live.sharpness : pu_val[(uint8_t)idx];
+#if MS_ASPECT_CAPABLE
+        if (idx == 5)
+            val16 = cfg_live.aspect_mode;
+        else
+#endif
+            val16 = (idx == 4) ? cfg_live.sharpness : pu_val[(uint8_t)idx];
         break;
     case UVC_GET_MIN:
         val16 = UVC_PU_MIN;
         break;
     case UVC_GET_MAX:
+#if MS_ASPECT_CAPABLE
+        val16 = (idx >= 4) ? 1U : UVC_PU_MAX;
+#else
         val16 = (idx == 4) ? 1U : UVC_PU_MAX;
+#endif
         break;
     case UVC_GET_RES:
         val16 = UVC_PU_RES;
         break;
     case UVC_GET_DEF:
-        val16 = (idx == 4) ? pu_sharpness_def : cfg_live.pu_def[(uint8_t)idx];
+#if MS_ASPECT_CAPABLE
+        if (idx == 5)
+            val16 = pu_aspect_def;
+        else
+#endif
+            val16 = (idx == 4) ? pu_sharpness_def : cfg_live.pu_def[(uint8_t)idx];
         break;
     case UVC_GET_LEN:
         val16 = 2U;
@@ -922,7 +942,11 @@ void uvc_vc_out_complete(void) MS_NONBANKED
 
     dma_read_xdata(DMA_EP0_OUT_BUF, buf, 2U);
     val = get_le16_x(buf);
+#if MS_ASPECT_CAPABLE
+    if (val > ((idx >= 4) ? 1U : UVC_PU_MAX)) {
+#else
     if (val > ((idx == 4) ? 1U : UVC_PU_MAX)) {
+#endif
         vc_error = UVC_ERR_OUT_OF_RANGE;
         dwc.ep0_stall = 1U;
         return;
@@ -931,6 +955,11 @@ void uvc_vc_out_complete(void) MS_NONBANKED
     if (idx == 4) {
         cfg_live.sharpness = (uint8_t)val;
         cfg_dirty |= CFG_DIRTY_SHARPNESS;
+#if MS_ASPECT_CAPABLE
+    } else if (idx == 5) {
+        cfg_live.aspect_mode = (uint8_t)val;
+        cfg_dirty2 |= CFG_DIRTY2_ASPECT;
+#endif
     } else {
         pu_val[(uint8_t)idx] = (uint8_t)val;
         pu_dirty |= (uint8_t)(1U << (uint8_t)idx);

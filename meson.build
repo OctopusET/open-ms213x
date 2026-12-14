@@ -481,7 +481,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'reg_ops':       [],
     'irq':           [],
     'sfr_win':       [],
-    'spi':           [],
+    'spi':           ['hdmi_tx'],
     'audio_v2':      [],
     'scaler_v2':     ['xu'],
     'video_v2':      ['xu'],
@@ -502,7 +502,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'edid_filter':   ['hdmi_tx', 'xu', 'uac_6ch', 'uac_6ch_24bit'],
     'hid':           ['cpu_mhz', 'ext_codec', 'xu', 'uac_out'],
     'uac':           ['uac_6ch', 'uac_6ch_24bit', 'uac_out'],
-    'usb':           ['xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
+    'usb':           ['hdmi_tx', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
     'usb_desc':      ['hdmi_tx', 'pid', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
     'uvc':           ['hdmi_tx', 'cpu_mhz', 'xu', 'uac_out'],
   }

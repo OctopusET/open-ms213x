@@ -52,7 +52,11 @@ __xdata uint8_t str_audio_ss[38];
 __xdata uint8_t str_audio_hs[38];
 static __xdata uint8_t ep0_scratch[32];
 #if !MS_BANKED
+#if MS_ENABLE_SPI_UID
+static __xdata uint8_t serial_tmp[32];
+#else
 static __xdata uint8_t serial_tmp[16];
+#endif
 #endif
 
 uint8_t usb_active_hid_if(void) MS_NONBANKED
@@ -253,6 +257,22 @@ void usb_descriptors_init(void)
         }
 #endif
         fill_utf16_serial(16U, 0U);
+#if MS_ENABLE_SPI_UID
+    } else if (spi_read_uid(serial_tmp) != 0U) {
+#if MS_UAC_6CH
+        serial_tmp[15] = (uint8_t)((serial_tmp[15] & 0xF0U)
+            | ((serial_tmp[15] + (MS_UAC_6CH_24BIT ? 2U : 1U)) & 0x0FU));
+#endif
+        i = 32U;
+        while (i > 0U) {
+            uint8_t c;
+            i--;
+            c = serial_tmp[i >> 1];
+            c = ((i & 1U) == 0U) ? (uint8_t)(c >> 4) : (uint8_t)(c & 0x0FU);
+            serial_tmp[i] = (c < 10U) ? (uint8_t)(c + '0') : (uint8_t)(c + ('A' - 10U));
+        }
+        fill_utf16_serial(32U, 0U);
+#endif
     } else {
         copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
 #if MS_UAC_6CH
@@ -264,15 +284,28 @@ void usb_descriptors_init(void)
         fill_utf16_serial(8U, 1U);
     }
 #else
-    /* Read-only 8-byte serial at 0x00FC40; blank flash uses RAM fallback only. */
+    /* Read-only 8-byte serial at 0x00FC40; fallback to SPI UID (when enabled), then fixed string. */
     spi_read(FLASH_SERIAL_ADDR, 8U, serial_tmp);
     if (serial_tmp[0] != 0xFFU) {
         for (i = 0U; i < 8U; i++)
             serial_tmp[i] = (uint8_t)((serial_tmp[i] % 10U) + '0');
+        fill_utf16_serial(8U, 1U);
+#if MS_ENABLE_SPI_UID
+    } else if (spi_read_uid(serial_tmp) != 0U) {
+        i = 32U;
+        while (i > 0U) {
+            uint8_t c;
+            i--;
+            c = serial_tmp[i >> 1];
+            c = ((i & 1U) == 0U) ? (uint8_t)(c >> 4) : (uint8_t)(c & 0x0FU);
+            serial_tmp[i] = (c < 10U) ? (uint8_t)(c + '0') : (uint8_t)(c + ('A' - 10U));
+        }
+        fill_utf16_serial(32U, 0U);
+#endif
     } else {
         copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
+        fill_utf16_serial(8U, 1U);
     }
-    fill_utf16_serial(8U, 1U);
 #endif
 }
 #endif /* !MS_BANKED */

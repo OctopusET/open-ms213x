@@ -17,7 +17,7 @@
 
 #define FLASH_SERIAL_ADDR               0x018040UL
 
-static __xdata uint8_t serial_tmp[16];
+static __xdata uint8_t serial_tmp[32];
 
 #define DWC3_DCTL_KEEP_CONNECT          (1UL << 19)
 #define DWC3_DCTL_CSFTRST               (1UL << 30)
@@ -47,7 +47,7 @@ uint8_t dwc3_init(void)
     if (dwc.num_eps == 0U || dwc.num_eps > DWC3_MAX_EPS)
         dwc.num_eps = DWC3_MAX_EPS;
 
-    /* Clear PHY suspend bits before core soft reset (Synopsys DWC3 databook). */
+    /* Clear PHY suspend bits before core soft reset (Linux drivers/usb/dwc3/core.c). */
     dwc3_write32(DWC3_GUSB3PIPECTL0,
                  dwc3_read32(DWC3_GUSB3PIPECTL0) & ~DWC3_GUSB3PIPECTL_SUSPHY);
     dwc3_write32(DWC3_GUSB2PHYCFG0,
@@ -167,6 +167,38 @@ static void copy_code_x(__xdata uint8_t *dst, const __code uint8_t *src, uint8_t
     }
 }
 
+static uint8_t spi_read_uid(__xdata uint8_t *dst) MS_SAMEBANK
+{
+    uint8_t i;
+    uint8_t or_acc = 0U;
+    uint8_t and_acc = 0xFFU;
+
+    /* Release continuous-read / QPI mode before JEDEC 0x4B. */
+    P2_2 = 0;
+    for (i = 0U; i < 8U; i++)
+        (void)spi_xfer_byte(0xFFU);
+    P2_2 = 1;
+    NOP();
+    NOP();
+    NOP();
+    NOP();
+
+    P2_2 = 0;
+    (void)spi_xfer_byte(0x4BU);
+    (void)spi_xfer_byte(0x00U);
+    (void)spi_xfer_byte(0x00U);
+    (void)spi_xfer_byte(0x00U);
+    (void)spi_xfer_byte(0xFFU);
+    for (i = 0U; i < 16U; i++) {
+        uint8_t b = spi_xfer_byte(0xFFU);
+        *dst++ = b;
+        or_acc |= b;
+        and_acc &= b;
+    }
+    P2_2 = 1;
+    return (or_acc != 0U && and_acc != 0xFFU) ? 1U : 0U;
+}
+
 static void fill_utf16_serial(uint8_t len, uint8_t rev_hs) MS_SAMEBANK
 {
     uint8_t i;
@@ -262,6 +294,21 @@ void usb_descriptors_init(void)
         }
 #endif
         fill_utf16_serial(16U, 0U);
+    } else if (spi_read_uid(serial_tmp) != 0U) {
+#if MS_UAC_6CH
+        /* Perturb last hex nibble (+1 for 16-bit 6ch, +2 for 24-bit 6ch) to bust Windows cache. */
+        serial_tmp[15] = (uint8_t)((serial_tmp[15] & 0xF0U)
+            | ((serial_tmp[15] + (MS_UAC_6CH_24BIT ? 2U : 1U)) & 0x0FU));
+#endif
+        i = 32U;
+        while (i > 0U) {
+            uint8_t c;
+            i--;
+            c = serial_tmp[i >> 1];
+            c = ((i & 1U) == 0U) ? (uint8_t)(c >> 4) : (uint8_t)(c & 0x0FU);
+            serial_tmp[i] = (c < 10U) ? (uint8_t)(c + '0') : (uint8_t)(c + ('A' - 10U));
+        }
+        fill_utf16_serial(32U, 0U);
     } else {
         copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
 #if MS_UAC_6CH

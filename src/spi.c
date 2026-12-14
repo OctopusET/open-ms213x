@@ -13,6 +13,7 @@ enum spi_cmd {
     SPI_CMD_RDSR   = 0x05,
     SPI_CMD_WREN   = 0x06,
     SPI_CMD_SE_4K  = 0x20,
+    SPI_CMD_RDUID  = 0x4B,
     SPI_CMD_BE_32K = 0x52,
     SPI_CMD_RDID   = 0x9F,
     SPI_CMD_BE_64K = 0xD8,
@@ -325,3 +326,32 @@ uint32_t spi_flash_size_bytes(void) MS_NONBANKED
         return 1UL << cap;
     return 0UL;
 }
+
+#if !MS_BANKED && MS_ENABLE_SPI_UID
+uint8_t spi_read_uid(__xdata uint8_t *dst) MS_NONBANKED
+{
+    uint8_t i;
+    uint8_t or_acc = 0U;
+    uint8_t and_acc = 0xFFU;
+
+    SPI_ISR_BUMP();
+    /* Release continuous-read / QPI mode before JEDEC 0x4B. */
+    P2_2 = 0;
+    for (i = 0U; i < 8U; i++)
+        (void)spi_xfer_byte(0xFFU);
+    P2_2 = 1;
+
+    spi_ahi = 0U;
+    spi_alo = 0U;
+    spi_cmd_addr(SPI_CMD_RDUID);
+    (void)spi_xfer_byte(0xFFU);
+    for (i = 0U; i < 16U; i++) {
+        uint8_t b = spi_xfer_byte(0xFFU);
+        *dst++ = b;
+        or_acc |= b;
+        and_acc &= b;
+    }
+    P2_2 = 1;
+    return (or_acc != 0U && and_acc != 0xFFU) ? 1U : 0U;
+}
+#endif

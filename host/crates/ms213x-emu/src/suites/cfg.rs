@@ -4896,6 +4896,242 @@ fn check_audio_mixer_and_uac_out(
     Ok((true, has_uac_out))
 }
 
+fn check_uvc_pu_backlight_aspect(
+    code: &[u8],
+    patched_code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+) -> Result<(), EmuError> {
+    let cfg_live_addr = sym_u16(syms, "_cfg_live")?;
+    let blank_flash = vec![0xFFu8; if v3 { 0x2_0000 } else { 0x1_0000 }];
+    let (set_ok1_setup, set_ok1_data) = uvc_set(0x01, 2, 0, &1u16.to_le_bytes(), 0);
+    let (set_ok0_setup, set_ok0_data) = uvc_set(0x01, 2, 0, &0u16.to_le_bytes(), 0);
+    let (set_bad2_setup, set_bad2_data) = uvc_set(0x01, 2, 0, &2u16.to_le_bytes(), 0);
+
+    let script = vec![
+        HostStep::control_in("cfg", gd(2, 0, 2048, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("pu_info", uvc_get(0x86, 0x01, 2, 0, 1, 0)),
+        HostStep::control_in("pu_min", uvc_get(0x82, 0x01, 2, 0, 2, 0)),
+        HostStep::control_in("pu_max", uvc_get(0x83, 0x01, 2, 0, 2, 0)),
+        HostStep::control_in("pu_res", uvc_get(0x84, 0x01, 2, 0, 2, 0)),
+        HostStep::control_in("pu_def", uvc_get(0x87, 0x01, 2, 0, 2, 0)),
+        HostStep::control_in("pu_cur0", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
+        HostStep::control_in("vc_err_get", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_out("pu_set1", set_ok1_setup, set_ok1_data),
+        HostStep::control_in("pu_cur1", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
+        HostStep::snapshot("after_set1"),
+        HostStep::control_out("pu_set0", set_ok0_setup, set_ok0_data.clone()),
+        HostStep::control_in("pu_cur_back0", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
+        HostStep::snapshot("after_set0"),
+        HostStep::control_out("pu_set_bad2", set_bad2_setup, set_bad2_data),
+        HostStep::control_in("vc_err_bad2", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+    ];
+    let res = run_emu(code, &blank_flash, script, v3, 4, 0xFF, 8_000_000)?;
+
+    let cfg_bytes = res.first_bytes("cfg")?;
+    let tlvs = parse_tlv(cfg_bytes)?;
+    let pu = tlvs
+        .iter()
+        .find(|(_, d)| d.len() == 11 && d[1] == 0x24 && d[2] == 0x05 && d[3] == 0x02)
+        .map(|(_, d)| d.as_slice())
+        .ok_or_else(|| EmuError::Assertion(format!("{target}: missing PU descriptor")))?;
+    let exp_bm1 = u8::from(!v3);
+    if pu[8] != 0x1F || pu[9] != exp_bm1 {
+        return Err(EmuError::Assertion(format!(
+            "{target}: PU bmControls=[0x{:02X}, 0x{:02X}], want [0x1F, 0x{:02X}]",
+            pu[8], pu[9], exp_bm1
+        )));
+    }
+
+    if v3 {
+        if !res.first("pu_cur0")?.outcome.is_stall()
+            || res.first_bytes("vc_err_get")? != [0x06]
+            || !res.first("pu_set1")?.outcome.is_stall()
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V3 PU CS=0x01 must STALL with INVALID_CONTROL (0x06)"
+            )));
+        }
+        return Ok(());
+    }
+
+    if res.first_bytes("pu_info")? != [0x03]
+        || r16(res.first_bytes("pu_min")?, 0) != 0
+        || r16(res.first_bytes("pu_max")?, 0) != 1
+        || r16(res.first_bytes("pu_res")?, 0) != 1
+        || r16(res.first_bytes("pu_def")?, 0) != 0
+        || r16(res.first_bytes("pu_cur0")?, 0) != 0
+        || !res.first("pu_set1")?.outcome.is_ok()
+        || r16(res.first_bytes("pu_cur1")?, 0) != 1
+        || res.snapshot("after_set1")?.x[cfg_live_addr + 19] != 1
+        || !res.first("pu_set0")?.outcome.is_ok()
+        || r16(res.first_bytes("pu_cur_back0")?, 0) != 0
+        || res.snapshot("after_set0")?.x[cfg_live_addr + 19] != 0
+        || !res.first("pu_set_bad2")?.outcome.is_stall()
+        || res.first_bytes("vc_err_bad2")? != [0x04]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: V2 PU Backlight Comp (CS=0x01) aspect control mismatch"
+        )));
+    }
+
+    // Patched V2 image has MSCF aspect_mode=1: verify GET_DEF == 1 and SET_CUR(0) preserves GET_DEF.
+    let res_p = run_emu(
+        patched_code,
+        &blank_flash,
+        vec![
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("pu_def", uvc_get(0x87, 0x01, 2, 0, 2, 0)),
+            HostStep::control_in("pu_cur", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
+            HostStep::control_out("pu_set0", set_ok0_setup, set_ok0_data),
+            HostStep::control_in("pu_cur_after", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
+            HostStep::control_in("pu_def_after", uvc_get(0x87, 0x01, 2, 0, 2, 0)),
+        ],
+        false,
+        4,
+        0xFF,
+        6_000_000,
+    )?;
+    if r16(res_p.first_bytes("pu_def")?, 0) != 1
+        || r16(res_p.first_bytes("pu_cur")?, 0) != 1
+        || r16(res_p.first_bytes("pu_cur_after")?, 0) != 0
+        || r16(res_p.first_bytes("pu_def_after")?, 0) != 1
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: patched V2 PU CS=0x01 GET_DEF/GET_CUR mismatch"
+        )));
+    }
+    Ok(())
+}
+
+fn check_spi_uid_iserial(
+    code: &[u8],
+    patched_code: &[u8],
+    target: &str,
+    v3: bool,
+    v3_uac_mode: V3UacMode,
+) -> Result<bool, EmuError> {
+    let has_spi_uid = v3 || target == "ms2130";
+    let blank_flash = vec![0xFFu8; if v3 { 0x2_0000 } else { 0x1_0000 }];
+    let test_uid: [u8; 16] = [
+        0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0x10, 0x20, 0x30,
+        0x4F,
+    ];
+
+    let run_uid = |fw: &[u8],
+                   flash: &[u8],
+                   speed: u8,
+                   uid: Option<[u8; 16]>,
+                   strict: bool|
+     -> Result<ProfileResult, EmuError> {
+        let mut opts = if v3 {
+            ProfileOptions::v3(speed)
+        } else {
+            ProfileOptions::v2(speed)
+        };
+        opts.cfg.spi_uid = uid;
+        opts.cfg.spi_uid_zbit_strict = strict;
+        opts.max_insns = Some(6_000_000);
+        run_profile(
+            fw,
+            flash,
+            vec![HostStep::control_in("str3", gd(3, 3, 255, 0x0409))],
+            opts,
+        )
+    };
+
+    if !has_spi_uid {
+        let res = run_uid(code, &blank_flash, 4, Some(test_uid), true)?;
+        if res.first_bytes("str3")? != utf16_desc("20210623").as_slice() {
+            return Err(EmuError::Assertion(format!(
+                "{target}: expected fixed fallback serial without SPI UID"
+            )));
+        }
+        return Ok(false);
+    }
+
+    let (exp_uid_str, exp_fb_ss) = if v3 {
+        match v3_uac_mode {
+            V3UacMode::Standard3Alt => ("DEADBEEF0123456789ABCDEF1020304F", "20210623"),
+            V3UacMode::Uac6ch16 => ("DEADBEEF0123456789ABCDEF10203040", "20210624"),
+            V3UacMode::Uac6ch24 => ("DEADBEEF0123456789ABCDEF10203041", "20210625"),
+        }
+    } else {
+        ("DEADBEEF0123456789ABCDEF1020304F", "20210623")
+    };
+
+    // 1. Blank flash + valid UID (Zbit-strict 0x4B 00 00 00 FF) -> 32-char uppercase hex on SS & HS.
+    for speed in [4u8, 0u8] {
+        let res = run_uid(code, &blank_flash, speed, Some(test_uid), true)?;
+        if res.first_bytes("str3")? != utf16_desc(exp_uid_str).as_slice() {
+            return Err(EmuError::Assertion(format!(
+                "{target}: speed={speed} SPI UID iSerial mismatch (want {exp_uid_str})"
+            )));
+        }
+        let has_reset = res
+            .model
+            .flash_log
+            .iter()
+            .any(|(pfx, len)| *len == 8 && pfx.as_slice() == [0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        let has_rduid = res
+            .model
+            .flash_log
+            .iter()
+            .any(|(pfx, len)| *len == 21 && pfx.as_slice() == [0x4B, 0x00, 0x00, 0x00, 0xFF]);
+        if !has_reset || !has_rduid {
+            return Err(EmuError::Assertion(format!(
+                "{target}: speed={speed} missing 8x0xFF reset or 0x4B 00 00 00 FF (21B) in flash_log: {:?}",
+                res.model.flash_log
+            )));
+        }
+    }
+
+    // 2. Explicit factory flash serial still wins over SPI UID.
+    let mut flash_explicit = blank_flash.clone();
+    let exp_flash_ser = if v3 {
+        flash_explicit[0x018040..0x018050].copy_from_slice(b"2026112400002135");
+        match v3_uac_mode {
+            V3UacMode::Standard3Alt => "2026112400002135",
+            V3UacMode::Uac6ch16 => "2026112400002136",
+            V3UacMode::Uac6ch24 => "2026112400002137",
+        }
+    } else {
+        flash_explicit[0x0FC40..0x0FC48].copy_from_slice(&[2, 0, 2, 6, 0, 5, 2, 1]);
+        "20260521"
+    };
+    let res_flash = run_uid(code, &flash_explicit, 4, Some(test_uid), true)?;
+    if res_flash.first_bytes("str3")? != utf16_desc(exp_flash_ser).as_slice() {
+        return Err(EmuError::Assertion(format!(
+            "{target}: explicit flash serial did not override SPI UID (want {exp_flash_ser})"
+        )));
+    }
+
+    // 3. MSCF serial_override ("20260105") still wins over SPI UID.
+    let res_ovr = run_uid(patched_code, &blank_flash, 4, Some(test_uid), true)?;
+    if res_ovr.first_bytes("str3")? != utf16_desc("20260105").as_slice() {
+        return Err(EmuError::Assertion(format!(
+            "{target}: MSCF serial_override did not override SPI UID"
+        )));
+    }
+
+    // 4. All-0x00 and all-0xFF UIDs fall back to fixed serial ("20210623" / 6ch bump).
+    for bad_uid in [[0x00u8; 16], [0xFFu8; 16]] {
+        let res_bad = run_uid(code, &blank_flash, 4, Some(bad_uid), true)?;
+        if res_bad.first_bytes("str3")? != utf16_desc(exp_fb_ss).as_slice() {
+            return Err(EmuError::Assertion(format!(
+                "{target}: invalid UID 0x{:02X}x16 did not fall back to {exp_fb_ss}",
+                bad_uid[0]
+            )));
+        }
+    }
+
+    Ok(true)
+}
+
 pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     if crc16_ccitt_false(b"123456789") != 0x29B1 {
         return Err(EmuError::Assertion(
@@ -4947,10 +5183,16 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
         args.v3,
         cap_flags,
     )?;
+    check_uvc_pu_backlight_aspect(&code, &patched_code, &syms, &args.target, args.v3)?;
+    let spi_uid_ok =
+        check_spi_uid_iserial(&code, &patched_code, &args.target, args.v3, v3_uac_mode)?;
 
     let mut extra = String::from(
-        ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK, wave4b_dwc3(Emu1..4)=OK, hdcp_avmute_tm=OK",
+        ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK, wave4b_dwc3(Emu1..4)=OK, hdcp_avmute_tm=OK, pu_aspect(CS01)=OK",
     );
+    if spi_uid_ok {
+        extra.push_str(", spi_uid(0x4B+hex32+prio+bad_fb)=OK");
+    }
     if hud_ok {
         extra.push_str(", v3_hud(320x180+hdcp_alert+exit)=OK");
     }

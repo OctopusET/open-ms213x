@@ -79,6 +79,12 @@
 #define MS_ENABLE_UVC_XU        0
 #endif
 
+/* JEDEC 0x4B SPI 128-bit UID -> USB iSerial fallback (all S-series + ms2130;
+ * omitted on ms2131 to keep flat 63 KiB ROM headroom with HDMI TX + EDID filter). */
+#ifndef MS_ENABLE_SPI_UID
+#define MS_ENABLE_SPI_UID       (MS_IS_S_SERIES || !MS_HAS_HDMI_TX)
+#endif
+
 /* Optional S-series V3b OSD no-signal splash renderer (requires S-series). */
 #ifndef MS_ENABLE_OSD
 #define MS_ENABLE_OSD           0

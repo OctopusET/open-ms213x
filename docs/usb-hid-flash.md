@@ -38,7 +38,7 @@ DWC3 rules enforced in `dwc3.c` and `uvc.c`:
 Normal mode exposes 5 composite interfaces (IAD `EF/02/01`):
 - **IF 0 (VC) + IF 1 (VS, Bulk IN `0x83`)**: `IT(1) -> PU(2) -> [optional XU(4)] -> OT(3)`.
   - Formats (`bFormatIndex`): `1` YUY2 (V2: 6 frames `<= 2560x1440@30`; V3 SS: 7 frames `<= 4K30/25`), `2` MJPEG (V2: 6 `<= 2560x1440@30`; V3 SS: 8 `<= 1080p240 / 1440p144 / DCI 4K60`), `3` NV12 (V3: 7 `<= 1080p120 / 1440p60 / 4K30`), `4` RGB24 (V3: 5 `<= 1080p60`).
-  - `PU(2)`: Brightness (`0x02`), Contrast (`0x03`), Hue (`0x06`), Saturation (`0x07`) on `0..100` (def 50); Sharpness (`0x08`) on `0..1`.
+  - `PU(2)`: Brightness (`0x02`), Contrast (`0x03`), Hue (`0x06`), Saturation (`0x07`) on `0..100` (def 50); Sharpness (`0x08`) on `0..1`; V2-only Backlight Compensation (`0x01`, `0..1`, `bmControls = [0x1F, 0x01]`) mapped to `cfg_live.aspect_mode`.
   - Optional `XU(4)` (`-Dxu=true`, GUID ASCII `"MS213XCFGXU00001"`): 8 single-byte controls mapped 1:1 to `MSCF` keys:
 
 | XU `CS` | `MSCF` Key | Field | Range |
@@ -159,6 +159,8 @@ Checksums: `hsum16` = BE16 wrapping byte sum over `hdr[0x02..0x0B]` + `hdr[0x10.
 | **V2 Flat** | MS2130/31 | `0x00000..0x0002F` hdr, `0x00030..+len-1` flat code (`<= 63 KiB`), 4 B trailer | `0x30 + code_len` | `0x00FC40` (8 B) |
 | **V3a Banked** | MS2130S/31S | `0x00000..0x0002F` hdr, `0x00030..0x1802F` 96 KiB (`HOME` + `BANK0` with `0xFFD0..0xFFFF` mirroring `HOME 0x7FD0..0x7FFF` + `BANK1`), 4 B trailer (98,356 B) | `0x18030..0x18033` | `0x018040` (16 B open FW / 8 B factory) |
 | **V3b + OSD** | MS2130S/31S (`-Dosd`) | V3a + `0xFF` pad (`0x18034..0x19FFF`) + OSD slot 0 (`0x1A000..0x1C719`, 260x77 4 bpp, 10,010 B, unchecksummed) + pad to `0x1C800` (116,736 B) | `0x18030..0x18033` | `0x018040` |
+
+USB `iSerial` (`str3`) resolution priority: (1) `MSCF` `serial_override` (8 ASCII digits), (2) explicit flash serial (`0x00FC40` 8 B on V2 / `0x018040` 16 ASCII digits on V3), (3) JEDEC `0x4B` 128-bit SPI UID fallback (`8x 0xFF` mode-bit reset, then `0x4B 0x00 0x00 0x00 0xFF` + 16 B -> 32 uppercase hex chars; rejects all-`0x00`/all-`0xFF`; enabled on all S-series + `ms2130`, omitted on `ms2131` for 63 KiB ROM headroom; `MS_UAC_6CH` increments the last hex nibble `+1`/`+2` mod 16), (4) fixed `"20210623"` fallback (`"32601202"` on HS).
 
 ### Safe Erase (`0xFE`) and Recovery Paths
 

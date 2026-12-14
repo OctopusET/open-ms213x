@@ -2981,6 +2981,193 @@ fn check17_native_1440p30(
     Ok(())
 }
 
+fn check18_v2_1440p_genlock(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let sig_addr = *syms
+        .get("_signal_present")
+        .ok_or_else(|| EmuError::Assertion("missing _signal_present".into()))?
+        as usize;
+    let rx_st_addr = *syms
+        .get("_rx_state")
+        .ok_or_else(|| EmuError::Assertion("missing _rx_state".into()))?
+        as usize;
+
+    let is_locked = WaitCond::new(move |c: &C51, _m: &ChipModel| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
+    });
+    let avi_acked =
+        WaitCond::new(|c: &C51, _m: &ChipModel| (get_le32(&c.x[..], 0xEF80) & (1 << 18)) == 0);
+    let otg_rearmed = WaitCond::new(|c: &C51, _m: &ChipModel| (c.x[0xF620] & 0x01) != 0);
+    let m_1440p = hdmi_mode("1440p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 1440p60_rgb fixture".into()))?;
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        uvc_set_step("c_1440", 2, 0, 1, &make_vs_probe(1, 6, 333_333, 0)),
+        HostStep::ep7_in(700_000),
+        HostStep::hdmi_raw_mode("1440p60_rgb", m_1440p),
+        HostStep::hdmi_wait_cond("l_1440", is_locked, 2_500_000),
+        HostStep::set_otg_stall(true),
+        HostStep::set_soffn(100),
+        HostStep::wait(10_000),
+        HostStep::snapshot("gl_base"),
+        // Frame 1: AVI input pulse at uf=100, output VSYNC at uf=160 (large initial phase offset).
+        HostStep::pulse_avi(),
+        HostStep::hdmi_wait_cond("avi1_ack", avi_acked.clone(), 100_000),
+        HostStep::snapshot("gl_after_avi1"),
+        HostStep::set_soffn(160),
+        HostStep::wait(10_000),
+        HostStep::poke_xram_slice(0xF620, vec![0x00]),
+        HostStep::hdmi_wait_cond("otg1_arm", otg_rearmed.clone(), 100_000),
+        HostStep::snapshot("gl_big_pull"),
+    ];
+
+    // Two settle frames + six tracked frames (spanning > 20 Timer 0 ticks, > stall lim=13).
+    let frames: [(u16, u16, Option<&str>); 8] = [
+        (366, 371, None),
+        (633, 638, None),
+        (900, 905, Some("gl_small_track")),
+        (1166, 1171, None),
+        (1433, 1438, None),
+        (1700, 1705, None),
+        (1966, 1971, None),
+        (2233, 2238, Some("gl_end")),
+    ];
+    for (idx, (uf_in, uf_out, snap)) in frames.into_iter().enumerate() {
+        script.push(HostStep::set_soffn(uf_in));
+        script.push(HostStep::wait(8_000));
+        script.push(HostStep::pulse_avi());
+        script.push(HostStep::hdmi_wait_cond(
+            format!("avi_ack_{idx}"),
+            avi_acked.clone(),
+            100_000,
+        ));
+        script.push(HostStep::set_soffn(uf_out));
+        script.push(HostStep::wait(8_000));
+        script.push(HostStep::poke_xram_slice(0xF620, vec![0x00]));
+        script.push(HostStep::hdmi_wait_cond(
+            format!("otg_arm_{idx}"),
+            otg_rearmed.clone(),
+            100_000,
+        ));
+        if let Some(label) = snap {
+            script.push(HostStep::snapshot(label));
+        }
+    }
+
+    let mut opts = ProfileOptions::v2(4);
+    opts.cfg.eq_pass_taps_210m = Some((20..=30).collect::<BTreeSet<u8>>());
+    opts.max_insns = Some(20_000_000);
+    let res = run_profile(code, flash_bytes, script, opts)?;
+
+    let s_base = res.snapshot("gl_base")?;
+    let s_avi1 = res.snapshot("gl_after_avi1")?;
+    let s_big = res.snapshot("gl_big_pull")?;
+    let s_small = res.snapshot("gl_small_track")?;
+    let s_end = res.snapshot("gl_end")?;
+
+    ensure!(
+        (get_le32(&s_avi1.x[..], 0xEF80) & (1 << 18)) == 0 && res.model.pdec_avi_acks >= 9,
+        "{target} genlock did not ack AVI 0xEF80[18] via 0xEF88[18]: pdec=0x{:08X} acks={}",
+        get_le32(&s_avi1.x[..], 0xEF80),
+        res.model.pdec_avi_acks
+    );
+
+    let vt_big = r16(&s_big.x[..], 0xF624);
+    ensure!(
+        (1464..=4095).contains(&vt_big) && vt_big != 1518 && (s_big.x[0xF620] & 0x01) != 0,
+        "{target} genlock big pull VTOTAL={vt_big} (want in 1464..=4095, !=1518) F620=0x{:02X}",
+        s_big.x[0xF620]
+    );
+
+    let vt_small = r16(&s_small.x[..], 0xF624);
+    ensure!(
+        (1464..=4095).contains(&vt_small) && vt_small < 1518 && (s_small.x[0xF620] & 0x01) != 0,
+        "{target} genlock small track VTOTAL={vt_small} (want in 1464..1518) F620=0x{:02X}",
+        s_small.x[0xF620]
+    );
+
+    ensure!(
+        s_end.cap_disables == s_base.cap_disables,
+        "{target} genlock triggered spurious stall reset: cap_disables {} -> {}",
+        s_base.cap_disables,
+        s_end.cap_disables
+    );
+
+    println!(
+        "PASS M3 Check 18 ({target} V2 1440p genlock): AVI acks={}, VTOTAL big={} small={} in [1464,4095], 0 stall resets",
+        res.model.pdec_avi_acks, vt_big, vt_small
+    );
+    Ok(())
+}
+
+fn check19_v2_audio_sof_servo(
+    code: &[u8],
+    flash_bytes: &[u8],
+    target: &str,
+) -> Result<(), EmuError> {
+    let aclk_stepped = WaitCond::new(|c: &C51, _m: &ChipModel| {
+        c.x[0xF084] != 0x40 || c.x[0xF085] != 0x71 || c.x[0xF086] != 0x02
+    });
+
+    let script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("alt1", set_if_req(3, 1)),
+        HostStep::wait(5_000),
+        HostStep::snapshot("s_nom"),
+        HostStep::hdmi_wait_cond("wait_servo_step", aclk_stepped, 12_000_000),
+        HostStep::snapshot("s_stepped"),
+        HostStep::control_in("alt0", set_if_req(3, 0)),
+        HostStep::wait(20_000),
+        HostStep::snapshot("s_reset"),
+    ];
+
+    let mut opts = ProfileOptions::v2(4);
+    opts.cfg.soffn_drift_ppm = Some(100);
+    opts.max_insns = Some(20_000_000);
+    let res = run_profile(code, flash_bytes, script, opts)?;
+
+    let x_nom = &res.snapshot("s_nom")?.x[..];
+    ensure!(
+        &x_nom[0xF084..0xF087] == b"\x40\x71\x02",
+        "{target} audio servo initial triplet={:02X} {:02X} {:02X}, want 40 71 02",
+        x_nom[0xF084],
+        x_nom[0xF085],
+        x_nom[0xF086]
+    );
+
+    let x_step = &res.snapshot("s_stepped")?.x[..];
+    let n_val = u32::from(x_step[0xF084]);
+    let m_val = u32::from(x_step[0xF085]) | (u32::from(x_step[0xF086]) << 8);
+    // +100 ppm crystal drift requires negative-k compensation: N/M < 64/625 with N <= 94, M <= 1023.
+    ensure!(
+        n_val > 0 && n_val <= 94 && m_val > 0 && m_val <= 1023 && (n_val * 625) < (64 * m_val),
+        "{target} audio servo stepped to invalid ratio N={n_val} M={m_val} (want negative-k N/M < 64/625, N<=94, M<=1023)"
+    );
+
+    let x_rst = &res.snapshot("s_reset")?.x[..];
+    ensure!(
+        &x_rst[0xF084..0xF087] == b"\x40\x71\x02",
+        "{target} audio servo alt_aud=0 did not reset triplet to 40 71 02: got {:02X} {:02X} {:02X}",
+        x_rst[0xF084],
+        x_rst[0xF085],
+        x_rst[0xF086]
+    );
+
+    println!(
+        "PASS M3 Check 19 ({target} V2 audio SOF servo): +100ppm stepped 64/625 -> {n_val}/{m_val}, alt0 reset 40 71 02 OK"
+    );
+    Ok(())
+}
+
 pub fn run(args: &M3Args) -> Result<(), EmuError> {
     let code = fs::read(&args.raw).map_err(|source| EmuError::IoPath {
         path: args.raw.clone(),
@@ -3013,6 +3200,8 @@ pub fn run(args: &M3Args) -> Result<(), EmuError> {
     }
     check16_bringup_regressions(&code, &flash_bytes, target)?;
     check17_native_1440p30(&code, &flash_bytes, &syms, target)?;
+    check18_v2_1440p_genlock(&code, &flash_bytes, &syms, target)?;
+    check19_v2_audio_sof_servo(&code, &flash_bytes, target)?;
 
     println!("PASS flat emulator suite ({target})");
     Ok(())

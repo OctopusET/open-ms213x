@@ -253,6 +253,9 @@ void cfg_init(void) MS_NONBANKED
         }
     }
     pu_sharpness_def = cfg_live.sharpness;
+#if MS_ASPECT_CAPABLE
+    pu_aspect_def = cfg_live.aspect_mode;
+#endif
 }
 
 #if MS_ENABLE_UVC_XU

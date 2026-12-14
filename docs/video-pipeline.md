@@ -99,7 +99,7 @@ On V3 with `raw_bypass_mode == 0`, 1:1 progressive HDMI RGB -> UVC RGB24 with ne
 
 ### V2 Hardware Pillarbox / Letterbox (`aspect_mode`, V2 Only)
 
-When `cfg_live.aspect_mode == 1` (`MSCF` key 19, `MS_CAP_ASPECT_MODE = 0x80`):
+When `cfg_live.aspect_mode == 1` (`MSCF` key 19, `MS_CAP_ASPECT_MODE = 0x80`, also exposed via UVC PU `PU_BACKLIGHT_COMPENSATION_CONTROL` `CS = 0x01`, `0..1`, V2 only):
 - `REG_OTG_WIN2` (`0xF63A..0xF645`): outer UVC canvas `[hs, hs + hactive, vs, vs + vactive]`.
 - `REG_OTG_WIN1` (`0xF62E..0xF639`) and `REG_OTG_WIN3` (`0xF646..0xF651`): centered even-aligned box `[hs + sc_pad_x, ..., vs + sc_pad_y, ...]` (margins `<= 4` px snap to full frame).
 - `REG_OTG_BORDER_Y/CB/CR/CTRL` (`0xF668..0xF66B`): `0x10, 0x80, 0x80, 0x02` (limited black).
@@ -152,7 +152,7 @@ For `PATH_MODE & 0x0C`, `s_mjpeg_tick_setup()` sets the 150 MHz pacer (`0xF141..
 - **Deinterlacer toggle (`MSCF` key 20, XU CS 8)**: Interlaced inputs have `(polarity & 1) == 0` (`sc_src_h >>= 1`, `in_vfreq_x100` halved). With `deinterlace == 0` (auto), `rx_interlace_set()` sets `0xF582[6]` + `0xF5A4[2]` (V2, Win 3 at `0x180000..0x1FFFFF`) or `0xF582[6]`/`0xF862[6]` + `0xFE82[6]` (V3). `deinterlace == 1` (bypass) leaves them cleared.
 - **V2 output clock**: Pick `div` in `3..240` with `out_timing.htotal = (480000000 / div) / (stream_fps * vtotal) >= min_ht`; program frac PLL (`0xD140`) to `96000 / div` (10 kHz, 48..340 MHz) and `REG_PIXCLK_DIV` (`0xF006`) `= div - 1`.
 - **V3 output clock**: Program PLL3 (`0xD1C0`) to `clk_10k = (htotal * otg_vt * pll_fps) / 10000` (4..600 MHz, floor 40 MHz MJPEG). Set `REG_SYS_F008[2]` when MJPEG `>= 300` MHz (or direct 4:2:0 `>= 200` MHz). 3840x2160 YUY2 caps at 25 fps for USB 3.0 bulk headroom.
-- **V2 OTG watchdog**: If `REG_OTG_STROBE[0]` stays 1 and `REG_CAP_ACT_F041 == 0` for 1,428 polls (5 ms `frame_count`), `capture_restart()` resets the path.
+- **V2 OTG watchdog and 1440p single-buffer genlock**: In single-buffer >1080p mode (`frc_single_buf == 1`), `video_genlock_poll()` tracks input VSYNC via `REG_PDEC_ISTS[18]` (AVI InfoFrame arrival, acked via `REG_PDEC_ICLR[18]`, with `REG_MD_VTC` `0xE160` fallback) and `DWC3_DSTS.SOFFN`, modulating `REG_OTG_VTOTAL` (`0xF624`) within `[vactive + 24, 4095]` on each `REG_OTG_STROBE` output VSYNC while zeroing `frame_count` so the stall watchdog does not trip. Otherwise, if `REG_OTG_STROBE[0]` stays 1 and `REG_CAP_ACT_F041 == 0` for 1,428 polls (5 ms `frame_count`), `capture_restart()` resets the path.
 - **VSYNC / FPS telemetry (`irq.c`)**: `INT1` increments LE32 `0x1F3C..0x1F3F` and `int1_tick_count`; 1 s Timer 1 (`T1_BC..BF`) latches `int1_tick_count` to `0x1F3B` and zeroes it.
 - **Stream stop**: `video_path_stop()` clears `0xF04C[1:0]` (V2) or `0xF04C[2:0]` (V3), disables MJPEG, sets `0xF050[0]`, and preserves USB reset bits (`0xF00B[1:0]` V2 / `[2:0]` V3).
 
@@ -175,7 +175,7 @@ Base `0xF800` (V2) / `0xFE00` (V3). **Mixed endianness**: `FRAME_HEIGHT` (`+0x04
 4. Reload all 128 Q-table bytes unconditionally (`+0x26 = 0`, 128 writes to `+0x27`).
 5. Write LE16 `ENC_WIDTH`/`ENC_HEIGHT` (`+0x21..+0x24`), arm head (`00 00 00 01`).
 
-Four quality rows (`mjpeg_qtab`, ITU-T T.81 Annex K): zigzag Q75/Q55/Q35/Q25; MS2130S raster high-detail row 0 + Q80/Q65/Q50. `mjpeg_q_default` (`MSCF` key 3): `0` auto, `1..4` pin row.
+Four quality rows (`mjpeg_qtab`, ITU-T T.81 Annex K): zigzag Q75/Q55/Q35/Q25; MS2130S raster Q90/Q80/Q65/Q50 (chroma Q80/Q80/Q65/Q50). `mjpeg_q_default` (`MSCF` key 3): `0` auto, `1..4` pin row.
 
 ## S-Series No-Signal OSD Splash, HUD, and SDRAM Fill DMA
 

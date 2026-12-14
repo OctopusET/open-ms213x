@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include "config.h"
+#include "cfg.h"
 
 /* No-signal streaming policy when signal_present == 0 */
 #define MS_NOSIG_COLORBAR       0U
@@ -66,11 +67,12 @@ enum uvc_vc_cs {
 };
 
 enum uvc_pu_cs {
-    UVC_PU_BRIGHTNESS_CONTROL = 0x02,
-    UVC_PU_CONTRAST_CONTROL   = 0x03,
-    UVC_PU_HUE_CONTROL        = 0x06,
-    UVC_PU_SATURATION_CONTROL = 0x07,
-    UVC_PU_SHARPNESS_CONTROL  = 0x08,
+    UVC_PU_BACKLIGHT_COMP_CONTROL = 0x01,
+    UVC_PU_BRIGHTNESS_CONTROL     = 0x02,
+    UVC_PU_CONTRAST_CONTROL       = 0x03,
+    UVC_PU_HUE_CONTROL            = 0x06,
+    UVC_PU_SATURATION_CONTROL     = 0x07,
+    UVC_PU_SHARPNESS_CONTROL      = 0x08,
 };
 
 enum uvc_vs_cs {
@@ -138,6 +140,9 @@ extern __xdata uint8_t stream_fps;
 extern __xdata uint8_t uvc_qtab_req;
 extern __xdata uint8_t pu_val[4];
 extern __xdata uint8_t pu_sharpness_def;
+#if MS_ASPECT_CAPABLE
+extern __xdata uint8_t pu_aspect_def;
+#endif
 
 void uvc_init(void) MS_NONBANKED;
 void uvc_on_connect(void) MS_NONBANKED;

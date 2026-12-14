@@ -172,6 +172,9 @@ pub enum HostAction {
     WaitReenum(usize),
     WaitColdReset,
     DisableErase(Vec<u8>),
+    SetSoffn(u16),
+    PulseAvi,
+    SetOtgStall(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -430,6 +433,27 @@ impl HostStep {
         Self {
             name: "__disable_erase__".into(),
             action: HostAction::DisableErase(ops),
+        }
+    }
+
+    pub fn set_soffn(uf: u16) -> Self {
+        Self {
+            name: "__set_soffn__".into(),
+            action: HostAction::SetSoffn(uf),
+        }
+    }
+
+    pub fn pulse_avi() -> Self {
+        Self {
+            name: "__pulse_avi__".into(),
+            action: HostAction::PulseAvi,
+        }
+    }
+
+    pub fn set_otg_stall(on: bool) -> Self {
+        Self {
+            name: "__set_otg_stall__".into(),
+            action: HostAction::SetOtgStall(on),
         }
     }
 }
@@ -818,6 +842,9 @@ pub struct ChipModelConfig {
     pub track_sfr_writes: bool,
     pub track_hdmi_bus_always: bool,
     pub eq_pass_taps_210m: Option<BTreeSet<u8>>,
+    pub spi_uid: Option<[u8; 16]>,
+    pub spi_uid_zbit_strict: bool,
+    pub soffn_drift_ppm: Option<i32>,
 }
 
 impl Default for ChipModelConfig {
@@ -849,6 +876,9 @@ impl Default for ChipModelConfig {
             track_sfr_writes: false,
             track_hdmi_bus_always: false,
             eq_pass_taps_210m: None,
+            spi_uid: None,
+            spi_uid_zbit_strict: false,
+            soffn_drift_ppm: None,
         }
     }
 }
@@ -934,6 +964,10 @@ pub struct ChipModel {
     pub se_count: usize,
     pub ce_count: usize,
     pub spi_ops: Vec<(u8, usize)>,
+    pub pdec_avi_acks: usize,
+    soffn_frac_num: u64,
+    soffn_uf: u16,
+    force_otg_stall: bool,
 
     pub rega: BTreeMap<u16, u32>,
     pub memb: BTreeMap<u16, u32>,
@@ -1168,6 +1202,7 @@ impl ChipModel {
         let irq_stress_period = cfg.irq_stress_period;
         let irq_stress_active = irq_stress_period > 0;
         let eq_pass_taps: BTreeSet<u8> = (8..=20).collect();
+        let force_otg_stall = cfg.force_otg_stall;
 
         Self {
             cfg,
@@ -1186,6 +1221,10 @@ impl ChipModel {
             se_count: 0,
             ce_count: 0,
             spi_ops: Vec::new(),
+            pdec_avi_acks: 0,
+            soffn_frac_num: 0,
+            soffn_uf: 0,
+            force_otg_stall,
             rega,
             memb: BTreeMap::new(),
             wlog: Vec::new(),
@@ -1568,6 +1607,19 @@ impl ChipModel {
         }
         if op == 0x9F && (2..=4).contains(&n) {
             return JEDEC_1M[n - 2];
+        }
+        if op == 0x4B && n > 5 {
+            if let Some(uid) = self.cfg.spi_uid {
+                if self.cfg.spi_uid_zbit_strict
+                    && (self.spi_cmd[1] != 0x00
+                        || self.spi_cmd[2] != 0x00
+                        || self.spi_cmd[3] != 0x00)
+                {
+                    return 0x00;
+                }
+                return uid.get(n - 6).copied().unwrap_or(0xFF);
+            }
+            return 0xFF;
         }
         if op == 0x05 && n >= 2 {
             if self.cfg.writable_flash {
@@ -2691,6 +2743,29 @@ impl ChipModel {
                 push_note(&mut self.results, cpu.icount, "DIS_ERASE".into());
                 self.next_at = Some(cpu.icount + 500);
             }
+            HostAction::SetSoffn(uf) => {
+                self.soffn_uf = uf & 0x3FFF;
+                let dsts =
+                    (self.rega_read(0xC70C) & !(0x3FFF << 3)) | (u32::from(self.soffn_uf) << 3);
+                self.rega.insert(0xC70C, dsts);
+                push_note(
+                    &mut self.results,
+                    cpu.icount,
+                    format!("SOFFN:{}", self.soffn_uf),
+                );
+                self.next_at = Some(cpu.icount + 500);
+            }
+            HostAction::PulseAvi => {
+                let v = get_le32(&*cpu.x, 0xEF80) | (1 << 18);
+                put_le32(&mut *cpu.x, 0xEF80, v);
+                push_note(&mut self.results, cpu.icount, "PULSE_AVI".into());
+                self.next_at = Some(cpu.icount + 500);
+            }
+            HostAction::SetOtgStall(on) => {
+                self.force_otg_stall = on;
+                push_note(&mut self.results, cpu.icount, format!("OTG_STALL:{on}"));
+                self.next_at = Some(cpu.icount + 500);
+            }
             HostAction::Control { .. } => unreachable!(),
         }
     }
@@ -3138,6 +3213,9 @@ impl Bus for ChipModel {
                         self.last_scdc_cfg_bit1 = b1;
                     }
                     if !handled && (0xEF88..=0xEF8B).contains(&addr) {
+                        if addr == 0xEF8A && (val & 0x04) != 0 {
+                            self.pdec_avi_acks += 1;
+                        }
                         cpu.x[usize::from(addr - 8)] &= !val;
                         handled = true;
                     }
@@ -3205,7 +3283,7 @@ impl Bus for ChipModel {
                             ));
                             if self.cfg.unarmed_setup.is_none()
                                 && (val & 0x01) != 0
-                                && !self.cfg.force_otg_stall
+                                && !self.force_otg_stall
                                 && (cpu.x[0xF003] & 0xFC) == 0xFC
                                 && (cpu.x[0xF004] & 0x01) == 0x01
                                 && (cpu.x[0xF00B] & 0xFC) == 0xFC
@@ -3218,6 +3296,17 @@ impl Bus for ChipModel {
                         if !handled {
                             if addr == 0xF054 {
                                 cpu.sfr[0x88] &= !0x20;
+                                if let Some(ppm) = self.cfg.soffn_drift_ppm {
+                                    let denom = 3_000u64 * (1_000_000i64 + i64::from(ppm)) as u64;
+                                    self.soffn_frac_num += 120_833_000_000u64;
+                                    let step = self.soffn_frac_num / denom;
+                                    self.soffn_frac_num %= denom;
+                                    self.soffn_uf =
+                                        self.soffn_uf.wrapping_add(step as u16) & 0x3FFF;
+                                    let dsts = (self.rega_read(0xC70C) & !(0x3FFF << 3))
+                                        | (u32::from(self.soffn_uf) << 3);
+                                    self.rega.insert(0xC70C, dsts);
+                                }
                             } else if addr == 0xF055 {
                                 cpu.sfr[0x88] &= !0x08;
                             }

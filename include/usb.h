@@ -18,7 +18,9 @@ struct usb_setup_pkt {
     uint16_t wLength;
 };
 
-#if MS_IS_S_SERIES
+#if MS_ENABLE_SPI_UID
+#define USB_SERIAL_DESC_CAP     66U
+#elif MS_IS_S_SERIES
 #define USB_SERIAL_DESC_CAP     34U
 #else
 #define USB_SERIAL_DESC_CAP     18U

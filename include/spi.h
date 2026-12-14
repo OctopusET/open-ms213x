@@ -22,5 +22,8 @@ void spi_write_cur(uint16_t len, const __xdata uint8_t *src) MS_NONBANKED;
 uint8_t spi_erase_sector_cur(void) MS_NONBANKED;
 uint8_t spi_erase_fw_region(void) MS_NONBANKED;
 uint32_t spi_flash_size_bytes(void) MS_NONBANKED;
+#if !MS_BANKED && MS_ENABLE_SPI_UID
+uint8_t spi_read_uid(__xdata uint8_t *dst) MS_NONBANKED;
+#endif
 
 #endif /* SPI_H */
