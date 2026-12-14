@@ -81,7 +81,7 @@ ms213x flash --in-recovery --no-backup-check --reboot backup.bin
 ms213x flash --wait-replug --no-backup-check --reboot backup.bin
 ```
 
-External 3.3 V SPI programmer (USB disconnected):
+External SPI programmer (USB disconnected; 3.3 V only; never use 5 V logic):
 
 ```sh
 flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
@@ -99,3 +99,6 @@ flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
 Other boards using the same MacroSilicon chip generally work, though board-specific peripherals (LEDs, buttons, extra audio jacks or codecs) may differ. Check your chip with `ms213x info`, back up SPI flash before flashing, and open an issue to report untested models or board differences.
 
 Documentation lives in [docs/](docs/). Licensed under GPL-2.0-only ([LICENSE](LICENSE)).
+
+Independent open-source project, not affiliated with or endorsed by MacroSilicon or Hagibis; trademarks belong to their respective owners, and USB VID `0x345F` is retained solely for hardware and driver compatibility.
+Provided as-is without warranty; flashing firmware is at your own risk and may brick hardware if interrupted or mismatched.

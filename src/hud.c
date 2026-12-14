@@ -55,7 +55,12 @@ static const __code uint8_t hud_pal[6][3] = {
     {  88U, 144U, 120U }  /* 5: slate divider rule */
 };
 
-/* Compact 5x7 column-major ASCII bitmap font (0x20..0x5A, 295 B in BANK0_CONST). */
+/*
+ * Compact 5x7 column-major ASCII bitmap font (0x20..0x5A, 295 B in BANK0_CONST).
+ * Standard 5x7 dot-matrix glyph subset derived from the classic public-domain
+ * / BSD-compatible 5x7 GLCD ASCII font table (column-major, LSB = top row);
+ * distributed here under this file's GPL-2.0-only license.
+ */
 static const __code uint8_t hud_font5x7[59][5] = {
     { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U }, /* 0x20 ' ' */
     { 0x00U, 0x00U, 0x5FU, 0x00U, 0x00U }, /* 0x21 '!' */

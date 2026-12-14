@@ -1,6 +1,10 @@
 ; SPDX-License-Identifier: GPL-2.0-only
 ; DPTR-only XDATA startup for flat MS2130/MS2131 (SDCC mcs51).
-; Overrides mcs51.lib XINIT/XRAMCLEAR to avoid MOVX @Ri, __XPAGE, and P2
+;
+; Derived from SDCC MCS51 runtime (crtxinit.asm, crtxclear.asm):
+;   Copyright (C) 2004, Erik Petrich (GPL-2.0-or-later with linking exception)
+; Modified 2026 by open-ms213x contributors for MS213x DPTR-only XDATA init:
+; overrides mcs51.lib XINIT/XRAMCLEAR to avoid MOVX @Ri, __XPAGE, and P2
 ; (SPI CS# / mode strap) while preserving X:0x1FD0..0x1FFF and X:0x7F02.
 
 	.module crt_ms213x

@@ -1,7 +1,14 @@
 ; SPDX-License-Identifier: GPL-2.0-only
 ; DPTR-only XDATA startup and SFR 0xFF banking for MS2130S/MS2131S (--model-huge).
-; Zero MOVX @Ri / __XPAGE / P2 writes; shadow-first trampolines in HOME (< 0x8000)
-; update __bank_shadow before write-only CODEBANK (SFR 0xFF) so ISRs restore cleanly.
+;
+; Derived from SDCC MCS51 runtime (crtxinit.asm, crtxclear.asm, crtbank.asm):
+;   Copyright (C) 2004, Erik Petrich (crtxinit.asm, crtxclear.asm)
+;   Copyright (C) 2005, Maarten Brock (crtbank.asm)
+;   (Upstream GPL-2.0-or-later with linking exception)
+; Modified 2026 by open-ms213x contributors for MS213xS DPTR-only XDATA init
+; and write-only SFR 0xFF banking: zero MOVX @Ri / __XPAGE / P2 writes;
+; shadow-first trampolines in HOME (< 0x8000) update __bank_shadow before
+; write-only CODEBANK (SFR 0xFF) so ISRs restore cleanly.
 
 	.module crt_ms213xs
 
