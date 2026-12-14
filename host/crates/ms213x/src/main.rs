@@ -202,7 +202,7 @@ and verifies 100% of written bytes via SHA-256 readback.
 Examples:
   ms213x dump -o backup.bin --recovery
   ms213x flash --dry-run --backup backup.bin --reboot
-  ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
+  ms213x flash --backup backup.bin --reboot build/artifacts/ms2131s.bin
   ms213x flash --in-recovery --no-backup-check --reboot backup.bin
   ms213x flash --wait-replug --port 4-2 --no-backup-check --reboot -y fw.bin";
 
@@ -219,7 +219,7 @@ const INSPECT_AFTER_HELP: &str = "\
 Strictly offline (no USB access). Works on firmware .bin images and raw flash dumps.
 
 Examples:
-  ms213x inspect build/firmware/artifacts/ms2131s.bin
+  ms213x inspect build/artifacts/ms2131s.bin
   ms213x inspect backup.bin --extract-edid stock.edid";
 
 const READ_AFTER_HELP: &str = "\

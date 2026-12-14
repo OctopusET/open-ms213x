@@ -731,7 +731,7 @@ pub fn hdmi_mode(name: &str) -> Option<HdmiModeSpec> {
     Some(spec)
 }
 
-// ITU-T T.81 Annex K reference tables (zigzag order, matches firmware/src/mjpeg.c).
+// ITU-T T.81 Annex K reference tables (zigzag order, matches src/mjpeg.c).
 #[rustfmt::skip]
 const K1_ZIGZAG: [u32; 64] = [
     16, 11, 12, 14, 12, 10, 16, 14,
@@ -996,10 +996,8 @@ pub fn resolve_fw_dir(fw_dir: Option<&Path>) -> Option<PathBuf> {
     }
     let cwd = env::current_dir().ok()?;
     [
-        cwd.join("firmware"),
         cwd.clone(),
-        cwd.parent()
-            .map_or_else(|| cwd.clone(), |p| p.join("firmware")),
+        cwd.parent().map_or_else(|| cwd.clone(), Path::to_path_buf),
     ]
     .into_iter()
     .find(|cand| cand.join("src/edid.c").is_file())
@@ -1112,9 +1110,7 @@ fn edid_checksum(blk127: &[u8]) -> u8 {
 
 pub fn load_edid_ref(fw_dir: Option<&Path>) -> Result<Vec<u8>, EmuError> {
     let dir = resolve_fw_dir(fw_dir).ok_or_else(|| {
-        EmuError::Assertion(
-            "could not locate firmware/data/edid_fallback.json (pass --fw-dir)".into(),
-        )
+        EmuError::Assertion("could not locate data/edid_fallback.json (pass --fw-dir)".into())
     })?;
     let path = dir.join("data/edid_fallback.json");
     let text = fs::read_to_string(&path).map_err(|source| EmuError::IoPath {

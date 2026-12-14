@@ -1216,7 +1216,7 @@ fn compute_osd_rect(width: u32, height: u32, fit: OsdFit) -> (usize, usize, usiz
 }
 
 /// Encode an RGBA8 image into the 10,010-byte 260x77 4bpp grayscale OSD splash format
-/// consumed by S-series V3b firmware (`firmware/src/osd.c`).
+/// consumed by S-series V3b firmware (`src/osd.c`).
 ///
 /// Pipeline:
 /// 1. Alpha-composite over black (`rgb * a / 255`) and convert to Rec.709 luma

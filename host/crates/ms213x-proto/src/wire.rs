@@ -1435,7 +1435,7 @@ pub fn decode_cfg_osd_cmd(payload: &[u8; PAYLOAD_LEN]) -> Result<OsdLiveState, P
 /// Number of valid data bytes returned by `0xB5` (`READ_DATA`) at XDATA `addr`.
 ///
 /// Reflects the hardware and firmware read windows documented in `docs/hardware.md`
-/// and `firmware/src/hid.c`:
+/// and `src/hid.c`:
 /// - `addr < 0x0100`: rejected (use `read_idata`).
 /// - `0xF300..=0xF4FF`: 1 byte (double-read window on all parts).
 /// - `0xF800..=0xF83F` (V2) / `0xFE00..=0xFE6F` (V3): 1 byte (double-read window).

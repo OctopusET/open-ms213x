@@ -20,7 +20,7 @@ use crate::regs::{
 const ACR_RATE_MIN_HZ: u32 = 28_000;
 const ACR_RATE_MAX_HZ: u32 = 210_000;
 
-/// Decode V3 `0xF025..0xF027` UAC sample-rate triplet (see `firmware/src/audio.c`).
+/// Decode V3 `0xF025..0xF027` UAC sample-rate triplet (see `src/audio_v3.c`).
 pub const fn decode_v3_uac_rate_triplet(triplet: [u8; 3]) -> Option<u32> {
     match triplet {
         [0x40, 0x71, 0x02] => Some(48_000),
@@ -31,7 +31,7 @@ pub const fn decode_v3_uac_rate_triplet(triplet: [u8; 3]) -> Option<u32> {
 }
 
 // Firmware IEC 60958 rate snapper thresholds in 100 Hz units
-// (see firmware/src/audio.c and docs/hardware.md).
+// (see src/audio_v3.c and docs/hardware.md).
 const FS100_32K_44K1: u32 = 376;
 const FS100_44K1_48K: u32 = 460;
 const FS100_48K_88K2: u32 = 622;

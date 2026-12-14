@@ -339,7 +339,7 @@ fn check2_boot_descriptors_and_hid_speeds(
     let edid_ref = load_edid_ref(fw_dir)?;
     ensure(
         m_ss.edid_ram.as_slice() == edid_ref.as_slice(),
-        "EDID RAM mismatch vs firmware/src/edid.c",
+        "EDID RAM mismatch vs src/edid.c",
     )?;
     ensure(
         (xs[0xF510] & 0x08) == 0x08,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Unit and negative regression tests for firmware/tools/check_static.py."""
+"""Unit and negative regression tests for tools/check_static.py."""
 
 from __future__ import annotations
 

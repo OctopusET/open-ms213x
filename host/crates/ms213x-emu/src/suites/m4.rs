@@ -150,9 +150,8 @@ fn resolve_fw_dir_for_m4(fw_dir: Option<&Path>, code_path: &Path) -> Option<Path
     }
     let abs = fs::canonicalize(code_path).ok()?;
     for anc in abs.ancestors() {
-        let cand = anc.join("firmware");
-        if cand.join("src/edid.c").is_file() {
-            return Some(cand);
+        if anc.join("src/edid.c").is_file() {
+            return Some(anc.to_path_buf());
         }
     }
     None

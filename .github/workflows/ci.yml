@@ -126,6 +126,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: firmware-binaries
-          path: build/firmware/artifacts/*.bin
+          path: build/artifacts/*.bin
           retention-days: 14
           if-no-files-found: error

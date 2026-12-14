@@ -171,7 +171,7 @@ fn suite1_boot_ireg_parity(
     );
     ensure!(
         m.edid_ram[..] == edid_ref[..],
-        "EDID_RAM capture mismatch vs firmware/src/edid.c fallback_edid"
+        "EDID_RAM capture mismatch vs src/edid.c fallback_edid"
     );
     ensure!(
         snap[0x2000..0x2100] == edid_ref[..],
@@ -224,7 +224,7 @@ fn suite2_edid_extract_and_decode(
             .ok_or_else(|| EmuError::Assertion("embedded EDID truncated in V2 image".into()))?;
         ensure!(
             slice == edid_ref.as_slice(),
-            "embedded EDID bytes differ from firmware/src/edid.c fallback_edid"
+            "embedded EDID bytes differ from src/edid.c fallback_edid"
         );
         slice.to_vec()
     } else {
@@ -289,7 +289,7 @@ fn suite2_edid_extract_and_decode(
         })?;
         ensure!(
             extracted == edid_ref,
-            "extracted EDID bytes differ from firmware/src/edid.c fallback_edid"
+            "extracted EDID bytes differ from src/edid.c fallback_edid"
         );
         extracted
     };

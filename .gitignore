@@ -2,7 +2,7 @@
 /build/
 build*/
 /host/target/
-/firmware/build/
+/build*/
 
 # Python caches
 __pycache__/

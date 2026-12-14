@@ -6,7 +6,7 @@
 #include "mjpeg.h"
 #include "mjpeg_qtab_gen.h"
 
-/* ITU-T T.81 Annex K quantization tables generated from firmware/data/mjpeg_qtab.json. */
+/* ITU-T T.81 Annex K quantization tables generated from data/mjpeg_qtab.json. */
 const __code uint8_t mjpeg_qtab[MJPEG_QTAB_ROWS][MJPEG_QTAB_LEN] = {
     MJPEG_QTAB_INIT
 };
