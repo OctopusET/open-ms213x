@@ -628,7 +628,7 @@ pub struct FlashArgs {
     #[arg(long, conflicts_with = "in_recovery")]
     pub wait_replug: bool,
 
-    /// Reboot into the new firmware after verification (automatic cold reboot on capable S-series open firmware; else prompts to replug).
+    /// Reboot into the new firmware after verification (automatic cold reboot on capable open firmware; else prompts to replug).
     #[arg(long)]
     pub reboot: bool,
 

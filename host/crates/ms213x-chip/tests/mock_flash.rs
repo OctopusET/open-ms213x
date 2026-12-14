@@ -1715,7 +1715,115 @@ mod cold_reset_tests {
     }
 
     #[test]
-    fn cold_reset_capability_gate_falls_back_on_v2_old_open_fw_stock_and_dump() {
+    fn flash_v2_with_cap2_cold_reset_sends_magic_handles_disconnect_and_confirms_reenum() {
+        let old_v2 = build_v2_image(0x4200, 0x11, Some((TARGET_MS2130, 0x00)));
+        let new_v2 = build_v2_image(0x4200, 0x77, Some((TARGET_MS2130, 0x00)));
+        let mut flash = vec![0xFFu8; 0x10000];
+        flash[..old_v2.len()].copy_from_slice(&old_v2);
+
+        let open_cfg = MockOpenCfg::new(TARGET_MS2130, 0x00, 0, 5, &MscfBody::default());
+        let target = MockTransport::for_model(ChipModel::Ms2130)
+            .with_topology(8, 13, "8-1.3", "usb-0000:00:14.0-1.3")
+            .with_open_cfg(open_cfg)
+            .with_flash(flash);
+        // Sibling normal-mode MS2130 on another port must never be mistaken for the rebooted target.
+        let sibling = MockTransport::for_model(ChipModel::Ms2130)
+            .with_topology(8, 14, "8-1.4", "usb-0000:00:14.0-1.4")
+            .with_flash(vec![0xFFu8; 0x10000]);
+
+        let backend = ColdResetBackend::new(vec![
+            (
+                target,
+                ChipFamily::V2,
+                ColdResetState {
+                    info2: Info2Mode::Supported {
+                        cap2: CAP2_COLD_RESET,
+                        fw_patch: 1,
+                    },
+                    reenum_on_cold_reset: true,
+                    reappear_in_recovery: false,
+                    disconnect_err_on_cold_reset: true,
+                    cold_reset_cmds: Vec::new(),
+                    soft_reenum_cmds: Vec::new(),
+                    pending_boot_ticks: None,
+                },
+            ),
+            (
+                sibling,
+                ChipFamily::V2,
+                ColdResetState {
+                    info2: Info2Mode::StockEcho,
+                    reenum_on_cold_reset: false,
+                    reappear_in_recovery: false,
+                    disconnect_err_on_cold_reset: false,
+                    cold_reset_cmds: Vec::new(),
+                    soft_reenum_cmds: Vec::new(),
+                    pending_boot_ticks: None,
+                },
+            ),
+        ]);
+
+        let mut logs = Vec::new();
+        let report = run_flash(
+            &backend,
+            &FlashOptions {
+                selector: DeviceSelector {
+                    port: Some("8-1.3".into()),
+                    ..Default::default()
+                },
+                image_bytes: new_v2,
+                image_label: "ms2130.bin".into(),
+                verify_backup_bytes: Some(old_v2),
+                verify_backup_label: Some("backup.bin".into()),
+                force_skip_backup_check: false,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                wait_replug: false,
+                reboot: true,
+                exit_hid_only: false,
+                write_mode: WriteMode::Auto,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |ev| {
+                if let FlashEvent::Log(msg) = ev {
+                    logs.push(msg);
+                }
+            },
+        )
+        .unwrap();
+
+        assert!(report.cold_reboot_attempted);
+        assert!(report.cold_rebooted);
+        assert!(report.exited_hid_only);
+        assert_eq!(report.cold_reboot_vid, Some(0x345F));
+        assert_eq!(report.cold_reboot_pid, Some(0x2130));
+        assert!(
+            report
+                .cold_reboot_device_path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("/dev/mock_hidraw"))
+        );
+        assert!(report.warnings.is_empty());
+
+        let st_arc = backend.state(0);
+        let st = st_arc.lock().unwrap();
+        assert_eq!(st.cold_reset_cmds, vec![cold_reset_report()]);
+        assert!(st.soft_reenum_cmds.is_empty());
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("0xFC 0x5A 0xA5 0x3C") && l.contains("Mask ROM"))
+        );
+        assert!(logs.iter().any(|l| l.contains("345f:2130 / 345f:2131")));
+        assert!(logs.iter().any(|l| {
+            l.contains("Cold-booted newly flashed firmware:")
+                && l.contains("345f:2130")
+                && l.contains("no USB replug needed")
+        }));
+    }
+
+    #[test]
+    fn cold_reset_capability_gate_falls_back_on_v2_without_cap2_old_open_fw_stock_and_dump() {
         let v2_img = build_v2_image(0x4200, 0x22, Some((TARGET_MS2131, CAP_HDMI_TX)));
         let v3_img = build_v3_image(
             0x33,
@@ -1733,7 +1841,7 @@ mod cold_reset_tests {
             ChipFamily::V2,
             ColdResetState {
                 info2: Info2Mode::Supported {
-                    cap2: CAP2_COLD_RESET,
+                    cap2: 0x00,
                     fw_patch: 0,
                 },
                 reenum_on_cold_reset: true,

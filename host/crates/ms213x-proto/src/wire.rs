@@ -70,7 +70,7 @@ pub const OP_WRITE_SFR: u8 = 0xC6;
 pub const OP_WRITE_FLASH_1: u8 = 0xF6;
 pub const OP_ERASE_SECTOR: u8 = 0xFB;
 pub const OP_HID_ONLY_SET: u8 = 0xFC;
-/// 4-byte magic prefix for S-series recovery-only atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`).
+/// 4-byte magic prefix for recovery-only atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`).
 pub const COLD_RESET_MAGIC: [u8; 4] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 0x3C];
 pub const COLD_RESET_PAYLOAD: [u8; PAYLOAD_LEN] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0];
 // Permanently banned chip-erase opcodes; always use sector-by-sector 0xFB erase.
@@ -676,7 +676,7 @@ pub enum FlashCmd {
     WriteSfr { sfr: u8, value: u8 },
     /// `0xFC`: Switch between HID-only mode (`true`) and normal mode (`false`).
     HidOnlySet { enabled: bool },
-    /// `0xFC 0x5A 0xA5 0x3C`: S-series recovery-only atomic Mask ROM cold reset.
+    /// `0xFC 0x5A 0xA5 0x3C`: recovery-only atomic Mask ROM cold reset (V2/V3).
     ColdReset,
     /// `0xFB`: Erase one 4 KiB SPI NOR sector containing 24-bit `offset`.
     EraseSector4k { offset: u32 },
@@ -841,7 +841,7 @@ pub fn validate_flash_report(
         OP_HID_ONLY_SET => {
             if report[1..5] == COLD_RESET_MAGIC
                 && (report[0] != Framing::NumberedReport1.report_id()
-                    || matches!(family, Some(ChipFamily::V1 | ChipFamily::V2)))
+                    || matches!(family, Some(ChipFamily::V1)))
             {
                 return Err(ProtoError::ForbiddenColdReset);
             }
@@ -2333,10 +2333,18 @@ mod tests {
                 0x345F,
                 0x0001,
                 Framing::NumberedReport1,
-                Some(ChipFamily::V2)
+                Some(ChipFamily::V1)
             ),
             Err(ProtoError::ForbiddenColdReset)
         );
+        validate_flash_report(
+            &cr_rep,
+            0x345F,
+            0x0001,
+            Framing::NumberedReport1,
+            Some(ChipFamily::V2),
+        )
+        .unwrap();
         validate_flash_report(
             &cr_rep,
             0x345F,

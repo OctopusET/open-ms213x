@@ -73,6 +73,7 @@ static void boot_guard_init(void) MS_NONBANKED
 
 #if MS_IS_S_SERIES
 extern void crt_bank0_select(void) MS_NONBANKED;
+#endif
 
 static void chip_cold_reset(void) MS_NONBANKED
 {
@@ -93,14 +94,15 @@ static void chip_cold_reset(void) MS_NONBANKED
     cold_reset_pending = 0U;
     dwc3_disconnect();
 
-    /* Match stock 400 ms USB pull-off + USB3 PHY reset kick (usb_reenumerate)
-     * so host xHCI detects a clean SuperSpeed disconnect without error -71. */
+    /* Match stock 400 ms USB pull-off so host xHCI detects a clean SuperSpeed
+     * disconnect without error -71. */
     spin2(200U);
     spin2(200U);
+#if MS_IS_S_SERIES
     XBYTE[REG_USB_REENUM_F21E] = 0x58U;
+#endif
 
-    /* Quiesce dirty XDATA/MMIO peripherals that survive SFR_FE = 0x01
-     * (8051 core-only reset). */
+    /* Quiesce dirty XDATA/MMIO peripherals that survive 8051 core-only reset. */
     TR0 = 0;
     TR1 = 0;
     XBYTE[REG_TIMER0_EN] = 0x00U;
@@ -112,12 +114,16 @@ static void chip_cold_reset(void) MS_NONBANKED
     XBYTE[XRAM_REENUM_FLAG] = 0x00U;
     XBYTE[XRAM_BOOT_GUARD] = 0x00U;
 
-    /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) before Mask ROM 0x03. */
+    /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) and flush stale RX FIFO
+     * bytes (SPIM_CFG bit 6 toggle + 4x SPIM_DATA drain) before Mask ROM 0x03. */
+#if MS_IS_S_SERIES
     SFR_8E = 0x01U;
+#endif
     spi_init();
     P2_2 = 1;
     delay_units(5U);
 
+#if MS_IS_S_SERIES
     /* Zero-gap atomic Mask ROM handoff from HOME (Bank 0) at 24 MHz XTAL. */
     crt_bank0_select();
     CPU_CLK_SFR = 0x00U;
@@ -127,11 +133,25 @@ static void chip_cold_reset(void) MS_NONBANKED
     NOP();
     SFR_FA = 0x00U;
     SFR_FE = 0x01U;
+#else
+    /* Hold DWC3 + USB PHY in hardware reset (matching POR 0xF00B[1:0]==0) across
+     * V2 0xFFFF=1 MCU reset and next boot's board_init_usb_pll() PLL1 re-lock. */
+    XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0x03U;
+    XBYTE[REG_V2_CPU_CLK_SEL] = 0x00U;
+    NOP();
+    NOP();
+    NOP();
+    NOP();
+    XBYTE[REG_V2_RST_CTL] = 0x00U;
+    XBYTE[REG_V2_BOOT_REMAP] = 0x00U;
+    NOP();
+    NOP();
+    XBYTE[REG_V2_MCU_RESET] = 0x01U;
+#endif
     for (;;) {
         NOP();
     }
 }
-#endif
 
 static void usb_reenumerate(void) MS_NONBANKED
 {
@@ -257,10 +277,8 @@ void main(void)
     EA = 1;
 
     for (;;) {
-#if MS_IS_S_SERIES
         if (cold_reset_pending != 0U)
             chip_cold_reset();
-#endif
         if (reenum_pending) {
             usb_reenumerate();
             idle_dropped = 0;

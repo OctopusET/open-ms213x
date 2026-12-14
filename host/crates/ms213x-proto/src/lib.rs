@@ -56,7 +56,7 @@ pub enum ProtoError {
     ForbiddenFlashOpcode(u8),
 
     #[error(
-        "atomic cold reset (0xFC 0x5A 0xA5 0x3C) is only permitted on V3 S-series devices using Report ID 1"
+        "atomic cold reset (0xFC 0x5A 0xA5 0x3C) is only permitted on V2/V3 MS213x devices using Report ID 1"
     )]
     ForbiddenColdReset,
 

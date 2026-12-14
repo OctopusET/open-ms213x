@@ -77,10 +77,8 @@ uint8_t usb_disconnecting(void) MS_NONBANKED
 {
     if (reenum_pending)
         return 1U;
-#if MS_IS_S_SERIES
     if (cold_reset_pending != 0U)
         return 1U;
-#endif
     return 0U;
 }
 

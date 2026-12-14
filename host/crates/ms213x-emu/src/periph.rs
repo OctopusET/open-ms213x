@@ -441,6 +441,8 @@ pub enum ColdResetEventKind {
     EaEnabled,
     PinMux(u8),
     SfrWrite { addr: u8, val: u8 },
+    SpimDataDrain,
+    XdataWrite { addr: u16, val: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2975,6 +2977,19 @@ impl Bus for ChipModel {
                         self.pin_mux_writes.push((cpu.icount, val));
                         self.record_cold_reset_event(cpu, ColdResetEventKind::PinMux(val));
                     }
+                    if matches!(addr, 0xF00B | 0xFF11 | 0xFF12 | 0xFF13 | 0xFFFF) {
+                        self.record_cold_reset_event(
+                            cpu,
+                            ColdResetEventKind::XdataWrite { addr, val },
+                        );
+                        if !self.cfg.is_s_series
+                            && addr == 0xFFFF
+                            && (val & 0x01) != 0
+                            && self.cold_reset_triggered.is_none()
+                        {
+                            self.cold_reset_triggered = Some(cpu.icount);
+                        }
+                    }
                     if (0xD097..=0xD09A).contains(&addr) {
                         self.asp_d097_writes.push((addr, val));
                     }
@@ -3295,6 +3310,9 @@ impl Bus for ChipModel {
         let mut val: Option<u8> = None;
 
         if a == 0xC9 {
+            if self.spi_cs != 0 {
+                self.record_cold_reset_event(cpu, ColdResetEventKind::SpimDataDrain);
+            }
             val = Some(self.spi_rxq.pop_front().unwrap_or(0xFF));
         } else if (0xD1..=0xD4).contains(&a) {
             let ad = u16::from_le_bytes([cpu.sfr[0xD5], cpu.sfr[0xD6]]);
@@ -3383,7 +3401,7 @@ impl Bus for ChipModel {
                     },
                 );
             }
-        } else if matches!(a, 0xFA | 0xFC | 0xFE) {
+        } else if matches!(a, 0xC7 | 0xCA | 0xFA | 0xFC | 0xFE) {
             self.record_cold_reset_event(cpu, ColdResetEventKind::SfrWrite { addr: a, val: v });
             if self.cfg.is_s_series
                 && a == 0xFE
@@ -3581,5 +3599,84 @@ mod tests {
         );
         assert!(!m.cold_reset_events.last().unwrap().ea);
         assert_eq!(m.cold_reset_events.last().unwrap().pin_mux & 0x10, 0x10);
+    }
+
+    #[test]
+    fn v2_cold_reset_xdata_and_spi_drain_event_log_record_sequence() {
+        let mut cpu = C51::new(&[0x00]);
+        let mut cfg = ChipModelConfig::v2(4);
+        cfg.writable_flash = true;
+        cfg.track_sfr_writes = true;
+        let mut m = ChipModel::new(&mut cpu, cfg, vec![0xFFu8; 0x100], Vec::new());
+
+        cpu.sfr[0xA8] = 0x80;
+        m.sfr_write(&mut cpu, 0xA8, 0x80);
+        cpu.sfr[0xA8] = 0x00;
+        m.sfr_write(&mut cpu, 0xA8, 0x00);
+        m.rega_write(&mut cpu, 0xC704, 0x8000_0000);
+        m.rega_write(&mut cpu, 0xC704, 0x0000_0000);
+        m.xwrite(&mut cpu, 0xF01F, 0x10);
+        m.sfr_write(&mut cpu, 0xA0, 0xFF);
+        m.sfr_write(&mut cpu, 0xCA, 0x00);
+        m.sfr_write(&mut cpu, 0xC7, 0x90);
+        m.sfr_write(&mut cpu, 0xC7, 0xD0);
+        for _ in 0..4 {
+            let _ = m.sfr_read(&mut cpu, 0xC9);
+        }
+        m.xwrite(&mut cpu, 0xF00B, 0xFC);
+        m.xwrite(&mut cpu, 0xFF13, 0x00);
+        m.xwrite(&mut cpu, 0xFF12, 0x00);
+        m.xwrite(&mut cpu, 0xFF11, 0x00);
+        assert!(m.cold_reset_triggered.is_none());
+        m.xwrite(&mut cpu, 0xFFFF, 0x01);
+        assert!(m.cold_reset_triggered.is_some());
+
+        let kinds: Vec<_> = m.cold_reset_events.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ColdResetEventKind::EaEnabled,
+                ColdResetEventKind::EaDisabled,
+                ColdResetEventKind::Dwc3Disconnect,
+                ColdResetEventKind::PinMux(0x10),
+                ColdResetEventKind::SfrWrite {
+                    addr: 0xCA,
+                    val: 0x00,
+                },
+                ColdResetEventKind::SfrWrite {
+                    addr: 0xC7,
+                    val: 0x90,
+                },
+                ColdResetEventKind::SfrWrite {
+                    addr: 0xC7,
+                    val: 0xD0,
+                },
+                ColdResetEventKind::SpimDataDrain,
+                ColdResetEventKind::SpimDataDrain,
+                ColdResetEventKind::SpimDataDrain,
+                ColdResetEventKind::SpimDataDrain,
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xF00B,
+                    val: 0xFC,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xFF13,
+                    val: 0x00,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xFF12,
+                    val: 0x00,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xFF11,
+                    val: 0x00,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xFFFF,
+                    val: 0x01,
+                },
+            ]
+        );
+        assert!(!m.cold_reset_events.last().unwrap().ea);
     }
 }

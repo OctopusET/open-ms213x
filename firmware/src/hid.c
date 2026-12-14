@@ -428,13 +428,11 @@ static void vendor_cmd_exec(void) MS_NONBANKED
         return;
     case HID_OP_HID_ONLY_SET:
         if (cmd_buf[1] > 1U) {
-#if MS_IS_S_SERIES
             if (recovery_mode
                 && cmd_buf[1] == 0x5AU
                 && cmd_buf[2] == 0xA5U
                 && cmd_buf[3] == 0x3CU)
                 cold_reset_pending = 1U;
-#endif
             return;
         }
         if (cmd_buf[1] != 0U && hid_spi_busy() == 0U)

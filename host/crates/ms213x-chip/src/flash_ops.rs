@@ -512,14 +512,14 @@ impl<T: Transport> Device<T> {
         Ok(())
     }
 
-    /// Send the 4-byte S-series recovery-only atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`).
+    /// Send the 4-byte recovery-only atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`).
     ///
-    /// Strictly gated: refuses unless silicon is `ChipFamily::V3`, `CAP2_COLD_RESET` was
+    /// Strictly gated: refuses unless silicon is V2/V3 (`MS213x`), `CAP2_COLD_RESET` was
     /// confirmed via `0xA0 0x06`, and the device is currently in HID-only recovery mode.
     pub fn send_cold_reset_cmd(&mut self) -> Result<(), ChipError> {
-        if self.info.family != ChipFamily::V3 {
+        if !matches!(self.info.family, ChipFamily::V2 | ChipFamily::V3) {
             return Err(ChipError::Unsupported(
-                "atomic cold reset is only supported on V3 S-series devices",
+                "atomic cold reset is only supported on V2/V3 MS213x devices",
             ));
         }
         if !self.info.supports_cold_reset() {
@@ -1274,7 +1274,8 @@ fn matches_target_port(
     )
 }
 
-fn is_expected_v3_normal_pid(
+fn is_expected_normal_pid(
+    family: ChipFamily,
     vid: u16,
     pid: u16,
     vid_override: Option<u16>,
@@ -1283,7 +1284,12 @@ fn is_expected_v3_normal_pid(
     if is_hid_only_pid(vid, pid) {
         return false;
     }
-    if matches!((vid, pid), (0x345F, 0x2132) | (0x345F, 0x2133)) {
+    let default_pid_ok = match family {
+        ChipFamily::V2 => matches!(pid, 0x2130 | 0x2131),
+        ChipFamily::V3 => matches!(pid, 0x2132 | 0x2133),
+        ChipFamily::V1 => false,
+    };
+    if vid == 0x345F && default_pid_ok {
         return true;
     }
     if vid_override.is_some() || pid_override.is_some() {
@@ -1293,7 +1299,7 @@ fn is_expected_v3_normal_pid(
         };
         let pid_ok = match pid_override {
             Some(p) => pid == p,
-            None => matches!(pid, 0x2132 | 0x2133),
+            None => default_pid_ok,
         };
         return vid_ok && pid_ok;
     }
@@ -1301,7 +1307,7 @@ fn is_expected_v3_normal_pid(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn attempt_v3_cold_reset<B, F>(
+fn attempt_cold_reset<B, F>(
     backend: &B,
     mut dev: Device<B::Transport>,
     orig_phys_prefix: Option<&str>,
@@ -1315,6 +1321,12 @@ where
     B: DeviceBackend,
     F: FnMut(FlashEvent),
 {
+    let expected_family = dev.info().family;
+    let pid_desc = if expected_family == ChipFamily::V2 {
+        "345f:2130 / 345f:2131"
+    } else {
+        "345f:2132 / 345f:2133"
+    };
     let rec_usb = dev.info().usb.clone();
     let target_phys_prefix = orig_phys_prefix
         .filter(|p| !p.is_empty())
@@ -1392,7 +1404,7 @@ where
 
     let wait_secs = reenum_timeout_secs.max(COLD_RESET_MIN_TIMEOUT_SECS);
     on_event(FlashEvent::Log(format!(
-        "Waiting up to {wait_secs:.1}s for device to leave 345f:0001 and re-enumerate in normal mode (345f:2132 / 345f:2133)..."
+        "Waiting up to {wait_secs:.1}s for device to leave 345f:0001 and re-enumerate in normal mode ({pid_desc})..."
     )));
     let deadline = backend.monotonic_secs() + wait_secs;
     let mut saw_recovery_disconnect = false;
@@ -1434,7 +1446,7 @@ where
                 }
                 continue;
             }
-            if !is_expected_v3_normal_pid(n.vid, n.pid, vid_override, pid_override) {
+            if !is_expected_normal_pid(expected_family, n.vid, n.pid, vid_override, pid_override) {
                 continue;
             }
             if excluded_paths.contains(&n.path) {
@@ -1465,7 +1477,7 @@ where
                 if !logged_recovery_reappear {
                     logged_recovery_reappear = true;
                     on_event(FlashEvent::Log(format!(
-                        "Device re-enumerated in recovery/Mask ROM mode ({rpath}, {rvid:04x}:{rpid:04x}) instead of normal mode (345f:2132 / 345f:2133); continuing to wait..."
+                        "Device re-enumerated in recovery/Mask ROM mode ({rpath}, {rvid:04x}:{rpid:04x}) instead of normal mode ({pid_desc}); continuing to wait..."
                     )));
                 }
             }
@@ -1491,9 +1503,9 @@ where
                     continue;
                 }
             };
-            if new_dev.info().family != ChipFamily::V3 {
+            if new_dev.info().family != expected_family {
                 last_error = Some(format!(
-                    "re-enumerated device family {} != v3",
+                    "re-enumerated device family {} != {expected_family}",
                     new_dev.info().family
                 ));
                 continue;
@@ -2058,9 +2070,13 @@ where
     let mut cold_reboot_vid = None;
     let mut cold_reboot_pid = None;
 
-    if opts.reboot && rec_family == ChipFamily::V3 && rec_supports_cold_reset && rec_is_hid_only {
+    if opts.reboot
+        && matches!(rec_family, ChipFamily::V2 | ChipFamily::V3)
+        && rec_supports_cold_reset
+        && rec_is_hid_only
+    {
         cold_reboot_attempted = true;
-        let outcome = attempt_v3_cold_reset(
+        let outcome = attempt_cold_reset(
             backend,
             dev,
             orig_phys_prefix.as_deref(),
@@ -2082,8 +2098,8 @@ where
         }
     } else if opts.reboot || opts.exit_hid_only {
         if opts.reboot {
-            let reason = if rec_family != ChipFamily::V3 {
-                format!("chip family {rec_family} does not support S-series Mask ROM cold reset")
+            let reason = if !matches!(rec_family, ChipFamily::V2 | ChipFamily::V3) {
+                format!("chip family {rec_family} does not support Mask ROM cold reset")
             } else if !rec_is_hid_only {
                 "device is not in 345f:0001 recovery mode".to_string()
             } else {

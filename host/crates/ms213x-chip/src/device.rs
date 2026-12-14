@@ -40,10 +40,10 @@ pub struct ChipInfo {
 }
 
 impl ChipInfo {
-    /// True iff silicon is V3 (S-series) and the running firmware advertised
+    /// True iff silicon is V2/V3 (MS213x) and the running firmware advertised
     /// `CAP2_COLD_RESET` via `0xA0 0x06` (`GET_INFO2`).
     pub const fn supports_cold_reset(&self) -> bool {
-        matches!(self.family, ChipFamily::V3)
+        matches!(self.family, ChipFamily::V2 | ChipFamily::V3)
             && matches!(self.open_cfg2, Some(info2) if info2.caps2.cold_reset)
     }
 }

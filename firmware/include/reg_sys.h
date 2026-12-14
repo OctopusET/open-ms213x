@@ -50,6 +50,12 @@ enum pll_off {
 #define REG_FRACPLL_CTL15       0xD14FU
 #define REG_FRACPLL_CTL16       0xD150U
 #define REG_FRACPLL_STATUS      0xD156U
+
+/* Non-S V2 boot remap, CPU clock select, and MCU reset registers (0xFF11..0xFFFF) */
+#define REG_V2_BOOT_REMAP       0xFF11U
+#define REG_V2_RST_CTL          0xFF12U
+#define REG_V2_CPU_CLK_SEL      0xFF13U
+#define REG_V2_MCU_RESET        0xFFFFU
 #endif
 
 /* System control, clocks, pads, timers, paged SDRAM window, and EDID gate */

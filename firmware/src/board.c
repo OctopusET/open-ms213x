@@ -7,9 +7,7 @@ __data uint8_t cpu_mhz = 24U;
 __bit hid_only = 0;
 __bit reenum_pending = 0;
 __bit recovery_mode = 0;
-#if MS_IS_S_SERIES
 volatile __xdata uint8_t cold_reset_pending = 0U;
-#endif
 
 void delay_units(uint8_t n) MS_NONBANKED
 {
@@ -132,9 +130,7 @@ void board_init_gpio_strap(void) MS_NONBANKED
     hid_only = 0;
     reenum_pending = 0;
     recovery_mode = 0;
-#if MS_IS_S_SERIES
     cold_reset_pending = 0U;
-#endif
 
     /* Match stock early pad defaults (unit 2 on, unit 4 off; F01D low nibble = 6). */
     XBYTE[REG_UNIT_OFF] = (XBYTE[REG_UNIT_OFF] & (uint8_t)~0x04U) | 0x10U;
@@ -150,6 +146,9 @@ void board_init_usb_pll(void) MS_NONBANKED
     XBYTE[REG_SYS_GATE] &= (uint8_t)~0x40U;
 #else
     uint8_t retries;
+
+    /* Hold DWC3 + USB PHY in reset (matching POR 0xF00B[1:0]==0) across PLL1 re-lock. */
+    XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0x03U;
 
     /* Power on Integer PLL slot 1 (USB/system 250 MHz, VCO 752 MHz / 3 = 250.67 MHz). */
     XBYTE[REG_SLOT_HOLD] |= 0x01U;
