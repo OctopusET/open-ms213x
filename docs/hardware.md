@@ -128,18 +128,18 @@ V3 Banked (MS2130S / MS2131S):
 
 ### S-Series Code Banking Invariants
 
-V3 builds use SDCC `--model-huge` and custom trampolines in [crt_ms213xs.asm](../firmware/crt/crt_ms213xs.asm):
+V3 builds use SDCC `--model-huge` and custom trampolines in [crt_ms213xs.asm](../crt/crt_ms213xs.asm):
 
 1. **`SFR 0xFF` is write-only**: Never read or write `SFR 0xFF` in C. `crt_ms213xs.asm` keeps a 1-byte DATA mirror (`__bank_shadow`) initialized to `0` alongside `CODEBANK` (`0xFF`) in `GSINIT1` (after `GSINIT0` stack pointer setup).
 2. **Shadow-first trampoline**: `__sdcc_banked_call` updates `__bank_shadow` before writing `SFR 0xFF`, and `__sdcc_banked_ret` pops `__bank_shadow` before writing `SFR 0xFF`. Because every ISR lives in `HOME` and never switches banks, preemption between the two writes is idempotent.
-3. **`MOVC` follows `SFR 0xFF`**: `MOVC A, @A+DPTR` reads from the currently mapped upper bank. All banked TUs (`BANK0`/`BANK1`) compile with `--constseg CONST` in [firmware/meson.build](../firmware/meson.build) so constant tables stay in `HOME` (`< 0x8000`).
+3. **`MOVC` follows `SFR 0xFF`**: `MOVC A, @A+DPTR` reads from the currently mapped upper bank. All banked TUs (`BANK0`/`BANK1`) compile with `--constseg CONST` in [meson.build](../meson.build) so constant tables stay in `HOME` (`< 0x8000`).
 4. **Bank boundaries**: `HOME` + `GSINIT*` + `CSEG` + `CONST` + `XINIT` `<= 0x8000`; `BANK0 <= 0x0FFD0` (reserving 48 B for the `B0:FFD0..FFFF` mirror of `C:7FD0..7FFF`); `BANK1 <= 0x20000`.
 5. **Link order on V3**: `main.rel` must precede `crt_ms213xs.rel` on `sdld` so `__interrupt_vect` stays pinned at `0x0000..0x001D`.
 
 ### Startup, `P2` / `MOVX @Ri` Hazard, and ISR Hygiene
 
-- **`MOVX @Ri` forbidden (`l_PSEG == 0`)**: Paged XDATA opcodes (`0xE2`, `0xE3`, `0xF2`, `0xF3`) drive the upper address onto Port `P2` (`SFR 0xA0`), toggling SPI CS# (`P2.2`) and codec I2C (`P2.3`/`P2.4`). Both [crt_ms213x.asm](../firmware/crt/crt_ms213x.asm) and [crt_ms213xs.asm](../firmware/crt/crt_ms213xs.asm) override `__mcs51_genXINIT` and `__mcs51_genXRAMCLEAR` with DPTR-only loops that zero only linker `XSEG` below `0x1F00`.
-- **Interrupt vectors (`HOME`-resident, [irq.c](../firmware/src/irq.c))**:
+- **`MOVX @Ri` forbidden (`l_PSEG == 0`)**: Paged XDATA opcodes (`0xE2`, `0xE3`, `0xF2`, `0xF3`) drive the upper address onto Port `P2` (`SFR 0xA0`), toggling SPI CS# (`P2.2`) and codec I2C (`P2.3`/`P2.4`). Both [crt_ms213x.asm](../crt/crt_ms213x.asm) and [crt_ms213xs.asm](../crt/crt_ms213xs.asm) override `__mcs51_genXINIT` and `__mcs51_genXRAMCLEAR` with DPTR-only loops that zero only linker `XSEG` below `0x1F00`.
+- **Interrupt vectors (`HOME`-resident, [irq.c](../src/irq.c))**:
 
   | Vector | Source | Handler | Constraints |
   |---|---|---|---|
@@ -169,10 +169,10 @@ Linker XDATA is capped at `--xram-loc 0x0000 --xram-size 0x1F00`:
 
 ## Indirect Bus Bridges
 
-1. **SFR Window A (`SFR 0xD1..0xD6`) -> DWC3 MMIO (`0xC110..0xC89F`)**: Non-incrementing 32-bit LE ([sfr_win.c](../firmware/src/sfr_win.c)). Write `REGA_ADDR_L/H` (`0xD5`/`0xD6`), then read/write ascending `REGA_D0..D3` (`0xD1..0xD4`, commits on `D3`). Bracket with `EA = 0`.
+1. **SFR Window A (`SFR 0xD1..0xD6`) -> DWC3 MMIO (`0xC110..0xC89F`)**: Non-incrementing 32-bit LE ([sfr_win.c](../src/sfr_win.c)). Write `REGA_ADDR_L/H` (`0xD5`/`0xD6`), then read/write ascending `REGA_D0..D3` (`0xD1..0xD4`, commits on `D3`). Bracket with `EA = 0`.
 2. **SFR Window B (`SFR 0xD9..0xDE`) -> USB DMA RAM (`0x0000..0xFFFF`)**: Auto-incrementing 32-bit LE into the DWC3 private 64 KiB DMA RAM. Write `REGB_ADDR_L/H` (`0xDD`/`0xDE`) once, then stream ascending `REGB_D0..D3` (`0xD9..0xDC`, commits and advances +4 on `D3`). Bracket with `EA = 0`.
 3. **Paged SDRAM Word Window (`0xF057`/`0xF058` -> XDATA `0x8000..0x8FFF`)**: Maps 1,024 x 32-bit SDRAM words per 4 KiB page. For 24-bit word index `w`: `page = w >> 10`, `REG_WIN_PAGE_LO` (`0xF057`) `= page & 0xFF`, `REG_WIN_PAGE_HI` (`0xF058`) `= 0x80 | ((page >> 8) & 0x7F)`, byte offset `= (w & 0x3FF) << 2`; close with `REG_WIN_PAGE_HI = 0x00`. **Silicon law**: ZERO XRAM accesses are allowed while `0xF058[7] == 1`; stage page/address/data bytes in `__data` registers and bracket the open-write-close sequence with `EA = 0` so no ISR can touch XRAM while the aperture is open.
-4. **32-bit HDMI RX MMIO (`0xE000..0xEFFF`)**: 32-bit LE words that latch reads and commit write side-effects on byte `+3`. Always access `+0..+3` in ascending order with `EA = 0` ([hdmi_rx.c](../firmware/src/hdmi_rx.c)) so HID `0xB5` inside `usb_isr` cannot split a transaction.
+4. **32-bit HDMI RX MMIO (`0xE000..0xEFFF`)**: 32-bit LE words that latch reads and commit write side-effects on byte `+3`. Always access `+0..+3` in ascending order with `EA = 0` ([hdmi_rx.c](../src/hdmi_rx.c)) so HID `0xB5` inside `usb_isr` cannot split a transaction.
 
 ## Clock Tree, PLLs, and Hardware Timers
 
@@ -195,7 +195,7 @@ V2 integer PLLs sit at `0xD100 + (slot << 4)` (slot 1 `0xD110` 250 MHz USB, slot
 
 ### Fractional-N PLL Formula (V2 Slot 4 and V3 Instances 0..5)
 
-V2 slot 4 (`0xD140..0xD156`) and V3 instances `n = 0..5` (`0xD100 + 0x40 * n`; `n = 4` unpopulated, reads `0x00`) share the same divider ([video.c](../firmware/src/video.c)):
+V2 slot 4 (`0xD140..0xD156`) and V3 instances `n = 0..5` (`0xD100 + 0x40 * n`; `n = 4` unpopulated, reads `0x00`) share the same divider ([video_v2.c](../src/video_v2.c), [video_v3.c](../src/video_v3.c)):
 
 ```text
 f_out = 24 MHz * (NINT + FRAC_EN * FRAC / 2^20) / 2^(SEL + 1)
@@ -211,7 +211,7 @@ In 10 kHz units (`REF = 2400`):
 
 ### Hardware Timers and Delay Scaling
 
-Both timers ([board.c](../firmware/src/board.c)) bypass standard `TL0`/`TH0`/`TL1`/`TH1`:
+Both timers ([board.c](../src/board.c)) bypass standard `TL0`/`TH0`/`TL1`/`TH1`:
 
 - **XDATA Timer 0 (`0xF051..0xF054`, vector `0x000B`)**: 5 ms tick, LE16 reload `(cpu_mhz * 5000) / 1024` (`0x0075` at 24 MHz, `0x00EA` at 48 MHz). Clear inside `timer0_isr` via `REG_TIMER0_PEND_CLR` (`0xF054`) `= 0x00`.
 - **32-bit SFR Timer 1 (`SFR 0xBC..0xBF`, vector `0x001B`)**: 1 s up-counter loaded with `0xFFFFFFFF - cpu_mhz * 1000000` (`0xFE91C9FF` at 24 MHz, `0xFD2393FF` at 48 MHz). Reads return the live counter, not the reload value.

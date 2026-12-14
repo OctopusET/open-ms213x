@@ -1,6 +1,6 @@
 # USB DWC3, UVC/UAC, HID Protocol, Config, and SPI Flash
 
-Sources: `firmware/src/{dwc3,uvc,usb_desc,hid,cfg,spi}.c`, `host/crates/ms213x-proto/src/{wire,cfg,image}.rs`, `host/crates/ms213x-chip/src/{flash,flash_ops,status}.rs`.
+Sources: `src/{dwc3,uvc,usb_desc,hid,cfg,spi}.c`, `host/crates/ms213x-proto/src/{wire,cfg,image}.rs`, `host/crates/ms213x-chip/src/{flash,flash_ops,status}.rs`.
 
 ## DWC3 Endpoints and Silicon Errata
 
@@ -37,7 +37,7 @@ DWC3 rules enforced in `dwc3.c` and `uvc.c`:
 
 Normal mode exposes 5 composite interfaces (IAD `EF/02/01`):
 - **IF 0 (VC) + IF 1 (VS, Bulk IN `0x83`)**: `IT(1) -> PU(2) -> [optional XU(4)] -> OT(3)`.
-  - Formats (`bFormatIndex`): `1` YUY2 (V2: 5 frames `<= 1080p60`; V3 SS: 7 frames `<= 4K30/25`), `2` MJPEG (V2: 5 `<= 1080p60`; V3 SS: 8 `<= 1080p240 / 1440p144 / DCI 4K60`), `3` NV12 (V3: 7 `<= 1080p120 / 1440p60 / 4K30`), `4` RGB24 (V3: 5 `<= 1080p60`).
+  - Formats (`bFormatIndex`): `1` YUY2 (V2: 6 frames `<= 2560x1440@30`; V3 SS: 7 frames `<= 4K30/25`), `2` MJPEG (V2: 5 `<= 1080p60`; V3 SS: 8 `<= 1080p240 / 1440p144 / DCI 4K60`), `3` NV12 (V3: 7 `<= 1080p120 / 1440p60 / 4K30`), `4` RGB24 (V3: 5 `<= 1080p60`).
   - `PU(2)`: Brightness (`0x02`), Contrast (`0x03`), Hue (`0x06`), Saturation (`0x07`) on `0..100` (def 50); Sharpness (`0x08`) on `0..1`.
   - Optional `XU(4)` (`-Dxu=true`, GUID ASCII `"MS213XCFGXU00001"`): 8 single-byte controls mapped 1:1 to `MSCF` keys:
 
@@ -73,7 +73,7 @@ Every vendor command is an 8-byte payload over HID Feature `SET_REPORT` / `GET_R
 - **Stock V2 recovery unshifted Report 1**: Stock V2 `345f:0001` overwrites byte 0 with `0x01` without shifting; avoid `0xF5`/`0xF7` there (use `0xE7` + Report 3). Open firmware stages replies in `hid_tx[9]`.
 - **Stock MS2130S SPI hang**: Boots with `PIN_MUX = 0x00`, `SPIM_CFG = 0x10`, `P3.2 = 1`; any SPI opcode hangs EP0 until power cycle. `ms213x-chip` checks `0xF01F` and `SFR 0xC7` first; open firmware initializes SPI at boot and uses bounded polls.
 
-### HID Vendor Opcodes (`firmware/src/hid.c`)
+### HID Vendor Opcodes (`src/hid.c`)
 
 | Op | Name | Request (`cmd_buf[0..7]`) | Behavior / Reply |
 |---|---|---|---|
@@ -99,7 +99,7 @@ Live CLI register access (`ms213x read`/`write`) is covered in [development.md](
 
 ## 48-Byte `MSCF` Config Block and Volatile `0xA0` Protocol
 
-`struct ms_cfg_blob` (`firmware/src/cfg_blob.c`) lives in `__code` and is read via a `volatile __code` pointer in `cfg.c` so `ms213x patch` changes are never constant-folded. `firmware/tools/mkimage.py` stamps `edid_code_addr` and `crc16` at build time.
+`struct ms_cfg_blob` (`src/cfg_blob.c`) lives in `__code` and is read via a `volatile __code` pointer in `cfg.c` so `ms213x patch` changes are never constant-folded. `tools/mkimage.py` stamps `edid_code_addr` and `crc16` at build time.
 
 | Ofs | Len | Field | Value / Description |
 |---|---|---|---|
@@ -173,6 +173,6 @@ Checksums: `hsum16` = BE16 wrapping byte sum over `hdr[0x02..0x0B]` + `hdr[0x10.
   3. Quiesce peripherals surviving `SFR_FE = 0x01`: stop Timer 0/1 (`TR0 = 0; TR1 = 0; 0xF051 = 0; 0xF054 = 0`), close SDRAM window (`0xF058 = 0`), disable SDRAM video windows (`0xF581 &= ~0x01; 0xF58B &= ~0x80`), hold capture (`0xF050 |= 0x01`), clear `XRAM_REENUM_FLAG = 0`.
   4. `spi_init(); P2_2 = 1; delay_units(5)` before Mask ROM `0x03` read.
   5. Zero-gap Bank 0 handoff: `crt_bank0_select()` (`SFR 0xFF = 0`) -> `CPU_CLK_SFR = 0x00` (24 MHz) -> 4x `NOP()` -> `SFR_FA = 0x00` (Mask ROM remap) -> `SFR_FE = 0x01` (**0 NOPs between `SFR_FA` and `SFR_FE`**) -> `for (;;) NOP()`. Separate HID packets or NOPs between `SFR_FA` and `SFR_FE` risk fetching Mask ROM bytes or ISR vectors under SRAM code.
-- **Why V2 excludes cold reset**: On V2, `0xFF11 = 0x00` + `0xFFFF = 0x01` reloads SPI flash from a fresh cold boot (while `0xFF11 = 0x01` resets CPU from SRAM), but hangs deterministically once `usb_reenumerate()` (`0xFC 0x01`) has run, even atomically inside firmware.
-- **`ms213x flash --reboot`**: Sends `0xFC 0x5A 0xA5 0x3C` only after 100% SHA-256 readback passes on V3 with `MS_CAP2_COLD_RESET` (~1.2 s Mask ROM reload, no replug). Otherwise runs soft `exit_hid_only()` and prompts for USB replug. `ms213x dump` always uses soft `exit_hid_only()`.
+- **Non-S V2 atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`)**: Also advertises `MS_CAP2_COLD_RESET` in V2 recovery mode. `chip_cold_reset()` disconnects DWC3, holds `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) across `0xFFFF = 0x01`, clears `GUSB3PIPECTL0`/`GUSB2PHYCFG0` `SUSPHY` before `DCTL.CSFTRST`, drains 4 bytes from `SPIM_DATA` RX FIFO, and executes `0xFF13 = 0; 0xFF12 = 0; 0xFF11 = 0; 0xFFFF = 1` (~1.0 s Mask ROM reload, no replug).
+- **`ms213x flash --reboot`**: Sends `0xFC 0x5A 0xA5 0x3C` only after 100% SHA-256 readback passes when `MS_CAP2_COLD_RESET` is advertised (both V2 and V3, ~1.0-1.2 s Mask ROM reload, no replug). Otherwise runs soft `exit_hid_only()` and prompts for USB replug. `ms213x dump` always uses soft `exit_hid_only()`.
 - **Hard-brick rescue**: Short SPI NOR pin 1 (`CS#`) or pin 2 (`SO`) to GND while plugging USB in to force Mask ROM (`534d:2130/2131` V2, `345f:0001` V3), release once enumerated, and flash with `--in-recovery --no-backup-check --reboot`. Alternatively, disconnect USB power completely and flash the SOIC-8 chip with a 3.3 V external SPI programmer (`flashrom`).

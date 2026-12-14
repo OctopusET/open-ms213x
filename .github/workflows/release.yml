@@ -68,8 +68,8 @@ jobs:
           COMMIT: ${{ github.sha }}
         run: |
           mkdir -p release-fw "staging/open-ms213x-${TAG}-firmware"
-          cp build/firmware/artifacts/*.bin release-fw/
-          cp build/firmware/artifacts/*.bin "staging/open-ms213x-${TAG}-firmware/"
+          cp build/artifacts/*.bin release-fw/
+          cp build/artifacts/*.bin "staging/open-ms213x-${TAG}-firmware/"
           cp LICENSE "staging/open-ms213x-${TAG}-firmware/"
 
           python3 - "$TAG" "$COMMIT" <<'PY'
@@ -81,8 +81,8 @@ jobs:
 
           tag = sys.argv[1]
           commit = sys.argv[2]
-          art_dir = Path("build/firmware/artifacts")
-          stamp = Path("build/firmware/artifacts.stamp")
+          art_dir = Path("build/artifacts")
+          stamp = Path("build/artifacts.stamp")
           ms213x = Path("build/host/ms213x")
           expected = [
               "ms2130.bin",
@@ -199,12 +199,12 @@ jobs:
 
             | Image | Chip | USB ID | Flash | Features |
             |---|---|---|---|---|
-            | `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2, MJPEG, UVC XU, runtime config/EDID/nosig, boot-loop guard |
-            | `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2, MJPEG, HDMI TX, SPDIF, UVC XU, runtime config/EDID/nosig |
+            | `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2 (up to 2560x1440@30), MJPEG, UVC XU, runtime config/EDID/nosig, cold reset |
+            | `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2 (up to 2560x1440@30), MJPEG, HDMI TX, SPDIF, UVC XU, runtime config/EDID/nosig, cold reset |
             | `ms2130s.bin` | MS2130S | 345f:2132 | V3b | YUY2, MJPEG, NV12, RGB24, UVC XU, V3b OSD splash, testgen, live OSD |
-            | `ms2131s.bin` | MS2131S | 345f:2133 | V3b | All-in-one flagship: YUY2, MJPEG, NV12, RGB24, HDMI TX, SPDIF, UVC XU, V3b OSD splash, UAC OUT (CJC8988 DAC), mixer, testgen, live OSD |
+            | `ms2131s.bin` | MS2131S | 345f:2133 | V3b | YUY2, MJPEG, NV12, RGB24, HDMI TX, SPDIF, UVC XU, V3b OSD splash, UAC OUT (CJC8988), mixer, testgen, live OSD |
             | `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b | 5.1 surround 16-bit UAC IN Alt 1 + 6ch EDID, UVC XU, V3b OSD splash, HDMI TX, CJC8988 |
-            | `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a | Live no-signal diagnostic HUD overlay, UVC XU, UAC OUT (CJC8988 DAC), HDMI TX, mixer, testgen |
+            | `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a | No-signal diagnostic HUD overlay, UVC XU, UAC OUT (CJC8988), HDMI TX, mixer, testgen |
 
             Customize boot defaults, EDID, splash image, or USB names offline with `ms213x patch`,
             or build custom feature combinations from source with `meson setup -Dchip=<chip> ...`

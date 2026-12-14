@@ -1,6 +1,6 @@
 # HDMI RX, HDMI TX Loop-Out, Deep Color, HDR10, and EDID/DDC
 
-Sources: `firmware/src/{hdmi_rx,hdmi_tx,edid,edid_filter}.c`, `host/crates/ms213x-proto/src/{hdmi,edid}.rs`.
+Sources: `src/{hdmi_rx,hdmi_tx,edid,edid_filter}.c`, `host/crates/ms213x-proto/src/{hdmi,edid}.rs`.
 
 ## Architecture
 

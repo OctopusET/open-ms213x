@@ -13,15 +13,16 @@ Build dependencies:
 ```text
 open-ms213x/
   meson.build                  Top-level build (host + firmware + udev + tools)
-  meson_options.txt            18 presets and single-image compose options
-  firmware/
-    meson.build                SDCC flags, bank assignment, static/emu tests
-    crt/crt_ms213x*.asm        DPTR-only startup (V2 flat / V3 banked SFR 0xFF)
-    include/*.h                Chip/DWC3/policy headers
-    src/*.c                    8051 modules (HOME, BANK0, BANK1)
-    assets/no-signal.png       Default V3b OSD splash (260x77 4bpp)
-    tools/mkimage.py           Build-time 3C C3 V2/V3a/V3b packer + MSCF stamper
-    tools/check_static.py      Build-time binary, map, ISR, BSEG, and EDID auditor
+  meson_options.txt            6 presets and single-image compose options
+  crt/crt_ms213x*.asm          DPTR-only startup (V2 flat / V3 banked SFR 0xFF)
+  include/*.h                  Chip/DWC3/policy headers
+  src/*.c                      8051 modules (HOME, BANK0, BANK1)
+  data/*.json                  Declarative USB, EDID, video mode, and Q-table specs
+  assets/no-signal.png         Default V3b OSD splash (260x77 4bpp)
+  tools/mkimage.py             Build-time 3C C3 V2/V3a/V3b packer + MSCF stamper
+  tools/check_static.py        Build-time binary, map, ISR, BSEG, and EDID auditor
+  tools/gen_fw_data.py         JSON-to-C header generator
+  tools/hw-test/               Hardware verification runner (suite: tools)
   host/crates/
     ms213x-proto/              Wire protocol, registers, MSCF/container/EDID
     ms213x-hid/                hidapi + raw nusb EP0 transport
@@ -29,14 +30,13 @@ open-ms213x/
     ms213x/                    Host CLI binary (ms213x)
     ms213x-fwtool/             Rust container/audit library crate
     ms213x-emu/                8051 CPU + peripheral emulator & regression suites
-  tools/hw-test/               Hardware verification runner (suite: tools)
   udev/71-macrosilicon-ms213x.rules
 ```
 
 ## Build and Test Workflow
 
 ```sh
-# Full build (host CLI + 18 firmware presets + extra test targets)
+# Full build (host CLI + 6 firmware presets)
 meson setup build && meson compile -C build && meson test -C build
 cargo install --path host/crates/ms213x
 
@@ -83,7 +83,7 @@ meson test -C build fw-m1-ms2131 fw-m2-ms2131 fw-m3-ms2131
 meson test -C build fw-cfg-ms2131s fw-flash-ms2131s fw-codec-ms2131s
 ```
 
-`ms213x-emu` (`build/firmware/ms213x-emu`) subcommands:
+`ms213x-emu` (`build/ms213x-emu`) subcommands:
 - `m1`: V2 boot, USB enum, HID, colorbar streaming, CRT guards
 - `m2`: V2 HDMI RX, PHY IREG, EDID, telemetry, preemption
 - `m3`: V2 MJPEG, scaler, UAC/ACR/AUPLL, HDMI TX/DDC
@@ -96,14 +96,14 @@ meson test -C build fw-cfg-ms2131s fw-flash-ms2131s fw-codec-ms2131s
 
 ## Segment Placement and Static Hygiene (`check_static.py`)
 
-| Segment | Compiler Flags | Modules (`firmware/meson.build`) |
+| Segment | Compiler Flags | Modules (`meson.build`) |
 |---|---|---|
 | `HOME` (startup / main) | `--model-large` (V2) / `--model-huge` (V3) | `crt_ms213x*.asm`, `main.c`, `board.c` |
 | `HOME` (ISR-reachable) | `--nooverlay` (0 `OSEG`, `MS_NONBANKED`) | `irq.c`, `sfr_win.c`, `spi.c`, `dwc3.c`, `usb.c`, `usb_desc.c`, `cfg_blob.c`, `cfg.c`, `hid.c`, `uvc.c`, `uac.c` |
 | `BANK0` (V3) / flat (V2) | V3: `--codeseg BANK0 --constseg CONST` | `video.c`, `scaler.c`, `mjpeg.c`, plus `osd.c` (V3b) or `hud.c` (`-Dnosig=hud`) |
 | `BANK1` (V3) / flat (V2) | V3: `--codeseg BANK1 --constseg CONST` | `hdmi_rx.c`, `edid.c`, `audio.c`, plus `hdmi_tx.c` & `edid_filter.c` (TX) |
 
-Hard invariants enforced by [check_static.py](../firmware/tools/check_static.py) on every build:
+Hard invariants enforced by [check_static.py](../tools/check_static.py) on every build:
 
 1. **Zero warnings**: `--opt-code-size --norestartseqatomics --Werror`.
 2. **Code/bank bounds**:
@@ -122,15 +122,15 @@ Hard invariants enforced by [check_static.py](../firmware/tools/check_static.py)
    - All 4 vectors (`0x0003` `_usb_isr`, `0x000B` `_timer0_isr`, `0x0013` `_int1_isr`, `0x001B` `_fps_lock_irq`) in `HOME`.
    - `_timer0_isr`, `_int1_isr`, `_fps_lock_irq`: 0 calls, 0 `OSEG`.
    - Everything reachable from `_usb_isr`: `HOME`-resident, 0 `OSEG`, 0 `__*` SDCC helpers; keep in `fw_isr_srcs` (`--nooverlay`, `MS_NONBANKED`).
-6. **Explicit byte endianness**: Never cast byte buffers to `uint16_t *`/`uint32_t *`; use `get_le16_x`/`put_le16_x` etc. from [ms213x.h](../firmware/include/ms213x.h).
+6. **Explicit byte endianness**: Never cast byte buffers to `uint16_t *`/`uint32_t *`; use `get_le16_x`/`put_le16_x` etc. from [ms213x.h](../include/ms213x.h).
 7. **Checksums & EDID**: `_ms_cfg_default` CRC-16 matches, `_fallback_edid` passes `edid-decode --check` (0 warnings/failures), `3C C3` container sums roundtrip.
 
 Inspecting linker memory usage:
 
 ```sh
-cat build/firmware/ms2131.mem
+cat build/ms2131.mem
 rg '^(HOME|CSEG|CONST|XINIT|BANK0|BANK1|XSEG|XISEG|PSEG|BSEG|DSEG|ISEG|OSEG)\b' \
-  build/firmware/ms2131s.map
+  build/ms2131s.map
 ```
 
 ## Live Debugging with `ms213x`
@@ -189,8 +189,8 @@ ms213x edid pulse --hold-ms 250
 ms213x edid restore
 
 # Offline inspection and patching (zero USB access)
-ms213x inspect build/firmware/artifacts/ms2131s.bin --extract-edid fw_edid.bin
-ms213x patch build/firmware/artifacts/ms2131s.bin -o custom.bin \
+ms213x inspect build/artifacts/ms2131s.bin --extract-edid fw_edid.bin
+ms213x patch build/artifacts/ms2131s.bin -o custom.bin \
   --nosig hold_stream --deinterlace bypass --edid custom_edid.bin \
   --splash logo.png --splash-fit contain --splash-dither
 ```
@@ -204,7 +204,7 @@ sha256sum backup.bin > backup.sha256
 
 # 2. Dry-run + guarded flash (4 KiB sector erase + 100% SHA-256 readback)
 ms213x flash --dry-run --backup backup.bin --reboot
-ms213x flash --backup backup.bin --reboot build/firmware/artifacts/ms2131s.bin
+ms213x flash --backup backup.bin --reboot build/artifacts/ms2131s.bin
 
 # 3. Parked 345f:0001 / Mask ROM recovery (hold SPI pin 2 SO to GND on plug-in if bricked, then release)
 ms213x flash --in-recovery --no-backup-check --reboot backup.bin

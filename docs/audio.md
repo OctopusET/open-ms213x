@@ -1,6 +1,6 @@
 # Audio Pipeline, ACR, ASRC, Mixer, UAC, SPDIF, and CJC8988
 
-Sources: `firmware/src/{audio,uac,hdmi_rx,usb_desc}.c`, `host/crates/ms213x-proto/src/audio.rs`.
+Sources: `src/{audio_common,audio_v2,audio_v3,codec_cjc8988,uac,hdmi_rx,usb_desc}.c`, `host/crates/ms213x-proto/src/audio.rs`.
 
 ## Signal Flow
 

@@ -1,7 +1,7 @@
 # MS213x Register Reference
 
 Dual-family register map for MS2130/MS2131 (V2) and MS2130S/MS2131S (V3), matching
-[ms213x.h](../firmware/include/ms213x.h), [dwc3.h](../firmware/include/dwc3.h),
+[ms213x.h](../include/ms213x.h), [dwc3.h](../include/dwc3.h),
 and [regs.rs](../host/crates/ms213x-proto/src/regs.rs). See [hardware.md](hardware.md)
 for memory map, banking, PLLs, and bus bridges.
 
@@ -17,7 +17,7 @@ for memory map, banking, PLLs, and bus bridges.
 
 ### Access Hazards and Non-Readable Windows
 
-- **HDMI RX (`0xE000..0xEFFF`)**: 32-bit LE; latches reads and commits writes on byte `+3`. Firmware accesses `+0..+3` ascending with `EA = 0` ([hdmi_rx.c](../firmware/src/hdmi_rx.c)). HID `0xB5` ([hid.c](../firmware/src/hid.c)) pre-reads aligned `addr` + 4 NOPs before reading 4 B (or double-reads aligned base on unaligned reads, stride 1). Single-byte host writes split transactions and require `--force`.
+- **HDMI RX (`0xE000..0xEFFF`)**: 32-bit LE; latches reads and commits writes on byte `+3`. Firmware accesses `+0..+3` ascending with `EA = 0` ([hdmi_rx.c](../src/hdmi_rx.c)). HID `0xB5` ([hid.c](../src/hid.c)) pre-reads aligned `addr` + 4 NOPs before reading 4 B (or double-reads aligned base on unaligned reads, stride 1). Single-byte host writes split transactions and require `--force`.
 - **PHY Gen3 indirect reads (`0xE2C8..0xE2D4`)**: Clear `REG_HDMI_ICLR` (`0xEFE8`) `= 0x70000000` before `IREG_CMD = 2`, then poll `REG_HDMI_ISTS` (`0xEFE0[30:28] == 1`) before reading `REG_IREG_RDATA` (`0xE2D0`).
 - **Double-read HID `0xB5` windows** (`xdata_read_stride()` in [wire.rs](../host/crates/ms213x-proto/src/wire.rs)):
   - `0xF300..0xF4FF` (all): 2 reads with 1 ms delay (stride 1).
@@ -204,7 +204,7 @@ Identical on V2/V3; commits on byte `+3`; counters use 24 MHz XTAL / 384 MHz bas
 | `0xEFE0` / `0xEFE8` | `REG_HDMI_ISTS` / `REG_HDMI_ICLR` | R / W1C | HDMI IRQ status/clear (bit 6 clock change; `[30:28]` IREG completion) |
 | `0xEFF0` | `REG_SW_RST` | W | Controller soft reset (`0x01` main, `0x02` modet, `0x04` HDMI, `0x10` audio on V3) |
 
-Indirect PHY Gen3 registers via `REG_IREG_INDEX` (`0xE2C8`, [hdmi_rx.c](../firmware/src/hdmi_rx.c)):
+Indirect PHY Gen3 registers via `REG_IREG_INDEX` (`0xE2C8`, [hdmi_rx.c](../src/hdmi_rx.c)):
 
 | IREG Index | Symbol (`hdmi_rx.c`) | Role |
 |---|---|---|
@@ -472,11 +472,11 @@ V3 adds Stage 2 (`0xF622..0xF637`) and shifts OTG to `0xF638..0xF65D`; `0xF622..
 | `0xFF13` | `-` | `CPU_CLK_SEL` | 8 R/W | V2 bit 0 selects integer PLL slot 0 (`0x00` = 24 MHz XTAL); replaced by `SFR 0xFC` on V3 |
 | `0xFFFF` | `-` | `-` | 8 R/W | V2 MCU reset trigger (write `0x01`): resets 8051 into `0xFF11` mapping (see silicon note below) |
 
-V2 `0xFF11 = 0x00` + `0xFFFF = 0x01` reloads SPI flash from a fresh cold boot, but hangs deterministically after `usb_reenumerate()` (`0xFC 0x01`); see [usb-hid-flash.md](usb-hid-flash.md#safe-erase-0xfe-and-recovery-paths).
+V2 `0xFF11 = 0x00` + `0xFFFF = 0x01` reloads SPI flash via Mask ROM when `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) is held, `SUSPHY` is cleared before `CSFTRST`, and the SPI RX FIFO is drained; see [usb-hid-flash.md](usb-hid-flash.md#safe-erase-0xfe-and-recovery-paths).
 
 ## DWC3 Controller Registers via SFR Window A (`0xC110..0xC89F`)
 
-32-bit LE via `dwc3_read32()`/`dwc3_write32()` ([sfr_win.c](../firmware/src/sfr_win.c), [dwc3.h](../firmware/include/dwc3.h)); identical on V2/V3.
+32-bit LE via `dwc3_read32()`/`dwc3_write32()` ([sfr_win.c](../src/sfr_win.c), [dwc3.h](../include/dwc3.h)); identical on V2/V3.
 
 | Offset | Symbol (`dwc3.h`) | Access | Description |
 |---|---|---|---|
@@ -507,7 +507,7 @@ V2 `0xFF11 = 0x00` + `0xFFFF = 0x01` reloads SPI flash from a fresh cold boot, b
 
 ## USB Controller DMA RAM Map via SFR Window B (`0x0000..0xFFFF`)
 
-Private 64 KiB DMA RAM ([dwc3.h](../firmware/include/dwc3.h)), separate from XDATA. `DMA_HID_BULK_OUT` (`0x0000`) and `DMA_HID_BULK_IN` (`0x4000`) alias `DMA_VIDEO_A`; open firmware blocks HID bulk reports while UVC video streams. `DMA_HID_IN_BUF` is dedicated, and V3 relocates `DMA_EP0_IN_BUF` to `0xF000` (2 KiB) for full SS descriptors.
+Private 64 KiB DMA RAM ([dwc3.h](../include/dwc3.h)), separate from XDATA. `DMA_HID_BULK_OUT` (`0x0000`) and `DMA_HID_BULK_IN` (`0x4000`) alias `DMA_VIDEO_A`; open firmware blocks HID bulk reports while UVC video streams. `DMA_HID_IN_BUF` is dedicated, and V3 relocates `DMA_EP0_IN_BUF` to `0xF000` (2 KiB) for full SS descriptors.
 
 | Non-S (V2) | S-Series (V3) | Symbol (`dwc3.h`) | Size | Consumer |
 |---|---|---|---|---|

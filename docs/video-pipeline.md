@@ -1,6 +1,6 @@
 # Video Pipeline, Scaler, Color, MJPEG, and OSD
 
-Sources: `firmware/src/{video,scaler,mjpeg,osd,hud,irq}.c`, `host/crates/ms213x-proto/src/video.rs`.
+Sources: `src/{video_common,video_v2,video_v3,scaler_v2,scaler_v3,mjpeg,osd,hud,irq}.c`, `host/crates/ms213x-proto/src/video.rs`.
 
 ## Pipeline Architecture (V2 vs V3)
 
