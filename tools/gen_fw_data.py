@@ -212,10 +212,7 @@ def gen_mjpeg_qtab(data_path: Path, out_path: Path) -> None:
     r_prof = spec["raster_profile"]
     r_rows: list[list[int]] = []
     for entry in r_prof["rows"]:
-        if "luma" in entry:
-            luma_vals = list(r_prof[entry["luma"]])
-        else:
-            luma_vals = [_ijg_scale(v, entry["luma_q"]) for v in luma_r]
+        luma_vals = [_ijg_scale(v, entry["luma_q"]) for v in luma_r]
         chroma_vals = [_ijg_scale(v, entry["chroma_q"]) for v in chroma_r]
         row = luma_vals + chroma_vals
         assert len(row) == 128

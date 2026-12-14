@@ -114,6 +114,9 @@ static const __code uint8_t tg_font_chars[28] = {
     'A', 'B', 'C', 'E', 'F', 'H', 'K', 'L', 'N', 'P', 'S', 'V', 'Y', 'Z'
 };
 
+/* Standard 5x7 dot-matrix glyph subset (5 columns x 7 rows, bit 0 = top),
+ * derived from the classic public-domain / BSD-compatible 5x7 GLCD ASCII font
+ * table and distributed here under GPL-2.0-only. */
 static const __code uint8_t tg_font5x7[28][5] = {
     { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U },
     { 0x08U, 0x08U, 0x3EU, 0x08U, 0x08U },

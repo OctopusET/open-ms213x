@@ -167,6 +167,7 @@ static void copy_code_x(__xdata uint8_t *dst, const __code uint8_t *src, uint8_t
     }
 }
 
+#if MS_ENABLE_SPI_UID
 static uint8_t spi_read_uid(__xdata uint8_t *dst) MS_SAMEBANK
 {
     uint8_t i;
@@ -198,6 +199,7 @@ static uint8_t spi_read_uid(__xdata uint8_t *dst) MS_SAMEBANK
     P2_2 = 1;
     return (or_acc != 0U && and_acc != 0xFFU) ? 1U : 0U;
 }
+#endif
 
 static void fill_utf16_serial(uint8_t len, uint8_t rev_hs) MS_SAMEBANK
 {
@@ -294,6 +296,7 @@ void usb_descriptors_init(void)
         }
 #endif
         fill_utf16_serial(16U, 0U);
+#if MS_ENABLE_SPI_UID
     } else if (spi_read_uid(serial_tmp) != 0U) {
 #if MS_UAC_6CH
         /* Perturb last hex nibble (+1 for 16-bit 6ch, +2 for 24-bit 6ch) to bust Windows cache. */
@@ -309,6 +312,7 @@ void usb_descriptors_init(void)
             serial_tmp[i] = (c < 10U) ? (uint8_t)(c + '0') : (uint8_t)(c + ('A' - 10U));
         }
         fill_utf16_serial(32U, 0U);
+#endif
     } else {
         copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
 #if MS_UAC_6CH
