@@ -6,8 +6,9 @@ flashing.
 
 ## Build
 
-Requires SDCC 4.6.0, Meson >= 1.1, Ninja, and Python 3. Host CLI and emulator
-tests also require Cargo and `libudev`.
+Dependencies:
+- Firmware: `sdcc` (4.6.0), `meson` (>= 1.1), `ninja`, `python3`
+- Host CLI and emulator tests: `cargo`, `libudev`
 
 ```sh
 meson setup build && meson compile -C build && meson test -C build
@@ -53,8 +54,7 @@ Back up SPI flash, optionally patch defaults offline, and flash:
 ms213x list
 ms213x status -w
 ms213x dump -o backup.bin --recovery
-ms213x patch build/artifacts/ms2131s.bin -o custom.bin \
-  --nosig hold_stream --edid-preset 1080p60-2ch
+ms213x patch build/artifacts/ms2131s.bin -o custom.bin --nosig hold_stream --edid-preset 1080p60-2ch
 ms213x flash --backup backup.bin --reboot custom.bin
 ```
 
@@ -86,5 +86,16 @@ External 3.3 V SPI programmer (USB disconnected):
 ```sh
 flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
 ```
+
+## Tested Devices
+
+| Chip | USB ID | Device | Notes |
+|---|---|---|---|
+| MS2130 | 345f:2130 | Hagibis USB 3.0 HDMI capture dongle | Capture only, no loop-out |
+| MS2131 | 345f:2131 | Hagibis USB 3.0 HDMI capture card | HDMI loop-out |
+| MS2130S | 345f:2132 | Generic MS2130S capture dongle (`USB3 PLUS Video`) | Capture only, no loop-out |
+| MS2131S | 345f:2133 | Generic MS2131S capture card (`USB3 Video`) | HDMI loop-out, CJC8988 3.5 mm headphone/mic |
+
+Other boards using the same MacroSilicon chip generally work, though board-specific peripherals (LEDs, buttons, extra audio jacks or codecs) may differ. Check your chip with `ms213x info`, back up SPI flash before flashing, and open an issue to report untested models or board differences.
 
 Documentation lives in [docs/](docs/). Licensed under GPL-2.0-only ([LICENSE](LICENSE)).
