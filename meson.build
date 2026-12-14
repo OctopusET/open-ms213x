@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 project('open-ms213x',
-  version: '0.5.2',
+  version: '0.5.3',
   license: 'GPL-2.0-only',
   meson_version: '>= 1.1',
 )
@@ -523,7 +523,6 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
   compile_shared = {}
   keys_by_stem = {}
   crt_owner = {}
-  crt_shared = {}
 
   foreach vname : selected_variants
     spec = variant_specs[vname]
@@ -566,11 +565,8 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     ]
 
     crt_stem = v_banked ? 'crt_ms213xs' : 'crt_ms213x'
-    if crt_owner.has_key(crt_stem)
-      crt_shared += {crt_stem: true}
-    else
+    if not crt_owner.has_key(crt_stem)
       crt_owner += {crt_stem: vname}
-      crt_shared += {crt_stem: false}
     endif
 
     isr_srcs = v_s_series ? (fw_isr_srcs + ['testgen_isr']) : fw_isr_srcs
@@ -612,19 +608,19 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
         # Keep edid.c const data (_fallback_edid) in HOME CONST (< 0x8000) for MSCF pointer.
         tu_role = (g_role == 'b1' and stem == 'edid') ? 'b1h' : g_role
         tu_flags = (tu_role == 'b1h') ? bank1_home_const_flags : g_flags
-        if selected_variants.length() > 1 and tu_key_fields.has_key(stem)
+        if tu_key_fields.has_key(stem)
           ckey = 's' + spec['s_series'].to_string() + 'b' + spec['banked'].to_string() + '_' + tu_role
           foreach kf : tu_key_fields[stem]
             kv = spec.get(kf, 0)
             ckey += f'_@kv@'
           endforeach
+          use_shared = true
         else
           ckey = vname
+          use_shared = false
         endif
         obj_key = ckey + ':' + stem
-        if compile_specs.has_key(obj_key)
-          compile_shared += {obj_key: true}
-        else
+        if not compile_specs.has_key(obj_key)
           compile_specs += {obj_key: {
             'stem': stem,
             'ckey': ckey,
@@ -632,7 +628,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
             'extra': tu_flags,
             'owner': vname,
           }}
-          compile_shared += {obj_key: false}
+          compile_shared += {obj_key: use_shared}
           keys_by_stem += {stem: keys_by_stem.get(stem, []) + [obj_key]}
         endif
         g_keys += [obj_key]
@@ -686,17 +682,10 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
 
   crt_objs = {}
   foreach crt_stem, owner_v : crt_owner
-    if crt_shared[crt_stem]
-      crt_pfx = 'shared__'
-      crt_tgt_name = 'fw-shared-' + crt_stem
-    else
-      crt_pfx = owner_v + '__'
-      crt_tgt_name = 'fw-' + owner_v + '-' + crt_stem
-    endif
     crt_rel = custom_target(
-      crt_tgt_name,
+      'fw-shared-' + crt_stem,
       input: files('crt' / (crt_stem + '.asm')),
-      output: crt_pfx + crt_stem + '.rel',
+      output: 'shared__' + crt_stem + '.rel',
       command: [sdas8051, '-plosgffw', '@OUTPUT@', '@INPUT@'],
     )
     crt_objs += {crt_stem: crt_rel}
