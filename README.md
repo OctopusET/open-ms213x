@@ -1,8 +1,12 @@
 # open-ms213x
 
 Open-source 8051 firmware and host CLI (`ms213x`) for MacroSilicon MS2130,
-MS2131, MS2130S, and MS2131S HDMI capture devices. Back up SPI flash before
-flashing.
+MS2131, MS2130S, and MS2131S HDMI capture devices.
+
+> [!WARNING]
+> Back up SPI flash before flashing; flashing is at your own risk and may brick
+> hardware. Independent project, unaffiliated with MacroSilicon (USB VID
+> `0x345F` kept for compatibility only), provided as-is without warranty.
 
 ## Build
 
@@ -99,6 +103,3 @@ flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
 Other boards using the same MacroSilicon chip generally work, though board-specific peripherals (LEDs, buttons, extra audio jacks or codecs) may differ. Check your chip with `ms213x info`, back up SPI flash before flashing, and open an issue to report untested models or board differences.
 
 Documentation lives in [docs/](docs/). Licensed under GPL-2.0-only ([LICENSE](LICENSE)).
-
-Independent open-source project, not affiliated with or endorsed by MacroSilicon or Hagibis; trademarks belong to their respective owners, and USB VID `0x345F` is retained solely for hardware and driver compatibility.
-Provided as-is without warranty; flashing firmware is at your own risk and may brick hardware if interrupted or mismatched.
