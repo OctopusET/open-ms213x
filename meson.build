@@ -203,7 +203,6 @@ if build_firmware
       ],
       build_by_default: false,
       build_always_stale: true,
-      console: true,
       install: false,
     )
     emu_test_arg = meson.current_build_dir() / emu_exe_name
@@ -452,12 +451,84 @@ if build_firmware
   fw_build_dir = meson.current_build_dir()
   fw_exec_py = ['-c', 'import subprocess, sys; raise SystemExit(subprocess.call(sys.argv[1:]))']
 
+  # Stage per-variant .rel/.asm/.lst copies for shared TUs before linking so
+  # sdld/sdcc writes isolated <vname>__<stem>.rst files without parallel races
+  # and check_static.py / ms213x-emu find complete <vname>__ listings.
+  fw_link_py = '''
+import pathlib, shutil, subprocess, sys
+v_prefix = sys.argv[1]
+sep = sys.argv.index("--objs")
+link_cmd = sys.argv[2:sep]
+objs = sys.argv[sep + 1:]
+resolved = []
+for raw in objs:
+    src = pathlib.Path(raw)
+    stem = src.stem.split("__", 1)[1] if "__" in src.stem else src.stem
+    dst = src.parent / (v_prefix + stem + ".rel")
+    if src != dst:
+        for ext in (".rel", ".asm", ".lst"):
+            s = src.with_suffix(ext)
+            if s.is_file():
+                shutil.copyfile(s, dst.with_suffix(ext))
+    resolved.append(str(dst))
+raise SystemExit(subprocess.call(link_cmd + resolved))
+'''
+
+  # Per-TU effective macro-dependency keys for safe object deduplication across
+  # variants. Every C TU implicitly includes (s_series, banked) and its segment
+  # / overlay role in the key; any TU omitted here is compiled per-variant.
+  tu_key_fields = {
+    'reg_ops':       [],
+    'irq':           [],
+    'sfr_win':       [],
+    'spi':           [],
+    'audio_v2':      [],
+    'scaler_v2':     ['xu'],
+    'video_v2':      ['xu'],
+    'board':         ['cpu_mhz'],
+    'mjpeg':         ['qtab_zigzag', 'xu'],
+    'osd':           ['osd'],
+    'hud':           ['hud', 'hdmi_tx'],
+    'scaler_v3':     ['osd', 'hud', 'xu'],
+    'video_v3':      ['osd', 'hud', 'xu'],
+    'testgen':       ['osd', 'hud', 'xu'],
+    'testgen_isr':   ['xu', 'uac_6ch', 'uac_6ch_24bit'],
+    'hdmi_tx':       ['hdmi_tx', 'cpu_mhz'],
+    'dwc3':          ['xu', 'uac_out'],
+    'dwc3_init':     ['xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
+    'codec_cjc8988': ['hdmi_tx', 'ext_codec', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
+    'audio_v3':      ['hdmi_tx', 'ext_codec', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
+    'edid':          ['hdmi_tx', 'uac_6ch', 'uac_6ch_24bit'],
+    'edid_filter':   ['hdmi_tx', 'xu', 'uac_6ch', 'uac_6ch_24bit'],
+    'hid':           ['cpu_mhz', 'ext_codec', 'xu', 'uac_out'],
+    'uac':           ['uac_6ch', 'uac_6ch_24bit', 'uac_out'],
+    'usb':           ['xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
+    'usb_desc':      ['hdmi_tx', 'pid', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
+    'uvc':           ['hdmi_tx', 'cpu_mhz', 'xu', 'uac_out'],
+  }
+
+  # Declare heaviest SDCC TUs first so Ninja schedules critical-path compiles
+  # immediately at t=0 rather than tail-stalling on the last variant.
+  fw_tu_order = [
+    'scaler_v3', 'hdmi_rx', 'edid_filter', 'video_v3', 'dwc3', 'testgen',
+    'osd', 'uvc', 'video_v2', 'dwc3_init', 'hdmi_tx', 'scaler_v2',
+    'usb', 'cfg', 'hid', 'codec_cjc8988', 'sfr_win', 'video_common',
+    'audio_common', 'hud', 'edid', 'audio_v2', 'spi', 'mjpeg',
+    'main', 'audio_v3', 'usb_desc', 'testgen_isr', 'uac',
+    'reg_ops', 'board', 'irq', 'cfg_blob',
+  ]
+
+  variant_plans = {}
+  compile_specs = {}
+  compile_shared = {}
+  keys_by_stem = {}
+  crt_owner = {}
+  crt_shared = {}
+
   foreach vname : selected_variants
     spec = variant_specs[vname]
     v_banked = spec['banked'] == 1
     v_s_series = spec['s_series'] == 1
-    v_target = spec['target']
-    v_prefix = vname + '__'
 
     v_cflags = [
       '-mmcs51',
@@ -495,48 +566,14 @@ if build_firmware
     ]
 
     crt_stem = v_banked ? 'crt_ms213xs' : 'crt_ms213x'
-    crt_rel = custom_target(
-      'fw-' + vname + '-' + crt_stem,
-      input: files('crt' / (crt_stem + '.asm')),
-      output: v_prefix + crt_stem + '.rel',
-      command: [sdas8051, '-plosgffw', '@OUTPUT@', '@INPUT@'],
-    )
-
-    main_obj = custom_target(
-      'fw-' + vname + '-main',
-      input: [files('src/main.c')] + fw_gen_hdrs,
-      output: [v_prefix + 'main.rel', v_prefix + 'main.asm'],
-      depend_files: fw_headers,
-      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
-    )
-    board_obj = custom_target(
-      'fw-' + vname + '-board',
-      input: [files('src/board.c')] + fw_gen_hdrs,
-      output: [v_prefix + 'board.rel', v_prefix + 'board.asm'],
-      depend_files: fw_headers,
-      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
-    )
-    reg_ops_obj = custom_target(
-      'fw-' + vname + '-reg_ops',
-      input: [files('src/reg_ops.c')] + fw_gen_hdrs,
-      output: [v_prefix + 'reg_ops.rel', v_prefix + 'reg_ops.asm'],
-      depend_files: fw_headers,
-      command: [sdcc] + v_cflags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
-    )
+    if crt_owner.has_key(crt_stem)
+      crt_shared += {crt_stem: true}
+    else
+      crt_owner += {crt_stem: vname}
+      crt_shared += {crt_stem: false}
+    endif
 
     isr_srcs = v_s_series ? (fw_isr_srcs + ['testgen_isr']) : fw_isr_srcs
-    isr_rels = []
-    foreach stem : isr_srcs
-      obj = custom_target(
-        'fw-' + vname + '-' + stem,
-        input: [files('src' / (stem + '.c'))] + fw_gen_hdrs,
-        output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
-        depend_files: fw_headers,
-        command: [sdcc] + v_cflags + ['--nooverlay', '-c', '-o', '@OUTPUT0@', '@INPUT0@'],
-      )
-      isr_rels += [obj[0]]
-    endforeach
-
     bank0_srcs = v_s_series ? fw_bank0_v3_srcs : fw_bank0_v2_srcs
     if spec['osd'] == 1
       bank0_srcs += ['osd']
@@ -547,19 +584,6 @@ if build_firmware
     if spec['hdmi_tx'] == 1
       bank0_srcs += ['edid_filter']
     endif
-    bank0_flags = v_banked ? ['--codeseg', 'BANK0', '--constseg', 'BANK0_CONST'] : []
-    bank0_rels = []
-    foreach stem : bank0_srcs
-      obj = custom_target(
-        'fw-' + vname + '-' + stem,
-        input: [files('src' / (stem + '.c'))] + fw_gen_hdrs,
-        output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
-        depend_files: fw_headers,
-        command: [sdcc] + v_cflags + bank0_flags + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
-      )
-      bank0_rels += [obj[0]]
-    endforeach
-
     bank1_srcs = v_s_series ? fw_bank1_v3_srcs : fw_bank1_v2_srcs
     if v_s_series and spec['ext_codec'] == 1
       bank1_srcs += ['codec_cjc8988']
@@ -567,20 +591,141 @@ if build_firmware
     if spec['hdmi_tx'] == 1
       bank1_srcs += ['hdmi_tx']
     endif
+
+    bank0_flags = v_banked ? ['--codeseg', 'BANK0', '--constseg', 'BANK0_CONST'] : []
     bank1_flags = v_banked ? ['--codeseg', 'BANK1', '--constseg', 'BANK1_CONST'] : []
     bank1_home_const_flags = v_banked ? ['--codeseg', 'BANK1', '--constseg', 'CONST'] : []
-    bank1_rels = []
-    foreach stem : bank1_srcs
-      # Keep edid.c const data (_fallback_edid) in HOME CONST (< 0x8000) for MSCF pointer.
-      b1_f = (stem == 'edid') ? bank1_home_const_flags : bank1_flags
+
+    tu_groups = [
+      ['base', ['main', 'board', 'reg_ops'], []],
+      ['isr', isr_srcs, ['--nooverlay']],
+      ['b0', bank0_srcs, bank0_flags],
+      ['b1', bank1_srcs, bank1_flags],
+    ]
+    v_group_keys = {}
+    foreach grp : tu_groups
+      g_role = grp[0]
+      g_stems = grp[1]
+      g_flags = grp[2]
+      g_keys = []
+      foreach stem : g_stems
+        # Keep edid.c const data (_fallback_edid) in HOME CONST (< 0x8000) for MSCF pointer.
+        tu_role = (g_role == 'b1' and stem == 'edid') ? 'b1h' : g_role
+        tu_flags = (tu_role == 'b1h') ? bank1_home_const_flags : g_flags
+        if selected_variants.length() > 1 and tu_key_fields.has_key(stem)
+          ckey = 's' + spec['s_series'].to_string() + 'b' + spec['banked'].to_string() + '_' + tu_role
+          foreach kf : tu_key_fields[stem]
+            kv = spec.get(kf, 0)
+            ckey += f'_@kv@'
+          endforeach
+        else
+          ckey = vname
+        endif
+        obj_key = ckey + ':' + stem
+        if compile_specs.has_key(obj_key)
+          compile_shared += {obj_key: true}
+        else
+          compile_specs += {obj_key: {
+            'stem': stem,
+            'ckey': ckey,
+            'cflags': v_cflags,
+            'extra': tu_flags,
+            'owner': vname,
+          }}
+          compile_shared += {obj_key: false}
+          keys_by_stem += {stem: keys_by_stem.get(stem, []) + [obj_key]}
+        endif
+        g_keys += [obj_key]
+      endforeach
+      v_group_keys += {g_role: g_keys}
+    endforeach
+
+    variant_plans += {vname: {
+      'crt_stem': crt_stem,
+      'base': v_group_keys['base'],
+      'isr': v_group_keys['isr'],
+      'b0': v_group_keys['b0'],
+      'b1': v_group_keys['b1'],
+    }}
+  endforeach
+
+  ordered_stems = []
+  foreach stem : fw_tu_order
+    if keys_by_stem.has_key(stem)
+      ordered_stems += [stem]
+    endif
+  endforeach
+  foreach stem, _klist : keys_by_stem
+    if stem not in ordered_stems
+      ordered_stems += [stem]
+    endif
+  endforeach
+
+  compiled_objs = {}
+  foreach stem : ordered_stems
+    src_file = files('src' / (stem + '.c'))
+    foreach obj_key : keys_by_stem[stem]
+      cspec = compile_specs[obj_key]
+      if compile_shared[obj_key]
+        out_pfx = 'shared_' + cspec['ckey'] + '__'
+        tgt_name = 'fw-shared-' + cspec['ckey'] + '-' + stem
+      else
+        out_pfx = cspec['owner'] + '__'
+        tgt_name = 'fw-' + cspec['owner'] + '-' + stem
+      endif
       obj = custom_target(
-        'fw-' + vname + '-' + stem,
-        input: [files('src' / (stem + '.c'))] + fw_gen_hdrs,
-        output: [v_prefix + stem + '.rel', v_prefix + stem + '.asm'],
+        tgt_name,
+        input: [src_file] + fw_gen_hdrs,
+        output: [out_pfx + stem + '.rel', out_pfx + stem + '.asm'],
         depend_files: fw_headers,
-        command: [sdcc] + v_cflags + b1_f + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
+        command: [sdcc] + cspec['cflags'] + cspec['extra'] + ['-c', '-o', '@OUTPUT0@', '@INPUT0@'],
       )
-      bank1_rels += [obj[0]]
+      compiled_objs += {obj_key: obj}
+    endforeach
+  endforeach
+
+  crt_objs = {}
+  foreach crt_stem, owner_v : crt_owner
+    if crt_shared[crt_stem]
+      crt_pfx = 'shared__'
+      crt_tgt_name = 'fw-shared-' + crt_stem
+    else
+      crt_pfx = owner_v + '__'
+      crt_tgt_name = 'fw-' + owner_v + '-' + crt_stem
+    endif
+    crt_rel = custom_target(
+      crt_tgt_name,
+      input: files('crt' / (crt_stem + '.asm')),
+      output: crt_pfx + crt_stem + '.rel',
+      command: [sdas8051, '-plosgffw', '@OUTPUT@', '@INPUT@'],
+    )
+    crt_objs += {crt_stem: crt_rel}
+  endforeach
+
+  foreach vname : selected_variants
+    spec = variant_specs[vname]
+    v_banked = spec['banked'] == 1
+    v_target = spec['target']
+    v_prefix = vname + '__'
+    v_plan = variant_plans[vname]
+
+    crt_rel = crt_objs[v_plan['crt_stem']]
+    base_keys = v_plan['base']
+    main_obj = compiled_objs[base_keys[0]]
+    board_obj = compiled_objs[base_keys[1]]
+    reg_ops_obj = compiled_objs[base_keys[2]]
+
+    isr_rels = []
+    foreach k : v_plan['isr']
+      isr_rels += [compiled_objs[k][0]]
+    endforeach
+    bank0_rels = []
+    foreach k : v_plan['b0']
+      bank0_rels += [compiled_objs[k][0]]
+    endforeach
+    bank1_rels = []
+    foreach k : v_plan['b1']
+      bank1_rels += [compiled_objs[k][0]]
     endforeach
 
     if not v_banked
@@ -590,12 +735,14 @@ if build_firmware
         input: [crt_rel, main_obj[0], board_obj[0], reg_ops_obj[0]] + bank0_rels + bank1_rels + isr_rels,
         output: [vname + '.ihx', vname + '.map', vname + '.mem'],
         command: [
-          sdcc, '-mmcs51', '--model-large',
+          py3, '-c', fw_link_py, v_prefix,
+          sdcc.full_path(), '-mmcs51', '--model-large',
           '--iram-size', '256',
           '--xram-loc', '0x0000', '--xram-size', '0x1F00',
           '--code-loc', '0x0000', '--code-size', '0xFC00',
           '--norestartseqatomics', '--Werror',
-          '-o', '@OUTPUT0@', '@INPUT@',
+          '-o', '@OUTPUT0@',
+          '--objs', '@INPUT@',
         ],
       )
       v_unstamped = custom_target(
@@ -626,13 +773,14 @@ if build_firmware
         input: [main_obj[0], crt_rel, board_obj[0], reg_ops_obj[0]] + isr_rels + bank0_rels + bank1_rels,
         output: [vname + '.ihx', vname + '.map'],
         command: [
-          sdld, '-n', '-muwx', '-i', '@OUTPUT0@',
+          py3, '-c', fw_link_py, v_prefix,
+          sdld.full_path(), '-n', '-muwx', '-i', '@OUTPUT0@',
           '-I', '0x0100', '-X', '0x1f00',
           '-b', 'HOME=0x0000', '-b', 'BANK0=0x08000', '-b', 'BANK1=0x18000',
           '-b', 'XSEG=0x0000', '-b', 'PSEG=0x0000', '-b', 'ISEG=0x0000', '-b', 'BSEG=0x0000',
           '-k', sdcc_lib_huge,
           '-l', 'mcs51', '-l', 'libsdcc', '-l', 'libint', '-l', 'liblong', '-l', 'libfloat',
-          '@INPUT@',
+          '--objs', '@INPUT@',
         ],
       )
       mk_cmd = [py3, '-B', mkimage_path, '--v3', '--map', '@INPUT1@', '--code-out', '@OUTPUT1@']

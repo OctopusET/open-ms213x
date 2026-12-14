@@ -23,7 +23,6 @@ if build_host
     ],
     build_by_default: true,
     build_always_stale: true,
-    console: true,
     install: true,
     install_dir: get_option('bindir'),
   )

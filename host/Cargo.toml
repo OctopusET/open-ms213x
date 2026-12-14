@@ -14,7 +14,7 @@ members = [
 [workspace.package]
 version = "0.5.2"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100"
 license = "GPL-2.0-only"
 repository = "https://github.com/OctopusET/open-ms213x"
 
