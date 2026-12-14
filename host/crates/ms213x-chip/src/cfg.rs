@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Open-firmware volatile RAM configuration over HID opcode `0xA0` (subcommands `0x00..=0x0A`).
+//! Open-firmware configuration over HID opcode `0xA0` (subcommands `0x00..=0x0B`).
 //!
 //! Safety invariant: EVERY mutating call (`set_cfg_key`, `reset_ram_cfg`, `apply_cfg_profile`,
-//! `upload_runtime_edid`, `restore_runtime_edid`, `pulse_hpd`, `set_mixer_param`, `reset_mixer`)
-//! performs a mandatory read-only `probe_open_cfg()` (`0xA0 0x00`) pre-flight check and refuses
-//! with `ChipError::StockFirmwareConfigRefused` on stock firmware or `ChipError::OpenCfgRecoveryMode`
-//! in recovery mode BEFORE ever transmitting any mutating command.
+//! `upload_runtime_edid`, `restore_runtime_edid`, `pulse_hpd`, `set_mixer_param`, `reset_mixer`,
+//! `save_cfg_nvs`, `reset_saved_nvs`) relies on a mandatory read-only `probe_open_cfg()` (`0xA0 0x00`)
+//! pre-flight check and refuses with `ChipError::StockFirmwareConfigRefused` on stock firmware or
+//! `ChipError::OpenCfgRecoveryMode` in recovery mode BEFORE ever transmitting any mutating command.
 
 use std::thread;
 use std::time::Duration;
@@ -18,20 +18,21 @@ use ms213x_proto::ProtoError;
 use ms213x_proto::audio::{MixerMonitorSource, MixerParam, MixerState};
 use ms213x_proto::cfg::{
     AspectMode, CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile,
-    MscfSource, OsdLiveAction, TestgenMode, XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks,
-    prepare_runtime_edid, validate_cfg_key_value,
+    MscfSource, NvsAction, NvsErr, NvsState, OsdLiveAction, TestgenMode, XRAM_EDID_STAGE_LEN,
+    edid_hold_ms_to_ticks, prepare_runtime_edid, validate_cfg_key_value,
 };
 use ms213x_proto::chip::ChipFamily;
 use ms213x_proto::edid::EdidSummary;
 use ms213x_proto::image::OSD_LOGO_RAW_LEN;
 use ms213x_proto::wire::{
-    BULK_CHUNK_MAX, BULK_REPORT_ID, OSD_LIVE_REPORT2_CHUNK_MAX, OSD_LIVE_REPORT2_ID,
-    OSD_LIVE_STREAM_CHUNK_MAX, OpenCfgInfo, OpenCfgInfo2, OsdLiveState, TestgenState,
-    cfg_edid_cmd_req, cfg_get_default_req, cfg_get_info_req, cfg_get_info2_req, cfg_get_live_req,
-    cfg_mixer_get_req, cfg_mixer_set_req, cfg_osd_cmd_req, cfg_reset_ram_req, cfg_set_key_req,
-    cfg_testgen_get_req, cfg_testgen_set_req, decode_cfg_edid_cmd, decode_cfg_get_default,
-    decode_cfg_get_info, decode_cfg_get_info2, decode_cfg_get_live, decode_cfg_mixer_get,
-    decode_cfg_mixer_set, decode_cfg_osd_cmd, decode_cfg_reset_ram, decode_cfg_set_key,
+    BULK_CHUNK_MAX, BULK_REPORT_ID, CFG_SUB_NVS_CMD, NvsStatus, OP_OPEN_CFG, OPEN_CFG_ACK_MASK,
+    OSD_LIVE_REPORT2_CHUNK_MAX, OSD_LIVE_REPORT2_ID, OSD_LIVE_STREAM_CHUNK_MAX, OpenCfgErr,
+    OpenCfgInfo, OpenCfgInfo2, OsdLiveState, TestgenState, cfg_edid_cmd_req, cfg_get_default_req,
+    cfg_get_info_req, cfg_get_info2_req, cfg_get_live_req, cfg_mixer_get_req, cfg_mixer_set_req,
+    cfg_nvs_cmd_req, cfg_osd_cmd_req, cfg_reset_ram_req, cfg_set_key_req, cfg_testgen_get_req,
+    cfg_testgen_set_req, decode_cfg_edid_cmd, decode_cfg_get_default, decode_cfg_get_info,
+    decode_cfg_get_info2, decode_cfg_get_live, decode_cfg_mixer_get, decode_cfg_mixer_set,
+    decode_cfg_nvs_cmd, decode_cfg_osd_cmd, decode_cfg_reset_ram, decode_cfg_set_key,
     decode_cfg_testgen, encode_edid_stage_write_report, reply_payload,
 };
 
@@ -199,9 +200,7 @@ impl<T: Transport> Device<T> {
     }
 
     fn require_open_cfg_readable(&mut self) -> Result<OpenCfgInfo, ChipError> {
-        let info = self
-            .probe_open_cfg()?
-            .ok_or(ChipError::OpenCfgNotSupported)?;
+        let info = self.info.open_cfg.ok_or(ChipError::OpenCfgNotSupported)?;
         if info.schema_ver != MSCF_SCHEMA_VER {
             return Err(ChipError::UnsupportedOpenCfgSchema {
                 schema_ver: info.schema_ver,
@@ -212,7 +211,8 @@ impl<T: Transport> Device<T> {
 
     fn require_open_cfg_writable(&mut self) -> Result<OpenCfgInfo, ChipError> {
         let info = self
-            .probe_open_cfg()?
+            .info
+            .open_cfg
             .ok_or(ChipError::StockFirmwareConfigRefused)?;
         if info.schema_ver != MSCF_SCHEMA_VER {
             return Err(ChipError::UnsupportedOpenCfgSchema {
@@ -253,7 +253,9 @@ impl<T: Transport> Device<T> {
 
     /// Read the active 24-byte volatile RAM config via six `0xA0 0x01` (`GET_LIVE`) requests.
     pub fn read_live_cfg(&mut self) -> Result<MscfBody, ChipError> {
-        self.read_cfg_body_raw(true)
+        let body = self.read_cfg_body_raw(true)?;
+        self.live_cfg_cache = Some(body.clone());
+        Ok(body)
     }
 
     /// Read the compiled 24-byte `__code` `MSCF` default via six `0xA0 0x02` (`GET_DEFAULT`) requests.
@@ -265,7 +267,15 @@ impl<T: Transport> Device<T> {
         let req = cfg_set_key_req(self.info.framing, key_id, val)?;
         let rep = self.transport.xfer8(&req)?;
         let payload = reply_payload(&rep);
-        Ok(decode_cfg_set_key(key_id, &payload)?)
+        let applied = decode_cfg_set_key(key_id, &payload)?;
+        if let (Some(key), Some(body)) = (CfgKey::from_id(key_id), self.live_cfg_cache.as_mut()) {
+            let _ = key.set_raw(body, applied);
+        }
+        if let Some(info) = self.info.open_cfg.as_mut() {
+            info.cfg_source_raw = MscfSource::RamOverride.to_raw();
+            info.cfg_source = MscfSource::RamOverride;
+        }
+        Ok(applied)
     }
 
     /// Set one volatile RAM policy key (`0..=10`, `19`, or `20`) via `0xA0 0x03` (`SET_KEY`).
@@ -295,7 +305,15 @@ impl<T: Transport> Device<T> {
         let req = cfg_reset_ram_req(self.info.framing);
         let rep = self.transport.xfer8(&req)?;
         let payload = reply_payload(&rep);
-        Ok(decode_cfg_reset_ram(&payload)?)
+        decode_cfg_reset_ram(&payload)?;
+        self.live_cfg_cache = None;
+        if let Some(info) = self.info.open_cfg.as_mut()
+            && info.cfg_source != MscfSource::HardFallback
+        {
+            info.cfg_source_raw = MscfSource::CodeDefault.to_raw();
+            info.cfg_source = MscfSource::CodeDefault;
+        }
+        Ok(())
     }
 
     /// Validate `profile` locally, run the mandatory open-firmware pre-flight check, and apply
@@ -327,9 +345,23 @@ impl<T: Transport> Device<T> {
             .map(str::to_string)
             .collect();
 
-        let mut applied = Vec::new();
-        for (key, raw_val) in key_values {
-            let applied_raw = self.send_set_key_unchecked(key.id(), raw_val)?;
+        let need_source_flip = info.cfg_source != MscfSource::RamOverride;
+        let mut sent_any = false;
+        let total = key_values.len();
+        let mut applied = Vec::with_capacity(total);
+
+        for (idx, (key, raw_val)) in key_values.into_iter().enumerate() {
+            let unchanged = self
+                .live_cfg_cache
+                .as_ref()
+                .is_some_and(|b| key.get_raw(b) == raw_val);
+            let must_send_for_source = need_source_flip && !sent_any && (idx + 1 == total);
+            let applied_raw = if unchanged && !must_send_for_source {
+                raw_val
+            } else {
+                sent_any = true;
+                self.send_set_key_unchecked(key.id(), raw_val)?
+            };
             applied.push(AppliedCfgKey {
                 key: key.name().to_string(),
                 key_id: key.id(),
@@ -430,7 +462,8 @@ impl<T: Transport> Device<T> {
             self.require_open_cfg_readable()?
         };
         let info2 = self
-            .probe_open_cfg2()?
+            .info
+            .open_cfg2
             .ok_or(ChipError::OpenCfgUnsupportedFeature(
                 "audio mixer requires open firmware advertising CAP2_AUDIO_MIXER via 0xA0 0x06",
             ))?;
@@ -487,7 +520,8 @@ impl<T: Transport> Device<T> {
             let _ = self.require_open_cfg_readable()?;
         }
         let info2 = self
-            .probe_open_cfg2()?
+            .info
+            .open_cfg2
             .ok_or(ChipError::OpenCfgUnsupportedFeature(
                 "hardware test pattern generator requires CAP2_TESTGEN (S-series V3 open firmware)",
             ))?;
@@ -506,7 +540,8 @@ impl<T: Transport> Device<T> {
             let _ = self.require_open_cfg_readable()?;
         }
         let info2 = self
-            .probe_open_cfg2()?
+            .info
+            .open_cfg2
             .ok_or(ChipError::OpenCfgUnsupportedFeature(
                 "live SDRAM OSD banner requires CAP2_LIVE_OSD (S-series V3 open firmware)",
             ))?;
@@ -518,7 +553,7 @@ impl<T: Transport> Device<T> {
         Ok(())
     }
 
-    /// Read current hardware AV test pattern generator state via `0xA0 0x07` (`action=0`).
+    /// Read current hardware AV test pattern generator state via `0xA0 0x09` (`action=0`).
     pub fn get_testgen(&mut self) -> Result<TestgenReport, ChipError> {
         self.require_testgen_cap(false)?;
         let req = cfg_testgen_get_req(self.info.framing);
@@ -527,7 +562,7 @@ impl<T: Transport> Device<T> {
         Ok(TestgenReport::from(state))
     }
 
-    /// Select or disable hardware AV test pattern generator via `0xA0 0x07` (`action=1`).
+    /// Select or disable hardware AV test pattern generator via `0xA0 0x09` (`action=1`).
     pub fn set_testgen(
         &mut self,
         mode: TestgenMode,
@@ -550,7 +585,7 @@ impl<T: Transport> Device<T> {
         Ok(decode_cfg_osd_cmd(&reply_payload(&rep))?)
     }
 
-    /// Query live SDRAM OSD banner state via `0xA0 0x08` (`STATUS`).
+    /// Query live SDRAM OSD banner state via `0xA0 0x0A` (`STATUS`).
     pub fn get_live_osd_status(&mut self) -> Result<OsdLiveReport, ChipError> {
         self.require_live_osd_cap(false)?;
         let state = self.send_osd_cmd_unchecked(OsdLiveAction::Status, 0)?;
@@ -594,7 +629,7 @@ impl<T: Transport> Device<T> {
     }
 
     /// Upload a 260x77 4bpp banner (`1..=10010` bytes) directly into live SDRAM staging
-    /// (`0x1FE000`) via HID `0xA0 0x08` + Report 3 / Report 2 bulk writes without touching SPI flash.
+    /// (`0x1FE000`) via HID `0xA0 0x0A` + Report 3 / Report 2 bulk writes without touching SPI flash.
     pub fn upload_live_osd(
         &mut self,
         raw_4bpp: &[u8],
@@ -655,5 +690,355 @@ impl<T: Transport> Device<T> {
         self.require_live_osd_cap(true)?;
         let state = self.send_osd_cmd_unchecked(OsdLiveAction::Clear, 0)?;
         Ok(OsdLiveReport::from_state(state, None, None))
+    }
+
+    fn require_nvs_cap(&mut self, writable: bool) -> Result<OpenCfgInfo, ChipError> {
+        let info = if writable {
+            self.require_open_cfg_writable()?
+        } else {
+            self.require_open_cfg_readable()?
+        };
+        if !info.caps.flash_save {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "SPI NVS persistence requires CAP_FLASH_SAVE (0x10) in firmware build",
+            ));
+        }
+        Ok(info)
+    }
+
+    fn map_nvs_err(op: &'static str, err: NvsErr) -> ChipError {
+        match err {
+            NvsErr::Recovery => ChipError::OpenCfgRecoveryMode,
+            NvsErr::FlashSize => ChipError::NvsFailed {
+                op,
+                err: Some(err),
+                reason: "SPI flash capacity is too small for NVS (requires >= 128 KiB on V2 or >= 256 KiB on V3)"
+                    .into(),
+            },
+            NvsErr::CodecBusy => ChipError::NvsFailed {
+                op,
+                err: Some(err),
+                reason: "CJC8988 audio codec I2C bus remained busy (> 500 ms)".into(),
+            },
+            NvsErr::SpiFail => ChipError::NvsFailed {
+                op,
+                err: Some(err),
+                reason: "SPI NOR flash write/erase/verify failed (or sequence limit reached)"
+                    .into(),
+            },
+            NvsErr::BadArg => ChipError::NvsFailed {
+                op,
+                err: Some(err),
+                reason: "invalid NVS subcommand argument".into(),
+            },
+            NvsErr::Ok | NvsErr::Unknown(_) => ChipError::NvsFailed {
+                op,
+                err: Some(err),
+                reason: format!("unexpected NVS error code ({err})"),
+            },
+        }
+    }
+
+    /// Query 2-sector ping-pong SPI NVS status via `0xA0 0x0B 0x00` (`STATUS`).
+    pub fn read_nvs_status(&mut self) -> Result<NvsStatus, ChipError> {
+        let _ = self.require_nvs_cap(false)?;
+        let req = cfg_nvs_cmd_req(self.info.framing, NvsAction::Status);
+        let rep = self.transport.xfer8(&req)?;
+        Ok(decode_cfg_nvs_cmd(&reply_payload(&rep))?)
+    }
+
+    fn run_nvs_op(
+        &mut self,
+        action: NvsAction,
+        op_name: &'static str,
+    ) -> Result<NvsStatus, ChipError> {
+        const NVS_POLL_MAX: usize = 200;
+
+        let _ = self.require_nvs_cap(true)?;
+        let framing = self.info.framing;
+        let req = cfg_nvs_cmd_req(framing, action);
+        let rep = self.transport.xfer8(&req)?;
+        let payload = reply_payload(&rep);
+        let ack = CFG_SUB_NVS_CMD | OPEN_CFG_ACK_MASK;
+        if payload[0] != OP_OPEN_CFG || payload[1] != ack {
+            return Err(ChipError::Proto(ProtoError::ReplyEchoMismatch {
+                expected: format!("{:02X} {:02X}", OP_OPEN_CFG, ack),
+                actual: format!("{:02X} {:02X}", payload[0], payload[1]),
+            }));
+        }
+        if payload[7] != 0 {
+            if payload[7] == 4 {
+                return Err(ChipError::OpenCfgRecoveryMode);
+            }
+            if payload[7] == 3 && payload[3] == NvsErr::FlashSize.to_raw() {
+                return Err(Self::map_nvs_err(op_name, NvsErr::FlashSize));
+            }
+            OpenCfgErr::from_code(payload[7]).map_err(ProtoError::OpenCfgDevice)?;
+        }
+
+        let status_req = cfg_nvs_cmd_req(framing, NvsAction::Status);
+        for poll_idx in 0..NVS_POLL_MAX {
+            if poll_idx > 0 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let st_rep = self.transport.xfer8(&status_req)?;
+            let status = decode_cfg_nvs_cmd(&reply_payload(&st_rep))?;
+            if status.state == NvsState::Idle {
+                if status.last_err != NvsErr::Ok {
+                    return Err(Self::map_nvs_err(op_name, status.last_err));
+                }
+                match action {
+                    NvsAction::Save => {
+                        if let Some(info) = self.info.open_cfg.as_mut() {
+                            info.cfg_source_raw = MscfSource::FlashNvs.to_raw();
+                            info.cfg_source = MscfSource::FlashNvs;
+                        }
+                    }
+                    NvsAction::Reset => {
+                        self.live_cfg_cache = None;
+                        if let Some(info) = self.info.open_cfg.as_mut()
+                            && info.cfg_source != MscfSource::HardFallback
+                        {
+                            info.cfg_source_raw = MscfSource::CodeDefault.to_raw();
+                            info.cfg_source = MscfSource::CodeDefault;
+                        }
+                    }
+                    NvsAction::Status => {}
+                }
+                return Ok(status);
+            }
+        }
+
+        Err(ChipError::NvsFailed {
+            op: op_name,
+            err: None,
+            reason: "timed out waiting for NVS operation to finish".into(),
+        })
+    }
+
+    /// Persist active live config (and MS2131S mixer state) to SPI flash NVS via `0xA0 0x0B 0x01`.
+    pub fn save_cfg_nvs(&mut self) -> Result<NvsStatus, ChipError> {
+        self.run_nvs_op(NvsAction::Save, "save")
+    }
+
+    /// Erase both SPI flash NVS sectors and restore factory defaults via `0xA0 0x0B 0x02`.
+    pub fn reset_saved_nvs(&mut self) -> Result<NvsStatus, ChipError> {
+        self.run_nvs_op(NvsAction::Reset, "reset")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ms213x_hid::{MockOpenCfg, MockTransport};
+    use ms213x_proto::cfg::{
+        CAP_EXT_CODEC, CAP_FLASH_SAVE, CAP_HDMI_TX, CAP_S_SERIES, CAP_SPDIF_OUT, CAP2_AUDIO_MIXER,
+        NosigMode, TARGET_MS2131S,
+    };
+    use ms213x_proto::chip::ChipModel;
+    use ms213x_proto::wire::{
+        OP_OPEN_CFG, OPEN_CFG_SUB_GET_INFO, OPEN_CFG_SUB_SET_KEY, is_strictly_readonly_report,
+    };
+
+    fn make_nvs_dev(cap_flags: u8, cap2_flags: u8) -> Device<MockTransport> {
+        let cfg = MockOpenCfg::new(TARGET_MS2131S, cap_flags, 0, 6, &MscfBody::default())
+            .with_cap2(cap2_flags);
+        Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg)).unwrap()
+    }
+
+    #[test]
+    fn nvs_save_poll_reset_and_preflight_guards() {
+        let caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES;
+        let cfg = MockOpenCfg::new(TARGET_MS2131S, caps, 0, 6, &MscfBody::default())
+            .with_cap2(CAP2_AUDIO_MIXER)
+            .with_nvs_busy_polls(2);
+        let mut dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg)).unwrap();
+
+        let st0 = dev.read_nvs_status().unwrap();
+        assert!(!st0.has_saved);
+        assert!(st0.flash_ok);
+        assert_eq!(st0.active_slot, 0xFF);
+
+        dev.set_cfg_field(CfgKey::NosigMode, 1).unwrap();
+        dev.set_mixer_param(MixerParam::MicGain, 42).unwrap();
+        let saved = dev.save_cfg_nvs().unwrap();
+        assert_eq!(saved.state, NvsState::Idle);
+        assert_eq!(saved.last_err, NvsErr::Ok);
+        assert!(saved.has_saved);
+        assert!(saved.mixer_saved);
+        assert_eq!(saved.active_sector, 0);
+        assert_eq!(saved.active_slot, 0);
+        assert_eq!(saved.seq_lo, 1);
+        assert_eq!(
+            dev.info().open_cfg.unwrap().cfg_source,
+            MscfSource::FlashNvs
+        );
+        assert_eq!(
+            dev.probe_open_cfg().unwrap().unwrap().cfg_source,
+            MscfSource::FlashNvs
+        );
+
+        let reset = dev.reset_saved_nvs().unwrap();
+        assert!(!reset.has_saved);
+        assert!(!reset.mixer_saved);
+        assert_eq!(reset.active_slot, 0xFF);
+        assert_eq!(
+            dev.probe_open_cfg().unwrap().unwrap().cfg_source,
+            MscfSource::CodeDefault
+        );
+        assert_eq!(dev.read_live_cfg().unwrap().nosig_mode, NosigMode::Colorbar);
+        assert_eq!(dev.read_mixer().unwrap().mic_gain, 0x23);
+
+        // Stock firmware refuses save/reset with zero mutating writes.
+        let mut stock = Device::probe(MockTransport::for_model(ChipModel::Ms2131s)).unwrap();
+        assert!(matches!(
+            stock.save_cfg_nvs(),
+            Err(ChipError::StockFirmwareConfigRefused)
+        ));
+        assert!(matches!(
+            stock.reset_saved_nvs(),
+            Err(ChipError::StockFirmwareConfigRefused)
+        ));
+        assert!(
+            stock
+                .transport()
+                .tx_log()
+                .iter()
+                .all(is_strictly_readonly_report)
+        );
+
+        // Recovery mode refuses save/reset with zero mutating writes.
+        let rec_cfg =
+            MockOpenCfg::new(TARGET_MS2131S, caps, 0, 6, &MscfBody::default()).with_recovery(true);
+        let mut rec =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(rec_cfg))
+                .unwrap();
+        assert!(matches!(
+            rec.save_cfg_nvs(),
+            Err(ChipError::OpenCfgRecoveryMode)
+        ));
+        assert!(matches!(
+            rec.reset_saved_nvs(),
+            Err(ChipError::OpenCfgRecoveryMode)
+        ));
+        assert!(
+            rec.transport()
+                .tx_log()
+                .iter()
+                .all(is_strictly_readonly_report)
+        );
+
+        // Firmware lacking CAP_FLASH_SAVE refuses NVS operations.
+        let mut no_cap = make_nvs_dev(CAP_HDMI_TX | CAP_S_SERIES, 0);
+        assert!(matches!(
+            no_cap.read_nvs_status(),
+            Err(ChipError::OpenCfgUnsupportedFeature(_))
+        ));
+        assert!(matches!(
+            no_cap.save_cfg_nvs(),
+            Err(ChipError::OpenCfgUnsupportedFeature(_))
+        ));
+    }
+
+    #[test]
+    fn nvs_maps_flash_size_codec_busy_and_spi_fail_errors() {
+        let caps = CAP_HDMI_TX | CAP_FLASH_SAVE | CAP_S_SERIES;
+
+        let small_cfg = MockOpenCfg::new(TARGET_MS2131S, caps, 0, 6, &MscfBody::default())
+            .with_nvs_flash_ok(false);
+        let mut small_dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(small_cfg))
+                .unwrap();
+        let err_sz = small_dev.save_cfg_nvs().unwrap_err();
+        assert!(matches!(
+            err_sz,
+            ChipError::NvsFailed {
+                err: Some(NvsErr::FlashSize),
+                ..
+            }
+        ));
+        assert!(err_sz.to_string().contains("128 KiB"));
+
+        let busy_cfg = MockOpenCfg::new(TARGET_MS2131S, caps, 0, 6, &MscfBody::default())
+            .with_nvs_forced_last_err(NvsErr::CodecBusy.to_raw());
+        let mut busy_dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(busy_cfg))
+                .unwrap();
+        let err_busy = busy_dev.save_cfg_nvs().unwrap_err();
+        assert!(matches!(
+            err_busy,
+            ChipError::NvsFailed {
+                err: Some(NvsErr::CodecBusy),
+                ..
+            }
+        ));
+        assert!(err_busy.to_string().contains("I2C"));
+
+        let spi_cfg = MockOpenCfg::new(TARGET_MS2131S, caps, 0, 6, &MscfBody::default())
+            .with_nvs_forced_last_err(NvsErr::SpiFail.to_raw());
+        let mut spi_dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(spi_cfg))
+                .unwrap();
+        let err_spi = spi_dev.reset_saved_nvs().unwrap_err();
+        assert!(matches!(
+            err_spi,
+            ChipError::NvsFailed {
+                err: Some(NvsErr::SpiFail),
+                ..
+            }
+        ));
+        assert!(err_spi.to_string().contains("SPI NOR"));
+    }
+
+    #[test]
+    fn composite_flow_skips_redundant_probes_and_unchanged_set_keys() {
+        let caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_FLASH_SAVE | CAP_S_SERIES;
+        let mut dev = make_nvs_dev(caps, CAP2_AUDIO_MIXER);
+        let probe_len = dev.transport().tx_log().len();
+
+        // Composite set + save does zero extra GET_INFO (0xA0 0x00) probes.
+        dev.set_cfg_field(CfgKey::NosigMode, 1).unwrap();
+        dev.save_cfg_nvs().unwrap();
+        let extra_probes = dev.transport().tx_log()[probe_len..]
+            .iter()
+            .filter(|r| r[1] == OP_OPEN_CFG && r[2] == OPEN_CFG_SUB_GET_INFO)
+            .count();
+        assert_eq!(extra_probes, 0);
+
+        // Prime live_cfg_cache via read_live_cfg(), reset to CodeDefault, then apply full profile
+        // with only 1 changed key: elides unchanged SET_KEYs while reporting all keys and setting RamOverride.
+        dev.reset_ram_cfg().unwrap();
+        let mut prof = dev.read_live_cfg().unwrap().to_full_profile();
+        prof.raw_bypass_mode = Some(3);
+        let before_apply = dev.transport().tx_log().len();
+        let rep = dev.apply_cfg_profile(&prof).unwrap();
+        assert_eq!(rep.applied.len(), 13);
+        let sent_set_keys: Vec<u8> = dev.transport().tx_log()[before_apply..]
+            .iter()
+            .filter(|r| r[1] == OP_OPEN_CFG && r[2] == OPEN_CFG_SUB_SET_KEY)
+            .map(|r| r[3])
+            .collect();
+        assert_eq!(sent_set_keys, vec![CfgKey::RawBypassMode.id()]);
+        assert_eq!(
+            dev.probe_open_cfg().unwrap().unwrap().cfg_source,
+            MscfSource::RamOverride
+        );
+
+        // If all keys already match live while cfg_source == CodeDefault, sends 1 SET_KEY to flip cfg_source.
+        dev.reset_ram_cfg().unwrap();
+        let def_prof = dev.read_live_cfg().unwrap().to_full_profile();
+        let before_same = dev.transport().tx_log().len();
+        let rep_same = dev.apply_cfg_profile(&def_prof).unwrap();
+        assert_eq!(rep_same.applied.len(), 13);
+        let sent_same = dev.transport().tx_log()[before_same..]
+            .iter()
+            .filter(|r| r[1] == OP_OPEN_CFG && r[2] == OPEN_CFG_SUB_SET_KEY)
+            .count();
+        assert_eq!(sent_same, 1);
+        assert_eq!(
+            dev.probe_open_cfg().unwrap().unwrap().cfg_source,
+            MscfSource::RamOverride
+        );
     }
 }

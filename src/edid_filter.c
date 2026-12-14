@@ -75,24 +75,38 @@ static uint8_t edid_header_valid(void) MS_SAMEBANK
     return 1U;
 }
 
-static uint8_t edid_checksum_valid(const __xdata uint8_t *b) MS_SAMEBANK
+static uint8_t edid_sum(const __xdata uint8_t *b, uint8_t n) MS_SAMEBANK
 {
     uint8_t sum = 0U;
-    uint8_t i;
 
-    for (i = 0U; i < 128U; i++)
-        sum = (uint8_t)(sum + b[i]);
-    return (sum == 0U) ? 1U : 0U;
+    while (n-- != 0U)
+        sum = (uint8_t)(sum + *b++);
+    return sum;
+}
+
+static uint8_t edid_checksum_valid(const __xdata uint8_t *b) MS_SAMEBANK
+{
+    return (edid_sum(b, 128U) == 0U) ? 1U : 0U;
 }
 
 static uint8_t edid_calc_checksum(const __xdata uint8_t *b) MS_SAMEBANK
 {
-    uint8_t sum = 0U;
-    uint8_t i;
+    return (uint8_t)(0U - edid_sum(b, 127U));
+}
 
-    for (i = 0U; i < 127U; i++)
-        sum = (uint8_t)(sum + b[i]);
-    return (uint8_t)(0U - sum);
+static void ef_reset_sink_caps(void) MS_SAMEBANK
+{
+    sink_caps.is_hdmi = 1U;
+    sink_caps.ycc = 0x30U;
+}
+
+static void ef_start_hpd_hold(uint8_t next_st) MS_SAMEBANK
+{
+    hdmi_rx_hpd_set(0U);
+    edid_load_fallback_ram();
+    hpd_hold_cnt = EDID_HPD_HOLD_TICKS;
+    edid_next_state = next_st;
+    edid_fsm_state = EDID_ST_HPD_HOLD;
 }
 
 /* Reads one 128-byte EDID block (0..3) via HW DDC 8-byte bursts into dst[0..127]. */
@@ -160,15 +174,57 @@ static uint8_t remap_4k_vic(uint8_t vic) MS_SAMEBANK
     }
 }
 
+static void ef_zero(__xdata uint8_t *dst, uint8_t n) MS_SAMEBANK
+{
+    while (n-- != 0U)
+        *dst++ = 0x00U;
+}
+
+static void ef_copy(__xdata uint8_t *dst, const __xdata uint8_t *src, uint8_t n) MS_SAMEBANK
+{
+    while (n-- != 0U)
+        *dst++ = *src++;
+}
+
+static void ef_emit_code(const __code uint8_t *src, uint8_t n) MS_SAMEBANK
+{
+    if (ef_out_pos > (uint8_t)(127U - n))
+        return;
+    while (n-- != 0U)
+        edid_cta_tmp[ef_out_pos++] = *src++;
+}
+
+static const __code uint8_t ef_def_adb[4] = {
+    0x23U,
+#if MS_IS_S_SERIES && MS_UAC_6CH
+    0x0DU,
+#else
+    0x09U,
+#endif
+    0x07U, 0x07U
+};
+
+static const __code uint8_t ef_def_spk[4] = {
+    0x83U,
+#if MS_IS_S_SERIES && MS_UAC_6CH
+    0x0FU,
+#else
+    0x01U,
+#endif
+    0x00U, 0x00U
+};
+
+static const __code uint8_t ef_def_hdmi[6] = {
+    0x65U, 0x03U, 0x0CU, 0x00U, 0x10U, 0x00U
+};
+
 static void ef_copy_raw_block(uint8_t src_p, uint8_t total_len) MS_SAMEBANK
 {
-    uint8_t i;
-
     /* Underflow-safe capacity check preserving ef_out_pos <= 127U. */
     if (total_len == 0U || total_len > 127U || ef_out_pos > (uint8_t)(127U - total_len))
         return;
-    for (i = 0U; i < total_len; i++)
-        edid_cta_tmp[ef_out_pos++] = edid_blk1[src_p + i];
+    ef_copy(&edid_cta_tmp[ef_out_pos], &edid_blk1[src_p], total_len);
+    ef_out_pos = (uint8_t)(ef_out_pos + total_len);
 }
 
 static void ef_handle_adb(uint8_t p, uint8_t len) MS_SAMEBANK
@@ -334,34 +390,12 @@ static void ef_append_required(void) MS_SAMEBANK
 {
     uint8_t i;
 
-    if (ef_has_adb == 0U && ef_out_pos <= 123U) {
-        edid_cta_tmp[ef_out_pos++] = 0x23U;
-#if MS_IS_S_SERIES && MS_UAC_6CH
-        edid_cta_tmp[ef_out_pos++] = 0x0DU;
-#else
-        edid_cta_tmp[ef_out_pos++] = 0x09U;
-#endif
-        edid_cta_tmp[ef_out_pos++] = 0x07U;
-        edid_cta_tmp[ef_out_pos++] = 0x07U;
-    }
-    if (ef_has_spk == 0U && ef_out_pos <= 123U) {
-        edid_cta_tmp[ef_out_pos++] = 0x83U;
-#if MS_IS_S_SERIES && MS_UAC_6CH
-        edid_cta_tmp[ef_out_pos++] = 0x0FU;
-#else
-        edid_cta_tmp[ef_out_pos++] = 0x01U;
-#endif
-        edid_cta_tmp[ef_out_pos++] = 0x00U;
-        edid_cta_tmp[ef_out_pos++] = 0x00U;
-    }
-    if (ef_has_hdmi == 0U && ef_out_pos <= 121U) {
-        edid_cta_tmp[ef_out_pos++] = 0x65U;
-        edid_cta_tmp[ef_out_pos++] = 0x03U;
-        edid_cta_tmp[ef_out_pos++] = 0x0CU;
-        edid_cta_tmp[ef_out_pos++] = 0x00U;
-        edid_cta_tmp[ef_out_pos++] = 0x10U;
-        edid_cta_tmp[ef_out_pos++] = 0x00U;
-    }
+    if (ef_has_adb == 0U)
+        ef_emit_code(ef_def_adb, sizeof(ef_def_adb));
+    if (ef_has_spk == 0U)
+        ef_emit_code(ef_def_spk, sizeof(ef_def_spk));
+    if (ef_has_hdmi == 0U)
+        ef_emit_code(ef_def_hdmi, sizeof(ef_def_hdmi));
     if (ef_has_vcdb == 0U && ef_out_pos <= 124U) {
         edid_cta_tmp[ef_out_pos++] = 0xE2U;
         edid_cta_tmp[ef_out_pos++] = 0x00U;
@@ -380,7 +414,6 @@ static void ef_copy_dtds_and_finish(void) MS_SAMEBANK
     uint8_t p;
     uint8_t n_dtds = 0U;
     uint8_t orig_nat;
-    uint8_t i;
     uint16_t clk;
     uint16_t hblank;
 
@@ -391,8 +424,7 @@ static void ef_copy_dtds_and_finish(void) MS_SAMEBANK
         clk = get_le16_x(&edid_blk1[p]);
         if (clk == 0U)
             break;
-        for (i = 0U; i < 18U; i++)
-            edid_cta_tmp[ef_out_pos + i] = edid_blk1[p + i];
+        ef_copy(&edid_cta_tmp[ef_out_pos], &edid_blk1[p], 18U);
         if (clk > 34000U) {
             clk >>= 1;
             edid_cta_tmp[ef_out_pos]      = (uint8_t)(clk & 0xFFU);
@@ -419,36 +451,51 @@ static void ef_copy_dtds_and_finish(void) MS_SAMEBANK
     edid_cta_tmp[3] = (uint8_t)((edid_blk1[3] & 0xF0U) | 0x40U | orig_nat);
     edid_cta_tmp[127] = edid_calc_checksum(edid_cta_tmp);
 
-    for (i = 0U; i < 128U; i++)
-        edid_blk1[i] = edid_cta_tmp[i];
+    ef_copy(edid_blk1, edid_cta_tmp, 128U);
 }
+
+struct ef_dtd_vic {
+    uint16_t clk;
+    uint16_t hact;
+    uint16_t hblk;
+    uint16_t vact;
+    uint8_t  vblk;
+    uint8_t  vic;
+};
+
+static const __code struct ef_dtd_vic ef_dtd_vic_tbl[5] = {
+    { 14850U, 1920U, 280U, 1080U, 45U, 16U },
+    { 14850U, 1920U, 720U, 1080U, 45U, 31U },
+    { 7425U,  1280U, 370U, 720U,  30U, 4U  },
+    { 7425U,  1280U, 700U, 720U,  30U, 19U },
+    { 2517U,  640U,  160U, 480U,  45U, 1U  },
+};
 
 static uint8_t ef_match_dtd_vic(uint8_t ofs) MS_SAMEBANK
 {
-    uint16_t clk = get_le16_x(&edid_blk0[ofs]);
+    const __xdata uint8_t *d = &edid_blk0[ofs];
+    uint16_t clk = get_le16_x(d);
     uint16_t hact;
     uint16_t hblk;
     uint16_t vact;
     uint16_t vblk;
+    const __code struct ef_dtd_vic *t = ef_dtd_vic_tbl;
+    uint8_t i;
 
-    if (clk == 0U || (edid_blk0[ofs + 17U] & 0x80U) != 0U)
+    if (clk == 0U || (d[17] & 0x80U) != 0U)
         return 0U;
-    hact = (uint16_t)edid_blk0[ofs + 2U] | ((uint16_t)(edid_blk0[ofs + 4U] & 0xF0U) << 4);
-    hblk = (uint16_t)edid_blk0[ofs + 3U] | ((uint16_t)(edid_blk0[ofs + 4U] & 0x0FU) << 8);
-    vact = (uint16_t)edid_blk0[ofs + 5U] | ((uint16_t)(edid_blk0[ofs + 7U] & 0xF0U) << 4);
-    vblk = (uint16_t)edid_blk0[ofs + 6U] | ((uint16_t)(edid_blk0[ofs + 7U] & 0x0FU) << 8);
+    if (clk == 2518U)
+        clk = 2517U;
+    hact = (uint16_t)d[2] | ((uint16_t)(d[4] & 0xF0U) << 4);
+    hblk = (uint16_t)d[3] | ((uint16_t)(d[4] & 0x0FU) << 8);
+    vact = (uint16_t)d[5] | ((uint16_t)(d[7] & 0xF0U) << 4);
+    vblk = (uint16_t)d[6] | ((uint16_t)(d[7] & 0x0FU) << 8);
 
-    if (clk == 14850U && hact == 1920U && vact == 1080U && vblk == 45U) {
-        if (hblk == 280U) return 16U;
-        if (hblk == 720U) return 31U;
+    for (i = 0U; i < 5U; i++, t++) {
+        if (clk == t->clk && hact == t->hact && hblk == t->hblk
+            && vact == t->vact && vblk == (uint16_t)t->vblk)
+            return t->vic;
     }
-    if (clk == 7425U && hact == 1280U && vact == 720U && vblk == 30U) {
-        if (hblk == 370U) return 4U;
-        if (hblk == 700U) return 19U;
-    }
-    if ((clk == 2517U || clk == 2518U) && hact == 640U && hblk == 160U
-        && vact == 480U && vblk == 45U)
-        return 1U;
     return 0U;
 }
 
@@ -466,8 +513,7 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
         ef_filter_block0();
         sink_caps.is_hdmi = 0U;
         sink_caps.ycc = 0U;
-        for (i = 0U; i < 128U; i++)
-            edid_blk1[i] = 0x00U;
+        ef_zero(edid_blk1, 128U);
         for (ofs = 54U; ofs <= 108U; ofs = (uint8_t)(ofs + 18U)) {
             uint8_t vic = ef_match_dtd_vic(ofs);
             uint8_t dup = 0U;
@@ -506,10 +552,8 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
     if (ef_dtd_start != 0U && (ef_dtd_start < 4U || ef_dtd_start > 127U))
         return 0U;
 
-    for (i = 0U; i < 128U; i++)
-        edid_cta_tmp[i] = 0x00U;
-    for (i = 0U; i < 32U; i++)
-        vdb_seen_bits[i] = 0x00U;
+    ef_zero(edid_cta_tmp, 128U);
+    ef_zero(vdb_seen_bits, 32U);
 
     sink_caps.ycc = edid_blk1[3] & 0x30U;
     sink_caps.is_hdmi = 0U;
@@ -579,8 +623,6 @@ static void edid_write_ram_256(void) MS_SAMEBANK
         b = edid_blk0[i];
         XBYTE[REG_EDID_RAM + i] = b;
         XBYTE[XRAM_EDID_SHADOW + i] = b;
-    }
-    for (i = 0U; i < 128U; i++) {
         b = edid_blk1[i];
         XBYTE[REG_EDID_RAM + 128U + i] = b;
         XBYTE[XRAM_EDID_SHADOW + 128U + i] = b;
@@ -634,13 +676,8 @@ void edid_filter_on_mode_change(void)
         hpd_deb_cnt = 0U;
         if (edid_fsm_state != EDID_ST_FALLBACK
             && !(edid_fsm_state == EDID_ST_HPD_HOLD && edid_next_state == EDID_ST_FALLBACK)) {
-            sink_caps.is_hdmi = 1U;
-            sink_caps.ycc = 0x30U;
-            hdmi_rx_hpd_set(0U);
-            edid_load_fallback_ram();
-            hpd_hold_cnt = EDID_HPD_HOLD_TICKS;
-            edid_next_state = EDID_ST_FALLBACK;
-            edid_fsm_state = EDID_ST_HPD_HOLD;
+            ef_reset_sink_caps();
+            ef_start_hpd_hold(EDID_ST_FALLBACK);
         }
     } else {
         ddc_cooldown = 0U;
@@ -652,8 +689,7 @@ void edid_filter_on_runtime_cmd(uint8_t action, uint8_t hold_ticks)
 {
     hpd_deb_cnt = 0U;
     if (action == 0U) {
-        sink_caps.is_hdmi = 1U;
-        sink_caps.ycc = 0x30U;
+        ef_reset_sink_caps();
         ddc_cooldown = 0U;
         edid_next_state = EDID_ST_FALLBACK;
     } else if (action == 1U) {
@@ -713,8 +749,7 @@ void edid_task(void)
             edid_next_state = EDID_ST_SINK_ACTIVE;
             edid_fsm_state = EDID_ST_HPD_HOLD;
         } else {
-            sink_caps.is_hdmi = 1U;
-            sink_caps.ycc = 0x30U;
+            ef_reset_sink_caps();
             ddc_cooldown = EDID_ERR_COOLDOWN_TICKS;
             hpd_deb_cnt = 0U;
             edid_fsm_state = EDID_ST_FALLBACK;
@@ -744,13 +779,8 @@ void edid_task(void)
             if (hpd_deb_cnt >= EDID_UNPLUG_DEB_TICKS) {
                 hpd_deb_cnt = 0U;
                 hdmi_tx_stop();
-                sink_caps.is_hdmi = 1U;
-                sink_caps.ycc = 0x30U;
-                hdmi_rx_hpd_set(0U);
-                edid_load_fallback_ram();
-                hpd_hold_cnt = EDID_HPD_HOLD_TICKS;
-                edid_next_state = EDID_ST_FALLBACK;
-                edid_fsm_state = EDID_ST_HPD_HOLD;
+                ef_reset_sink_caps();
+                ef_start_hpd_hold(EDID_ST_FALLBACK);
             }
         } else {
             hpd_deb_cnt = 0U;

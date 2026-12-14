@@ -1,0 +1,445 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include "ms213x.h"
+#include "board.h"
+#include "cfg.h"
+#include "spi.h"
+#include "uvc.h"
+#include "audio.h"
+
+#define NVS_MAGIC_0             'N'
+#define NVS_MAGIC_1             'V'
+#define NVS_REC_VER             1U
+#define NVS_F_POLICY            0x01U
+#define NVS_F_MIXER             0x02U
+
+#define NVS_SLOT_SIZE           32U
+#define NVS_SLOTS_PER_SEC       128U
+#define NVS_CRC_LEN             30U
+#define NVS_POLICY_COUNT        13U
+#define NVS_CODEC_WAIT_TICKS    100U
+
+#define NVS_SEC_AHI             0x01U
+#if MS_IS_S_SERIES
+#define NVS_SEC0_PAGE           0xD0U
+#define NVS_SEC0_ADDR           0x0001D000UL
+#define NVS_SEC1_ADDR           0x0001E000UL
+#define NVS_MIN_FLASH_HI        4U
+#else
+#define NVS_SEC0_PAGE           0x00U
+#define NVS_SEC0_ADDR           0x00010000UL
+#define NVS_SEC1_ADDR           0x00011000UL
+#define NVS_MIN_FLASH_HI        2U
+#endif
+
+#if MS_AUDIO_MIXER_CAPABLE
+static const __code uint8_t nvs_mixer_max[MIXER_STATE_LEN] = {
+    3U,   /* 0x15: capture_src */
+    3U,   /* 0x16: monitor_src */
+    255U, /* 0x17: balance */
+    63U,  /* 0x18: mic_gain */
+    1U,   /* 0x19: mic_mute */
+    255U, /* 0x1A: adc_vol */
+    255U, /* 0x1B: hp_vol */
+    1U,   /* 0x1C: hp_mute */
+    1U,   /* 0x1D: monitor_user_set */
+};
+#endif
+
+volatile __xdata uint8_t nvs_state;
+volatile __xdata uint8_t nvs_pending_op;
+__xdata uint8_t nvs_last_err;
+__xdata uint8_t nvs_flash_ok;
+__xdata uint8_t nvs_active_sec;
+__xdata uint8_t nvs_active_slot;
+__xdata uint8_t nvs_mixer_saved;
+__xdata uint8_t nvs_cur_seq[4];
+
+static __xdata uint8_t nvs_next_slot[2];
+static __xdata uint8_t nvs_buf[NVS_SLOT_SIZE];
+static __xdata uint8_t nvs_tmp_buf[NVS_SLOT_SIZE];
+#if MS_AUDIO_MIXER_CAPABLE
+static __xdata uint8_t nvs_wait_waiting;
+static __xdata uint16_t nvs_wait_start_tick;
+#endif
+
+static void nvs_xcopy(__xdata uint8_t *dst, const __xdata uint8_t *src, uint8_t len) MS_SAMEBANK
+{
+    while (len-- != 0U)
+        *dst++ = *src++;
+}
+
+static void nvs_seq_zero(void) MS_SAMEBANK
+{
+    uint8_t i = 4U;
+
+    do {
+        i--;
+        nvs_cur_seq[i] = 0U;
+    } while (i != 0U);
+}
+
+static uint8_t nvs_erase_sec(uint8_t sec) MS_SAMEBANK
+{
+    if (spi_erase_4k_only(sec ? NVS_SEC1_ADDR : NVS_SEC0_ADDR) != 0U) {
+        nvs_next_slot[sec] = NVS_SLOTS_PER_SEC;
+        return 1U;
+    }
+    nvs_next_slot[sec] = 0U;
+    return 0U;
+}
+
+static uint8_t nvs_guard_ok(void) MS_SAMEBANK
+{
+    if (recovery_mode)
+        return NVS_ERR_RECOVERY;
+#if MS_AUDIO_MIXER_CAPABLE
+    if (codec_i2c_busy != 0U)
+        return NVS_ERR_CODEC_BUSY;
+#endif
+    if ((uint16_t)(spi_flash_size_bytes() >> 16) < NVS_MIN_FLASH_HI) {
+        nvs_flash_ok = 0U;
+        return NVS_ERR_FLASH_SIZE;
+    }
+    nvs_flash_ok = 1U;
+    return NVS_ERR_OK;
+}
+
+/* Pure __xdata CRC-16/CCITT-FALSE (0x1021, init 0xFFFF) over nvs_buf[0..29]. */
+static uint16_t nvs_crc16(void) MS_SAMEBANK
+{
+    uint16_t crc = 0xFFFFU;
+    uint8_t i;
+    uint8_t bit;
+
+    for (i = 0U; i < NVS_CRC_LEN; i++) {
+        crc ^= ((uint16_t)nvs_buf[i] << 8);
+        bit = 8U;
+        do {
+            if ((crc & 0x8000U) != 0U)
+                crc = (uint16_t)((crc << 1) ^ 0x1021U);
+            else
+                crc = (uint16_t)(crc << 1);
+        } while (--bit != 0U);
+    }
+    return crc;
+}
+
+static uint8_t nvs_record_valid(void) MS_SAMEBANK
+{
+    uint8_t flags;
+    uint8_t i;
+
+    if (nvs_buf[0] != NVS_MAGIC_0 || nvs_buf[1] != NVS_MAGIC_1 || nvs_buf[2] != NVS_REC_VER)
+        return 0U;
+    flags = nvs_buf[3];
+    if ((uint8_t)(flags & (uint8_t)~NVS_F_MIXER) != NVS_F_POLICY)
+        return 0U;
+
+    if ((uint8_t)(nvs_buf[4] & nvs_buf[5] & nvs_buf[6] & nvs_buf[7]) == 0xFFU)
+        return 0U;
+
+    /* Compare candidate seq against best seq seen so far (zeroed at boot). */
+    i = 3U;
+    for (;;) {
+        if (nvs_buf[4U + i] != nvs_cur_seq[i]) {
+            if (nvs_buf[4U + i] < nvs_cur_seq[i])
+                return 0U;
+            break;
+        }
+        if (i == 0U)
+            return 0U;
+        i--;
+    }
+
+    if (get_le16_x(&nvs_buf[30]) != nvs_crc16())
+        return 0U;
+
+    for (i = 0U; i < NVS_POLICY_COUNT; i++) {
+        if (nvs_buf[8U + i] > cfg_policy_max[i])
+            return 0U;
+    }
+
+#if MS_AUDIO_MIXER_CAPABLE
+    if ((flags & NVS_F_MIXER) != 0U) {
+        for (i = 0U; i < MIXER_STATE_LEN; i++) {
+            if (nvs_buf[21U + i] > nvs_mixer_max[i])
+                return 0U;
+        }
+    }
+#endif
+
+    return 1U;
+}
+
+static void nvs_apply_best_record(void) MS_SAMEBANK
+{
+    __bit saved_ea = EA;
+
+    EA = 0;
+
+    nvs_xcopy((__xdata uint8_t *)&cfg_live, &nvs_tmp_buf[8], 11U);
+    cfg_live.aspect_mode = nvs_tmp_buf[19];
+    cfg_live.deinterlace = nvs_tmp_buf[20];
+#if !MS_SPDIF_CAPABLE
+    cfg_live.spdif_out_mode = 0U;
+#endif
+#if !MS_ASPECT_CAPABLE
+    cfg_live.aspect_mode = 0U;
+#endif
+
+    pu_sharpness_def = cfg_live.sharpness;
+#if MS_ASPECT_CAPABLE
+    pu_aspect_def = cfg_live.aspect_mode;
+#endif
+
+    cfg_source = MS_CFG_SRC_FLASH_NVS;
+    cfg_pu_dirty = 0x0FU;
+    cfg_dirty = 0xFFU;
+    cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT;
+
+#if MS_AUDIO_MIXER_CAPABLE
+    if ((nvs_tmp_buf[3] & NVS_F_MIXER) != 0U) {
+        nvs_xcopy((__xdata uint8_t *)&mixer_state, &nvs_tmp_buf[21], MIXER_STATE_LEN);
+#if !MS_UAC_OUT_CAPABLE
+        if (mixer_state.monitor_src >= MIXER_MON_USB_OUT)
+            mixer_state.monitor_src = MIXER_MON_HDMI;
+#endif
+        mixer_dirty = (MIXER_DIRTY_ROUTE | MIXER_DIRTY_MIC | MIXER_DIRTY_HP);
+        nvs_mixer_saved = 1U;
+    }
+#endif
+
+    EA = saved_ea;
+}
+
+static void nvs_scan_sector(uint8_t sec) MS_SAMEBANK
+{
+    uint8_t slot;
+    uint8_t i;
+    uint8_t next = 0U;
+
+    spi_set_addr24(NVS_SEC_AHI, (uint16_t)(NVS_SEC0_PAGE + (sec ? 0x10U : 0U)) << 8);
+    for (slot = 0U; slot < NVS_SLOTS_PER_SEC; slot++) {
+        spi_read_cur(NVS_SLOT_SIZE, nvs_buf);
+        for (i = 0U; i < NVS_SLOT_SIZE; i++) {
+            if (nvs_buf[i] != 0xFFU) {
+                next = (uint8_t)(slot + 1U);
+                break;
+            }
+        }
+
+        if (nvs_record_valid() != 0U) {
+            nvs_active_sec = sec;
+            nvs_active_slot = slot;
+            nvs_xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
+            nvs_xcopy(nvs_tmp_buf, nvs_buf, NVS_SLOT_SIZE);
+        }
+        spi_alo += NVS_SLOT_SIZE;
+    }
+    nvs_next_slot[sec] = next;
+}
+
+static void nvs_clear_meta(void) MS_SAMEBANK
+{
+    nvs_active_sec = 0xFFU;
+    nvs_active_slot = 0xFFU;
+    nvs_seq_zero();
+    nvs_mixer_saved = 0U;
+}
+
+void nvs_boot_load(void)
+{
+    nvs_state = NVS_STATE_IDLE;
+    nvs_pending_op = 0U;
+    nvs_last_err = NVS_ERR_OK;
+    nvs_flash_ok = 0U;
+    nvs_clear_meta();
+    nvs_next_slot[0] = 0U;
+    nvs_next_slot[1] = 0U;
+#if MS_AUDIO_MIXER_CAPABLE
+    nvs_wait_waiting = 0U;
+#endif
+
+    if (nvs_guard_ok() != NVS_ERR_OK)
+        return;
+
+    nvs_scan_sector(0U);
+    nvs_scan_sector(1U);
+
+    if (nvs_active_sec <= 1U)
+        nvs_apply_best_record();
+}
+
+static void nvs_encode_record(void) MS_SAMEBANK
+{
+    uint16_t crc;
+    uint8_t i;
+
+    nvs_buf[0] = NVS_MAGIC_0;
+    nvs_buf[1] = NVS_MAGIC_1;
+    nvs_buf[2] = NVS_REC_VER;
+#if MS_AUDIO_MIXER_CAPABLE
+    nvs_buf[3] = NVS_F_POLICY | NVS_F_MIXER;
+#else
+    nvs_buf[3] = NVS_F_POLICY;
+#endif
+    for (i = 0U; i < 4U; i++)
+        nvs_buf[4U + i] = nvs_cur_seq[i];
+    for (i = 4U; i < 8U; i++) {
+        if (++nvs_buf[i] != 0U)
+            break;
+    }
+
+    EA = 0;
+    nvs_xcopy(&nvs_buf[8], (const __xdata uint8_t *)&cfg_live, 11U);
+    nvs_buf[19] = cfg_live.aspect_mode;
+    nvs_buf[20] = cfg_live.deinterlace;
+#if MS_AUDIO_MIXER_CAPABLE
+    nvs_xcopy(&nvs_buf[21], (const __xdata uint8_t *)&mixer_state, MIXER_STATE_LEN);
+#else
+    for (i = 21U; i < 30U; i++)
+        nvs_buf[i] = 0U;
+#endif
+    EA = 1;
+
+    crc = nvs_crc16();
+    nvs_buf[30] = (uint8_t)crc;
+    nvs_buf[31] = (uint8_t)(crc >> 8);
+}
+
+static uint8_t nvs_write_verify_slot(uint8_t sec, uint8_t slot) MS_SAMEBANK
+{
+    uint8_t i;
+
+    spi_ahi = NVS_SEC_AHI;
+    spi_alo = ((uint16_t)(NVS_SEC0_PAGE + (sec ? 0x10U : 0U) + (slot >> 3)) << 8)
+              | (uint8_t)(slot << 5);
+    spi_write_cur(NVS_SLOT_SIZE, nvs_buf);
+    spi_alo -= NVS_SLOT_SIZE;
+    spi_read_cur(NVS_SLOT_SIZE, nvs_tmp_buf);
+
+    for (i = 0U; i < NVS_SLOT_SIZE; i++) {
+        if (nvs_tmp_buf[i] != nvs_buf[i])
+            return 1U;
+    }
+    return 0U;
+}
+
+static uint8_t nvs_do_save(void) MS_SAMEBANK
+{
+    uint8_t cur_sec = nvs_active_sec;
+    uint8_t target_sec = 0U;
+    uint8_t target_slot = 0U;
+    uint8_t old_sec = 0xFFU;
+
+    if ((uint8_t)(nvs_cur_seq[1] & nvs_cur_seq[2] & nvs_cur_seq[3]) == 0xFFU
+        && nvs_cur_seq[0] >= 0xFEU)
+        return NVS_ERR_SPI_FAIL;
+
+    nvs_encode_record();
+
+    if (cur_sec <= 1U) {
+        if (nvs_next_slot[cur_sec] < NVS_SLOTS_PER_SEC) {
+            target_sec = cur_sec;
+            target_slot = nvs_next_slot[cur_sec];
+            goto write_slot;
+        }
+        old_sec = cur_sec;
+        target_sec = cur_sec ^ 1U;
+    }
+
+    /* Step A: ensure target sector is clean while old_sec (if any) remains valid. */
+    if (nvs_next_slot[target_sec] != 0U && nvs_erase_sec(target_sec) != 0U)
+        return NVS_ERR_SPI_FAIL;
+
+write_slot:
+    /* Step B: advance next_slot before read-back verify so dirty slots are never reused. */
+    nvs_next_slot[target_sec] = (uint8_t)(target_slot + 1U);
+    if (nvs_write_verify_slot(target_sec, target_slot) != 0U)
+        return NVS_ERR_SPI_FAIL;
+
+    nvs_active_sec = target_sec;
+    nvs_active_slot = target_slot;
+    nvs_xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
+#if MS_AUDIO_MIXER_CAPABLE
+    nvs_mixer_saved = 1U;
+#endif
+    cfg_source = MS_CFG_SRC_FLASH_NVS;
+
+    /* Step C: erase previous sector only after alternate sector slot 0 is verified on flash. */
+    if (old_sec <= 1U && nvs_erase_sec(old_sec) != 0U)
+        return NVS_ERR_SPI_FAIL;
+
+    return NVS_ERR_OK;
+}
+
+static uint8_t nvs_do_reset(void) MS_SAMEBANK
+{
+    uint8_t first = (nvs_active_sec == 0U) ? 1U : 0U;
+
+    /* Erase inactive sector first so failure preserves active metadata and data. */
+    if (nvs_erase_sec(first) != 0U || nvs_erase_sec(first ^ 1U) != 0U)
+        return NVS_ERR_SPI_FAIL;
+
+    nvs_clear_meta();
+
+    EA = 0;
+    cfg_reset_ram_live();
+#if MS_AUDIO_MIXER_CAPABLE
+    cfg_mixer_load_defaults();
+    mixer_dirty = (MIXER_DIRTY_ROUTE | MIXER_DIRTY_MIC | MIXER_DIRTY_HP);
+#endif
+    EA = 1;
+
+    return NVS_ERR_OK;
+}
+
+void nvs_poll(uint16_t now_tick)
+{
+    uint8_t op;
+    uint8_t err;
+
+    op = nvs_pending_op;
+    if (op == 0U)
+        return;
+
+#if MS_AUDIO_MIXER_CAPABLE
+    if (codec_i2c_busy != 0U) {
+        if (nvs_wait_waiting == 0U) {
+            nvs_wait_waiting = 1U;
+            nvs_wait_start_tick = now_tick;
+            return;
+        }
+        if ((uint16_t)(now_tick - nvs_wait_start_tick) < NVS_CODEC_WAIT_TICKS)
+            return;
+        EA = 0;
+        nvs_last_err = NVS_ERR_CODEC_BUSY;
+        nvs_state = NVS_STATE_IDLE;
+        nvs_pending_op = 0U;
+        EA = 1;
+        nvs_wait_waiting = 0U;
+        return;
+    }
+    nvs_wait_waiting = 0U;
+#else
+    (void)now_tick;
+#endif
+
+    nvs_state = NVS_STATE_BUSY;
+    spi_ensure_ready();
+    err = nvs_guard_ok();
+    if (err == NVS_ERR_OK) {
+        if (op == NVS_ACT_SAVE)
+            err = nvs_do_save();
+        else if (op == NVS_ACT_RESET)
+            err = nvs_do_reset();
+        else
+            err = NVS_ERR_BAD_ARG;
+    }
+
+    EA = 0;
+    nvs_last_err = err;
+    nvs_state = NVS_STATE_IDLE;
+    nvs_pending_op = 0U;
+    EA = 1;
+}

@@ -184,6 +184,8 @@ void audio_hw_init(void) MS_SAMEBANK
     reg_apply_seq(aud_s_mix_seq, REG_SEQ_LEN(aud_s_mix_seq));
 #if MS_HAS_EXT_CODEC
     audio_codec_hw_init();
+    if (cfg_source == MS_CFG_SRC_FLASH_NVS && nvs_mixer_saved != 0U)
+        audio_mixer_apply_route();
 #else
     /* MUX4 = 2 (HDMI RX direct to USB IN), MUX5 = 0 (HDMI RX), HD TX = 2 (HDMI RX). */
     XBYTE[REG_AUD_MIX_D28E]   = 0x22U;

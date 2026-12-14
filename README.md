@@ -36,12 +36,12 @@ Default builds produce 6 images in `build/artifacts/`:
 
 | Image | Chip | USB ID | Flash | Features |
 |---|---|---|---|---|
-| `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2/MJPEG (up to 2560x1440@30), UVC XU, runtime config/EDID/nosig, cold reset |
-| `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2/MJPEG (up to 2560x1440@30), HDMI TX, SPDIF, UVC XU, runtime config/EDID/nosig, cold reset |
-| `ms2130s.bin` | MS2130S | 345f:2132 | V3b | YUY2, MJPEG, NV12, RGB24, UVC XU, V3b OSD splash, testgen, live OSD |
-| `ms2131s.bin` | MS2131S | 345f:2133 | V3b | YUY2, MJPEG, NV12, RGB24, HDMI TX, SPDIF, UVC XU, V3b OSD splash, UAC OUT (CJC8988), mixer, testgen, live OSD |
-| `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b | 5.1 surround UAC IN + 6ch EDID, UVC XU, V3b OSD splash, HDMI TX, CJC8988 |
-| `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a | No-signal diagnostic HUD overlay, UVC XU, UAC OUT (CJC8988), HDMI TX, mixer, testgen |
+| `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2/MJPEG (up to 2560x1440@30), UVC XU, runtime config/EDID/nosig, SPI UID, NVS, cold reset |
+| `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2/MJPEG (up to 2560x1440@30), HDMI TX, SPDIF, UVC XU, runtime config/EDID/nosig, SPI UID, NVS, cold reset |
+| `ms2130s.bin` | MS2130S | 345f:2132 | V3b | YUY2, MJPEG, NV12, RGB24, UVC XU, V3b OSD splash, testgen, live OSD, NVS |
+| `ms2131s.bin` | MS2131S | 345f:2133 | V3b | YUY2, MJPEG, NV12, RGB24, HDMI TX, SPDIF, UVC XU, V3b OSD splash, UAC OUT (CJC8988), mixer, testgen, live OSD, NVS |
+| `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b | 5.1 surround UAC IN + 6ch EDID, UVC XU, V3b OSD splash, HDMI TX, CJC8988, NVS |
+| `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a | No-signal diagnostic HUD overlay, UVC XU, UAC OUT (CJC8988), HDMI TX, mixer, testgen, NVS |
 
 ## Usage
 
@@ -62,11 +62,14 @@ ms213x patch build/artifacts/ms2131s.bin -o custom.bin --nosig hold_stream --edi
 ms213x flash --backup backup.bin --reboot custom.bin
 ```
 
-Live RAM configuration on open firmware (resets on unplug):
+Live configuration on open firmware (volatile in RAM by default; `--save` persists
+via 2-sector ping-pong SPI NVS; `--reset-saved` clears NVS and restores factory defaults):
 
 ```sh
 ms213x config get
 ms213x config set nosig_mode hold_stream
+ms213x config --save
+ms213x config --reset-saved
 ms213x edid write --preset 1080p60-2ch
 ms213x mixer set capture mix
 ms213x testgen smpte

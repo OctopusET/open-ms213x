@@ -40,19 +40,22 @@ Examples:
   ms213x status --full       Full low-level register dump (when not capturing)";
 
 const CONFIG_AFTER_HELP: &str = "\
-Open firmware only. Changes take effect immediately in RAM and reset on unplug.
-For permanent defaults across replugs, use 'ms213x patch' and 'ms213x flash'.
+Open firmware only. Changes take effect immediately in RAM and reset on unplug
+unless --save is passed to persist them in 2-sector SPI flash NVS.
 
 Examples:
   ms213x config get                           Show all live settings
   ms213x config set nosig_mode hold_stream    Hold last frame on signal loss (RAM only)
+  ms213x config set nosig_mode hold_stream --save  Apply and persist to SPI flash NVS
+  ms213x config --save                        Save current live config (+ mixer) to NVS
+  ms213x config --reset-saved                 Erase saved NVS and restore factory defaults
   ms213x config preset                        List built-in configuration presets (offline)
   ms213x config preset hsdaoh                 Apply bit-exact raw hsdaoh profile in 1 command
   ms213x config diff                          Show settings changed from firmware defaults
   ms213x config export -o profile.toml        Save current changes to a profile file
   ms213x config reset                         Revert live RAM settings to firmware defaults
 
-Permanent workflow:
+Permanent image workflow:
   ms213x patch fw.bin -o hsdaoh.bin --preset hsdaoh
   ms213x patch fw.bin -o custom.bin --profile profile.toml
   ms213x flash --backup backup.bin --reboot custom.bin";
@@ -120,11 +123,13 @@ Examples:
 
 const MIXER_AFTER_HELP: &str = "\
 MS2131S open firmware only (CJC8988 codec + S-series hardware 3-way mixer).
-Defaults to 'get' when no subcommand is given. Changes live in RAM and reset on unplug.
+Defaults to 'get' when no subcommand is given. Changes live in RAM unless --save is passed.
 
 Examples:
   ms213x mixer                         Show live routing, gains, mute, and jack status
+  ms213x mixer --save                  Save current live mixer + config settings to NVS
   ms213x mixer set capture mix         Mix HDMI audio + 3.5 mm mic into USB capture
+  ms213x mixer set capture mix --save  Apply and persist to SPI flash NVS
   ms213x mixer set balance 160         Weight MIX2 toward HDMI (0=mic, 128=sum, 255=HDMI)
   ms213x mixer set monitor mix         Route capture mix to 3.5 mm headphone jack
   ms213x mixer set mic_gain 40         Set CJC8988 mic PGA gain (0..63, +0.75 dB/step)
@@ -338,14 +343,22 @@ pub enum Command {
         device: DeviceArgs,
     },
 
-    /// Change open-firmware settings live in RAM (temporary; resets on unplug).
+    /// Change open-firmware settings live in RAM, or save/reset persistent SPI flash NVS.
     #[command(after_help = CONFIG_AFTER_HELP)]
     Config {
         #[command(flatten)]
         device: DeviceArgs,
 
+        /// Persist live config (and MS2131S mixer settings) to SPI flash NVS.
+        #[arg(long, global = true, conflicts_with = "reset_saved")]
+        save: bool,
+
+        /// Erase saved SPI flash NVS settings and restore factory defaults.
+        #[arg(long, global = true, conflicts_with = "save")]
+        reset_saved: bool,
+
         #[command(subcommand)]
-        action: ConfigCommand,
+        action: Option<ConfigCommand>,
     },
 
     /// Read, test, or restore HDMI EDID and pulse HPD (temporary in RAM).
@@ -358,11 +371,15 @@ pub enum Command {
         action: Option<EdidCommand>,
     },
 
-    /// Control MS2131S hardware audio mixer and CJC8988 mic/headphone codec (live in RAM).
+    /// Control MS2131S hardware audio mixer and CJC8988 mic/headphone codec.
     #[command(after_help = MIXER_AFTER_HELP)]
     Mixer {
         #[command(flatten)]
         device: DeviceArgs,
+
+        /// Persist live config and mixer settings to SPI flash NVS.
+        #[arg(long, global = true)]
+        save: bool,
 
         #[command(subcommand)]
         action: Option<MixerCommand>,
@@ -1384,12 +1401,19 @@ fn run(cli: Cli) -> Result<u8, CliError> {
             };
             cmd::patch_fw::run(opts, cli.json).map(|()| 0)
         }
-        Command::Config { device, action } => {
-            cmd::config::run(&device.to_selector(), action, cli.json).map(|()| 0)
+        Command::Config {
+            device,
+            save,
+            reset_saved,
+            action,
+        } => {
+            cmd::config::run(&device.to_selector(), action, save, reset_saved, cli.json).map(|()| 0)
         }
-        Command::Mixer { device, action } => {
-            cmd::mixer::run(&device.to_selector(), action, cli.json).map(|()| 0)
-        }
+        Command::Mixer {
+            device,
+            save,
+            action,
+        } => cmd::mixer::run(&device.to_selector(), action, save, cli.json).map(|()| 0),
     }
 }
 
@@ -2090,5 +2114,137 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn clap_parses_config_and_mixer_nvs_flags_and_enforces_matrix() {
+        let cfg_save = Cli::try_parse_from(["ms213x", "config", "--save"]).unwrap();
+        assert!(matches!(
+            cfg_save.command,
+            Command::Config {
+                save: true,
+                reset_saved: false,
+                action: None,
+                ..
+            }
+        ));
+
+        let cfg_reset_saved = Cli::try_parse_from(["ms213x", "config", "--reset-saved"]).unwrap();
+        assert!(matches!(
+            cfg_reset_saved.command,
+            Command::Config {
+                save: false,
+                reset_saved: true,
+                action: None,
+                ..
+            }
+        ));
+
+        let cfg_set_save = Cli::try_parse_from([
+            "ms213x",
+            "config",
+            "set",
+            "nosig_mode",
+            "hold_stream",
+            "--save",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cfg_set_save.command,
+            Command::Config {
+                save: true,
+                reset_saved: false,
+                action: Some(ConfigCommand::Set { .. }),
+                ..
+            }
+        ));
+
+        let cfg_import_save =
+            Cli::try_parse_from(["ms213x", "config", "import", "--preset", "hsdaoh", "--save"])
+                .unwrap();
+        assert!(matches!(
+            cfg_import_save.command,
+            Command::Config {
+                save: true,
+                reset_saved: false,
+                action: Some(ConfigCommand::Import { .. }),
+                ..
+            }
+        ));
+
+        let cfg_preset_save =
+            Cli::try_parse_from(["ms213x", "config", "preset", "hsdaoh", "--save"]).unwrap();
+        assert!(matches!(
+            cfg_preset_save.command,
+            Command::Config {
+                save: true,
+                reset_saved: false,
+                action: Some(ConfigCommand::Preset {
+                    name: Some(_),
+                    show: false
+                }),
+                ..
+            }
+        ));
+
+        let mix_save = Cli::try_parse_from(["ms213x", "mixer", "--save"]).unwrap();
+        assert!(matches!(
+            mix_save.command,
+            Command::Mixer {
+                save: true,
+                action: None,
+                ..
+            }
+        ));
+
+        let mix_set_save =
+            Cli::try_parse_from(["ms213x", "mixer", "set", "capture", "mix", "--save"]).unwrap();
+        assert!(matches!(
+            mix_set_save.command,
+            Command::Mixer {
+                save: true,
+                action: Some(MixerCommand::Set { .. }),
+                ..
+            }
+        ));
+
+        // Clap rejects --save + --reset-saved conflict directly.
+        assert!(Cli::try_parse_from(["ms213x", "config", "--save", "--reset-saved"]).is_err());
+
+        // Semantic validation rejects bare config, --reset-saved with subcommands, and --save on read/reset/show.
+        let bare = Cli::try_parse_from(["ms213x", "config"]).unwrap();
+        assert_eq!(run(bare).unwrap_err().code, 2);
+
+        for invalid_argv in [
+            vec!["ms213x", "config", "--reset-saved", "get"],
+            vec![
+                "ms213x",
+                "config",
+                "--reset-saved",
+                "set",
+                "nosig_mode",
+                "colorbar",
+            ],
+            vec![
+                "ms213x",
+                "config",
+                "set",
+                "nosig_mode",
+                "colorbar",
+                "--reset-saved",
+            ],
+            vec!["ms213x", "config", "get", "--save"],
+            vec!["ms213x", "config", "diff", "--save"],
+            vec!["ms213x", "config", "export", "--save"],
+            vec!["ms213x", "config", "reset", "--save"],
+            vec!["ms213x", "config", "preset", "hsdaoh", "--show", "--save"],
+            vec!["ms213x", "config", "preset", "--save"],
+            vec!["ms213x", "mixer", "get", "--save"],
+            vec!["ms213x", "mixer", "reset", "--save"],
+        ] {
+            let parsed = Cli::try_parse_from(&invalid_argv).unwrap();
+            let err = run(parsed).unwrap_err();
+            assert_eq!(err.code, 2, "expected exit code 2 for {invalid_argv:?}");
+        }
     }
 }

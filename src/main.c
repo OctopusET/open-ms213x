@@ -41,22 +41,15 @@ static void boot_guard_disarm(void) MS_NONBANKED
     boot_guard_armed = 0U;
 }
 
-static const __code uint8_t boot_guard_magic[4] = {
-    BOOT_GUARD_M0, BOOT_GUARD_M1, BOOT_GUARD_M2, BOOT_GUARD_M3
-};
-
 static void boot_guard_init(void) MS_NONBANKED
 {
-    uint8_t strikes;
-    uint8_t i;
+    uint8_t strikes = XBYTE[XRAM_BOOT_GUARD + 4U];
 
-    for (i = 0U; i < 4U; i++) {
-        if (XBYTE[XRAM_BOOT_GUARD + i] != boot_guard_magic[i])
-            break;
-    }
-    if (i == 4U
-        && XBYTE[XRAM_BOOT_GUARD + 5U] == (uint8_t)(XBYTE[XRAM_BOOT_GUARD + 4U] ^ BOOT_GUARD_CHK_XOR)) {
-        strikes = XBYTE[XRAM_BOOT_GUARD + 4U];
+    if (XBYTE[XRAM_BOOT_GUARD + 0U] == BOOT_GUARD_M0
+        && XBYTE[XRAM_BOOT_GUARD + 1U] == BOOT_GUARD_M1
+        && XBYTE[XRAM_BOOT_GUARD + 2U] == BOOT_GUARD_M2
+        && XBYTE[XRAM_BOOT_GUARD + 3U] == BOOT_GUARD_M3
+        && XBYTE[XRAM_BOOT_GUARD + 5U] == (uint8_t)(strikes ^ BOOT_GUARD_CHK_XOR)) {
         if (strikes >= BOOT_GUARD_STRIKE_LIMIT) {
             /* Two consecutive warm resets occurred before reaching healthy uptime:
              * boot directly into 345f:0001 HID-only recovery mode and reset strikes. */
@@ -67,8 +60,10 @@ static void boot_guard_init(void) MS_NONBANKED
         }
         strikes++;
     } else {
-        for (i = 0U; i < 4U; i++)
-            XBYTE[XRAM_BOOT_GUARD + i] = boot_guard_magic[i];
+        XBYTE[XRAM_BOOT_GUARD + 0U] = BOOT_GUARD_M0;
+        XBYTE[XRAM_BOOT_GUARD + 1U] = BOOT_GUARD_M1;
+        XBYTE[XRAM_BOOT_GUARD + 2U] = BOOT_GUARD_M2;
+        XBYTE[XRAM_BOOT_GUARD + 3U] = BOOT_GUARD_M3;
         strikes = 1U;
     }
     XBYTE[XRAM_BOOT_GUARD + 4U] = strikes;
@@ -238,6 +233,16 @@ static void usb_reenumerate(void) MS_NONBANKED
     EA = 0;
     hid_reset_xfer();
     cfg_init();
+    EA = 1;
+    if (!recovery_mode) {
+        uint8_t prev_sig = signal_present;
+
+        spi_ensure_ready();
+        nvs_boot_load();
+        uvc_init();
+        signal_present = prev_sig;
+    }
+    EA = 0;
     usb_descriptors_init();
     (void)dwc3_init();
     usb_idle_elapsed = 0U;
@@ -258,13 +263,14 @@ void main(void)
 #endif
     boot_guard_init();
     cfg_init();
+    spi_init();
+    nvs_boot_load();
     if (!recovery_mode) {
         uac_init();
         video_init();
         overlay_init();
     }
     board_init_usb_pll();
-    spi_init();
 #if MS_DEMO_HOOKS
     if (!recovery_mode)
         demo_boot_init();
@@ -306,6 +312,8 @@ void main(void)
             EA = 0;
             now_tick = tick_count;
             EA = 1;
+            if (nvs_pending_op != 0U)
+                nvs_poll(now_tick);
 #if !MS_IS_S_SERIES
             audio_v2_servo_poll(now_tick);
 #endif

@@ -15,7 +15,7 @@ use crate::ProtoError;
 use crate::audio::MixerParam;
 use crate::cfg::{
     CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MscfCaps, MscfCaps2, MscfSource, MscfTarget,
-    OsdLiveAction, TestgenMode, validate_cfg_key_value,
+    NvsAction, NvsErr, NvsState, OsdLiveAction, TestgenMode, validate_cfg_key_value,
 };
 use crate::chip::{ChipFamily, is_s_series_pid};
 use crate::image::OSD_LOGO_RAW_LEN;
@@ -51,8 +51,8 @@ pub const HID_MAX_DESCRIPTOR_SIZE: usize = 4096;
 pub const HID_REPORT_DESC_ALT_LEN: usize = 23;
 pub const HID_REPORT_DESC_VS_LEN: usize = 54;
 
-// Allowed read-only HID opcodes (+ open-firmware volatile RAM config opcode 0xA0,
-// subcommands 0x00..=0x06 only).
+// Allowed read-only HID opcodes (+ open-firmware config opcode 0xA0,
+// subcommands 0x00..=0x0B).
 pub const OP_OPEN_CFG: u8 = 0xA0;
 pub const OP_READ_DATA: u8 = 0xB5;
 pub const OP_READ_SFR: u8 = 0xC5;
@@ -77,7 +77,7 @@ pub const COLD_RESET_PAYLOAD: [u8; PAYLOAD_LEN] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 
 pub const OP_ERASE_CHIP: u8 = 0xFE;
 pub const OP_ERASE_DEFER: u8 = 0xFF;
 
-// Open-firmware 0xA0 subcommands (volatile RAM / read-only info; flash-write subcommands >= 0x0B forbidden).
+// Open-firmware 0xA0 subcommands (0x00..=0x0A volatile/info, 0x0B NVS_CMD; subcommands >= 0x0C forbidden).
 pub const OPEN_CFG_SUB_GET_INFO: u8 = 0x00;
 pub const OPEN_CFG_SUB_GET_LIVE: u8 = 0x01;
 pub const OPEN_CFG_SUB_GET_DEFAULT: u8 = 0x02;
@@ -95,7 +95,14 @@ pub const OPEN_CFG_SUB_TESTGEN: u8 = 0x09;
 pub const CFG_SUB_TESTGEN: u8 = OPEN_CFG_SUB_TESTGEN;
 pub const OPEN_CFG_SUB_OSD_CMD: u8 = 0x0A;
 pub const CFG_SUB_OSD_CMD: u8 = OPEN_CFG_SUB_OSD_CMD;
+pub const OPEN_CFG_SUB_NVS_CMD: u8 = 0x0B;
+pub const CFG_SUB_NVS_CMD: u8 = OPEN_CFG_SUB_NVS_CMD;
 pub const OPEN_CFG_ACK_MASK: u8 = 0x80;
+
+pub const NVS_FLAG_HAS_SAVED: u8 = 0x01;
+pub const NVS_FLAG_FLASH_OK: u8 = 0x02;
+pub const NVS_FLAG_ACTIVE_SEC: u8 = 0x04;
+pub const NVS_FLAG_MIXER_SAVED: u8 = 0x08;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
@@ -164,6 +171,19 @@ pub struct OsdLiveState {
     pub stream_busy: bool,
     pub sdram_ready: bool,
     pub rx_remaining: u16,
+}
+
+/// Decoded 2-sector ping-pong SPI NVS status (`0xA0 0x0B` `NVS_CMD` reply).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NvsStatus {
+    pub state: NvsState,
+    pub last_err: NvsErr,
+    pub has_saved: bool,
+    pub flash_ok: bool,
+    pub active_sector: u8,
+    pub mixer_saved: bool,
+    pub active_slot: u8,
+    pub seq_lo: u8,
 }
 
 /// Error code returned in byte `[7]` of `0xA0` `GET_LIVE`/`GET_DEFAULT`/`SET_KEY`/`RESET_RAM` replies.
@@ -462,7 +482,7 @@ pub const fn is_strictly_readonly_report(report: &[u8; FEATURE_REPORT_LEN]) -> b
             | OPEN_CFG_SUB_GET_DEFAULT
             | OPEN_CFG_SUB_GET_INFO2
             | OPEN_CFG_SUB_MIXER_GET => true,
-            OPEN_CFG_SUB_TESTGEN | OPEN_CFG_SUB_OSD_CMD => report[3] == 0x00,
+            OPEN_CFG_SUB_TESTGEN | OPEN_CFG_SUB_OSD_CMD | OPEN_CFG_SUB_NVS_CMD => report[3] == 0x00,
             _ => false,
         };
     }
@@ -538,6 +558,15 @@ pub fn validate_readonly_report(
                     if len == 0 || usize::from(len) > OSD_LOGO_RAW_LEN {
                         return Err(ProtoError::InvalidOsdLiveLen(len));
                     }
+                }
+            }
+            OPEN_CFG_SUB_NVS_CMD => {
+                if NvsAction::from_raw(report[3]).is_none() {
+                    return Err(ProtoError::InvalidOpenCfgValue {
+                        key: "nvs_action",
+                        value: report[3],
+                        expected: "0 (status), 1 (save), or 2 (reset)",
+                    });
                 }
             }
             other => return Err(ProtoError::ForbiddenOpenCfgSub(other)),
@@ -1208,6 +1237,20 @@ pub fn cfg_osd_cmd_req(
     ])
 }
 
+pub const fn cfg_nvs_cmd_req(framing: Framing, action: NvsAction) -> [u8; FEATURE_REPORT_LEN] {
+    [
+        framing.report_id(),
+        OP_OPEN_CFG,
+        CFG_SUB_NVS_CMD,
+        action.to_raw(),
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
 pub const fn cold_reset_report() -> [u8; FEATURE_REPORT_LEN] {
     [
         Framing::NumberedReport1.report_id(),
@@ -1429,6 +1472,29 @@ pub fn decode_cfg_osd_cmd(payload: &[u8; PAYLOAD_LEN]) -> Result<OsdLiveState, P
         stream_busy: (st & 0x08) != 0,
         sdram_ready: (st & 0x10) != 0,
         rx_remaining: u16::from_be_bytes([payload[3], payload[4]]),
+    })
+}
+
+/// Decode `0xA0 0x0B` (`NVS_CMD`) reply `[0xA0, 0x8B, state, last_err, flags, active_slot, seq_lo, err]`.
+pub fn decode_cfg_nvs_cmd(payload: &[u8; PAYLOAD_LEN]) -> Result<NvsStatus, ProtoError> {
+    let ack = CFG_SUB_NVS_CMD | OPEN_CFG_ACK_MASK;
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X}", OP_OPEN_CFG, ack),
+            actual: format!("{:02X} {:02X}", payload[0], payload[1]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    let flags = payload[4];
+    Ok(NvsStatus {
+        state: NvsState::from_raw(payload[2]),
+        last_err: NvsErr::from_raw(payload[3]),
+        has_saved: (flags & NVS_FLAG_HAS_SAVED) != 0,
+        flash_ok: (flags & NVS_FLAG_FLASH_OK) != 0,
+        active_sector: u8::from((flags & NVS_FLAG_ACTIVE_SEC) != 0),
+        mixer_saved: (flags & NVS_FLAG_MIXER_SAVED) != 0,
+        active_slot: payload[5],
+        seq_lo: payload[6],
     })
 }
 
@@ -2073,13 +2139,49 @@ mod tests {
             None
         );
 
-        for forbidden_sub in [0x0Bu8, 0x0C, 0xFF] {
+        for forbidden_sub in [0x0Cu8, 0xFF] {
             let bad = [0x01, OP_OPEN_CFG, forbidden_sub, 0, 0, 0, 0, 0, 0];
             assert_eq!(
                 validate_xfer8_report(&bad, 0x345F, 0x2133, Framing::NumberedReport1),
                 Err(ProtoError::ForbiddenOpenCfgSub(forbidden_sub))
             );
         }
+
+        let nvs_status_req = cfg_nvs_cmd_req(Framing::NumberedReport1, NvsAction::Status);
+        assert_eq!(
+            nvs_status_req,
+            [0x01, OP_OPEN_CFG, CFG_SUB_NVS_CMD, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(is_strictly_readonly_report(&nvs_status_req));
+        validate_xfer8_report(&nvs_status_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+
+        for mutating in [NvsAction::Save, NvsAction::Reset] {
+            let req = cfg_nvs_cmd_req(Framing::NumberedReport1, mutating);
+            assert!(!is_strictly_readonly_report(&req));
+            validate_xfer8_report(&req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+        }
+        for bad_act in [3u8, 4, 0xFF] {
+            let bad_nvs = [0x01, OP_OPEN_CFG, CFG_SUB_NVS_CMD, bad_act, 0, 0, 0, 0, 0];
+            assert!(!is_strictly_readonly_report(&bad_nvs));
+            assert!(
+                validate_xfer8_report(&bad_nvs, 0x345F, 0x2133, Framing::NumberedReport1).is_err()
+            );
+        }
+
+        let nvs_st = decode_cfg_nvs_cmd(&[0xA0, 0x8B, 0, 0, 0x0F, 12, 0x2A, 0]).unwrap();
+        assert_eq!(nvs_st.state, NvsState::Idle);
+        assert_eq!(nvs_st.last_err, NvsErr::Ok);
+        assert!(nvs_st.has_saved);
+        assert!(nvs_st.flash_ok);
+        assert_eq!(nvs_st.active_sector, 1);
+        assert!(nvs_st.mixer_saved);
+        assert_eq!(nvs_st.active_slot, 12);
+        assert_eq!(nvs_st.seq_lo, 0x2A);
+
+        let parsed_nvs_info = decode_cfg_get_info(&[0xA0, 0x80, 1, 0x33, 0x3B, 4, 0, 6]).unwrap();
+        assert!(parsed_nvs_info.caps.flash_save);
+        assert_eq!(parsed_nvs_info.cfg_source, MscfSource::FlashNvs);
+        assert!(parsed_nvs_info.caps.labels().contains(&"flash_save"));
 
         let mix_get0 = cfg_mixer_get_req(Framing::NumberedReport1, 0).unwrap();
         assert_eq!(

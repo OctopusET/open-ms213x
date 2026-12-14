@@ -209,20 +209,21 @@ void spi_read_to_dma(uint16_t len, uint8_t report_id) MS_NONBANKED
     saved_ea = EA ? 1U : 0U;
     while (words > 0U) {
         chunk = (words > 16U) ? 16U : (uint8_t)words;
+        i = chunk;
         EA = 0;
         REGB_ADDR_L = (uint8_t)dma_ofs;
         REGB_ADDR_H = (uint8_t)(dma_ofs >> 8);
         REGB_D0 = b0;
-        for (i = chunk; i > 0U; i--) {
+        do {
             REGB_D1 = spi_xfer_byte(0xFFU);
             REGB_D2 = spi_xfer_byte(0xFFU);
             REGB_D3 = spi_xfer_byte(0xFFU);
             b0 = spi_xfer_byte(0xFFU);
             REGB_D0 = b0;
-        }
+        } while (--i != 0U);
         if (saved_ea != 0U)
             EA = 1;
-        dma_ofs += (uint16_t)chunk << 2;
+        dma_ofs += (uint8_t)(chunk << 2);
         words -= (uint16_t)chunk;
     }
     P2_2 = 1;
@@ -231,6 +232,7 @@ void spi_read_to_dma(uint16_t len, uint8_t report_id) MS_NONBANKED
 void spi_write_cur(uint16_t len, const __xdata uint8_t *src) MS_NONBANKED
 {
     uint16_t n;
+    uint8_t b;
 
     while (len > 0U) {
         n = 256U - (uint16_t)((uint8_t)spi_alo);
@@ -240,13 +242,21 @@ void spi_write_cur(uint16_t len, const __xdata uint8_t *src) MS_NONBANKED
         spi_cmd_addr(SPI_CMD_PP);
         len -= n;
         spi_addr_add(n);
-        while (n > 0U) {
+        b = (uint8_t)n;
+        do {
             (void)spi_xfer_byte(*src++);
-            n--;
-        }
+        } while (--b != 0U);
         P2_2 = 1;
         spi_wait_wip();
     }
+}
+
+static void spi_erase_cmd_wait(uint8_t op) MS_NONBANKED
+{
+    spi_wren();
+    spi_cmd_addr(op);
+    P2_2 = 1;
+    spi_wait_wip();
 }
 
 static uint8_t spi_erase_try(uint8_t op, uint8_t mark) MS_NONBANKED
@@ -260,10 +270,7 @@ static uint8_t spi_erase_try(uint8_t op, uint8_t mark) MS_NONBANKED
         P2_2 = 1;
         spi_wait_wip();
     }
-    spi_wren();
-    spi_cmd_addr(op);
-    P2_2 = 1;
-    spi_wait_wip();
+    spi_erase_cmd_wait(op);
     spi_read_cur(1U, &spi_probe);
     return (spi_probe == 0xFFU) ? 0U : 1U;
 }
@@ -279,31 +286,50 @@ uint8_t spi_erase_sector_cur(void) MS_NONBANKED
     return spi_erase_try(SPI_CMD_BE_32K, 0xAAU);
 }
 
+/* Strict 4 KiB sector erase (0x20 only, no 32K/64K fallback, no 0x55 witness byte). */
+uint8_t spi_erase_4k_only(uint32_t addr) MS_NONBANKED
+{
+    uint8_t pg = 16U;
+    uint8_t b = 0U;
+
+    spi_ahi = (uint8_t)(addr >> 16);
+    spi_alo = (uint16_t)addr & 0xF000U;
+    spi_erase_cmd_wait(SPI_CMD_SE_4K);
+    spi_cmd_addr(SPI_CMD_READ);
+    do {
+        do {
+            if (spi_xfer_byte(0xFFU) != 0xFFU) {
+                P2_2 = 1;
+                return 1U;
+            }
+        } while (--b != 0U);
+    } while (--pg != 0U);
+    P2_2 = 1;
+    return 0U;
+}
+
 /* Non-destructive FW-region erase: preserves per-unit serial and V3b OSD / log sectors. */
 uint8_t spi_erase_fw_region(void) MS_NONBANKED
 {
     uint8_t i;
-    uint8_t has_serial = 0U;
+    uint8_t s;
     uint8_t err = 0U;
 
     spi_set_addr24(SPI_SERIAL_ADDR_HI, SPI_SERIAL_ADDR_LO);
     spi_read_cur(SPI_SERIAL_SAVE_LEN, spi_serial_save);
-    for (i = 0U; i < SPI_SERIAL_SAVE_LEN; i++) {
-        if (spi_serial_save[i] != 0xFFU) {
-            has_serial = 1U;
+    for (s = 0U; s < SPI_SERIAL_SAVE_LEN; s++) {
+        if (spi_serial_save[s] != 0xFFU)
             break;
-        }
     }
 
-    spi_ahi = 0U;
-    spi_alo = 0U;
+    spi_set_addr24(0U, 0U);
     for (i = 0U; i < SPI_FW_SECTORS; i++) {
         if (spi_erase_sector_cur() != 0U)
             err = 1U;
         spi_addr_add(0x1000U);
     }
 
-    if (has_serial != 0U) {
+    if (s < SPI_SERIAL_SAVE_LEN) {
         spi_set_addr24(SPI_SERIAL_ADDR_HI, SPI_SERIAL_ADDR_LO);
         spi_write_cur(SPI_SERIAL_SAVE_LEN, spi_serial_save);
     }
@@ -330,27 +356,28 @@ uint32_t spi_flash_size_bytes(void) MS_NONBANKED
 #if !MS_BANKED && MS_ENABLE_SPI_UID
 uint8_t spi_read_uid(__xdata uint8_t *dst) MS_NONBANKED
 {
-    uint8_t i;
+    uint8_t i = 8U;
     uint8_t or_acc = 0U;
     uint8_t and_acc = 0xFFU;
 
     SPI_ISR_BUMP();
     /* Release continuous-read / QPI mode before JEDEC 0x4B. */
     P2_2 = 0;
-    for (i = 0U; i < 8U; i++)
+    do {
         (void)spi_xfer_byte(0xFFU);
+    } while (--i != 0U);
     P2_2 = 1;
 
-    spi_ahi = 0U;
-    spi_alo = 0U;
+    spi_set_addr24(0U, 0U);
     spi_cmd_addr(SPI_CMD_RDUID);
     (void)spi_xfer_byte(0xFFU);
-    for (i = 0U; i < 16U; i++) {
+    i = 16U;
+    do {
         uint8_t b = spi_xfer_byte(0xFFU);
         *dst++ = b;
         or_acc |= b;
         and_acc &= b;
-    }
+    } while (--i != 0U);
     P2_2 = 1;
     return (or_acc != 0U && and_acc != 0xFFU) ? 1U : 0U;
 }

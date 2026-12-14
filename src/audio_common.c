@@ -160,6 +160,14 @@ static const __code struct reg8_op asp_bringup_seq[] = {
     REG8_RMW(REG_ASP_D0A7, 0xF0U, 0xB0U),
 };
 
+#if MS_SPDIF_PAD_MASK != 0
+static void audio_spdif_pad_set(uint8_t val) MS_SAMEBANK
+{
+    XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
+                             | (val & MS_SPDIF_PAD_MASK);
+}
+#endif
+
 void audio_spdif_i2s_apply(uint8_t iec_fs)
 {
     uint8_t i;
@@ -240,13 +248,7 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
         XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] & (uint8_t)~clr_mask) | 0x10U;
     }
 #if MS_SPDIF_PAD_MASK != 0
-    if (cfg_live.spdif_out_mode != 0U) {
-        XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
-                                 | (MS_SPDIF_PAD_VAL & MS_SPDIF_PAD_MASK);
-    } else {
-        XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
-                                 | (0x02U & MS_SPDIF_PAD_MASK);
-    }
+    audio_spdif_pad_set((cfg_live.spdif_out_mode != 0U) ? MS_SPDIF_PAD_VAL : 0x02U);
 #endif
 }
 
@@ -258,8 +260,7 @@ void audio_spdif_i2s_disable(void)
     XBYTE[REG_ASP_D0AA]  = 0x00U;
 #endif
 #if MS_SPDIF_PAD_MASK != 0
-    XBYTE[MS_SPDIF_PAD_ADDR] = (XBYTE[MS_SPDIF_PAD_ADDR] & (uint8_t)~MS_SPDIF_PAD_MASK)
-                             | (0x02U & MS_SPDIF_PAD_MASK);
+    audio_spdif_pad_set(0x02U);
 #endif
 }
 
@@ -310,13 +311,13 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
     uint8_t acr_valid;
 
     /* Require live audio packet or FIFO activity before trusting ACR (guards stale ACR). */
-    acr_valid = ((hdmi_rx_read32(RX_PKT_AUD_STS) & 0x80UL) != 0UL
-                 || (hdmi_rx_read32(RX_AFIFO_STS) & 0x1FUL) != 0UL) ? 1U : 0U;
+    acr_valid = ((((uint8_t)hdmi_rx_read32(RX_PKT_AUD_STS) & 0x80U) != 0U)
+                 || (((uint8_t)hdmi_rx_read32(RX_AFIFO_STS) & 0x1FU) != 0U)) ? 1U : 0U;
     aud_acr_cts = hdmi_rx_read32(RX_PKT_ACR_CTS) & 0x000FFFFFUL;
     aud_acr_n   = hdmi_rx_read32(RX_PKT_ACR_N)   & 0x000FFFFFUL;
     aud_acr_valid = (acr_valid != 0U && aud_acr_cts != 0UL && aud_acr_n != 0UL) ? 1U : 0U;
 
-    if (acr_valid == 0U || aud_acr_cts == 0UL || aud_acr_n == 0UL || tmds_10khz == 0U) {
+    if (aud_acr_valid == 0U || tmds_10khz == 0U) {
         aud_fs_100hz = 0U;
     } else {
         fs_calc = ((((uint32_t)tmds_10khz * 100UL) >> 7) * aud_acr_n) / aud_acr_cts;
@@ -335,7 +336,7 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
         locked_audio_fs_100hz = 0U;
         aud_fs_100hz = 480U;
     } else {
-        wide = ((((aud_acr_n / 100UL) + aud_acr_n) << 1) < aud_acr_cts) ? 1U : 0U;
+        wide = ((aud_acr_n * 202UL) < (aud_acr_cts * 100UL)) ? 1U : 0U;
         /* Update 0xF062[4] = !wide while strictly preserving bit 7 (EDID_GATE). */
         if (wide == 0U)
             XBYTE[REG_EDID_GATE] |= 0x10U;

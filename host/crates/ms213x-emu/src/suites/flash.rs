@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 use ms213x_fwtool::map::parse_map_symbols_file;
+use ms213x_proto::cfg::crc16_ccitt_false;
 
 use crate::EmuError;
 use crate::fixtures::{
@@ -86,9 +87,12 @@ fn cmd_pkt(v3_or_rec: bool, payload8: [u8; 8]) -> Vec<u8> {
 
 const V2_SERIAL_OFFSET: usize = 0x00_FC40;
 const V2_SERIAL_BYTES: [u8; 8] = *b"20260401";
+const V2_NVS_OFFSET: usize = 0x01_0000;
 const V3_SERIAL_OFFSET: usize = 0x01_8040;
 const V3_SERIAL_BYTES: [u8; 16] = *b"2026040199887766";
 const V3_OSD_SENTINEL_OFFSET: usize = 0x01_A000;
+const V3_NVS_OFFSET: usize = 0x01_D000;
+const NVS_PAIR_LEN: usize = 0x2000;
 
 fn make_seed_flash(bin_bytes: &[u8], v3: bool) -> Vec<u8> {
     let mut buf = vec![0xFFu8; 0x10_0000];
@@ -105,6 +109,16 @@ fn make_seed_flash(bin_bytes: &[u8], v3: bool) -> Vec<u8> {
     } else {
         buf[V2_SERIAL_OFFSET..V2_SERIAL_OFFSET + V2_SERIAL_BYTES.len()]
             .copy_from_slice(&V2_SERIAL_BYTES);
+    }
+    // Seed non-"NV" sentinel bytes in both NVS sectors (0x10000..0x11FFF V2 / 0x1D000..0x1EFFF V3).
+    let nvs_base = if v3 { V3_NVS_OFFSET } else { V2_NVS_OFFSET };
+    for i in 0..NVS_PAIR_LEN {
+        let b = (((i * 53) ^ (i >> 5) ^ 0xA5) & 0xFF) as u8;
+        buf[nvs_base + i] = if (i & 0x1F) == 0 && b == b'N' {
+            0xA5
+        } else {
+            b
+        };
     }
     for i in 0..0x1000usize {
         buf[0x02_0000 + i] = (((i * 73) ^ (i >> 4) ^ 0x5A) & 0xFF) as u8;
@@ -583,6 +597,13 @@ fn test2_ms213x_flash_normal(
                 "V3 0xFE corrupted V3b OSD region at 0x01A000".into(),
             ));
         }
+        if res.model.flash[V3_NVS_OFFSET..V3_NVS_OFFSET + NVS_PAIR_LEN]
+            != flash_bytes[V3_NVS_OFFSET..V3_NVS_OFFSET + NVS_PAIR_LEN]
+        {
+            return Err(EmuError::Assertion(
+                "V3 0xFE corrupted NVS sectors at 0x01D000..0x01EFFF".into(),
+            ));
+        }
     } else {
         if !res.model.flash[0x00_1200..V2_SERIAL_OFFSET]
             .iter()
@@ -600,6 +621,13 @@ fn test2_ms213x_flash_normal(
         {
             return Err(EmuError::Assertion(
                 "V2 0xFE corrupted factory serial at 0x00FC40".into(),
+            ));
+        }
+        if res.model.flash[V2_NVS_OFFSET..V2_NVS_OFFSET + NVS_PAIR_LEN]
+            != flash_bytes[V2_NVS_OFFSET..V2_NVS_OFFSET + NVS_PAIR_LEN]
+        {
+            return Err(EmuError::Assertion(
+                "V2 0xFE corrupted NVS sectors at 0x010000..0x011FFF".into(),
             ));
         }
     }
@@ -911,9 +939,11 @@ fn test3_fc_hid_only_bulk_and_exit(
                 != V3_SERIAL_BYTES
             || res.model.flash[V3_OSD_SENTINEL_OFFSET..V3_OSD_SENTINEL_OFFSET + 0x1000]
                 != flash_bytes[V3_OSD_SENTINEL_OFFSET..V3_OSD_SENTINEL_OFFSET + 0x1000]
+            || res.model.flash[V3_NVS_OFFSET..V3_NVS_OFFSET + NVS_PAIR_LEN]
+                != flash_bytes[V3_NVS_OFFSET..V3_NVS_OFFSET + NVS_PAIR_LEN]
         {
             return Err(EmuError::Assertion(
-                "V3 0xFF FW-region erase or serial/OSD preservation failed".into(),
+                "V3 0xFF FW-region erase or serial/OSD/NVS preservation failed".into(),
             ));
         }
     } else if !res.model.flash[..V2_SERIAL_OFFSET]
@@ -924,9 +954,11 @@ fn test3_fc_hid_only_bulk_and_exit(
             .all(|&b| b == 0xFF)
         || res.model.flash[V2_SERIAL_OFFSET..V2_SERIAL_OFFSET + V2_SERIAL_BYTES.len()]
             != V2_SERIAL_BYTES
+        || res.model.flash[V2_NVS_OFFSET..V2_NVS_OFFSET + NVS_PAIR_LEN]
+            != flash_bytes[V2_NVS_OFFSET..V2_NVS_OFFSET + NVS_PAIR_LEN]
     {
         return Err(EmuError::Assertion(
-            "V2 0xFF FW-region erase or serial preservation failed".into(),
+            "V2 0xFF FW-region erase or serial/NVS preservation failed".into(),
         ));
     }
     if res.model.flash[0x02_0000..0x02_1000] != flash_bytes[0x02_0000..0x02_1000] {
@@ -2005,6 +2037,144 @@ fn test6_boot_loop_recovery_guard(
     Ok(())
 }
 
+fn test7_nvs_preserved_across_fw_erase(
+    code: &[u8],
+    flash_bytes: &[u8],
+    target: &str,
+    spec: TargetSpec,
+) -> Result<(), EmuError> {
+    let v3 = spec.v3;
+    let hid_if = spec.norm_hid_if;
+    let norm_wval: u16 = if v3 { 0x0301 } else { 0x0300 };
+    let nvs_base = if v3 { V3_NVS_OFFSET } else { V2_NVS_OFFSET };
+
+    let mut flash = flash_bytes.to_vec();
+    flash[nvs_base..nvs_base + NVS_PAIR_LEN].fill(0xFF);
+    let mut rec = [0u8; 32];
+    rec[0] = b'N';
+    rec[1] = b'V';
+    rec[2] = 1;
+    rec[3] = 0x01;
+    rec[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let policy: [u8; 13] = [1, 2, 1, 3, 1, 0, 1, 66, 44, 58, 42, 0, 1];
+    rec[8..21].copy_from_slice(&policy);
+    let crc = crc16_ccitt_false(&rec[..30]);
+    rec[30..32].copy_from_slice(&crc.to_le_bytes());
+    flash[nvs_base..nvs_base + 32].copy_from_slice(&rec);
+
+    let norm_cfg_set = |name: &str, p8: [u8; 8]| -> HostStep {
+        hid_set_step(name, norm_wval, hid_if, &cmd_pkt(v3, p8))
+    };
+    let norm_cfg_get = |name: &str| -> HostStep {
+        HostStep::control_in(name, hid_get(norm_wval, hid_if, if v3 { 9 } else { 8 }))
+    };
+    let norm_spi_set = |name: &str, p8: [u8; 8]| -> HostStep {
+        hid_set_step(name, 0x0301, hid_if, &cmd_pkt(v3, p8))
+    };
+    let rec_set =
+        |name: &str, p8: [u8; 8]| -> HostStep { hid_set_step(name, 0x0301, 0, &cmd_pkt(true, p8)) };
+
+    let script = vec![
+        HostStep::control_in("dev0", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr0",
+            [0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("set_cfg0", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        norm_cfg_set("info0_s", [0xA0, 0x00, 0, 0, 0, 0, 0, 0]),
+        norm_cfg_get("info0_g"),
+        norm_spi_set("stall_34", [0x34, 0x00, 0x10, 0x00, 0x11, 0x22, 0x33, 0x44]),
+        norm_spi_set("stall_f6", [0xF6, 0x00, 0x10, 0x00, 0x5A, 0, 0, 0]),
+        norm_spi_set("stall_fb", [0xFB, 0x00, 0x10, 0x00, 0, 0, 0, 0]),
+        norm_spi_set("stall_fe", [0xFE, 0, 0, 0, 0, 0, 0, 0]),
+        norm_spi_set("stall_ff", [0xFF, 0, 0, 0, 0, 0, 0, 0]),
+        norm_cfg_set("fc_enter", [0xFC, 0x01, 0, 0, 0, 0, 0, 0]),
+        HostStep::wait_reenum(2),
+        HostStep::control_in("dev_rec", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr_rec",
+            [0x00, 0x05, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "set_cfg_rec",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        rec_set("s_fe", [0xFE, 0, 0, 0, 0, 0, 0, 0]),
+        rec_set("fc_exit", [0xFC, 0x00, 0, 0, 0, 0, 0, 0]),
+        HostStep::wait_reenum(3),
+        HostStep::control_in("dev1", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr1",
+            [0x00, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        norm_cfg_set("info1_s", [0xA0, 0x00, 0, 0, 0, 0, 0, 0]),
+        norm_cfg_get("info1_g"),
+        norm_cfg_set("live0_s", [0xA0, 0x01, 0, 0, 0, 0, 0, 0]),
+        norm_cfg_get("live0_g"),
+        norm_cfg_set("live7_s", [0xA0, 0x01, 7, 0, 0, 0, 0, 0]),
+        norm_cfg_get("live7_g"),
+        norm_cfg_set("live19_s", [0xA0, 0x01, 19, 0, 0, 0, 0, 0]),
+        norm_cfg_get("live19_g"),
+    ];
+
+    let res = run_flash_profile(
+        code,
+        &flash,
+        script,
+        v3,
+        spec.reenum_addr,
+        4,
+        0xFF,
+        100_000_000,
+    )?;
+
+    for k in ["stall_34", "stall_f6", "stall_fb", "stall_fe", "stall_ff"] {
+        assert_stall(&res, k, target)?;
+    }
+
+    let info0 = unwrap_hid_reply(res.first_bytes("info0_g")?, v3, "info0")?;
+    let info1 = unwrap_hid_reply(res.first_bytes("info1_g")?, v3, "info1")?;
+    if info0[5] != 4 || info1[5] != 4 {
+        return Err(EmuError::Assertion(format!(
+            "{target} NVS cfg_source across 0xFE/reenum mismatch: before={} after={} (want 4)",
+            info0[5], info1[5]
+        )));
+    }
+    let live0 = unwrap_hid_reply(res.first_bytes("live0_g")?, v3, "live0")?;
+    let live7 = unwrap_hid_reply(res.first_bytes("live7_g")?, v3, "live7")?;
+    let live19 = unwrap_hid_reply(res.first_bytes("live19_g")?, v3, "live19")?;
+    if live0[3..7] != [1, 2, 1, 3]
+        || live7[3..7] != [66, 44, 58, 42]
+        || [live19[3], live19[4]] != [0, 1]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} NVS payload mismatch after 0xFE + 0xFC 0x00: {:02X?} / {:02X?} / {:02X?}",
+            live0, live7, live19
+        )));
+    }
+
+    let exp_se = if v3 { 25 } else { 16 };
+    if res.model.ce_count != 0 || res.model.se_count != exp_se {
+        return Err(EmuError::Assertion(format!(
+            "{target} Test 7 0xFE counts mismatch: ce={} se={} (want 0/{exp_se})",
+            res.model.ce_count, res.model.se_count
+        )));
+    }
+    if res.model.flash[nvs_base..nvs_base + NVS_PAIR_LEN]
+        != flash[nvs_base..nvs_base + NVS_PAIR_LEN]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} 0xFE corrupted NVS sector pair @ 0x{nvs_base:05X}"
+        )));
+    }
+
+    println!(
+        "PASS Flash Test 7 ({target} NVS preservation across 0xFE + normal SPI STALLs + 0xFC exit): src=4->4, 5x STALL=OK, NVS @ 0x{nvs_base:05X} intact"
+    );
+    Ok(())
+}
+
 pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
     let spec = target_spec(&args.target)?;
     if args.v3 != spec.v3 {
@@ -2036,6 +2206,7 @@ pub fn run(args: &FlashArgs) -> Result<(), EmuError> {
     test4_cold_reset_gating_and_sequence(&code, &flash_bytes, &syms, &args.target, spec)?;
     test5_active_stream_fc_recovery(&code, &flash_bytes, &syms, &args.target, spec)?;
     test6_boot_loop_recovery_guard(&code, &flash_bytes, &args.target, spec)?;
+    test7_nvs_preserved_across_fw_erase(&code, &flash_bytes, &args.target, spec)?;
     println!("ALL FLASH CHECKS PASSED ({})", args.target);
     Ok(())
 }

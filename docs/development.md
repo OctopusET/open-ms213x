@@ -63,12 +63,12 @@ Options in [meson_options.txt](../meson_options.txt): `-Dhost`, `-Dfirmware`, `-
 
 | Image | Chip | Layout | Features |
 |---|---|---|---|
-| `ms2130.bin` | MS2130 | V2 flat | YUY2/MJPEG, V2 HW aspect, UVC XU, runtime config/EDID/nosig, boot-loop guard |
-| `ms2131.bin` | MS2131 | V2 flat | +HDMI TX, runtime SPDIF, UVC XU |
-| `ms2130s.bin` | MS2130S | V3b (+OSD) | +NV12/RGB24, raster Q-table, UVC XU, V3b OSD splash, testgen, live OSD |
-| `ms2131s.bin` | MS2131S | V3b (+OSD) | +HDMI TX, CJC8988, 48 MHz CPU, runtime SPDIF, UVC XU, V3b OSD splash, UAC OUT, mixer, testgen, live OSD |
-| `ms2131s-6ch.bin` | MS2131S | V3b (+OSD) | 6ch (5.1) 16-bit UAC IN Alt 1 + 6ch EDID, UVC XU, V3b OSD splash |
-| `ms2131s-hud.bin` | MS2131S | V3a | Live no-signal diagnostic HUD overlay (mutually exclusive with OSD), UVC XU, UAC OUT |
+| `ms2130.bin` | MS2130 | V2 flat | YUY2/MJPEG, V2 HW aspect, UVC XU, runtime config/EDID/nosig, SPI UID, NVS, boot-loop guard |
+| `ms2131.bin` | MS2131 | V2 flat | +HDMI TX, runtime SPDIF, UVC XU, SPI UID, NVS |
+| `ms2130s.bin` | MS2130S | V3b (+OSD) | +NV12/RGB24, raster Q-table, UVC XU, V3b OSD splash, testgen, live OSD, NVS |
+| `ms2131s.bin` | MS2131S | V3b (+OSD) | +HDMI TX, CJC8988, 48 MHz CPU, runtime SPDIF, UVC XU, V3b OSD splash, UAC OUT, mixer, testgen, live OSD, NVS |
+| `ms2131s-6ch.bin` | MS2131S | V3b (+OSD) | 6ch (5.1) 16-bit UAC IN Alt 1 + 6ch EDID, UVC XU, V3b OSD splash, NVS |
+| `ms2131s-hud.bin` | MS2131S | V3a | Live no-signal diagnostic HUD overlay (mutually exclusive with OSD), UVC XU, UAC OUT, NVS |
 
 Custom combinations (such as `-Duac_6ch_24bit=true`, `-Dnosig=hold_stream`, `-Dspdif=true`, `-Draw_bypass=3`, or custom `-Dsplash=<file>`) are built with `-Dchip=<ms2130|ms2131|ms2130s|ms2131s>`.
 
@@ -89,8 +89,8 @@ meson test -C build fw-cfg-ms2131s fw-flash-ms2131s fw-codec-ms2131s
 - `m3`: V2 MJPEG, scaler, UAC/ACR/AUPLL, HDMI TX/DDC
 - `m4`: Cross-target stress (lock, format switches, zlen bursts, hotplug, loop EDID, 4-vector IRQ HID)
 - `m5`: V3 banked, banking IRQ fault injection, negative Report-0 flash safety, 2-stage scaler, NV12/RGB24, 3-alt UAC, V3b OSD
-- `cfg`: `MSCF` patching, volatile `0xA0`, raw bypass, UVC XU
-- `flash`: USB reflashing, `0xFC` recovery, `P2.1` cold-boot
+- `cfg`: `MSCF` patching, `0xA0` config/NVS, raw bypass, UVC XU
+- `flash`: USB reflashing, `0xFC` recovery, `P2.1` cold-boot, NVS rollover/power-cut
 - `codec`: MS2131S CJC8988 bit-banged I2C + `P0.6` debounce
 - `xcheck-banked`: Cross-checks banked 8051 core against `ucsim_51` (`s51`)
 
@@ -99,9 +99,9 @@ meson test -C build fw-cfg-ms2131s fw-flash-ms2131s fw-codec-ms2131s
 | Segment | Compiler Flags | Modules (`meson.build`) |
 |---|---|---|
 | `HOME` (startup / main) | `--model-large` (V2) / `--model-huge` (V3) | `crt_ms213x*.asm`, `main.c`, `board.c` |
-| `HOME` (ISR-reachable) | `--nooverlay` (0 `OSEG`, `MS_NONBANKED`) | `irq.c`, `sfr_win.c`, `spi.c`, `dwc3.c`, `usb.c`, `usb_desc.c`, `cfg_blob.c`, `cfg.c`, `hid.c`, `uvc.c`, `uac.c` |
-| `BANK0` (V3) / flat (V2) | V3: `--codeseg BANK0 --constseg CONST` | `video.c`, `scaler.c`, `mjpeg.c`, plus `osd.c` (V3b) or `hud.c` (`-Dnosig=hud`) |
-| `BANK1` (V3) / flat (V2) | V3: `--codeseg BANK1 --constseg CONST` | `hdmi_rx.c`, `edid.c`, `audio.c`, plus `hdmi_tx.c` & `edid_filter.c` (TX) |
+| `HOME` (ISR-reachable) | `--nooverlay` (0 `OSEG`, `MS_NONBANKED`) | `irq.c`, `sfr_win.c`, `spi.c`, `dwc3.c`, `usb.c`, `usb_desc.c`, `cfg_blob.c`, `cfg.c`, `hid.c`, `uvc.c`, `uac.c`, `testgen_isr.c` (V3) |
+| `BANK0` (V3) / flat (V2) | V3: `--codeseg BANK0 --constseg BANK0_CONST` | `video_common.c`, `video_v2.c`/`video_v3.c`, `scaler_v2.c`/`scaler_v3.c`, `mjpeg.c`, `cfg_nvs.c`, plus `osd.c` (V3b) or `hud.c` (`-Dnosig=hud`), `edid_filter.c` (TX) |
+| `BANK1` (V3) / flat (V2) | V3: `--codeseg BANK1 --constseg BANK1_CONST` | `hdmi_rx.c`, `edid.c` (`CONST` in `HOME`), `audio_common.c`, `audio_v2.c`/`audio_v3.c`, plus `dwc3_init.c` & `testgen.c` (V3), `codec_cjc8988.c` (MS2131S), `hdmi_tx.c` (TX) |
 
 Hard invariants enforced by [check_static.py](../tools/check_static.py) on every build:
 
@@ -121,9 +121,9 @@ Hard invariants enforced by [check_static.py](../tools/check_static.py) on every
 5. **ISR hygiene**:
    - All 4 vectors (`0x0003` `_usb_isr`, `0x000B` `_timer0_isr`, `0x0013` `_int1_isr`, `0x001B` `_fps_lock_irq`) in `HOME`.
    - `_timer0_isr`, `_int1_isr`, `_fps_lock_irq`: 0 calls, 0 `OSEG`.
-   - Everything reachable from `_usb_isr`: `HOME`-resident, 0 `OSEG`, 0 `__*` SDCC helpers; keep in `fw_isr_srcs` (`--nooverlay`, `MS_NONBANKED`).
+   - Everything reachable from `_usb_isr`: `HOME`-resident, 0 `OSEG`, 0 `__*` SDCC helpers, and 0 calls to NVS/4 KiB flash write/erase functions (`_nvs_do_save`, `_nvs_do_reset`, `_spi_erase_4k_only`, etc.); keep ISR code in `fw_isr_srcs` (`--nooverlay`, `MS_NONBANKED`).
 6. **Explicit byte endianness**: Never cast byte buffers to `uint16_t *`/`uint32_t *`; use `get_le16_x`/`put_le16_x` etc. from [ms213x.h](../include/ms213x.h).
-7. **Checksums & EDID**: `_ms_cfg_default` CRC-16 matches, `_fallback_edid` passes `edid-decode --check` (0 warnings/failures), `3C C3` container sums roundtrip.
+7. **Checksums, caps, & EDID**: `_ms_cfg_default` CRC-16 matches, `MS_CAP_FLASH_SAVE` (`0x10`) is set in `cap_flags`, `_fallback_edid` passes `edid-decode --check` (0 warnings/failures), `3C C3` container sums roundtrip.
 
 Inspecting linker memory usage:
 
@@ -168,13 +168,16 @@ ms213x write xdata 0xF01D 0x00 --mask 0x0F          # dry-run preview
 ms213x write xdata 0xF01D 0x00 --mask 0x0F --apply  # commit + readback
 ```
 
-### Volatile Config (`0xA0`), Live EDID, and Offline Patching
+### Config (`0xA0` + SPI NVS), Live EDID, and Offline Patching
 
 ```sh
-# RAM-only config (reverts on replug; open firmware only)
+# Live RAM config (reverts on replug unless --save is passed; open firmware only)
 ms213x config get
 ms213x config set nosig_mode hold_stream
-ms213x config set deinterlace bypass
+ms213x config set deinterlace bypass --save
+ms213x config --save
+ms213x config --reset-saved
+ms213x mixer set capture mix --save
 ms213x config diff
 ms213x config export -o profile.toml
 ms213x config import profile.toml

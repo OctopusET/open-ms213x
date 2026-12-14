@@ -90,6 +90,25 @@ const FORBIDDEN_SYMBOLS: &[&str] = &[
     "_gptrput",
     "sdcc_atomic_exchange",
 ];
+const FORBIDDEN_USB_ISR_NVS_CALLS: &[&str] = &[
+    "_spi_erase_4k_only",
+    "_nvs_do_save",
+    "_nvs_do_reset",
+    "_nvs_boot_load",
+    "_nvs_poll",
+];
+const FORBIDDEN_CFG_HID_SPI_CALLS: &[&str] = &[
+    "_spi_write_cur",
+    "_spi_erase_sector_cur",
+    "_spi_erase_4k_only",
+    "_spi_erase_fw_region",
+    "_spi_read_cur",
+    "_spi_flash_size_bytes",
+    "_nvs_do_save",
+    "_nvs_do_reset",
+    "_nvs_boot_load",
+    "_nvs_poll",
+];
 
 const EXPECTED_VECTORS: &[(usize, &str)] = &[
     (0x0003, "_usb_isr"),
@@ -247,9 +266,9 @@ fn check_mscf(
             "invalid MSCF target_id 0x{target_id:02X}"
         )));
     }
-    if (cap_flags & 0x10) != 0 {
+    if (cap_flags & 0x10) == 0 {
         return Err(check_err(format!(
-            "unexpected FLASH_SAVE bit set in cap_flags 0x{cap_flags:02X}"
+            "missing MS_CAP_FLASH_SAVE (0x10) in cap_flags 0x{cap_flags:02X}"
         )));
     }
     if v3 && (cap_flags & 0x80) != 0 {
@@ -672,6 +691,11 @@ fn check_isr_oseg_and_calls(
                 "SDCC runtime helper '{fn_name}' reachable from _usb_isr"
             )));
         }
+        if FORBIDDEN_USB_ISR_NVS_CALLS.contains(&fn_name.as_str()) {
+            return Err(check_err(format!(
+                "forbidden NVS/4K flash function '{fn_name}' reachable from _usb_isr"
+            )));
+        }
         if let Some(refs) = fn_oseg_refs.get(&fn_name)
             && !refs.is_empty()
         {
@@ -712,6 +736,26 @@ fn check_isr_oseg_and_calls(
             "_usb_isr call-graph parse incomplete: {} fns",
             visited.len()
         )));
+    }
+
+    let mut cfg_visited: BTreeSet<String> = BTreeSet::new();
+    let mut cfg_stack: Vec<String> = vec!["_cfg_hid_cmd".into()];
+    while let Some(fn_name) = cfg_stack.pop() {
+        if !cfg_visited.insert(fn_name.clone()) {
+            continue;
+        }
+        if FORBIDDEN_CFG_HID_SPI_CALLS.contains(&fn_name.as_str()) {
+            return Err(check_err(format!(
+                "forbidden SPI/NVS function '{fn_name}' reachable from _cfg_hid_cmd"
+            )));
+        }
+        if let Some(callees) = fn_calls.get(&fn_name) {
+            for callee in callees {
+                if !cfg_visited.contains(callee) {
+                    cfg_stack.push(callee.clone());
+                }
+            }
+        }
     }
 
     Ok(visited.len())
@@ -1656,6 +1700,118 @@ BSEG_BYTES                         00000020    00000003 =           3. bytes (RE
         )
         .unwrap_err();
         assert!(err_rst.to_string().contains("_bp"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mscf_requires_flash_save_cap_flag() {
+        let mut edid = [0u8; 256];
+        edid[0..8].copy_from_slice(&EDID_HEADER);
+        edid[126] = 1;
+        let sum0: u8 = edid[0..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        edid[127] = 0u8.wrapping_sub(sum0);
+        edid[128] = 0x02;
+        edid[129] = 0x03;
+        let sum1: u8 = edid[128..255].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        edid[255] = 0u8.wrapping_sub(sum1);
+
+        let build = |cap_flags: u8| {
+            let mut code = vec![0u8; 512];
+            let edid_addr = 0x0040usize;
+            let mscf_addr = 0x0160usize;
+            code[edid_addr..edid_addr + 256].copy_from_slice(&edid);
+            let mut blob = [0u8; MSCF_BLOB_LEN];
+            blob[0..4].copy_from_slice(&MSCF_MAGIC);
+            blob[4] = MSCF_SCHEMA_VER;
+            blob[5] = MSCF_BLOB_LEN as u8;
+            blob[6] = TARGET_MS2131;
+            blob[7] = cap_flags;
+            blob[11] = MSCF_POLICY_OFFSET;
+            blob[12..14].copy_from_slice(&(edid_addr as u16).to_le_bytes());
+            blob[14..16].copy_from_slice(&MSCF_EDID_LEN.to_le_bytes());
+            let crc = crc16_ccitt_false(&blob[0..46]);
+            blob[46..48].copy_from_slice(&crc.to_le_bytes());
+            code[mscf_addr..mscf_addr + MSCF_BLOB_LEN].copy_from_slice(&blob);
+            let mut bin = vec![0u8; HEADER_LEN + code.len()];
+            bin[HEADER_LEN..].copy_from_slice(&code);
+            let mut syms = BTreeMap::new();
+            syms.insert("_ms_cfg_default".to_string(), mscf_addr as u32);
+            syms.insert("_fallback_edid".to_string(), edid_addr as u32);
+            syms.insert("_cfg_hid_cmd".to_string(), 0x0010u32);
+            (code, bin, syms)
+        };
+
+        let (code_ok, bin_ok, syms_ok) = build(0x91);
+        let summary = check_mscf(&code_ok, &bin_ok, &syms_ok, false).unwrap();
+        assert_eq!(summary.cap_flags, 0x91);
+
+        let (code_bad, bin_bad, syms_bad) = build(0x81);
+        let err = check_mscf(&code_bad, &bin_bad, &syms_bad, false).unwrap_err();
+        assert!(err.to_string().contains("MS_CAP_FLASH_SAVE"));
+    }
+
+    #[test]
+    fn isr_and_cfg_hid_cmd_reject_nvs_flash_write_reachability() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test_tmp")
+            .join(format!("check_static_nvs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let mut lines = vec![
+            "\t.area CSEG (CODE)".to_string(),
+            "_timer0_isr:\n\treti".to_string(),
+            "_int1_isr:\n\treti".to_string(),
+            "_fps_lock_irq:\n\treti".to_string(),
+            "_usb_isr:".to_string(),
+            "\tlcall\t_dma_read_xdata".to_string(),
+            "\tlcall\t_cfg_hid_cmd".to_string(),
+        ];
+        for i in 0..22 {
+            lines.push(format!("\tlcall\t_helper_{i}"));
+        }
+        lines.push("\treti".to_string());
+        lines.push("_dma_read_xdata:\n\tret".to_string());
+        for i in 0..22 {
+            lines.push(format!("_helper_{i}:\n\tret"));
+        }
+        let base_asm = lines.join("\n") + "\n";
+        let syms = BTreeMap::new();
+
+        let asm_path = base.join("pfx__isr.asm");
+        fs::write(&asm_path, format!("{base_asm}_cfg_hid_cmd:\n\tret\n")).unwrap();
+        assert!(check_isr_oseg_and_calls(&base, false, &syms, Some("pfx__")).unwrap() >= 20);
+
+        for bad_sym in ["_nvs_do_save", "_nvs_do_reset", "_spi_erase_4k_only"] {
+            let bad_usb = base_asm.replace(
+                "_helper_0:\n\tret",
+                &format!("_helper_0:\n\tlcall\t{bad_sym}\n\tret"),
+            );
+            fs::write(
+                &asm_path,
+                format!("{bad_usb}_cfg_hid_cmd:\n\tret\n{bad_sym}:\n\tret\n"),
+            )
+            .unwrap();
+            let err = check_isr_oseg_and_calls(&base, false, &syms, Some("pfx__")).unwrap_err();
+            assert!(err.to_string().contains("forbidden NVS/4K flash function"));
+        }
+
+        for bad_cfg in [
+            "_spi_write_cur",
+            "_spi_erase_sector_cur",
+            "_spi_erase_fw_region",
+            "_spi_read_cur",
+            "_spi_flash_size_bytes",
+        ] {
+            fs::write(
+                &asm_path,
+                format!("{base_asm}_cfg_hid_cmd:\n\tlcall\t{bad_cfg}\n\tret\n{bad_cfg}:\n\tret\n"),
+            )
+            .unwrap();
+            let err = check_isr_oseg_and_calls(&base, false, &syms, Some("pfx__")).unwrap_err();
+            assert!(err.to_string().contains("_cfg_hid_cmd"));
+        }
 
         let _ = fs::remove_dir_all(&base);
     }

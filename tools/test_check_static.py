@@ -16,7 +16,17 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
 import check_static  # noqa: E402
-from mkimage import FwtoolError, parse_map_symbols  # noqa: E402
+from mkimage import (  # noqa: E402
+    EDID_HEADER,
+    HEADER_LEN,
+    MSCF_BLOB_LEN,
+    MSCF_MAGIC,
+    MSCF_POLICY_OFFSET,
+    MSCF_SCHEMA_VER,
+    FwtoolError,
+    crc16_ccitt_false,
+    parse_map_symbols,
+)
 
 
 class CheckStaticHardeningTests(unittest.TestCase):
@@ -134,6 +144,99 @@ class CheckStaticHardeningTests(unittest.TestCase):
         )
         self.assertTrue(args_ov.allow_reentrant)
         self.assertEqual(args_ov.min_free_stack, 64)
+
+    def test_mscf_requires_flash_save_cap_flag(self) -> None:
+        edid = bytearray(256)
+        edid[0:8] = EDID_HEADER
+        edid[126] = 1
+        edid[127] = (256 - (sum(edid[0:127]) & 0xFF)) & 0xFF
+        edid[128] = 0x02
+        edid[129] = 0x03
+        edid[255] = (256 - (sum(edid[128:255]) & 0xFF)) & 0xFF
+
+        def make_code_and_bin(cap_flags: int) -> tuple[bytes, bytes, dict[str, int]]:
+            code = bytearray(b"\x00" * 512)
+            edid_addr = 0x0040
+            mscf_addr = 0x0160
+            code[edid_addr : edid_addr + 256] = edid
+            blob = bytearray(MSCF_BLOB_LEN)
+            blob[0:4] = MSCF_MAGIC
+            blob[4] = MSCF_SCHEMA_VER
+            blob[5] = MSCF_BLOB_LEN
+            blob[6] = check_static.TARGET_MS2131
+            blob[7] = cap_flags
+            blob[11] = MSCF_POLICY_OFFSET
+            blob[12] = edid_addr & 0xFF
+            blob[13] = (edid_addr >> 8) & 0xFF
+            blob[14] = 0x00
+            blob[15] = 0x01
+            crc = crc16_ccitt_false(blob[0:46])
+            blob[46] = crc & 0xFF
+            blob[47] = (crc >> 8) & 0xFF
+            code[mscf_addr : mscf_addr + MSCF_BLOB_LEN] = blob
+            bin_bytes = (b"\x00" * HEADER_LEN) + bytes(code)
+            syms = {
+                "_ms_cfg_default": mscf_addr,
+                "_fallback_edid": edid_addr,
+                "_cfg_hid_cmd": 0x0010,
+            }
+            return bytes(code), bin_bytes, syms
+
+        code_ok, bin_ok, syms_ok = make_code_and_bin(0x91)
+        summary = check_static.check_mscf(code_ok, bin_ok, syms_ok, False)
+        self.assertEqual(summary.cap_flags, 0x91)
+
+        code_bad, bin_bad, syms_bad = make_code_and_bin(0x81)
+        with self.assertRaisesRegex(FwtoolError, r"MS_CAP_FLASH_SAVE"):
+            check_static.check_mscf(code_bad, bin_bad, syms_bad, False)
+
+    def test_isr_and_cfg_hid_cmd_reject_nvs_flash_write_reachability(self) -> None:
+        base_lines = [
+            "\t.area CSEG (CODE)",
+            "_timer0_isr:",
+            "\treti",
+            "_int1_isr:",
+            "\treti",
+            "_fps_lock_irq:",
+            "\treti",
+            "_usb_isr:",
+            "\tlcall\t_dma_read_xdata",
+            "\tlcall\t_cfg_hid_cmd",
+        ]
+        for idx in range(22):
+            base_lines.append(f"\tlcall\t_helper_{idx}")
+        base_lines.append("\treti")
+        base_lines.append("_dma_read_xdata:\n\tret")
+        for idx in range(22):
+            base_lines.append(f"_helper_{idx}:\n\tret")
+        base_asm = "\n".join(base_lines) + "\n"
+
+        clean_asm = base_asm + "_cfg_hid_cmd:\n\tret\n"
+        (self._tmp / "t__isr.asm").write_text(clean_asm, encoding="utf-8")
+        self.assertGreaterEqual(check_static.check_isr_oseg_and_calls(self._tmp, False, {}, "t__"), 20)
+
+        for bad_sym in ("_nvs_do_save", "_nvs_do_reset", "_spi_erase_4k_only"):
+            bad_usb = base_asm.replace("_helper_0:\n\tret", f"_helper_0:\n\tlcall\t{bad_sym}\n\tret")
+            (self._tmp / "t__isr.asm").write_text(
+                bad_usb + f"_cfg_hid_cmd:\n\tret\n{bad_sym}:\n\tret\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(FwtoolError, r"forbidden NVS/4K flash function"):
+                check_static.check_isr_oseg_and_calls(self._tmp, False, {}, "t__")
+
+        for bad_cfg_sym in (
+            "_spi_write_cur",
+            "_spi_erase_sector_cur",
+            "_spi_erase_fw_region",
+            "_spi_read_cur",
+            "_spi_flash_size_bytes",
+        ):
+            (self._tmp / "t__isr.asm").write_text(
+                base_asm + f"_cfg_hid_cmd:\n\tlcall\t{bad_cfg_sym}\n\tret\n{bad_cfg_sym}:\n\tret\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(FwtoolError, r"forbidden.*_cfg_hid_cmd"):
+                check_static.check_isr_oseg_and_calls(self._tmp, False, {}, "t__")
 
 
 if __name__ == "__main__":

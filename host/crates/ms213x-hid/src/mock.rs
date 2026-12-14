@@ -11,9 +11,9 @@ use ms213x_proto::audio::{
     MIXER_FLAG_UAC_OUT_ACTIVE, MixerCaptureSource, MixerMonitorSource, MixerParam, MixerState,
 };
 use ms213x_proto::cfg::{
-    CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_S_SERIES, CAP_SPDIF_OUT, CAP2_AUDIO_MIXER, CAP2_LIVE_OSD,
-    CAP2_TESTGEN, CAP2_UAC_OUT, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, OsdLiveAction,
-    TestgenMode, validate_cfg_key_value,
+    CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_FLASH_SAVE, CAP_S_SERIES, CAP_SPDIF_OUT, CAP2_AUDIO_MIXER,
+    CAP2_LIVE_OSD, CAP2_TESTGEN, CAP2_UAC_OUT, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, NvsAction,
+    OsdLiveAction, TestgenMode, validate_cfg_key_value,
 };
 use ms213x_proto::chip::{
     ChipFamily, ChipModel, is_hid_only_pid, is_s_series_pid, lookup_known_device,
@@ -27,9 +27,10 @@ use ms213x_proto::regs::{
 };
 use ms213x_proto::wire::{
     BULK_CHUNK_MAX, BULK_REPORT_ID, BULK_REPORT_LEN, CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2,
-    CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, CFG_SUB_OSD_CMD, CFG_SUB_TESTGEN, FEATURE_REPORT_LEN,
-    FLASH_BURST_MAX, Framing, OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR,
-    OP_FLASH_SIZE, OP_HID_ONLY_SET, OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8,
+    CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, CFG_SUB_NVS_CMD, CFG_SUB_OSD_CMD, CFG_SUB_TESTGEN,
+    FEATURE_REPORT_LEN, FLASH_BURST_MAX, Framing, NVS_FLAG_ACTIVE_SEC, NVS_FLAG_FLASH_OK,
+    NVS_FLAG_HAS_SAVED, NVS_FLAG_MIXER_SAVED, OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET,
+    OP_ERASE_SECTOR, OP_FLASH_SIZE, OP_HID_ONLY_SET, OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8,
     OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA, OP_WRITE_FLASH_1, OP_WRITE_FLASH_4,
     OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT, OPEN_CFG_SUB_GET_INFO,
     OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY, OSD_LIVE_REPORT2_ID,
@@ -80,6 +81,21 @@ pub struct MockOpenCfg {
     pub osd_live_buf: Vec<u8>,
     pub osd_rx_staging: Vec<u8>,
     pub osd_bulk_reports: Vec<(u8, usize)>,
+    pub nvs_flash_ok: bool,
+    pub nvs_state: u8,
+    pub nvs_last_err: u8,
+    pub nvs_has_saved: bool,
+    pub nvs_active_sector: u8,
+    pub nvs_active_slot: u8,
+    pub nvs_seq: u32,
+    pub nvs_mixer_saved: bool,
+    pub nvs_saved_body: Option<[u8; MSCF_BODY_LEN]>,
+    pub nvs_saved_mixer: Option<MixerState>,
+    pub nvs_active_source: bool,
+    pub ram_override: bool,
+    pub nvs_forced_last_err: Option<u8>,
+    pub nvs_busy_polls_left: u8,
+    pub nvs_pending_op: u8,
 }
 
 impl MockOpenCfg {
@@ -127,7 +143,37 @@ impl MockOpenCfg {
             osd_live_buf: Vec::new(),
             osd_rx_staging: Vec::new(),
             osd_bulk_reports: Vec::new(),
+            nvs_flash_ok: (cap_flags & CAP_FLASH_SAVE) != 0,
+            nvs_state: 0,
+            nvs_last_err: 0,
+            nvs_has_saved: false,
+            nvs_active_sector: 0,
+            nvs_active_slot: 0xFF,
+            nvs_seq: 0,
+            nvs_mixer_saved: false,
+            nvs_saved_body: None,
+            nvs_saved_mixer: None,
+            nvs_active_source: false,
+            ram_override: false,
+            nvs_forced_last_err: None,
+            nvs_busy_polls_left: 0,
+            nvs_pending_op: 0,
         }
+    }
+
+    pub fn with_nvs_flash_ok(mut self, ok: bool) -> Self {
+        self.nvs_flash_ok = ok;
+        self
+    }
+
+    pub fn with_nvs_forced_last_err(mut self, err: u8) -> Self {
+        self.nvs_forced_last_err = Some(err);
+        self
+    }
+
+    pub fn with_nvs_busy_polls(mut self, polls: u8) -> Self {
+        self.nvs_busy_polls_left = polls;
+        self
     }
 
     pub fn with_cap2(mut self, cap2_flags: u8) -> Self {
@@ -180,13 +226,86 @@ impl MockOpenCfg {
     pub fn cfg_source_raw(&self) -> u8 {
         if self.recovery {
             3
+        } else if self.nvs_active_source {
+            4
         } else if self.hard_fallback {
             2
-        } else if self.live_body != self.default_body {
+        } else if self.ram_override || self.live_body != self.default_body {
             1
         } else {
             0
         }
+    }
+
+    fn apply_nvs_save(&mut self) {
+        if self.nvs_has_saved {
+            if self.nvs_active_slot >= 127 {
+                self.nvs_active_sector ^= 1;
+                self.nvs_active_slot = 0;
+            } else {
+                self.nvs_active_slot += 1;
+            }
+        } else {
+            self.nvs_has_saved = true;
+            self.nvs_active_sector = 0;
+            self.nvs_active_slot = 0;
+        }
+        self.nvs_seq = self.nvs_seq.saturating_add(1);
+        self.nvs_saved_body = Some(self.live_body);
+        if (self.cap2_flags.unwrap_or(0) & CAP2_AUDIO_MIXER) != 0 {
+            self.nvs_mixer_saved = true;
+            self.nvs_saved_mixer = Some(self.mixer.clone());
+        } else {
+            self.nvs_mixer_saved = false;
+            self.nvs_saved_mixer = None;
+        }
+        self.nvs_active_source = true;
+        self.ram_override = false;
+        self.nvs_last_err = 0;
+        self.nvs_state = 0;
+    }
+
+    fn apply_nvs_reset(&mut self) {
+        self.nvs_has_saved = false;
+        self.nvs_active_sector = 0;
+        self.nvs_active_slot = 0xFF;
+        self.nvs_seq = 0;
+        self.nvs_mixer_saved = false;
+        self.nvs_saved_body = None;
+        self.nvs_saved_mixer = None;
+        self.live_body = self.default_body;
+        self.edid_runtime_override = false;
+        self.testgen_mode = 0;
+        self.testgen_flags = 0;
+        self.testgen_active = 0;
+        let plugged = self.mixer.mic_plugged;
+        let inited = self.mixer.codec_inited;
+        let out_act = self.mixer.uac_out_active;
+        self.mixer = MixerState::default();
+        self.mixer.mic_plugged = plugged;
+        self.mixer.codec_inited = inited;
+        self.mixer.uac_out_active = out_act;
+        self.nvs_active_source = false;
+        self.ram_override = false;
+        self.nvs_last_err = 0;
+        self.nvs_state = 0;
+    }
+
+    fn nvs_flags_byte(&self) -> u8 {
+        let mut flags = 0u8;
+        if self.nvs_has_saved {
+            flags |= NVS_FLAG_HAS_SAVED;
+        }
+        if self.nvs_flash_ok {
+            flags |= NVS_FLAG_FLASH_OK;
+        }
+        if self.nvs_active_sector != 0 {
+            flags |= NVS_FLAG_ACTIVE_SEC;
+        }
+        if self.nvs_mixer_saved {
+            flags |= NVS_FLAG_MIXER_SAVED;
+        }
+        flags
     }
 }
 
@@ -914,6 +1033,8 @@ impl Transport for MockTransport {
                             match validate_cfg_key_value(key_id, val) {
                                 Ok(_) => {
                                     cfg.live_body[usize::from(key_id)] = val;
+                                    cfg.ram_override = true;
+                                    cfg.nvs_active_source = false;
                                     p[3] = val;
                                     p[7] = 0;
                                 }
@@ -941,6 +1062,8 @@ impl Transport for MockTransport {
                             p[7] = 4; // recovery
                         } else {
                             cfg.live_body = cfg.default_body;
+                            cfg.ram_override = false;
+                            cfg.nvs_active_source = false;
                             cfg.edid_runtime_override = false;
                             cfg.testgen_mode = 0;
                             cfg.testgen_flags = 0;
@@ -1284,6 +1407,131 @@ impl Transport for MockTransport {
                             0,
                             err,
                         ];
+                    }
+                    CFG_SUB_NVS_CMD => {
+                        let act = p[2];
+                        p = [
+                            OP_OPEN_CFG,
+                            CFG_SUB_NVS_CMD | OPEN_CFG_ACK_MASK,
+                            cfg.nvs_state,
+                            cfg.nvs_last_err,
+                            cfg.nvs_flags_byte(),
+                            cfg.nvs_active_slot,
+                            (cfg.nvs_seq & 0xFF) as u8,
+                            0,
+                        ];
+                        if (cfg.cap_flags & CAP_FLASH_SAVE) == 0 {
+                            p[7] = 3; // unsupported
+                        } else {
+                            match NvsAction::from_raw(act) {
+                                Some(NvsAction::Status) => {
+                                    if cfg.nvs_pending_op != 0 && cfg.nvs_busy_polls_left > 0 {
+                                        cfg.nvs_busy_polls_left -= 1;
+                                        if cfg.nvs_busy_polls_left == 0 {
+                                            let op_kind = cfg.nvs_pending_op;
+                                            cfg.nvs_pending_op = 0;
+                                            if let Some(forced) = cfg.nvs_forced_last_err.take() {
+                                                cfg.nvs_last_err = forced;
+                                                cfg.nvs_state = 0;
+                                            } else if op_kind == 1 {
+                                                cfg.apply_nvs_save();
+                                            } else if op_kind == 2 {
+                                                cfg.apply_nvs_reset();
+                                                let tm_base = usize::from(XRAM_TELEMETRY_BASE);
+                                                if self.xdata[tm_base..tm_base + 2]
+                                                    == TELEMETRY_MAGIC
+                                                    && self.xdata[tm_base + 2] == TELEMETRY_VER
+                                                {
+                                                    self.xdata[tm_base + 0x19] &= 0x7F;
+                                                }
+                                            }
+                                        } else {
+                                            cfg.nvs_state = 2; // busy
+                                        }
+                                    }
+                                    p[2] = cfg.nvs_state;
+                                    p[3] = cfg.nvs_last_err;
+                                    p[4] = cfg.nvs_flags_byte();
+                                    p[5] = cfg.nvs_active_slot;
+                                    p[6] = (cfg.nvs_seq & 0xFF) as u8;
+                                    p[7] = 0;
+                                }
+                                Some(NvsAction::Save) => {
+                                    if cfg.recovery {
+                                        p[7] = 4; // recovery
+                                    } else if !cfg.nvs_flash_ok {
+                                        p[3] = 2; // flash_size
+                                        p[7] = 3; // unsupported
+                                    } else if cfg.nvs_pending_op != 0 || cfg.nvs_state != 0 {
+                                        p[2] = cfg.nvs_state;
+                                        p[7] = 2; // range
+                                    } else if cfg.nvs_busy_polls_left > 0 {
+                                        cfg.nvs_pending_op = 1;
+                                        cfg.nvs_state = 1; // pending
+                                        cfg.nvs_last_err = 0;
+                                        p[2] = 1;
+                                        p[3] = 0;
+                                        p[7] = 0;
+                                    } else if let Some(forced) = cfg.nvs_forced_last_err.take() {
+                                        cfg.nvs_last_err = forced;
+                                        cfg.nvs_state = 0;
+                                        p[2] = 1;
+                                        p[3] = 0;
+                                        p[7] = 0;
+                                    } else {
+                                        cfg.apply_nvs_save();
+                                        p[2] = 1;
+                                        p[3] = 0;
+                                        p[4] = cfg.nvs_flags_byte();
+                                        p[5] = cfg.nvs_active_slot;
+                                        p[6] = (cfg.nvs_seq & 0xFF) as u8;
+                                        p[7] = 0;
+                                    }
+                                }
+                                Some(NvsAction::Reset) => {
+                                    if cfg.recovery {
+                                        p[7] = 4; // recovery
+                                    } else if !cfg.nvs_flash_ok {
+                                        p[3] = 2; // flash_size
+                                        p[7] = 3; // unsupported
+                                    } else if cfg.nvs_pending_op != 0 || cfg.nvs_state != 0 {
+                                        p[2] = cfg.nvs_state;
+                                        p[7] = 2; // range
+                                    } else if cfg.nvs_busy_polls_left > 0 {
+                                        cfg.nvs_pending_op = 2;
+                                        cfg.nvs_state = 1; // pending
+                                        cfg.nvs_last_err = 0;
+                                        p[2] = 1;
+                                        p[3] = 0;
+                                        p[7] = 0;
+                                    } else if let Some(forced) = cfg.nvs_forced_last_err.take() {
+                                        cfg.nvs_last_err = forced;
+                                        cfg.nvs_state = 0;
+                                        p[2] = 1;
+                                        p[3] = 0;
+                                        p[7] = 0;
+                                    } else {
+                                        cfg.apply_nvs_reset();
+                                        let tm_base = usize::from(XRAM_TELEMETRY_BASE);
+                                        if self.xdata[tm_base..tm_base + 2] == TELEMETRY_MAGIC
+                                            && self.xdata[tm_base + 2] == TELEMETRY_VER
+                                        {
+                                            self.xdata[tm_base + 0x19] &= 0x7F;
+                                        }
+                                        p[2] = 1;
+                                        p[3] = 0;
+                                        p[4] = cfg.nvs_flags_byte();
+                                        p[5] = cfg.nvs_active_slot;
+                                        p[6] = (cfg.nvs_seq & 0xFF) as u8;
+                                        p[7] = 0;
+                                    }
+                                }
+                                None => {
+                                    p[3] = 5; // bad_arg
+                                    p[7] = 1; // bad_key
+                                }
+                            }
+                        }
                     }
                     other => {
                         return Err(TransportError::Proto(ProtoError::ForbiddenOpenCfgSub(
@@ -2238,5 +2486,87 @@ mod tests {
                 .unwrap();
         assert!(dev_4096.has_bulk_report3());
         assert_eq!(dev_4096.bulk_report3_payload_len(), Some(4096));
+    }
+
+    #[test]
+    fn mock_open_cfg_nvs_save_poll_and_reset_roundtrip() {
+        use ms213x_proto::cfg::{CAP_HDMI_TX, NvsErr, NvsState, TARGET_MS2131S};
+        use ms213x_proto::wire::{cfg_nvs_cmd_req, decode_cfg_nvs_cmd};
+
+        let cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES,
+            0,
+            6,
+            &MscfBody::default(),
+        )
+        .with_cap2(CAP2_AUDIO_MIXER)
+        .with_nvs_busy_polls(2);
+        let mut mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg);
+
+        let st0 = decode_cfg_nvs_cmd(&reply_payload(
+            &mock
+                .xfer8(&cfg_nvs_cmd_req(
+                    Framing::NumberedReport1,
+                    NvsAction::Status,
+                ))
+                .unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(st0.state, NvsState::Idle);
+        assert!(!st0.has_saved);
+        assert!(st0.flash_ok);
+        assert_eq!(st0.active_slot, 0xFF);
+
+        let save_ack = mock
+            .xfer8(&cfg_nvs_cmd_req(Framing::NumberedReport1, NvsAction::Save))
+            .unwrap();
+        assert_eq!(reply_payload(&save_ack)[2], 1); // pending
+        assert_eq!(reply_payload(&save_ack)[7], 0);
+
+        let poll1 = decode_cfg_nvs_cmd(&reply_payload(
+            &mock
+                .xfer8(&cfg_nvs_cmd_req(
+                    Framing::NumberedReport1,
+                    NvsAction::Status,
+                ))
+                .unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(poll1.state, NvsState::Busy);
+
+        let poll2 = decode_cfg_nvs_cmd(&reply_payload(
+            &mock
+                .xfer8(&cfg_nvs_cmd_req(
+                    Framing::NumberedReport1,
+                    NvsAction::Status,
+                ))
+                .unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(poll2.state, NvsState::Idle);
+        assert_eq!(poll2.last_err, NvsErr::Ok);
+        assert!(poll2.has_saved);
+        assert!(poll2.mixer_saved);
+        assert_eq!(poll2.active_sector, 0);
+        assert_eq!(poll2.active_slot, 0);
+        assert_eq!(poll2.seq_lo, 1);
+        assert_eq!(mock.open_cfg().unwrap().cfg_source_raw(), 4);
+
+        mock.xfer8(&cfg_nvs_cmd_req(Framing::NumberedReport1, NvsAction::Reset))
+            .unwrap();
+        let after_rst = decode_cfg_nvs_cmd(&reply_payload(
+            &mock
+                .xfer8(&cfg_nvs_cmd_req(
+                    Framing::NumberedReport1,
+                    NvsAction::Status,
+                ))
+                .unwrap(),
+        ))
+        .unwrap();
+        assert!(!after_rst.has_saved);
+        assert_eq!(after_rst.active_slot, 0xFF);
+        assert_eq!(after_rst.seq_lo, 0);
+        assert_eq!(mock.open_cfg().unwrap().cfg_source_raw(), 0);
     }
 }

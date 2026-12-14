@@ -84,6 +84,27 @@ FORBIDDEN_SYMBOLS: tuple[str, ...] = (
     "sdcc_atomic_exchange",
 )
 
+FORBIDDEN_USB_ISR_NVS_CALLS: tuple[str, ...] = (
+    "_spi_erase_4k_only",
+    "_nvs_do_save",
+    "_nvs_do_reset",
+    "_nvs_boot_load",
+    "_nvs_poll",
+)
+
+FORBIDDEN_CFG_HID_SPI_CALLS: tuple[str, ...] = (
+    "_spi_write_cur",
+    "_spi_erase_sector_cur",
+    "_spi_erase_4k_only",
+    "_spi_erase_fw_region",
+    "_spi_read_cur",
+    "_spi_flash_size_bytes",
+    "_nvs_do_save",
+    "_nvs_do_reset",
+    "_nvs_boot_load",
+    "_nvs_poll",
+)
+
 EXPECTED_VECTORS: tuple[tuple[int, str], ...] = (
     (0x0003, "_usb_isr"),
     (0x000B, "_timer0_isr"),
@@ -483,8 +504,8 @@ def check_mscf(code: bytes, bin_bytes: bytes, syms: dict[str, int], v3: bool) ->
     cap_flags = blob[7]
     if target_id not in VALID_TARGETS:
         raise FwtoolError(f"invalid MSCF target_id 0x{target_id:02X}")
-    if cap_flags & 0x10:
-        raise FwtoolError(f"unexpected FLASH_SAVE bit set in cap_flags 0x{cap_flags:02X}")
+    if (cap_flags & 0x10) == 0:
+        raise FwtoolError(f"missing MS_CAP_FLASH_SAVE (0x10) in cap_flags 0x{cap_flags:02X}")
     if v3 and (cap_flags & 0x80):
         raise FwtoolError(
             f"unexpected CAP_ASPECT_MODE/reserved bit set in V3 cap_flags 0x{cap_flags:02X}"
@@ -778,6 +799,8 @@ def check_isr_oseg_and_calls(
         visited.add(fn_name)
         if fn_name.startswith("__"):
             raise FwtoolError(f"SDCC runtime helper '{fn_name}' reachable from _usb_isr")
+        if fn_name in FORBIDDEN_USB_ISR_NVS_CALLS:
+            raise FwtoolError(f"forbidden NVS/4K flash function '{fn_name}' reachable from _usb_isr")
         if fn_oseg_refs.get(fn_name):
             raise FwtoolError(
                 f"OSEG symbol(s) {sorted(fn_oseg_refs[fn_name])} used by '{fn_name}' "
@@ -797,6 +820,21 @@ def check_isr_oseg_and_calls(
 
     if len(visited) < 20 or "_dma_read_xdata" not in visited or "_cfg_hid_cmd" not in visited:
         raise FwtoolError(f"_usb_isr call-graph parse incomplete: {len(visited)} fns")
+
+    cfg_visited: set[str] = set()
+    cfg_stack = ["_cfg_hid_cmd"]
+    while cfg_stack:
+        fn_name = cfg_stack.pop()
+        if fn_name in cfg_visited:
+            continue
+        cfg_visited.add(fn_name)
+        if fn_name in FORBIDDEN_CFG_HID_SPI_CALLS:
+            raise FwtoolError(
+                f"forbidden SPI/NVS function '{fn_name}' reachable from _cfg_hid_cmd"
+            )
+        for callee in sorted(fn_calls.get(fn_name, ())):
+            if callee not in cfg_visited:
+                cfg_stack.append(callee)
 
     return len(visited)
 

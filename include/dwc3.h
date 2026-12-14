@@ -209,6 +209,7 @@ void dma_write_code(uint16_t dma_addr, const __code uint8_t *src, uint16_t len) 
 void dma_read_xdata(uint16_t dma_addr, __xdata uint8_t *dst, uint16_t len) MS_NONBANKED;
 
 void dwc3_dctl_write_safe(uint32_t val) MS_NONBANKED;
+void dwc3_dctl_clr(uint32_t clr) MS_NONBANKED;
 void dwc3_trb(uint16_t trb, uint16_t buf, uint16_t len, uint16_t ctrl) MS_NONBANKED;
 void dwc3_ep0_set_config(uint8_t ep, uint32_t action) MS_NONBANKED;
 uint8_t dwc3_send_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t par0, uint32_t par1, uint32_t par2) MS_NONBANKED;

@@ -103,6 +103,50 @@ static void uvc_send_reply(uint16_t max_len) MS_NONBANKED
     dma_write_xdata(DMA_EP0_IN_BUF, uvc_reply, setup.wLength);
 }
 
+static void uvc_copy_probe(__xdata uint8_t *dst, const __xdata uint8_t *src) MS_NONBANKED
+{
+    uint8_t i;
+
+    for (i = 0U; i < UVC_PROBE_LEN; i++)
+        dst[i] = src[i];
+}
+
+static void uvc_vc_stall(uint8_t err) MS_NONBANKED
+{
+    vc_error = err;
+    dwc.ep0_stall = 1U;
+}
+
+static void uvc_vs_stall(uint8_t err) MS_NONBANKED
+{
+    vs_error = err;
+    dwc.ep0_stall = 1U;
+}
+
+static void uvc_vc_reply_u8(uint8_t v, uint8_t clr_err) MS_NONBANKED
+{
+    uvc_reply[0] = v;
+    if (clr_err != 0U)
+        vc_error = UVC_ERR_NO_ERROR;
+    uvc_send_reply(1U);
+}
+
+static void uvc_vc_reply_le16(uint16_t v) MS_NONBANKED
+{
+    put_le16_x(uvc_reply, v);
+    vc_error = UVC_ERR_NO_ERROR;
+    uvc_send_reply(2U);
+}
+
+static uint8_t uvc_req_valid(uint8_t req) MS_NONBANKED
+{
+    if (req == UVC_SET_CUR)
+        return (setup.bmRequestType == 0x21U) ? 1U : 0U;
+    if (req >= UVC_GET_CUR && req <= UVC_GET_DEF)
+        return (setup.bmRequestType == 0xA1U) ? 1U : 0U;
+    return 0U;
+}
+
 static uint8_t vs_max_frame(uint8_t speed, uint8_t fmt) MS_NONBANKED
 {
 #if MS_IS_S_SERIES
@@ -177,90 +221,6 @@ static uint8_t vs_quality_to_qrow(uint16_t q) MS_NONBANKED
     return 3U;
 }
 
-static uint32_t vs_default_interval(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
-{
-#if MS_IS_S_SERIES
-    if (speed == USB_SPEED_SUPER) {
-        if (fmt == UVC_FMT_YUY2) {
-            if (frame == 6U) return IV_50FPS;
-            if (frame == 7U) return IV_30FPS;
-        } else if (fmt == UVC_FMT_NV12 && frame == 7U) {
-            return IV_30FPS;
-        }
-        return (fmt != UVC_FMT_MJPEG && frame == 1U) ? IV_30FPS : IV_60FPS;
-    }
-    if (fmt == UVC_FMT_MJPEG)
-        return IV_60FPS;
-#else
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
-        if (frame == 6U || (fmt != UVC_FMT_MJPEG && frame == 1U))
-            return IV_30FPS;
-        return IV_60FPS;
-    }
-#endif
-    if (frame == 1U || frame == 4U)
-        return IV_5FPS;
-    if (frame == 2U)
-        return IV_10FPS;
-    return IV_30FPS;
-}
-
-static uint32_t vs_min_interval(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
-{
-#if MS_IS_S_SERIES
-    if (speed == USB_SPEED_SUPER) {
-        if (fmt == UVC_FMT_YUY2) {
-            if (frame == 6U) return IV_50FPS;
-            if (frame == 7U) return IV_30FPS;
-            return IV_60FPS;
-        }
-        if (fmt == UVC_FMT_MJPEG) {
-            if (frame == 1U) return IV_240FPS;
-            if (frame == 6U) return IV_144FPS;
-            return IV_60FPS;
-        }
-        if (fmt == UVC_FMT_NV12) {
-            if (frame == 1U) return IV_120FPS;
-            if (frame == 7U) return IV_30FPS;
-            return IV_60FPS;
-        }
-        return IV_60FPS;
-    }
-    if (fmt == UVC_FMT_MJPEG)
-        return IV_60FPS;
-#else
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
-        if (frame == 6U)
-            return IV_30FPS;
-        return IV_60FPS;
-    }
-#endif
-    if (frame == 1U || frame == 4U)
-        return IV_5FPS;
-    if (frame == 2U)
-        return IV_10FPS;
-    return IV_30FPS;
-}
-
-static uint32_t vs_max_interval(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
-{
-#if MS_IS_S_SERIES
-    if (speed == USB_SPEED_SUPER) {
-        if (fmt == UVC_FMT_YUY2 && frame == 7U)
-            return IV_25FPS;
-        return IV_30FPS;
-    }
-    if (fmt == UVC_FMT_MJPEG)
-        return IV_30FPS;
-#else
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)
-        return IV_30FPS;
-#endif
-    if (frame == 3U || frame == 5U)
-        return IV_10FPS;
-    return IV_5FPS;
-}
-
 static const __code uint32_t vs_iv_tbl[] = {
 #if MS_IS_S_SERIES
     IV_240FPS,
@@ -294,6 +254,90 @@ static const __code uint32_t vs_iv_tbl[] = {
 #define IV_IDX_5                5U
 #endif
 
+static uint8_t vs_default_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
+{
+#if MS_IS_S_SERIES
+    if (speed == USB_SPEED_SUPER) {
+        if (fmt == UVC_FMT_YUY2) {
+            if (frame == 6U) return IV_IDX_50;
+            if (frame == 7U) return IV_IDX_30;
+        } else if (fmt == UVC_FMT_NV12 && frame == 7U) {
+            return IV_IDX_30;
+        }
+        return (fmt != UVC_FMT_MJPEG && frame == 1U) ? IV_IDX_30 : IV_IDX_60;
+    }
+    if (fmt == UVC_FMT_MJPEG)
+        return IV_IDX_60;
+#else
+    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
+        if (frame == 6U || (fmt != UVC_FMT_MJPEG && frame == 1U))
+            return IV_IDX_30;
+        return IV_IDX_60;
+    }
+#endif
+    if (frame == 1U || frame == 4U)
+        return IV_IDX_5;
+    if (frame == 2U)
+        return IV_IDX_10;
+    return IV_IDX_30;
+}
+
+static uint8_t vs_min_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
+{
+#if MS_IS_S_SERIES
+    if (speed == USB_SPEED_SUPER) {
+        if (fmt == UVC_FMT_YUY2) {
+            if (frame == 6U) return IV_IDX_50;
+            if (frame == 7U) return IV_IDX_30;
+            return IV_IDX_60;
+        }
+        if (fmt == UVC_FMT_MJPEG) {
+            if (frame == 1U) return IV_IDX_240;
+            if (frame == 6U) return IV_IDX_144;
+            return IV_IDX_60;
+        }
+        if (fmt == UVC_FMT_NV12) {
+            if (frame == 1U) return IV_IDX_120;
+            if (frame == 7U) return IV_IDX_30;
+            return IV_IDX_60;
+        }
+        return IV_IDX_60;
+    }
+    if (fmt == UVC_FMT_MJPEG)
+        return IV_IDX_60;
+#else
+    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
+        if (frame == 6U)
+            return IV_IDX_30;
+        return IV_IDX_60;
+    }
+#endif
+    if (frame == 1U || frame == 4U)
+        return IV_IDX_5;
+    if (frame == 2U)
+        return IV_IDX_10;
+    return IV_IDX_30;
+}
+
+static uint8_t vs_max_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
+{
+#if MS_IS_S_SERIES
+    if (speed == USB_SPEED_SUPER) {
+        if (fmt == UVC_FMT_YUY2 && frame == 7U)
+            return IV_IDX_25;
+        return IV_IDX_30;
+    }
+    if (fmt == UVC_FMT_MJPEG)
+        return IV_IDX_30;
+#else
+    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)
+        return IV_IDX_30;
+#endif
+    if (frame == 3U || frame == 5U)
+        return IV_IDX_10;
+    return IV_IDX_5;
+}
+
 /* Snap vs_iv_tmp to nearest legal discrete interval (ties prefer >= req). */
 static void vs_snap_interval_tmp(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
 {
@@ -301,8 +345,8 @@ static void vs_snap_interval_tmp(uint8_t speed, uint8_t fmt, uint8_t frame) MS_N
     uint8_t idx;
 
     if (vs_iv_tmp == 0UL) {
-        vs_iv_tmp = vs_default_interval(speed, fmt, frame);
-        return;
+        idx = vs_default_idx(speed, fmt, frame);
+        goto done;
     }
     iv32 = (vs_iv_tmp >= 0x200000UL) ? 0xFFFFU : (uint16_t)(vs_iv_tmp >> 5);
 
@@ -397,14 +441,23 @@ static void vs_build_record_tmp(__xdata uint8_t *dst) MS_NONBANKED
     put_le32_x(&dst[22], UVC_BULK_MAX_PAYLOAD);
 }
 
-static void vs_normalize(__xdata uint8_t *buf) MS_NONBANKED
+static void vs_build_default(uint8_t speed, __xdata uint8_t *dst) MS_NONBANKED
+{
+    vs_fmt_tmp = UVC_FMT_YUY2;
+    vs_frm_tmp = 1U;
+    vs_iv_tmp = vs_iv_tbl[vs_default_idx(speed, UVC_FMT_YUY2, 1U)];
+    vs_qual_tmp = 0U;
+    vs_build_record_tmp(dst);
+}
+
+static void vs_normalize(void) MS_NONBANKED
 {
     uint8_t max_frm;
 
-    vs_fmt_tmp = buf[2];
-    vs_frm_tmp = buf[3];
-    vs_iv_tmp = get_le32_x(&buf[4]);
-    vs_qual_tmp = get_le16_x(&buf[14]);
+    vs_fmt_tmp = uvc_reply[2];
+    vs_frm_tmp = uvc_reply[3];
+    vs_iv_tmp = get_le32_x(&uvc_reply[4]);
+    vs_qual_tmp = get_le16_x(&uvc_reply[14]);
 
     if (vs_fmt_tmp < 1U || vs_fmt_tmp > UVC_NUM_FORMATS)
         vs_fmt_tmp = UVC_FMT_YUY2;
@@ -413,20 +466,13 @@ static void vs_normalize(__xdata uint8_t *buf) MS_NONBANKED
         vs_frm_tmp = 1U;
 
     vs_snap_interval_tmp(dwc.speed, vs_fmt_tmp, vs_frm_tmp);
-    vs_build_record_tmp(buf);
+    vs_build_record_tmp(uvc_reply);
 }
 
 static void vs_load_defaults(uint8_t speed) MS_NONBANKED
 {
-    uint8_t i;
-
-    vs_fmt_tmp = UVC_FMT_YUY2;
-    vs_frm_tmp = 1U;
-    vs_iv_tmp = vs_default_interval(speed, UVC_FMT_YUY2, 1U);
-    vs_qual_tmp = 0U;
-    vs_build_record_tmp(vs_probe);
-    for (i = 0U; i < UVC_PROBE_LEN; i++)
-        vs_commit[i] = vs_probe[i];
+    vs_build_default(speed, vs_probe);
+    uvc_copy_probe(vs_commit, vs_probe);
     cur_format = UVC_FMT_YUY2;
     cur_frame = 1U;
     stream_fps = vs_interval_to_fps(vs_commit[5], vs_commit[6]);
@@ -667,73 +713,43 @@ void uvc_vc_setup(void) MS_NONBANKED
     int8_t idx;
     uint16_t val16;
 
-    if (req == UVC_SET_CUR) {
-        if (setup.bmRequestType != 0x21U) {
-            vc_error = UVC_ERR_INVALID_REQUEST;
-            dwc.ep0_stall = 1U;
-            return;
-        }
-    } else if (req >= UVC_GET_CUR && req <= UVC_GET_DEF) {
-        if (setup.bmRequestType != 0xA1U) {
-            vc_error = UVC_ERR_INVALID_REQUEST;
-            dwc.ep0_stall = 1U;
-            return;
-        }
-    } else {
-        vc_error = UVC_ERR_INVALID_REQUEST;
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (uvc_req_valid(req) == 0U)
+        goto inv_req;
 
     if (entity > UVC_VC_ENTITY_MAX) {
-        vc_error = UVC_ERR_INVALID_UNIT;
-        dwc.ep0_stall = 1U;
+        uvc_vc_stall(UVC_ERR_INVALID_UNIT);
         return;
     }
 
-    if (setup.wValue_lo != 0U) {
-        vc_error = UVC_ERR_INVALID_CONTROL;
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (setup.wValue_lo != 0U)
+        goto inv_ctl;
 
     if (entity == UVC_VC_ENTITY_IF) {
+        if (setup.wLength == 0U)
+            goto inv_req;
         if (cs == UVC_VC_REQUEST_ERROR_CODE_CONTROL) {
-            if (req == UVC_GET_CUR && setup.wLength >= 1U) {
-                uvc_reply[0] = vc_error;
-                vc_error = UVC_ERR_NO_ERROR;
-                uvc_send_reply(1U);
+            if (req == UVC_GET_CUR) {
+                uvc_vc_reply_u8(vc_error, 1U);
                 return;
             }
-            if (req == UVC_GET_INFO && setup.wLength >= 1U) {
-                uvc_reply[0] = 0x01U;
-                uvc_send_reply(1U);
+            if (req == UVC_GET_INFO) {
+                uvc_vc_reply_u8(0x01U, 0U);
                 return;
             }
-            vc_error = UVC_ERR_INVALID_REQUEST;
-            dwc.ep0_stall = 1U;
-            return;
+            goto inv_req;
         }
         if (cs == UVC_VC_VIDEO_POWER_MODE_CONTROL) {
-            if ((req == UVC_GET_CUR || req == UVC_GET_DEF) && setup.wLength >= 1U) {
-                uvc_reply[0] = 0x00U;
-                vc_error = UVC_ERR_NO_ERROR;
-                uvc_send_reply(1U);
+            if (req == UVC_GET_CUR || req == UVC_GET_DEF) {
+                uvc_vc_reply_u8(0x00U, 1U);
                 return;
             }
-            if (req == UVC_GET_INFO && setup.wLength >= 1U) {
-                uvc_reply[0] = 0x01U;
-                vc_error = UVC_ERR_NO_ERROR;
-                uvc_send_reply(1U);
+            if (req == UVC_GET_INFO) {
+                uvc_vc_reply_u8(0x01U, 1U);
                 return;
             }
-            vc_error = UVC_ERR_INVALID_REQUEST;
-            dwc.ep0_stall = 1U;
-            return;
+            goto inv_req;
         }
-        vc_error = UVC_ERR_INVALID_CONTROL;
-        dwc.ep0_stall = 1U;
-        return;
+        goto inv_ctl;
     }
 
 #if MS_ENABLE_UVC_XU
@@ -743,42 +759,26 @@ void uvc_vc_setup(void) MS_NONBANKED
         uint8_t val8;
         const __xdata uint8_t *live;
 
-        if (cs < 1U || cs > UVC_XU_NUM_CONTROLS) {
-            vc_error = UVC_ERR_INVALID_CONTROL;
-            dwc.ep0_stall = 1U;
-            return;
-        }
+        if (cs < 1U || cs > UVC_XU_NUM_CONTROLS)
+            goto inv_ctl;
         xu_idx = (uint8_t)(cs - 1U);
         key = xu_key_tbl[xu_idx];
 
         if (req == UVC_SET_CUR) {
-            if (recovery_mode) {
-                vc_error = UVC_ERR_INVALID_REQUEST;
-                dwc.ep0_stall = 1U;
-                return;
-            }
-            if (setup.wLength != 1U) {
-                vc_error = UVC_ERR_OUT_OF_RANGE;
-                dwc.ep0_stall = 1U;
-            }
+            if (recovery_mode)
+                goto inv_req;
+            if (setup.wLength != 1U)
+                uvc_vc_stall(UVC_ERR_OUT_OF_RANGE);
             return;
         }
 
-        if (setup.wLength == 0U) {
-            vc_error = UVC_ERR_INVALID_REQUEST;
-            dwc.ep0_stall = 1U;
-            return;
-        }
+        if (setup.wLength == 0U)
+            goto inv_req;
 
         if (req == UVC_GET_LEN) {
-            if (setup.wLength < 2U) {
-                vc_error = UVC_ERR_INVALID_REQUEST;
-                dwc.ep0_stall = 1U;
-                return;
-            }
-            put_le16_x(uvc_reply, 1U);
-            vc_error = UVC_ERR_NO_ERROR;
-            uvc_send_reply(2U);
+            if (setup.wLength < 2U)
+                goto inv_req;
+            uvc_vc_reply_le16(1U);
             return;
         }
 
@@ -803,49 +803,32 @@ void uvc_vc_setup(void) MS_NONBANKED
             val8 = live[key];
             break;
         default:
-            vc_error = UVC_ERR_INVALID_REQUEST;
-            dwc.ep0_stall = 1U;
-            return;
+            goto inv_req;
         }
 
-        uvc_reply[0] = val8;
-        vc_error = UVC_ERR_NO_ERROR;
-        uvc_send_reply(1U);
+        uvc_vc_reply_u8(val8, 1U);
         return;
     }
 #endif
 
-    if (entity != UVC_VC_ENTITY_PU) {
-        vc_error = UVC_ERR_INVALID_CONTROL;
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (entity != UVC_VC_ENTITY_PU)
+        goto inv_ctl;
 
     idx = pu_selector_index(cs);
-    if (idx < 0) {
-        vc_error = UVC_ERR_INVALID_CONTROL;
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (idx < 0)
+        goto inv_ctl;
 
     if (req == UVC_SET_CUR) {
-        if (setup.wLength != 2U) {
-            vc_error = UVC_ERR_OUT_OF_RANGE;
-            dwc.ep0_stall = 1U;
-        }
+        if (setup.wLength != 2U)
+            uvc_vc_stall(UVC_ERR_OUT_OF_RANGE);
         return;
     }
 
-    if (setup.wLength == 0U) {
-        vc_error = UVC_ERR_INVALID_REQUEST;
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (setup.wLength == 0U)
+        goto inv_req;
 
     if (req == UVC_GET_INFO) {
-        uvc_reply[0] = 0x03U;
-        vc_error = UVC_ERR_NO_ERROR;
-        uvc_send_reply(1U);
+        uvc_vc_reply_u8(0x03U, 1U);
         return;
     }
 
@@ -883,14 +866,18 @@ void uvc_vc_setup(void) MS_NONBANKED
         val16 = 2U;
         break;
     default:
-        vc_error = UVC_ERR_INVALID_REQUEST;
-        dwc.ep0_stall = 1U;
-        return;
+        goto inv_req;
     }
 
-    put_le16_x(uvc_reply, val16);
-    vc_error = UVC_ERR_NO_ERROR;
-    uvc_send_reply(2U);
+    uvc_vc_reply_le16(val16);
+    return;
+
+inv_req:
+    uvc_vc_stall(UVC_ERR_INVALID_REQUEST);
+    return;
+
+inv_ctl:
+    uvc_vc_stall(UVC_ERR_INVALID_CONTROL);
 }
 
 void uvc_vc_out_complete(void) MS_NONBANKED
@@ -905,20 +892,17 @@ void uvc_vc_out_complete(void) MS_NONBANKED
         uint8_t err;
 
         if (setup.wValue_lo != 0U || cs < 1U || cs > UVC_XU_NUM_CONTROLS) {
-            vc_error = UVC_ERR_INVALID_CONTROL;
-            dwc.ep0_stall = 1U;
+            uvc_vc_stall(UVC_ERR_INVALID_CONTROL);
             return;
         }
         if (setup.wLength != 1U) {
-            vc_error = UVC_ERR_OUT_OF_RANGE;
-            dwc.ep0_stall = 1U;
+            uvc_vc_stall(UVC_ERR_OUT_OF_RANGE);
             return;
         }
         dma_read_xdata(DMA_EP0_OUT_BUF, buf, 1U);
         err = cfg_set_key_val(xu_key_tbl[(uint8_t)(cs - 1U)], buf[0]);
         if (err != CFG_ERR_OK) {
-            vc_error = (err == CFG_ERR_RECOVERY) ? UVC_ERR_INVALID_REQUEST : UVC_ERR_OUT_OF_RANGE;
-            dwc.ep0_stall = 1U;
+            uvc_vc_stall((err == CFG_ERR_RECOVERY) ? UVC_ERR_INVALID_REQUEST : UVC_ERR_OUT_OF_RANGE);
             return;
         }
         vc_error = UVC_ERR_NO_ERROR;
@@ -928,15 +912,13 @@ void uvc_vc_out_complete(void) MS_NONBANKED
 
     if (setup.bRequest != UVC_SET_CUR || setup.wIndex_hi != UVC_VC_ENTITY_PU
         || setup.wLength != 2U) {
-        vc_error = UVC_ERR_INVALID_REQUEST;
-        dwc.ep0_stall = 1U;
+        uvc_vc_stall(UVC_ERR_INVALID_REQUEST);
         return;
     }
 
     idx = pu_selector_index(setup.wValue_hi);
     if (idx < 0) {
-        vc_error = UVC_ERR_INVALID_CONTROL;
-        dwc.ep0_stall = 1U;
+        uvc_vc_stall(UVC_ERR_INVALID_CONTROL);
         return;
     }
 
@@ -947,8 +929,7 @@ void uvc_vc_out_complete(void) MS_NONBANKED
 #else
     if (val > ((idx == 4) ? 1U : UVC_PU_MAX)) {
 #endif
-        vc_error = UVC_ERR_OUT_OF_RANGE;
-        dwc.ep0_stall = 1U;
+        uvc_vc_stall(UVC_ERR_OUT_OF_RANGE);
         return;
     }
 
@@ -971,70 +952,43 @@ void uvc_vs_setup(void) MS_NONBANKED
 {
     uint8_t cs = setup.wValue_hi;
     uint8_t req = setup.bRequest;
-    uint8_t i;
     uint8_t fmt;
     uint8_t frame;
 
-    if (req == UVC_SET_CUR) {
-        if (setup.bmRequestType != 0x21U) {
-            vs_error = UVC_ERR_INVALID_REQUEST;
-            dwc.ep0_stall = 1U;
-            return;
-        }
-    } else if (req >= UVC_GET_CUR && req <= UVC_GET_DEF) {
-        if (setup.bmRequestType != 0xA1U) {
-            vs_error = UVC_ERR_INVALID_REQUEST;
-            dwc.ep0_stall = 1U;
-            return;
-        }
-    } else {
-        vs_error = UVC_ERR_INVALID_REQUEST;
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (uvc_req_valid(req) == 0U)
+        goto vs_inv_req;
 
-    if (setup.wIndex_hi != 0U || setup.wValue_lo != 0U) {
-        vs_error = UVC_ERR_INVALID_CONTROL;
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (setup.wIndex_hi != 0U || setup.wValue_lo != 0U)
+        goto vs_inv_ctl;
 
     if (cs == UVC_VS_STREAM_ERROR_CODE_CONTROL) {
-        if (req == UVC_GET_CUR && setup.wLength >= 1U) {
-            uvc_reply[0] = vs_error;
-            vs_error = UVC_ERR_NO_ERROR;
-            uvc_send_reply(1U);
-            return;
+        if (setup.wLength >= 1U) {
+            if (req == UVC_GET_CUR) {
+                uvc_reply[0] = vs_error;
+                vs_error = UVC_ERR_NO_ERROR;
+                uvc_send_reply(1U);
+                return;
+            }
+            if (req == UVC_GET_INFO) {
+                uvc_reply[0] = 0x01U;
+                uvc_send_reply(1U);
+                return;
+            }
         }
-        if (req == UVC_GET_INFO && setup.wLength >= 1U) {
-            uvc_reply[0] = 0x01U;
-            uvc_send_reply(1U);
-            return;
-        }
-        vs_error = UVC_ERR_INVALID_REQUEST;
-        dwc.ep0_stall = 1U;
-        return;
+        goto vs_inv_req;
     }
 
-    if (cs != UVC_VS_PROBE_CONTROL && cs != UVC_VS_COMMIT_CONTROL) {
-        vs_error = UVC_ERR_INVALID_CONTROL;
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (cs != UVC_VS_PROBE_CONTROL && cs != UVC_VS_COMMIT_CONTROL)
+        goto vs_inv_ctl;
 
     if (req == UVC_SET_CUR) {
-        if (setup.wLength < UVC_PROBE_LEN || setup.wLength > UVC_PROBE_MAX_LEN) {
-            vs_error = UVC_ERR_OUT_OF_RANGE;
-            dwc.ep0_stall = 1U;
-        }
+        if (setup.wLength < UVC_PROBE_LEN || setup.wLength > UVC_PROBE_MAX_LEN)
+            uvc_vs_stall(UVC_ERR_OUT_OF_RANGE);
         return;
     }
 
-    if (setup.wLength == 0U) {
-        vs_error = UVC_ERR_INVALID_REQUEST;
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (setup.wLength == 0U)
+        goto vs_inv_req;
 
     if (req == UVC_GET_LEN) {
         put_le16_x(uvc_reply, UVC_PROBE_LEN);
@@ -1051,16 +1005,8 @@ void uvc_vs_setup(void) MS_NONBANKED
     }
 
     if (req == UVC_GET_CUR) {
-        if (cs == UVC_VS_COMMIT_CONTROL) {
-            for (i = 0U; i < UVC_PROBE_LEN; i++)
-                uvc_reply[i] = vs_commit[i];
-        } else {
-            for (i = 0U; i < UVC_PROBE_LEN; i++)
-                uvc_reply[i] = vs_probe[i];
-        }
-        vs_error = UVC_ERR_NO_ERROR;
-        uvc_send_reply(UVC_PROBE_LEN);
-        return;
+        uvc_copy_probe(uvc_reply, (cs == UVC_VS_COMMIT_CONTROL) ? vs_commit : vs_probe);
+        goto reply_probe;
     }
 
     /* Serve GET_MIN/GET_MAX/GET_DEF for both VS_PROBE and VS_COMMIT (host compatibility). */
@@ -1071,61 +1017,48 @@ void uvc_vs_setup(void) MS_NONBANKED
     if (frame < 1U || frame > vs_max_frame(dwc.speed, fmt))
         frame = 1U;
 
-    if (req == UVC_GET_MIN) {
-        for (i = 0U; i < UVC_PROBE_LEN; i++)
-            uvc_reply[i] = vs_probe[i];
-        put_le32_x(&uvc_reply[4], vs_min_interval(dwc.speed, fmt, frame));
-        vs_error = UVC_ERR_NO_ERROR;
-        uvc_send_reply(UVC_PROBE_LEN);
-        return;
-    }
-
-    if (req == UVC_GET_MAX) {
-        for (i = 0U; i < UVC_PROBE_LEN; i++)
-            uvc_reply[i] = vs_probe[i];
-        put_le32_x(&uvc_reply[4], vs_max_interval(dwc.speed, fmt, frame));
-        vs_error = UVC_ERR_NO_ERROR;
-        uvc_send_reply(UVC_PROBE_LEN);
-        return;
+    if (req == UVC_GET_MIN || req == UVC_GET_MAX) {
+        uvc_copy_probe(uvc_reply, vs_probe);
+        put_le32_x(&uvc_reply[4],
+                   vs_iv_tbl[(req == UVC_GET_MIN) ? vs_min_idx(dwc.speed, fmt, frame)
+                                                  : vs_max_idx(dwc.speed, fmt, frame)]);
+        goto reply_probe;
     }
 
     if (req == UVC_GET_DEF) {
-        vs_fmt_tmp = UVC_FMT_YUY2;
-        vs_frm_tmp = 1U;
-        vs_iv_tmp = vs_default_interval(dwc.speed, UVC_FMT_YUY2, 1U);
-        vs_qual_tmp = 0U;
-        vs_build_record_tmp(uvc_reply);
+        vs_build_default(dwc.speed, uvc_reply);
+    reply_probe:
         vs_error = UVC_ERR_NO_ERROR;
         uvc_send_reply(UVC_PROBE_LEN);
         return;
     }
 
-    vs_error = UVC_ERR_INVALID_REQUEST;
-    dwc.ep0_stall = 1U;
+vs_inv_req:
+    uvc_vs_stall(UVC_ERR_INVALID_REQUEST);
+    return;
+
+vs_inv_ctl:
+    uvc_vs_stall(UVC_ERR_INVALID_CONTROL);
 }
 
 void uvc_vs_out_complete(void) MS_NONBANKED
 {
-    uint8_t i;
     uint16_t qual;
 
     if (setup.bRequest != UVC_SET_CUR
         || setup.wLength < UVC_PROBE_LEN || setup.wLength > UVC_PROBE_MAX_LEN
         || (setup.wValue_hi != UVC_VS_PROBE_CONTROL
             && setup.wValue_hi != UVC_VS_COMMIT_CONTROL)) {
-        vs_error = UVC_ERR_INVALID_REQUEST;
-        dwc.ep0_stall = 1U;
+        uvc_vs_stall(UVC_ERR_INVALID_REQUEST);
         return;
     }
 
     dma_read_xdata(DMA_EP0_OUT_BUF, uvc_reply, UVC_PROBE_LEN);
-    vs_normalize(uvc_reply);
-    for (i = 0U; i < UVC_PROBE_LEN; i++)
-        vs_probe[i] = uvc_reply[i];
+    vs_normalize();
+    uvc_copy_probe(vs_probe, uvc_reply);
 
     if (setup.wValue_hi == UVC_VS_COMMIT_CONTROL) {
-        for (i = 0U; i < UVC_PROBE_LEN; i++)
-            vs_commit[i] = vs_probe[i];
+        uvc_copy_probe(vs_commit, vs_probe);
         cur_format = vs_commit[2];
         cur_frame = vs_commit[3];
         stream_fps = vs_interval_to_fps(vs_commit[5], vs_commit[6]);

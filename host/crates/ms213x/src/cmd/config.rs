@@ -11,7 +11,7 @@ use ms213x_proto::cfg::{
     CONFIG_PRESETS, CfgDiffEntry, CfgKey, ConfigPreset, ConfigPresetInfo, MscfBody, MscfProfile,
     MscfSource, ProfileFormat, config_preset_names_csv, find_config_preset,
 };
-use ms213x_proto::wire::{OpenCfgInfo, OpenCfgInfo2};
+use ms213x_proto::wire::{NvsStatus, OpenCfgInfo, OpenCfgInfo2};
 
 use crate::{CliError, ConfigCommand, ExportFormat};
 
@@ -149,6 +149,23 @@ struct ConfigSetOneJson {
     raw_value: u8,
     applied_value: String,
     volatile: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nvs: Option<NvsStatus>,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigNvsJson {
+    action: &'static str,
+    saved: bool,
+    volatile: bool,
+    nvs: NvsStatus,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigProfileWithNvsJson<'a> {
+    #[serde(flatten)]
+    report: &'a ms213x_chip::ApplyProfileReport,
+    nvs: NvsStatus,
 }
 
 #[derive(Debug, Serialize)]
@@ -234,74 +251,133 @@ fn write_preset_show<W: Write>(
 struct ConfigPresetApplyJson<'a> {
     preset: &'static str,
     description: &'static str,
-    volatile: bool,
     #[serde(flatten)]
     report: &'a ms213x_chip::ApplyProfileReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nvs: Option<NvsStatus>,
 }
 
-pub fn run(selector: &DeviceSelector, action: ConfigCommand, json: bool) -> Result<(), CliError> {
-    // Handle strictly offline preset list/show without opening USB hardware.
-    if let ConfigCommand::Preset {
-        name: None,
-        show: _,
-    } = &action
-    {
-        let mut stdout = io::stdout().lock();
-        return write_preset_list(&mut stdout, json);
+pub fn validate_config_args(
+    action: Option<&ConfigCommand>,
+    save: bool,
+    reset_saved: bool,
+) -> Result<(), CliError> {
+    if save && reset_saved {
+        return Err(CliError::usage(
+            "--save and --reset-saved cannot be used together",
+        ));
     }
-    if let ConfigCommand::Preset {
-        name: Some(name),
-        show: true,
-    } = &action
-    {
-        let preset = resolve_preset(name)?;
-        let mut stdout = io::stdout().lock();
-        return write_preset_show(&mut stdout, preset, json);
+    match (action, save, reset_saved) {
+        (None, false, false) => Err(CliError::usage(
+            "missing config subcommand (use e.g. `ms213x config get`, `--save`, or `--reset-saved`)",
+        )),
+        (Some(_), _, true) => Err(CliError::usage(
+            "--reset-saved cannot be combined with a config subcommand",
+        )),
+        (
+            Some(
+                ConfigCommand::Get { .. }
+                | ConfigCommand::Diff
+                | ConfigCommand::Export { .. }
+                | ConfigCommand::Reset,
+            ),
+            true,
+            false,
+        ) => Err(CliError::usage(
+            "--save can only be used standalone or with `set`, `import`, or `preset <NAME>`",
+        )),
+        (Some(ConfigCommand::Preset { name: None, .. }), true, false) => Err(CliError::usage(
+            "--save requires a preset name (cannot be used with offline preset list)",
+        )),
+        (Some(ConfigCommand::Preset { show: true, .. }), true, false) => Err(CliError::usage(
+            "--save cannot be used with `config preset --show`",
+        )),
+        _ => Ok(()),
     }
+}
 
-    // Fail fast on local argument/file validation before opening USB hardware.
-    match &action {
-        ConfigCommand::Get { key: Some(k) } => {
-            let _ = resolve_get_key(k)?;
+pub fn run(
+    selector: &DeviceSelector,
+    action: Option<ConfigCommand>,
+    save: bool,
+    reset_saved: bool,
+    json: bool,
+) -> Result<(), CliError> {
+    validate_config_args(action.as_ref(), save, reset_saved)?;
+
+    if let Some(ref act) = action {
+        // Handle strictly offline preset list/show without opening USB hardware.
+        if let ConfigCommand::Preset {
+            name: None,
+            show: _,
+        } = act
+        {
+            let mut stdout = io::stdout().lock();
+            return write_preset_list(&mut stdout, json);
         }
-        ConfigCommand::Set { key, value } => {
-            let _ = resolve_set_op(key, value)?;
-        }
-        ConfigCommand::Import {
-            file: Some(file),
-            preset: None,
-        } => {
-            let _ = load_and_validate_profile(file)?;
-        }
-        ConfigCommand::Import {
-            file: None,
-            preset: Some(name),
-        }
-        | ConfigCommand::Preset {
+        if let ConfigCommand::Preset {
             name: Some(name),
-            show: false,
-        } => {
-            let _ = resolve_preset(name)?;
+            show: true,
+        } = act
+        {
+            let preset = resolve_preset(name)?;
+            let mut stdout = io::stdout().lock();
+            return write_preset_show(&mut stdout, preset, json);
         }
-        ConfigCommand::Import { .. } => {
-            return Err(CliError::usage(
-                "specify either a profile <FILE> or --preset <NAME>",
-            ));
+
+        // Fail fast on local argument/file validation before opening USB hardware.
+        match act {
+            ConfigCommand::Get { key: Some(k) } => {
+                let _ = resolve_get_key(k)?;
+            }
+            ConfigCommand::Set { key, value } => {
+                let _ = resolve_set_op(key, value)?;
+            }
+            ConfigCommand::Import {
+                file: Some(file),
+                preset: None,
+            } => {
+                let _ = load_and_validate_profile(file)?;
+            }
+            ConfigCommand::Import {
+                file: None,
+                preset: Some(name),
+            }
+            | ConfigCommand::Preset {
+                name: Some(name),
+                show: false,
+            } => {
+                let _ = resolve_preset(name)?;
+            }
+            ConfigCommand::Import { .. } => {
+                return Err(CliError::usage(
+                    "specify either a profile <FILE> or --preset <NAME>",
+                ));
+            }
+            ConfigCommand::Get { key: None }
+            | ConfigCommand::Diff
+            | ConfigCommand::Export { .. }
+            | ConfigCommand::Preset { .. }
+            | ConfigCommand::Reset => {}
         }
-        ConfigCommand::Get { key: None }
-        | ConfigCommand::Diff
-        | ConfigCommand::Export { .. }
-        | ConfigCommand::Preset { .. }
-        | ConfigCommand::Reset => {}
     }
 
     let transport = HidTransport::open(selector)?;
     let mut dev = Device::probe(transport)?;
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    run_with_device(&mut dev, action, json, &mut stdout, &mut stderr)
+    run_with_device_opts(
+        &mut dev,
+        action,
+        save,
+        reset_saved,
+        json,
+        &mut stdout,
+        &mut stderr,
+    )
 }
 
+#[allow(dead_code)]
 pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
     dev: &mut Device<T>,
     action: ConfigCommand,
@@ -309,13 +385,72 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
     out: &mut W1,
     err: &mut W2,
 ) -> Result<(), CliError> {
+    run_with_device_opts(dev, Some(action), false, false, json, out, err)
+}
+
+pub fn run_with_device_opts<T: Transport, W1: Write, W2: Write>(
+    dev: &mut Device<T>,
+    action: Option<ConfigCommand>,
+    save: bool,
+    reset_saved: bool,
+    json: bool,
+    out: &mut W1,
+    err: &mut W2,
+) -> Result<(), CliError> {
+    validate_config_args(action.as_ref(), save, reset_saved)?;
+
+    let Some(action) = action else {
+        if reset_saved {
+            let nvs = dev.reset_saved_nvs()?;
+            if json {
+                write_json_to(
+                    out,
+                    &ConfigNvsJson {
+                        action: "reset_saved",
+                        saved: false,
+                        volatile: false,
+                        nvs,
+                    },
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Erased saved SPI flash NVS and restored factory defaults."
+                )?;
+            }
+        } else {
+            let nvs = dev.save_cfg_nvs()?;
+            if json {
+                write_json_to(
+                    out,
+                    &ConfigNvsJson {
+                        action: "save",
+                        saved: true,
+                        volatile: false,
+                        nvs,
+                    },
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Saved live config{} to SPI flash NVS (sector={}, slot={}, seq_lo={}).",
+                    if nvs.mixer_saved { " and mixer" } else { "" },
+                    nvs.active_sector,
+                    nvs.active_slot,
+                    nvs.seq_lo
+                )?;
+            }
+        }
+        return Ok(());
+    };
+
     match action {
         ConfigCommand::Get { key } => {
             let resolved = key.as_deref().map(resolve_get_key).transpose()?;
             let info = dev
                 .probe_open_cfg()?
                 .ok_or(ChipError::OpenCfgNotSupported)?;
-            let info2 = dev.probe_open_cfg2().ok().flatten();
+            let info2 = dev.info().open_cfg2;
             let live = dev.read_live_cfg()?;
 
             match resolved {
@@ -428,6 +563,11 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
             match op {
                 ResolvedSetOp::Single(k, raw_val) => {
                     let applied = dev.set_cfg_key(k.id(), raw_val)?;
+                    let nvs = if save {
+                        Some(dev.save_cfg_nvs()?)
+                    } else {
+                        None
+                    };
                     let formatted = k.format_raw_value(applied);
                     if json {
                         write_json_to(
@@ -437,8 +577,17 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
                                 key_id: k.id(),
                                 raw_value: applied,
                                 applied_value: formatted,
-                                volatile: true,
+                                volatile: nvs.is_none(),
+                                nvs,
                             },
+                        )?;
+                    } else if let Some(nvs) = nvs {
+                        writeln!(
+                            out,
+                            "Set {} = {formatted} and saved to SPI flash NVS (sector={}, slot={})",
+                            k.name(),
+                            nvs.active_sector,
+                            nvs.active_slot
                         )?;
                     } else {
                         writeln!(
@@ -453,9 +602,32 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
                         pu_def: Some(vals),
                         ..Default::default()
                     };
-                    let report = dev.apply_cfg_profile(&profile)?;
+                    let mut report = dev.apply_cfg_profile(&profile)?;
+                    let nvs = if save {
+                        let st = dev.save_cfg_nvs()?;
+                        report.volatile = false;
+                        Some(st)
+                    } else {
+                        None
+                    };
                     if json {
-                        write_json_to(out, &report)?;
+                        if let Some(nvs) = nvs {
+                            write_json_to(
+                                out,
+                                &ConfigProfileWithNvsJson {
+                                    report: &report,
+                                    nvs,
+                                },
+                            )?;
+                        } else {
+                            write_json_to(out, &report)?;
+                        }
+                    } else if let Some(nvs) = nvs {
+                        writeln!(
+                            out,
+                            "Set pu_def = {:?} and saved to SPI flash NVS (sector={}, slot={})",
+                            vals, nvs.active_sector, nvs.active_slot
+                        )?;
                     } else {
                         writeln!(
                             out,
@@ -566,11 +738,18 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
                     ));
                 }
             };
-            let report = dev.apply_cfg_profile(&profile)?;
+            let mut report = dev.apply_cfg_profile(&profile)?;
+            let nvs = if save {
+                let st = dev.save_cfg_nvs()?;
+                report.volatile = false;
+                Some(st)
+            } else {
+                None
+            };
             if !report.skipped_header_fields.is_empty() {
                 writeln!(
                     err,
-                    "warning: ignoring offline-only header/serial fields in volatile RAM import (use `ms213x patch`): {}",
+                    "warning: ignoring offline-only header/serial fields in runtime import (use `ms213x patch`): {}",
                     report.skipped_header_fields.join(", ")
                 )?;
             }
@@ -581,12 +760,39 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
                         &ConfigPresetApplyJson {
                             preset: p.name,
                             description: p.description,
-                            volatile: true,
                             report: &report,
+                            nvs,
+                        },
+                    )?;
+                } else if let Some(nvs) = nvs {
+                    write_json_to(
+                        out,
+                        &ConfigProfileWithNvsJson {
+                            report: &report,
+                            nvs,
                         },
                     )?;
                 } else {
                     write_json_to(out, &report)?;
+                }
+            } else if let Some(nvs) = nvs {
+                if report.applied.is_empty() {
+                    writeln!(
+                        out,
+                        "No runtime policy keys in {source_label}; saved live config to SPI flash NVS (sector={}, slot={}).",
+                        nvs.active_sector, nvs.active_slot
+                    )?;
+                } else {
+                    writeln!(
+                        out,
+                        "Applied {} key(s) from {source_label} and saved to SPI flash NVS (sector={}, slot={}):",
+                        report.applied.len(),
+                        nvs.active_sector,
+                        nvs.active_slot
+                    )?;
+                    for item in &report.applied {
+                        writeln!(out, "  {} = {}", item.key, item.value)?;
+                    }
                 }
             } else if report.applied.is_empty() {
                 writeln!(
@@ -613,17 +819,33 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
                     write_preset_show(out, preset, json)?;
                 } else {
                     let profile = preset.profile();
-                    let report = dev.apply_cfg_profile(&profile)?;
+                    let mut report = dev.apply_cfg_profile(&profile)?;
+                    let nvs = if save {
+                        let st = dev.save_cfg_nvs()?;
+                        report.volatile = false;
+                        Some(st)
+                    } else {
+                        None
+                    };
                     if json {
                         write_json_to(
                             out,
                             &ConfigPresetApplyJson {
                                 preset: preset.name,
                                 description: preset.description,
-                                volatile: true,
                                 report: &report,
+                                nvs,
                             },
                         )?;
+                    } else if let Some(nvs) = nvs {
+                        writeln!(
+                            out,
+                            "Applied preset '{}' ({}) and saved to SPI flash NVS (sector={}, slot={}):",
+                            preset.name, preset.description, nvs.active_sector, nvs.active_slot
+                        )?;
+                        for item in &report.applied {
+                            writeln!(out, "  {} = {}", item.key, item.value)?;
+                        }
                     } else {
                         writeln!(
                             out,
@@ -1298,5 +1520,166 @@ mod tests {
             live_def.deinterlace,
             ms213x_proto::cfg::DeinterlaceMode::Auto
         );
+    }
+
+    #[test]
+    fn config_nvs_save_reset_saved_and_flash_nvs_reporting() {
+        use ms213x_proto::cfg::{CAP_FLASH_SAVE, NvsErr};
+
+        let caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_FLASH_SAVE | CAP_S_SERIES;
+        let mut dev = open_fw_device(caps, false);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        // config set --save
+        run_with_device_opts(
+            &mut dev,
+            Some(ConfigCommand::Set {
+                key: "nosig_mode".into(),
+                value: "hold_stream".into(),
+            }),
+            true,
+            false,
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let set_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(set_json["volatile"], false);
+        assert_eq!(set_json["nvs"]["has_saved"], true);
+        assert_eq!(set_json["nvs"]["active_slot"], 0);
+        assert_eq!(set_json["nvs"]["seq_lo"], 1);
+
+        // config get reports source=flash_nvs and flash_save cap in text & JSON
+        out.clear();
+        run_with_device_opts(
+            &mut dev,
+            Some(ConfigCommand::Get { key: None }),
+            false,
+            false,
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let get_txt = String::from_utf8(out.clone()).unwrap();
+        assert!(get_txt.contains("source=flash_nvs"));
+        assert!(get_txt.contains("flash_save"));
+
+        out.clear();
+        run_with_device_opts(
+            &mut dev,
+            Some(ConfigCommand::Get { key: None }),
+            false,
+            false,
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let get_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(get_json["info"]["cfg_source"], "flash_nvs");
+        assert_eq!(get_json["info"]["caps"]["flash_save"], true);
+
+        // config preset hsdaoh --save
+        out.clear();
+        run_with_device_opts(
+            &mut dev,
+            Some(ConfigCommand::Preset {
+                name: Some("hsdaoh".into()),
+                show: false,
+            }),
+            true,
+            false,
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let preset_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(preset_json["preset"], "hsdaoh");
+        assert_eq!(preset_json["volatile"], false);
+        assert_eq!(preset_json["nvs"]["seq_lo"], 2);
+
+        // standalone config --save
+        out.clear();
+        run_with_device_opts(&mut dev, None, true, false, false, &mut out, &mut err).unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("Saved live config")
+        );
+
+        // standalone config --reset-saved
+        out.clear();
+        run_with_device_opts(&mut dev, None, false, true, true, &mut out, &mut err).unwrap();
+        let rst_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(rst_json["action"], "reset_saved");
+        assert_eq!(rst_json["saved"], false);
+        assert_eq!(rst_json["nvs"]["has_saved"], false);
+        assert_eq!(
+            dev.probe_open_cfg().unwrap().unwrap().cfg_source,
+            MscfSource::CodeDefault
+        );
+
+        // Validation matrix rejects invalid combinations with code 2
+        assert_eq!(
+            validate_config_args(None, false, false).unwrap_err().code,
+            2
+        );
+        assert_eq!(validate_config_args(None, true, true).unwrap_err().code, 2);
+        assert_eq!(
+            validate_config_args(Some(&ConfigCommand::Diff), false, true)
+                .unwrap_err()
+                .code,
+            2
+        );
+        for bad_save in [
+            ConfigCommand::Get { key: None },
+            ConfigCommand::Diff,
+            ConfigCommand::Export {
+                out: None,
+                format: None,
+                all: false,
+            },
+            ConfigCommand::Reset,
+            ConfigCommand::Preset {
+                name: None,
+                show: false,
+            },
+            ConfigCommand::Preset {
+                name: Some("hsdaoh".into()),
+                show: true,
+            },
+        ] {
+            assert_eq!(
+                validate_config_args(Some(&bad_save), true, false)
+                    .unwrap_err()
+                    .code,
+                2
+            );
+        }
+
+        // Undersized flash returns operational error (code 1)
+        let small_cfg = MockOpenCfg::new(TARGET_MS2131S, caps, 0, 6, &MscfBody::default())
+            .with_nvs_flash_ok(false);
+        let mut small_dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(small_cfg))
+                .unwrap();
+        let err_sz =
+            run_with_device_opts(&mut small_dev, None, true, false, false, &mut out, &mut err)
+                .unwrap_err();
+        assert_eq!(err_sz.code, 1);
+
+        let busy_cfg = MockOpenCfg::new(TARGET_MS2131S, caps, 0, 6, &MscfBody::default())
+            .with_nvs_forced_last_err(NvsErr::CodecBusy.to_raw());
+        let mut busy_dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(busy_cfg))
+                .unwrap();
+        let err_busy =
+            run_with_device_opts(&mut busy_dev, None, true, false, false, &mut out, &mut err)
+                .unwrap_err();
+        assert_eq!(err_busy.code, 1);
     }
 }

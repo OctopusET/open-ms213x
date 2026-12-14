@@ -119,7 +119,7 @@ Rules enforced in `audio_clk_div_config()`:
 
 ## UAC 1.0 Capture and S-Series 6-Channel (5.1) Mode
 
-All targets expose UAC 1.0 IF 2 (AC) + IF 3 (AS) on Sync Iso IN EP5 (`0x82`, `bmAttributes = 0x0D`, USB SOF-locked fixed nominal packets), topology `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)`.
+All targets expose UAC 1.0 IF 2 (AC) + IF 3 (AS) on Sync Iso IN EP5 (`0x82`, `bmAttributes = 0x0D`, USB SOF-locked fixed nominal packets), topology `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)`. All 4 chips keep the UAC path at 0 dB bypass + Master Mute-only (`0xF0B0[2]` / `0xD09D`, with no UAC hardware volume on `0xF0A3`/`0xD287`) so host OS floating-point mixing handles volume cleanly; `-Duac_out=true` on MS2131S likewise exposes Mute-only on `FU(5)`.
 
 | Target / Build | IF 3 Alt Settings (EP `0x82`, 1 ms) | MPS | `0xF0B0` | `0xD2A2/A4/A6` | `0xD28E[1:0]` |
 |---|---|---|---|---|---|
@@ -180,7 +180,7 @@ Enabled when `MS_HAS_EXT_CODEC=1`: CJC8988 (WM8988-compatible) at 7-bit I2C `0x1
 - **Shared GPIO lines**: `SDA` = `P2.3` (`P3.3`), `SCL` = `P2.4` (`P3.4`, up to 8 clock-stretch polls), mic jack detect = `P0.6` (LQFP-100 pin 56, active-low, 20-poll debounce).
 - **Init sequence (`audio_init()` + `audio_codec_init()`)**:
   1. `audio_init()` enables ASP (`0xD090 = 0x02`, `0xD096 = 0x21`), sets `0xD28E = 0x21` (`MUX4 = 1` MIX2 -> USB, `MUX5 = 0` HDMI RX -> DAC), and clears `0xD2A1[2]`.
-  2. `audio_codec_init()` runs after `spi_init()` (so SPI CS# `P2.2` is driven high), sets `codec_i2c_busy = 1` (blocking HID SPI / `P2` / `PIN_MUX` writes), saves `REG_PIN_MUX`, clears `0xF01F` bits 7 and 4 (`&= ~0x90`), and runs `i2c_bus_clear()` (START, 9 SCL clocks with SDA high, START, STOP).
+  2. `audio_codec_init()` runs after `spi_init()` (so SPI CS# `P2.2` is driven high), sets `codec_i2c_busy = 1` (blocking HID SPI / `P2` / `PIN_MUX` writes and main-loop NVS flash ops), saves `REG_PIN_MUX`, clears `0xF01F` bits 7 and 4 (`&= ~0x90`), and runs `i2c_bus_clear()` (START, 9 SCL clocks with SDA high, START, STOP).
   3. Sends 30-pair `cjc8988_init_table` (`byte0[7:1]` = reg, `byte0[0]` = bit 8): SW reset `R15` (aborts on NACK, else `delay_units(250)`), muted PGA/LOUT1/DAC/ADC/LOUT2 (`R0..R3`, `R10..R11`, `R21..R22`, `R40..R41`), zero-cross timeout (`R23 = 0x01`), 24-bit I2S slave (`R7 = 0x0A`), 256fs (`R8 = 0x00`), DAC mixers (`R34..R37`), power-up (`R25 = 0x0C0` 2x50k VMID + VREF with AIN/ADC off while mic idle, `R26 = 0x1E0` DAC + LOUT1/ROUT1 only), waits for VMID settle, programs digital DAC near 0 dB (`R10/R11 = 0xFE`), and ramps analog `LOUT1V/ROUT1V` (`R2/R3`, `ZC=1`) from `-73 dB` (`0x30`) to `-11 dB` (`0x6E`). Runtime `hp_vol` (`1..255`) splits attenuation across analog `R2/R3` (`0..-73 dB`, capped at `0 dB`) first and keeps digital `R10/R11` at `0.0/-0.5 dB` for `hp_vol >= 108`. Mic `AINL/R` + `ADCL/R` (`R25 = 0x0FC`) power on only when `mic_plugged != 0` or `capture` is `mic`/`mix` (and unmuted).
   4. Restores `REG_PIN_MUX` and clears `codec_i2c_busy`.
   5. Because CJC8988 POR can lag cold USB plug-in, `audio_codec_poll()` retries up to 4 times at 500 ms intervals until ACK, then stops permanently if absent.
@@ -188,3 +188,4 @@ Enabled when `MS_HAS_EXT_CODEC=1`: CJC8988 (WM8988-compatible) at 7-bit I2C `0x1
   - Unplugged (Route 6): `MUX2 = SD1`, `MUX4 = MIX2`, `MIX1 = PASS_A` (`0xD284 = 0x08`), `MIX2 = SUM` (`0xD286 = 0x09`).
   - Mic plugged (`P0.6 == 0` for 20 polls, Route 11): adds `MUX3 = SD0` (mic ADC), `MIX1 = SUM` (`0xD284 = 0x09`), `MIX2 = SUM` (`0xD286 = 0x09`), sets `REG_SYS_F00D[5]`.
   - 6ch UAC always forces `MUX4 = 2` (HDMI RX direct).
+- **NVS mixer persistence**: `mixer_state` (capture/monitor routing, balance, mic gain/mute, ADC/HP vol/mute) is volatile in RAM by default. `ms213x mixer --save` / `ms213x config --save` (`0xA0 0x0B`) persists it alongside policy config in 2-sector SPI NVS (`NVS_F_MIXER`), `nvs_boot_load()` restores it at boot before `audio_hw_init()`/`audio_codec_init()`, and `ms213x config --reset-saved` clears NVS and restores `MIXER_DEF_*` defaults.

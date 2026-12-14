@@ -24,7 +24,9 @@ use crate::fixtures::{
     make_vs_probe_q, parse_tlv, r16, r16_be, set_if_req, utf16_desc, uvc_get, uvc_set,
 };
 use crate::periph::{ChipModelConfig, CodecI2cConfig, HostStep, StepOutcome, WaitCond};
-use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
+use crate::runner::{
+    ProfileOptions, ProfileResult, run_flash_profile, run_profile, run_profile_with_hook,
+};
 
 #[derive(Debug, Clone, Args)]
 pub struct CfgArgs {
@@ -883,7 +885,7 @@ fn check_hid_0xa0_and_recovery(
 
     script.extend(hid_cfg_steps(
         "sub_bad",
-        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        [0xA0, 0x0C, 0, 0, 0, 0, 0, 0],
         numbered,
         hid_if,
     ));
@@ -1236,7 +1238,7 @@ fn check_hid_0xa0_and_recovery(
             ]
         || hid_cfg_reply(&res, "live_oob", numbered)? != [0xA0, 0x81, 24, 0, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "def_oob", numbered)? != [0xA0, 0x82, 24, 0, 0, 0, 0, 2]
-        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x8B, 0, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x8C, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "edid_bad_act", numbered)? != [0xA0, 0x85, 3, 15, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
@@ -5015,7 +5017,7 @@ fn check_spi_uid_iserial(
     v3: bool,
     v3_uac_mode: V3UacMode,
 ) -> Result<bool, EmuError> {
-    let has_spi_uid = v3 || target == "ms2130";
+    let has_spi_uid = true;
     let blank_flash = vec![0xFFu8; if v3 { 0x2_0000 } else { 0x1_0000 }];
     let test_uid: [u8; 16] = [
         0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0x10, 0x20, 0x30,
@@ -5132,6 +5134,1580 @@ fn check_spi_uid_iserial(
     Ok(true)
 }
 
+const V2_NVS_SEC0: usize = 0x01_0000;
+const V2_NVS_SEC1: usize = 0x01_1000;
+const V3_NVS_SEC0: usize = 0x01_D000;
+const V3_NVS_SEC1: usize = 0x01_E000;
+const NVS_SEC_LEN: usize = 0x1000;
+const V3_OSD0_ADDR: usize = 0x01_A000;
+const V3_OSD0_LEN: usize = 0x2800;
+const V3_OSD1_ADDR: usize = 0x01_F000;
+const V3_OSD1_LEN: usize = 0x2800;
+const SPI_WR_ERASE_OPS: [u8; 6] = [0x02, 0x20, 0x52, 0xD8, 0xC7, 0x60];
+
+struct NvsCtx<'a> {
+    code: &'a [u8],
+    patched_code: &'a [u8],
+    syms: &'a BTreeMap<String, u32>,
+    target: &'a str,
+    v3: bool,
+    has_tx: bool,
+    has_spdif: bool,
+    has_aspect: bool,
+    has_mixer: bool,
+    has_uac_out: bool,
+    hid_if: u8,
+    nvs_state_addr: usize,
+    nvs_pending_addr: usize,
+}
+
+impl<'a> NvsCtx<'a> {
+    fn sec0(&self) -> usize {
+        if self.v3 { V3_NVS_SEC0 } else { V2_NVS_SEC0 }
+    }
+
+    fn sec1(&self) -> usize {
+        if self.v3 { V3_NVS_SEC1 } else { V2_NVS_SEC1 }
+    }
+
+    fn reenum_addr(&self) -> u16 {
+        if self.v3 { 0x3F02 } else { 0x7F02 }
+    }
+
+    fn wait_nvs_idle(&self) -> HostStep {
+        let st_addr = self.nvs_state_addr;
+        let pend_addr = self.nvs_pending_addr;
+        HostStep::hdmi_wait_cond(
+            "nvs_idle",
+            WaitCond::new(move |c, _| c.x[st_addr] == 0 && c.x[pend_addr] == 0),
+            10_000_000,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_sim<F>(
+        &self,
+        fw: &[u8],
+        flash_bytes: &[u8],
+        script: Vec<HostStep>,
+        check_forbidden_spi: bool,
+        allow_reenum: bool,
+        max_insns: u64,
+        hook: F,
+    ) -> Result<ProfileResult, EmuError>
+    where
+        F: FnMut(&mut crate::cpu::C51, &mut crate::periph::ChipModel),
+    {
+        let mut cfg = if self.v3 {
+            ChipModelConfig::v3(4)
+        } else {
+            ChipModelConfig::v2(4)
+        };
+        cfg.writable_flash = true;
+        cfg.reenum_flag_addr = Some(self.reenum_addr());
+        cfg.p2_pin_mask = 0xFF;
+        cfg.track_sfr_writes = true;
+        if self.has_mixer {
+            cfg.codec_i2c = Some(CodecI2cConfig {
+                respond: true,
+                stuck_scl_low: false,
+            });
+            cfg.p0_val = Some(0xCB);
+        }
+        let opts = ProfileOptions {
+            cfg,
+            max_insns: Some(max_insns),
+            check_forbidden_spi,
+            check_pin_mux: !allow_reenum,
+            check_canaries: !allow_reenum,
+            x3f02_canary: !allow_reenum && self.v3,
+            wait_for_idle_ring: allow_reenum,
+            ..ProfileOptions::default()
+        };
+        run_profile_with_hook(fw, flash_bytes, script, opts, hook)
+    }
+}
+
+fn encode_nvs_slot(seq: u32, policy: &[u8; 13], mixer: Option<&[u8; 9]>) -> [u8; 32] {
+    let mut rec = [0u8; 32];
+    rec[0] = b'N';
+    rec[1] = b'V';
+    rec[2] = 1;
+    rec[3] = if mixer.is_some() { 0x03 } else { 0x01 };
+    rec[4..8].copy_from_slice(&seq.to_le_bytes());
+    rec[8..21].copy_from_slice(policy);
+    if let Some(m) = mixer {
+        rec[21..30].copy_from_slice(m);
+    }
+    let crc = crc16_ccitt_false(&rec[..30]);
+    rec[30..32].copy_from_slice(&crc.to_le_bytes());
+    rec
+}
+
+fn make_nvs_flash(v3: bool) -> Vec<u8> {
+    let mut buf = vec![0xFFu8; 0x4_0000];
+    if v3 {
+        buf[0x01_8040..0x01_8050].copy_from_slice(b"9999888877776666");
+        for i in 0..V3_OSD0_LEN {
+            buf[V3_OSD0_ADDR + i] = (((i * 31) ^ 0x5A) & 0xFF) as u8;
+        }
+        for i in 0..V3_OSD1_LEN {
+            buf[V3_OSD1_ADDR + i] = (((i * 47) ^ 0xC3) & 0xFF) as u8;
+        }
+    } else {
+        buf[0x00_FC40..0x00_FC48].copy_from_slice(&[9, 8, 7, 6, 5, 4, 3, 2]);
+    }
+    for (i, byte) in buf.iter_mut().enumerate().take(0x1000usize) {
+        *byte = (((i * 17) ^ 0x3C) & 0xFF) as u8;
+    }
+    buf
+}
+
+fn flash_op_addr(cmd: &[u8]) -> Option<usize> {
+    if cmd.len() >= 4 {
+        Some((usize::from(cmd[1]) << 16) | (usize::from(cmd[2]) << 8) | usize::from(cmd[3]))
+    } else {
+        None
+    }
+}
+
+fn count_spi_wr_erase(log: &[(Vec<u8>, usize)]) -> usize {
+    log.iter()
+        .filter(|(cmd, _)| cmd.first().is_some_and(|op| SPI_WR_ERASE_OPS.contains(op)))
+        .count()
+}
+
+fn push_policy_sets(script: &mut Vec<HostStep>, numbered: bool, hid_if: u8, policy: &[u8; 13]) {
+    let keys: [u8; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 19, 20];
+    for (&k, &v) in keys.iter().zip(policy.iter()) {
+        script.extend(hid_cfg_steps(
+            &format!("pk_{k}"),
+            [0xA0, 0x03, k, v, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+    }
+}
+
+fn push_mixer_sets(script: &mut Vec<HostStep>, hid_if: u8, mixer: &[u8; 9]) {
+    for (p, &v) in mixer[..8].iter().enumerate() {
+        script.extend(hid_cfg_steps(
+            &format!("mx_{p}"),
+            [0xA0, 0x08, p as u8, v, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+    }
+}
+
+fn push_read_live_24(script: &mut Vec<HostStep>, prefix: &str, numbered: bool, hid_if: u8) {
+    for ofs in (0..24u8).step_by(4) {
+        script.extend(hid_cfg_steps(
+            &format!("{prefix}_{ofs}"),
+            [0xA0, 0x01, ofs, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+    }
+}
+
+fn assert_nvs_status(
+    res: &ProfileResult,
+    name: &str,
+    numbered: bool,
+    exp: [u8; 6],
+) -> Result<(), EmuError> {
+    let rep = hid_cfg_reply(res, name, numbered)?;
+    let want = [0xA0, 0x8B, exp[0], exp[1], exp[2], exp[3], exp[4], exp[5]];
+    if rep != want {
+        return Err(EmuError::Assertion(format!(
+            "{name}: got {}, want {}",
+            hex_str(rep),
+            hex_str(&want)
+        )));
+    }
+    Ok(())
+}
+
+fn check_nvs_save_reload_and_reset(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+    let numbered = ctx.v3;
+    let hid_if = ctx.hid_if;
+    let mscf_off = find_mscf(ctx.patched_code, ctx.v3)?;
+    let patched_def_body: [u8; 24] = ctx.patched_code[mscf_off + 22..mscf_off + 46]
+        .try_into()
+        .expect("24-byte body");
+
+    let saved_policy: [u8; 13] = [0, 2, 0, 4, 0, 0, 0, 72, 33, 64, 28, 0, 0];
+    let saved_mixer: [u8; 9] = [
+        3,
+        if ctx.has_uac_out { 3 } else { 1 },
+        0x40,
+        0x2A,
+        1,
+        0x90,
+        0xB8,
+        1,
+        1,
+    ];
+    let mut exp_saved_body = [0u8; 24];
+    exp_saved_body[0..11].copy_from_slice(&saved_policy[0..11]);
+    exp_saved_body[11..19].copy_from_slice(b"20260105");
+    exp_saved_body[19] = saved_policy[11];
+    exp_saved_body[20] = saved_policy[12];
+
+    let flash0 = make_nvs_flash(ctx.v3);
+    let mut s1 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    s1.extend(hid_cfg_steps(
+        "st_init",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.extend(hid_cfg_steps(
+        "bad_ff",
+        [0xA0, 0x0B, 0xFF, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.extend(hid_cfg_steps(
+        "bad_03",
+        [0xA0, 0x0B, 0x03, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    push_policy_sets(&mut s1, numbered, hid_if, &saved_policy);
+    if ctx.has_mixer {
+        push_mixer_sets(&mut s1, hid_if, &saved_mixer);
+    }
+    s1.extend(hid_cfg_steps(
+        "save1",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.push(ctx.wait_nvs_idle());
+    s1.extend(hid_cfg_steps(
+        "st_s1",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    // Multi-save in-sector append: slot 0 -> slot 1 -> slot 2 with 0 erases.
+    s1.extend(hid_cfg_steps(
+        "mut2",
+        [0xA0, 0x03, 0, 1, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.extend(hid_cfg_steps(
+        "save2",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.push(ctx.wait_nvs_idle());
+    s1.extend(hid_cfg_steps(
+        "st_s2",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.extend(hid_cfg_steps(
+        "mut3",
+        [0xA0, 0x03, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.extend(hid_cfg_steps(
+        "save3",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.push(ctx.wait_nvs_idle());
+    s1.extend(hid_cfg_steps(
+        "st_s3",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+
+    let res1 = ctx.run_sim(
+        ctx.patched_code,
+        &flash0,
+        s1,
+        false,
+        false,
+        25_000_000,
+        |_, _| {},
+    )?;
+    let mix_bit = if ctx.has_mixer { 0x08 } else { 0x00 };
+    assert_nvs_status(&res1, "st_init", numbered, [0, 0, 0x02, 0xFF, 0, 0])?;
+    assert_nvs_status(&res1, "bad_ff", numbered, [0, 5, 0, 0, 0, 1])?;
+    assert_nvs_status(&res1, "bad_03", numbered, [0, 5, 0, 0, 0, 1])?;
+    if hid_cfg_reply(&res1, "save1", numbered)?[2] != 1
+        || hid_cfg_reply(&res1, "save1", numbered)?[7] != 0
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: save1 reply mismatch",
+            ctx.target
+        )));
+    }
+    assert_nvs_status(&res1, "st_s1", numbered, [0, 0, 0x03 | mix_bit, 0, 1, 0])?;
+    assert_nvs_status(&res1, "st_s2", numbered, [0, 0, 0x03 | mix_bit, 1, 2, 0])?;
+    assert_nvs_status(&res1, "st_s3", numbered, [0, 0, 0x03 | mix_bit, 2, 3, 0])?;
+    if res1.model.se_count != 0 || res1.model.pp_count != 3 {
+        return Err(EmuError::Assertion(format!(
+            "{}: multi-save append counts se={} pp={} (want 0/3)",
+            ctx.target, res1.model.se_count, res1.model.pp_count
+        )));
+    }
+
+    // Boot 2: fresh C51 on resulting flash verifies reload, UVC defs, serial_override, and Reset.
+    let mut s2 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(100_000),
+    ];
+    s2.extend(hid_cfg_steps(
+        "info_nvs",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s2.extend(hid_cfg_steps(
+        "st_boot2",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    push_read_live_24(&mut s2, "live_nvs", numbered, hid_if);
+    for ofs in (0..24u8).step_by(4) {
+        s2.extend(hid_cfg_steps(
+            &format!("def_nvs_{ofs}"),
+            [0xA0, 0x02, ofs, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+    }
+    s2.push(HostStep::control_in(
+        "pu_sharp_def_nvs",
+        uvc_get(0x87, 0x08, 2, 0, 2, 0),
+    ));
+    if ctx.has_aspect {
+        s2.push(HostStep::control_in(
+            "pu_aspect_def_nvs",
+            uvc_get(0x87, 0x01, 2, 0, 2, 0),
+        ));
+    }
+    if ctx.has_mixer {
+        s2.extend(hid_cfg_steps(
+            "mix0_nvs",
+            [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+        s2.extend(hid_cfg_steps(
+            "mix1_nvs",
+            [0xA0, 0x07, 1, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+    }
+    if ctx.has_tx {
+        s2.extend(hid_cfg_steps(
+            "edid_ovr",
+            [0xA0, 0x05, 1, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+    }
+    if ctx.v3 {
+        s2.extend(hid_cfg_steps(
+            "tg_on",
+            [0xA0, 0x09, 1, 1, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+    }
+    s2.extend(hid_cfg_steps(
+        "nvs_reset",
+        [0xA0, 0x0B, 2, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s2.push(ctx.wait_nvs_idle());
+    s2.push(HostStep::wait(60_000));
+    s2.extend(hid_cfg_steps(
+        "st_rst",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s2.extend(hid_cfg_steps(
+        "info_rst",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    push_read_live_24(&mut s2, "live_rst", numbered, hid_if);
+    s2.push(HostStep::control_in(
+        "pu_sharp_def_rst",
+        uvc_get(0x87, 0x08, 2, 0, 2, 0),
+    ));
+    if ctx.has_aspect {
+        s2.push(HostStep::control_in(
+            "pu_aspect_def_rst",
+            uvc_get(0x87, 0x01, 2, 0, 2, 0),
+        ));
+    }
+    if ctx.has_mixer {
+        s2.extend(hid_cfg_steps(
+            "mix0_rst",
+            [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+        s2.extend(hid_cfg_steps(
+            "mix1_rst",
+            [0xA0, 0x07, 1, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+    }
+    if ctx.v3 {
+        s2.extend(hid_cfg_steps(
+            "tg_after_rst",
+            [0xA0, 0x09, 0, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+    }
+
+    let res2 = ctx.run_sim(
+        ctx.patched_code,
+        &res1.model.flash,
+        s2,
+        false,
+        false,
+        25_000_000,
+        |_, _| {},
+    )?;
+    if res2.first_bytes("str3")? != utf16_desc("20260105").as_slice() {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS reload clobbered MSCF serial_override",
+            ctx.target
+        )));
+    }
+    if hid_cfg_reply(&res2, "info_nvs", numbered)?[5] != 4 {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS boot cfg_source={}, want 4",
+            ctx.target,
+            hid_cfg_reply(&res2, "info_nvs", numbered)?[5]
+        )));
+    }
+    assert_nvs_status(&res2, "st_boot2", numbered, [0, 0, 0x03 | mix_bit, 2, 3, 0])?;
+    if read_24b_body(&res2, "live_nvs", numbered)? != exp_saved_body
+        || read_24b_body(&res2, "def_nvs", numbered)? != patched_def_body
+        || r16(res2.first_bytes("pu_sharp_def_nvs")?, 0) != 0
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS reload body/default/sharpness mismatch",
+            ctx.target
+        )));
+    }
+    if ctx.has_aspect && r16(res2.first_bytes("pu_aspect_def_nvs")?, 0) != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: V2 NVS reload pu_aspect_def != 0",
+            ctx.target
+        )));
+    }
+    if ctx.has_mixer {
+        let m0 = hid_cfg_reply(&res2, "mix0_nvs", true)?;
+        let m1 = hid_cfg_reply(&res2, "mix1_nvs", true)?;
+        if m0[3..6] != [saved_mixer[0], saved_mixer[1], saved_mixer[2]]
+            || (m0[6] & 0x03) != 0x03
+            || m1[3..6] != [saved_mixer[3], saved_mixer[5], saved_mixer[6]]
+        {
+            return Err(EmuError::Assertion(format!(
+                "{}: NVS reload mixer mismatch: {} / {}",
+                ctx.target,
+                hex_str(m0),
+                hex_str(m1)
+            )));
+        }
+    }
+
+    assert_nvs_status(&res2, "st_rst", numbered, [0, 0, 0x02, 0xFF, 0, 0])?;
+    if hid_cfg_reply(&res2, "info_rst", numbered)?[5] != 0
+        || read_24b_body(&res2, "live_rst", numbered)? != patched_def_body
+        || r16(res2.first_bytes("pu_sharp_def_rst")?, 0) != 1
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS Reset live/source/sharpness restore mismatch",
+            ctx.target
+        )));
+    }
+    if ctx.has_aspect && r16(res2.first_bytes("pu_aspect_def_rst")?, 0) != 1 {
+        return Err(EmuError::Assertion(format!(
+            "{}: V2 NVS Reset pu_aspect_def != 1",
+            ctx.target
+        )));
+    }
+    if ctx.has_mixer {
+        let m0 = hid_cfg_reply(&res2, "mix0_rst", true)?;
+        let m1 = hid_cfg_reply(&res2, "mix1_rst", true)?;
+        if m0[3..6] != [0, 0, 128] || (m0[6] & 0x03) != 0 || m1[3..6] != [0x23, 0xC3, 0xE8] {
+            return Err(EmuError::Assertion(format!(
+                "{}: NVS Reset mixer restore mismatch: {} / {}",
+                ctx.target,
+                hex_str(m0),
+                hex_str(m1)
+            )));
+        }
+    }
+    if ctx.v3 {
+        let tg = hid_cfg_reply(&res2, "tg_after_rst", true)?;
+        if tg[0..4] != [0xA0, 0x89, 0, 0] || tg[7] != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{}: V3 NVS Reset did not clear testgen_mode: {}",
+                ctx.target,
+                hex_str(tg)
+            )));
+        }
+    }
+    if !res2.model.flash[ctx.sec0()..ctx.sec0() + NVS_SEC_LEN]
+        .iter()
+        .all(|&b| b == 0xFF)
+        || !res2.model.flash[ctx.sec1()..ctx.sec1() + NVS_SEC_LEN]
+            .iter()
+            .all(|&b| b == 0xFF)
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS Reset did not erase both NVS sectors to 0xFF",
+            ctx.target
+        )));
+    }
+
+    // Boot 3: verify reboot after Reset boots to factory defaults (has_saved=0, cfg_source=0).
+    let mut s3 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    s3.extend(hid_cfg_steps(
+        "info3",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s3.extend(hid_cfg_steps(
+        "st3",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    push_read_live_24(&mut s3, "live3", numbered, hid_if);
+
+    let res3 = ctx.run_sim(
+        ctx.patched_code,
+        &res2.model.flash,
+        s3,
+        true,
+        false,
+        15_000_000,
+        |_, _| {},
+    )?;
+    if hid_cfg_reply(&res3, "info3", numbered)?[5] != 0
+        || read_24b_body(&res3, "live3", numbered)? != patched_def_body
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: post-reset reboot did not load MSCF defaults",
+            ctx.target
+        )));
+    }
+    assert_nvs_status(&res3, "st3", numbered, [0, 0, 0x02, 0xFF, 0, 0])?;
+    Ok(())
+}
+
+fn check_nvs_rollover_and_power_cut(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+    let numbered = ctx.v3;
+    let hid_if = ctx.hid_if;
+    let mix_bit = if ctx.has_mixer { 0x08 } else { 0x00 };
+
+    let mut flash_128 = make_nvs_flash(ctx.v3);
+    let seed_pol: [u8; 13] = [0, 1, 0, 2, 0, 0, 0, 51, 52, 53, 54, 0, 0];
+    let seed_mix: [u8; 9] = [1, 0, 128, 20, 0, 195, 240, 0, 0];
+    for slot in 0..128usize {
+        let mut pol = seed_pol;
+        pol[7] = (40 + (slot % 40)) as u8;
+        let rec = encode_nvs_slot(
+            (slot + 1) as u32,
+            &pol,
+            if ctx.has_mixer { Some(&seed_mix) } else { None },
+        );
+        let ofs = ctx.sec0() + slot * 32;
+        flash_128[ofs..ofs + 32].copy_from_slice(&rec);
+    }
+
+    let roll_pol: [u8; 13] = [
+        1,
+        2,
+        1,
+        3,
+        1,
+        u8::from(ctx.has_spdif),
+        1,
+        65,
+        45,
+        55,
+        40,
+        u8::from(ctx.has_aspect),
+        1,
+    ];
+    let roll_mix: [u8; 9] = [2, 1, 0x60, 0x1F, 1, 0xA8, 0xCC, 0, 1];
+    let exp_roll_rec = encode_nvs_slot(
+        129,
+        &roll_pol,
+        if ctx.has_mixer { Some(&roll_mix) } else { None },
+    );
+
+    let build_rollover_script = || {
+        let mut sc = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::wait(60_000),
+        ];
+        sc.extend(hid_cfg_steps(
+            "st_pre",
+            [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        push_policy_sets(&mut sc, numbered, hid_if, &roll_pol);
+        if ctx.has_mixer {
+            push_mixer_sets(&mut sc, hid_if, &roll_mix);
+        }
+        sc.extend(hid_cfg_steps(
+            "save_129",
+            [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        sc.push(ctx.wait_nvs_idle());
+        sc.extend(hid_cfg_steps(
+            "st_post",
+            [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        sc
+    };
+
+    // 1. Clean 128-slot ping-pong rollover: Sector 1 slot 0 written BEFORE Sector 0 erased.
+    let res_roll = ctx.run_sim(
+        ctx.code,
+        &flash_128,
+        build_rollover_script(),
+        false,
+        false,
+        25_000_000,
+        |_, _| {},
+    )?;
+    assert_nvs_status(
+        &res_roll,
+        "st_pre",
+        numbered,
+        [0, 0, 0x03 | mix_bit, 127, 128, 0],
+    )?;
+    assert_nvs_status(
+        &res_roll,
+        "st_post",
+        numbered,
+        [0, 0, 0x07 | mix_bit, 0, 129, 0],
+    )?;
+
+    let idx_pp_sec1 = res_roll
+        .model
+        .flash_log
+        .iter()
+        .position(|(cmd, _)| cmd.first() == Some(&0x02) && flash_op_addr(cmd) == Some(ctx.sec1()))
+        .ok_or_else(|| EmuError::Assertion(format!("{}: missing 0x02 at sec1", ctx.target)))?;
+    let idx_se_sec0 = res_roll
+        .model
+        .flash_log
+        .iter()
+        .position(|(cmd, _)| cmd.first() == Some(&0x20) && flash_op_addr(cmd) == Some(ctx.sec0()))
+        .ok_or_else(|| EmuError::Assertion(format!("{}: missing 0x20 at sec0", ctx.target)))?;
+    if idx_pp_sec1 >= idx_se_sec0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: rollover erased sec0 ({idx_se_sec0}) before committing sec1 ({idx_pp_sec1})",
+            ctx.target
+        )));
+    }
+    if res_roll
+        .model
+        .spi_ops
+        .iter()
+        .any(|&(op, _)| matches!(op, 0x52 | 0xD8 | 0xC7 | 0x60))
+        || res_roll.model.se_count != 1
+        || res_roll.model.pp_count != 1
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: rollover used forbidden erase or bad counts (se={}, pp={})",
+            ctx.target, res_roll.model.se_count, res_roll.model.pp_count
+        )));
+    }
+    if !res_roll.model.flash[ctx.sec0()..ctx.sec0() + NVS_SEC_LEN]
+        .iter()
+        .all(|&b| b == 0xFF)
+        || res_roll.model.flash[ctx.sec1()..ctx.sec1() + 32] != exp_roll_rec
+        || res_roll.model.flash[..ctx.sec0()] != flash_128[..ctx.sec0()]
+        || res_roll.model.flash[ctx.sec1() + NVS_SEC_LEN..] != flash_128[ctx.sec1() + NVS_SEC_LEN..]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: rollover modified adjacent FW/serial/OSD regions or bad sec0/sec1 contents",
+            ctx.target
+        )));
+    }
+
+    // 2. Power-cut during Sector 0 erase (0x20 #1): Sector 1 slot 0 (seq=129) survives and boots.
+    let res_cut = ctx.run_sim(
+        ctx.code,
+        &flash_128,
+        build_rollover_script(),
+        false,
+        false,
+        25_000_000,
+        |_, m| {
+            m.power_cut_on_spi_op = Some((0x20, 1));
+        },
+    )?;
+    if !res_cut.model.power_cut_triggered {
+        return Err(EmuError::Assertion(format!(
+            "{}: rollover erase power-cut hook did not trigger",
+            ctx.target
+        )));
+    }
+    if res_cut.model.flash[ctx.sec1()..ctx.sec1() + 32] != exp_roll_rec {
+        return Err(EmuError::Assertion(format!(
+            "{}: seq=129 was not committed to sec1 before erase power-cut",
+            ctx.target
+        )));
+    }
+    let mut s_reboot_cut = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    s_reboot_cut.extend(hid_cfg_steps(
+        "info_cut",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_reboot_cut.extend(hid_cfg_steps(
+        "st_cut",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    push_read_live_24(&mut s_reboot_cut, "live_cut", numbered, hid_if);
+    s_reboot_cut.push(HostStep::control_in(
+        "sharp_def_cut",
+        uvc_get(0x87, 0x08, 2, 0, 2, 0),
+    ));
+    if ctx.has_aspect {
+        s_reboot_cut.push(HostStep::control_in(
+            "aspect_def_cut",
+            uvc_get(0x87, 0x01, 2, 0, 2, 0),
+        ));
+    }
+    if ctx.has_mixer {
+        s_reboot_cut.extend(hid_cfg_steps(
+            "mix0_cut",
+            [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+    }
+    let res_rec_boot = ctx.run_sim(
+        ctx.code,
+        &res_cut.model.flash,
+        s_reboot_cut,
+        true,
+        false,
+        15_000_000,
+        |_, _| {},
+    )?;
+    if hid_cfg_reply(&res_rec_boot, "info_cut", numbered)?[5] != 4 {
+        return Err(EmuError::Assertion(format!(
+            "{}: post-power-cut boot did not load FlashNvs (src={})",
+            ctx.target,
+            hid_cfg_reply(&res_rec_boot, "info_cut", numbered)?[5]
+        )));
+    }
+    assert_nvs_status(
+        &res_rec_boot,
+        "st_cut",
+        numbered,
+        [0, 0, 0x07 | mix_bit, 0, 129, 0],
+    )?;
+    let live_cut = read_24b_body(&res_rec_boot, "live_cut", numbered)?;
+    if live_cut[..11] != roll_pol[..11]
+        || live_cut[19] != roll_pol[11]
+        || live_cut[20] != roll_pol[12]
+        || r16(res_rec_boot.first_bytes("sharp_def_cut")?, 0) != 1
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: post-power-cut boot restored wrong payload",
+            ctx.target
+        )));
+    }
+    if ctx.has_aspect && r16(res_rec_boot.first_bytes("aspect_def_cut")?, 0) != 1 {
+        return Err(EmuError::Assertion(format!(
+            "{}: post-power-cut V2 pu_aspect_def != 1",
+            ctx.target
+        )));
+    }
+    if ctx.has_mixer {
+        let m0 = hid_cfg_reply(&res_rec_boot, "mix0_cut", true)?;
+        if m0[3..6] != [roll_mix[0], roll_mix[1], roll_mix[2]] {
+            return Err(EmuError::Assertion(format!(
+                "{}: post-power-cut mixer mismatch: {}",
+                ctx.target,
+                hex_str(m0)
+            )));
+        }
+    }
+
+    // 3. Torn/corrupt non-0xFF slot (even with [0..1]==0xFF) + power-cut during 0x02 write.
+    let mut flash_torn = make_nvs_flash(ctx.v3);
+    let slot0_rec = encode_nvs_slot(
+        1,
+        &seed_pol,
+        if ctx.has_mixer { Some(&seed_mix) } else { None },
+    );
+    flash_torn[ctx.sec0()..ctx.sec0() + 32].copy_from_slice(&slot0_rec);
+    // Dirty slot 1 with [0..1] == 0xFF, 0xFF and non-0xFF tail bytes.
+    flash_torn[ctx.sec0() + 32 + 2] = 0xAA;
+    flash_torn[ctx.sec0() + 32 + 15] = 0x55;
+
+    let mut s_torn = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    s_torn.extend(hid_cfg_steps(
+        "st_torn0",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_torn.extend(hid_cfg_steps(
+        "mut_s2",
+        [0xA0, 0x03, 0, 1, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_torn.extend(hid_cfg_steps(
+        "save_s2",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_torn.push(ctx.wait_nvs_idle());
+    s_torn.extend(hid_cfg_steps(
+        "st_torn1",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    let res_torn = ctx.run_sim(
+        ctx.code,
+        &flash_torn,
+        s_torn,
+        false,
+        false,
+        20_000_000,
+        |_, _| {},
+    )?;
+    assert_nvs_status(
+        &res_torn,
+        "st_torn0",
+        numbered,
+        [0, 0, 0x03 | mix_bit, 0, 1, 0],
+    )?;
+    assert_nvs_status(
+        &res_torn,
+        "st_torn1",
+        numbered,
+        [0, 0, 0x03 | mix_bit, 2, 2, 0],
+    )?;
+
+    // Power-cut mid-write (0x02 #1) into slot 3: next boot falls back to slot 2 and saves at slot 4.
+    let mut s_wr_cut = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    s_wr_cut.extend(hid_cfg_steps(
+        "s_mut3",
+        [0xA0, 0x03, 1, 2, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_wr_cut.extend(hid_cfg_steps(
+        "save_cut_wr",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_wr_cut.push(ctx.wait_nvs_idle());
+    let res_wr_cut = ctx.run_sim(
+        ctx.code,
+        &res_torn.model.flash,
+        s_wr_cut,
+        false,
+        false,
+        20_000_000,
+        |_, m| {
+            m.power_cut_on_spi_op = Some((0x02, 1));
+        },
+    )?;
+    if !res_wr_cut.model.power_cut_triggered {
+        return Err(EmuError::Assertion(format!(
+            "{}: write power-cut hook did not trigger",
+            ctx.target
+        )));
+    }
+    let mut s_post_wrcut = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    s_post_wrcut.extend(hid_cfg_steps(
+        "st_wrcut_boot",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_post_wrcut.extend(hid_cfg_steps(
+        "save_slot4",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_post_wrcut.push(ctx.wait_nvs_idle());
+    s_post_wrcut.extend(hid_cfg_steps(
+        "st_slot4",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    let res_post_wrcut = ctx.run_sim(
+        ctx.code,
+        &res_wr_cut.model.flash,
+        s_post_wrcut,
+        false,
+        false,
+        20_000_000,
+        |_, _| {},
+    )?;
+    assert_nvs_status(
+        &res_post_wrcut,
+        "st_wrcut_boot",
+        numbered,
+        [0, 0, 0x03 | mix_bit, 2, 2, 0],
+    )?;
+    assert_nvs_status(
+        &res_post_wrcut,
+        "st_slot4",
+        numbered,
+        [0, 0, 0x03 | mix_bit, 4, 3, 0],
+    )?;
+    Ok(())
+}
+
+fn check_nvs_undersized_flash(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+    let numbered = ctx.v3;
+    let hid_if = ctx.hid_if;
+    let bad_jedecs: &[[u8; 3]] = if ctx.v3 {
+        &[[0xEF, 0x40, 0x10], [0xEF, 0x40, 0x11]]
+    } else {
+        &[[0xEF, 0x40, 0x10]]
+    };
+
+    let mut flash = make_nvs_flash(ctx.v3);
+    let rec = encode_nvs_slot(1, &[1, 2, 1, 3, 1, 0, 1, 60, 40, 55, 45, 0, 1], None);
+    flash[ctx.sec0()..ctx.sec0() + 32].copy_from_slice(&rec);
+
+    for &jedec in bad_jedecs {
+        let mut sc = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::wait(60_000),
+        ];
+        sc.extend(hid_cfg_steps(
+            "info_small",
+            [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        sc.extend(hid_cfg_steps(
+            "st_small",
+            [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        sc.extend(hid_cfg_steps(
+            "save_small",
+            [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        sc.extend(hid_cfg_steps(
+            "rst_small",
+            [0xA0, 0x0B, 2, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+
+        let res = ctx.run_sim(ctx.code, &flash, sc, true, false, 15_000_000, |_, m| {
+            m.jedec_id = Some(jedec);
+        })?;
+        if hid_cfg_reply(&res, "info_small", numbered)?[5] != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{}: undersized JEDEC {jedec:02X?} loaded NVS instead of MSCF defaults",
+                ctx.target
+            )));
+        }
+        assert_nvs_status(&res, "st_small", numbered, [0, 0, 0, 0xFF, 0, 0])?;
+        assert_nvs_status(&res, "save_small", numbered, [0, 2, 0, 0, 0, 3])?;
+        assert_nvs_status(&res, "rst_small", numbered, [0, 2, 0, 0, 0, 3])?;
+        if count_spi_wr_erase(&res.model.flash_log) != 0 || res.model.flash != flash {
+            return Err(EmuError::Assertion(format!(
+                "{}: undersized JEDEC {jedec:02X?} emitted SPI writes/erases",
+                ctx.target
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_nvs_codec_busy(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+    let busy_addr = sym_u16(ctx.syms, "_codec_i2c_busy")?;
+    let hid_if = ctx.hid_if;
+    let flash = make_nvs_flash(ctx.v3);
+
+    // 1. Defer while codec_i2c_busy != 0, then complete once cleared.
+    let busy_wr_ops = Arc::new(Mutex::new(None::<(usize, usize)>));
+    let busy_wr_ops_cap = Arc::clone(&busy_wr_ops);
+    let mut s_defer = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(100_000),
+    ];
+    s_defer.extend(hid_cfg_steps(
+        "mut0",
+        [0xA0, 0x03, 0, 1, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    s_defer.push(HostStep::poke_xram(busy_addr as u16, 1));
+    s_defer.extend(hid_cfg_steps(
+        "save_busy",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    s_defer.extend(hid_cfg_steps(
+        "save_dup",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    s_defer.push(HostStep::wait(5_000));
+    s_defer.push(HostStep::hdmi_wait_cond(
+        "chk_no_spi",
+        WaitCond::new(move |_c, m| {
+            *busy_wr_ops_cap.lock().expect("lock") = Some((m.pp_count, m.se_count));
+            true
+        }),
+        10_000,
+    ));
+    s_defer.extend(hid_cfg_steps(
+        "st_waiting",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    s_defer.push(HostStep::poke_xram(busy_addr as u16, 0));
+    s_defer.push(ctx.wait_nvs_idle());
+    s_defer.extend(hid_cfg_steps(
+        "st_done",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+
+    let res_defer = ctx.run_sim(
+        ctx.code,
+        &flash,
+        s_defer,
+        false,
+        false,
+        20_000_000,
+        |_, _| {},
+    )?;
+    if hid_cfg_reply(&res_defer, "save_busy", true)?[2] != 1
+        || hid_cfg_reply(&res_defer, "save_busy", true)?[7] != 0
+        || hid_cfg_reply(&res_defer, "save_dup", true)?[7] != 2
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: codec busy pending/duplicate reply mismatch",
+            ctx.target
+        )));
+    }
+    assert_nvs_status(&res_defer, "st_waiting", true, [1, 0, 0x02, 0xFF, 0, 0])?;
+    if *busy_wr_ops.lock().expect("lock") != Some((0, 0)) {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS wrote/erased SPI while codec_i2c_busy != 0",
+            ctx.target
+        )));
+    }
+    assert_nvs_status(&res_defer, "st_done", true, [0, 0, 0x0B, 0, 1, 0])?;
+
+    // 2. Persistent codec_i2c_busy != 0 times out cleanly with last_err=3 and 0 SPI writes.
+    let mut s_to = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(100_000),
+    ];
+    s_to.push(HostStep::poke_xram(busy_addr as u16, 1));
+    s_to.extend(hid_cfg_steps(
+        "save_to",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+    s_to.push(ctx.wait_nvs_idle());
+    s_to.extend(hid_cfg_steps(
+        "st_to",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        true,
+        hid_if,
+    ));
+
+    let res_to = ctx.run_sim(ctx.code, &flash, s_to, true, false, 30_000_000, |_, _| {})?;
+    assert_nvs_status(&res_to, "st_to", true, [0, 3, 0x02, 0xFF, 0, 0])?;
+    if count_spi_wr_erase(&res_to.model.flash_log) != 0 || res_to.model.flash != flash {
+        return Err(EmuError::Assertion(format!(
+            "{}: codec busy timeout emitted SPI writes",
+            ctx.target
+        )));
+    }
+    Ok(())
+}
+
+fn check_nvs_recovery_and_security(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+    let numbered = ctx.v3;
+    let hid_if = ctx.hid_if;
+    let mix_bit = if ctx.has_mixer { 0x08 } else { 0x00 };
+    let flash = make_nvs_flash(ctx.v3);
+    let saved_pol: [u8; 13] = [
+        1,
+        2,
+        1,
+        3,
+        1,
+        u8::from(ctx.has_spdif),
+        0,
+        77,
+        44,
+        55,
+        33,
+        u8::from(ctx.has_aspect),
+        1,
+    ];
+    let saved_mix: [u8; 9] = [2, 1, 0x55, 0x20, 1, 0xA0, 0xC0, 1, 1];
+
+    let norm_spi_set = |name: &str, p8: [u8; 8]| -> HostStep {
+        let pkt = if numbered {
+            let mut v = vec![0x01];
+            v.extend_from_slice(&p8);
+            v
+        } else {
+            p8.to_vec()
+        };
+        let (setup, data) = hid_set(0x0301, hid_if, &pkt);
+        HostStep::control_out(name, setup, data)
+    };
+    let fc_step = |name: &str, iface: u8, enter: u8| -> HostStep {
+        let wval = if iface == 0 || numbered {
+            0x0301
+        } else {
+            0x0300
+        };
+        let pkt = if iface == 0 || numbered {
+            vec![1, 0xFC, enter, 0, 0, 0, 0, 0, 0]
+        } else {
+            vec![0xFC, enter, 0, 0, 0, 0, 0, 0]
+        };
+        let (setup, data) = hid_set(wval, iface, &pkt);
+        HostStep::control_out(name, setup, data)
+    };
+
+    let busy_logs = Arc::new(Mutex::new((0usize, 0usize)));
+    let busy_logs_b = Arc::clone(&busy_logs);
+    let busy_logs_a = Arc::clone(&busy_logs);
+
+    let mut sc = vec![
+        HostStep::control_in("dev0", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr0",
+            [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("set_cfg0", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    push_policy_sets(&mut sc, numbered, hid_if, &saved_pol);
+    if ctx.has_mixer {
+        push_mixer_sets(&mut sc, hid_if, &saved_mix);
+    }
+    sc.extend(hid_cfg_steps(
+        "save_norm",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    sc.push(ctx.wait_nvs_idle());
+    sc.push(HostStep::hdmi_wait_cond(
+        "nvs_busy_log0",
+        WaitCond::new(move |_c, m| {
+            busy_logs_b.lock().expect("lock").0 = m.flash_log.len();
+            true
+        }),
+        10_000,
+    ));
+    sc.push(HostStep::poke_xram(ctx.nvs_state_addr as u16, 2));
+    sc.push(norm_spi_set(
+        "stall_f5_busy",
+        [0xF5, 0x00, 0x00, 0x00, 0, 0, 0, 0],
+    ));
+    sc.push(norm_spi_set(
+        "stall_f7_busy",
+        [0xF7, 0x00, 0x00, 0x00, 0, 0, 0, 0],
+    ));
+    sc.push(norm_spi_set("s_f4_busy", [0xF4, 0, 0, 0, 0, 0, 0, 0]));
+    sc.push(HostStep::control_in(
+        "g_f4_busy",
+        hid_get(0x0301, hid_if, if numbered { 9 } else { 8 }),
+    ));
+    sc.push(HostStep::hdmi_wait_cond(
+        "nvs_busy_log1",
+        WaitCond::new(move |_c, m| {
+            busy_logs_a.lock().expect("lock").1 = m.flash_log.len();
+            true
+        }),
+        10_000,
+    ));
+    sc.push(HostStep::poke_xram(ctx.nvs_state_addr as u16, 0));
+    sc.push(norm_spi_set(
+        "stall_34",
+        [0x34, 0x00, 0x10, 0x00, 0x11, 0x22, 0x33, 0x44],
+    ));
+    sc.push(norm_spi_set(
+        "stall_f6",
+        [0xF6, 0x00, 0x10, 0x00, 0x5A, 0, 0, 0],
+    ));
+    sc.push(norm_spi_set(
+        "stall_fb",
+        [0xFB, 0x00, 0x10, 0x00, 0, 0, 0, 0],
+    ));
+    sc.push(norm_spi_set("stall_fe", [0xFE, 0, 0, 0, 0, 0, 0, 0]));
+    sc.push(norm_spi_set("stall_ff", [0xFF, 0, 0, 0, 0, 0, 0, 0]));
+    sc.push(fc_step("fc_enter", hid_if, 1));
+    sc.push(HostStep::wait_reenum(2));
+    sc.push(HostStep::control_in("dev_rec", gd(1, 0, 18, 0)));
+    sc.push(HostStep::control_in(
+        "set_addr_rec",
+        [0x00, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00],
+    ));
+    sc.push(HostStep::control_in(
+        "set_cfg_rec",
+        [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+    ));
+    sc.extend(hid_cfg_steps(
+        "info_rec",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    sc.extend(hid_cfg_steps(
+        "st_rec",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    sc.extend(hid_cfg_steps(
+        "save_rec",
+        [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    sc.extend(hid_cfg_steps(
+        "rst_rec",
+        [0xA0, 0x0B, 2, 0, 0, 0, 0, 0],
+        true,
+        0,
+    ));
+    sc.push(fc_step("fc_exit", 0, 0));
+    sc.push(HostStep::wait_reenum(3));
+    sc.push(HostStep::control_in("dev_exit", gd(1, 0, 18, 0)));
+    sc.push(HostStep::control_in(
+        "set_addr_exit",
+        [0x00, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00],
+    ));
+    sc.push(HostStep::control_in(
+        "set_cfg_exit",
+        [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+    ));
+    sc.push(HostStep::wait(60_000));
+    sc.extend(hid_cfg_steps(
+        "info_exit",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    sc.extend(hid_cfg_steps(
+        "st_exit",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    push_read_live_24(&mut sc, "live_exit", numbered, hid_if);
+    if ctx.has_mixer {
+        sc.extend(hid_cfg_steps(
+            "mix0_exit",
+            [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+    }
+
+    let res = ctx.run_sim(ctx.code, &flash, sc, false, true, 60_000_000, |_, _| {})?;
+    for k in [
+        "stall_f5_busy",
+        "stall_f7_busy",
+        "stall_34",
+        "stall_f6",
+        "stall_fb",
+        "stall_fe",
+        "stall_ff",
+    ] {
+        if !res.first(k)?.outcome.is_stall() {
+            return Err(EmuError::Assertion(format!(
+                "{}: normal-mode {k} did not STALL",
+                ctx.target
+            )));
+        }
+    }
+    let exp_f4_busy: &[u8] = if numbered {
+        &[0x01, 0xF4, 0, 0, 0, 0, 0, 0, 0]
+    } else {
+        &[0xF4, 0xF4, 0, 0, 0, 0, 0, 0]
+    };
+    if res.first_bytes("g_f4_busy")? != exp_f4_busy {
+        return Err(EmuError::Assertion(format!(
+            "{}: 0xF4 while nvs_state=BUSY returned {}, want {}",
+            ctx.target,
+            hex_str(res.first_bytes("g_f4_busy")?),
+            hex_str(exp_f4_busy)
+        )));
+    }
+    let (log0, log1) = *busy_logs.lock().expect("lock");
+    if log0 != log1 {
+        return Err(EmuError::Assertion(format!(
+            "{}: HID SPI commands touched SPI while nvs_state=BUSY ({log0} -> {log1})",
+            ctx.target
+        )));
+    }
+    if hid_cfg_reply(&res, "info_rec", true)?[5] != 3
+        || hid_cfg_reply(&res, "st_rec", true)?[7] != 0
+        || hid_cfg_reply(&res, "save_rec", true)?[7] != 4
+        || hid_cfg_reply(&res, "rst_rec", true)?[7] != 4
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: recovery 0xA0 0x0B rejection mismatch",
+            ctx.target
+        )));
+    }
+    if res.model.pp_count != 1 || res.model.se_count != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: recovery 0xA0 0x0B caused unexpected flash ops pp={} se={}",
+            ctx.target, res.model.pp_count, res.model.se_count
+        )));
+    }
+    if hid_cfg_reply(&res, "info_exit", numbered)?[5] != 4 {
+        return Err(EmuError::Assertion(format!(
+            "{}: exiting recovery did not reload FlashNvs (src={})",
+            ctx.target,
+            hid_cfg_reply(&res, "info_exit", numbered)?[5]
+        )));
+    }
+    assert_nvs_status(&res, "st_exit", numbered, [0, 0, 0x03 | mix_bit, 0, 1, 0])?;
+    let live_exit = read_24b_body(&res, "live_exit", numbered)?;
+    if live_exit[..11] != saved_pol[..11]
+        || live_exit[19] != saved_pol[11]
+        || live_exit[20] != saved_pol[12]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: exiting recovery restored wrong NVS policy body",
+            ctx.target
+        )));
+    }
+    if ctx.has_mixer {
+        let m0 = hid_cfg_reply(&res, "mix0_exit", true)?;
+        if m0[3..6] != [saved_mix[0], saved_mix[1], saved_mix[2]] {
+            return Err(EmuError::Assertion(format!(
+                "{}: exiting recovery restored wrong mixer state: {}",
+                ctx.target,
+                hex_str(m0)
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_nvs_cap_clamping(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+    if ctx.has_spdif && ctx.has_aspect && (!ctx.has_mixer || ctx.has_uac_out) {
+        return Ok(());
+    }
+    let numbered = ctx.v3;
+    let hid_if = ctx.hid_if;
+    let mut flash = make_nvs_flash(ctx.v3);
+    let mut pol: [u8; 13] = [0, 0, 0, 0, 0, 0, 0, 50, 50, 50, 50, 0, 0];
+    if !ctx.has_spdif {
+        pol[5] = 1;
+    }
+    if !ctx.has_aspect {
+        pol[11] = 1;
+    }
+    let mix = [0, 2, 128, 35, 0, 195, 232, 0, 1];
+    let rec = encode_nvs_slot(1, &pol, if ctx.has_mixer { Some(&mix) } else { None });
+    flash[ctx.sec0()..ctx.sec0() + 32].copy_from_slice(&rec);
+
+    let mut sc = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    sc.extend(hid_cfg_steps(
+        "live4",
+        [0xA0, 0x01, 4, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    sc.extend(hid_cfg_steps(
+        "live16",
+        [0xA0, 0x01, 16, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    if ctx.has_mixer {
+        sc.extend(hid_cfg_steps(
+            "mix0",
+            [0xA0, 0x07, 0, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+    }
+
+    let res = ctx.run_sim(ctx.code, &flash, sc, true, false, 15_000_000, |_, _| {})?;
+    let live4 = hid_cfg_reply(&res, "live4", numbered)?;
+    let live16 = hid_cfg_reply(&res, "live16", numbered)?;
+    if !ctx.has_spdif && live4[4] != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS boot failed to clamp unsupported spdif_out_mode=1 to 0 (got {})",
+            ctx.target, live4[4]
+        )));
+    }
+    if !ctx.has_aspect && live16[6] != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS boot failed to clamp unsupported aspect_mode=1 to 0 (got {})",
+            ctx.target, live16[6]
+        )));
+    }
+    if ctx.has_mixer && !ctx.has_uac_out {
+        let m0 = hid_cfg_reply(&res, "mix0", true)?;
+        if m0[4] != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{}: NVS boot failed to clamp unsupported monitor_src=2 to 0 (got {})",
+                ctx.target, m0[4]
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_spi_nvs_persistence(
+    code: &[u8],
+    patched_code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+    cap_flags: u8,
+) -> Result<(), EmuError> {
+    if (cap_flags & 0x10) == 0 {
+        return Err(EmuError::Assertion(format!(
+            "{target}: MS_CAP_FLASH_SAVE (0x10) missing in cap_flags=0x{cap_flags:02X}"
+        )));
+    }
+    let ctx = NvsCtx {
+        code,
+        patched_code,
+        syms,
+        target,
+        v3,
+        has_tx: (cap_flags & 0x01) != 0,
+        has_spdif: (cap_flags & 0x02) != 0,
+        has_aspect: (cap_flags & 0x80) != 0,
+        has_mixer: v3 && (cap_flags & 0x04) != 0,
+        has_uac_out: syms.contains_key("_alt_aud_out"),
+        hid_if: normal_hid_if(syms),
+        nvs_state_addr: sym_u16(syms, "_nvs_state")?,
+        nvs_pending_addr: sym_u16(syms, "_nvs_pending_op")?,
+    };
+
+    check_nvs_save_reload_and_reset(&ctx)?;
+    check_nvs_rollover_and_power_cut(&ctx)?;
+    check_nvs_undersized_flash(&ctx)?;
+    check_nvs_cap_clamping(&ctx)?;
+    if ctx.has_mixer {
+        check_nvs_codec_busy(&ctx)?;
+    }
+    check_nvs_recovery_and_security(&ctx)?;
+    Ok(())
+}
+
 pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     if crc16_ccitt_false(b"123456789") != 0x29B1 {
         return Err(EmuError::Assertion(
@@ -5186,9 +6762,17 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     check_uvc_pu_backlight_aspect(&code, &patched_code, &syms, &args.target, args.v3)?;
     let spi_uid_ok =
         check_spi_uid_iserial(&code, &patched_code, &args.target, args.v3, v3_uac_mode)?;
+    check_spi_nvs_persistence(
+        &code,
+        &patched_code,
+        &syms,
+        &args.target,
+        args.v3,
+        cap_flags,
+    )?;
 
     let mut extra = String::from(
-        ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK, wave4b_dwc3(Emu1..4)=OK, hdcp_avmute_tm=OK, pu_aspect(CS01)=OK",
+        ", wave3a(edid_0xA0_05+telemetry_vsync+1080i_540)=OK, wave3b(hdr_drm_0x87+deint_k20)=OK, wave4b_dwc3(Emu1..4)=OK, hdcp_avmute_tm=OK, pu_aspect(CS01)=OK, spi_nvs(save/reload+128slot_rollover+power_cut+torn+undersize+reset+rec_exit)=OK",
     );
     if spi_uid_ok {
         extra.push_str(", spi_uid(0x4B+hex32+prio+bad_fb)=OK");

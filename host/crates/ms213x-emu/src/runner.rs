@@ -388,6 +388,9 @@ where
         if let Some(err) = model.error.take() {
             return Err(EmuError::Assertion(err));
         }
+        if model.power_cut_triggered {
+            break;
+        }
 
         if model.cold_reset_triggered.is_some()
             && !model.wait_cold_reset
@@ -404,7 +407,7 @@ where
                 && !model.wait_cold_reset
                 && model.evq.is_empty()
                 && !model.pending_nrdy
-                && (model.rega.get(&0xC40C).copied().unwrap_or(0) & 0xFFFC) == 0
+                && (model.rega_c40c_gevntcount & 0xFFFC) == 0
         } else {
             model.results.len() == script_len
                 && !model.has_active_transfer()
@@ -427,7 +430,7 @@ where
     }
 
     if opts.check_invariants {
-        if model.results.len() != script_len {
+        if !model.power_cut_triggered && model.results.len() != script_len {
             let last = model.results.last().map(|r| r.name.as_str());
             return Err(EmuError::Assertion(format!(
                 "only {}/{} steps completed (last={last:?})",
@@ -476,7 +479,7 @@ where
                 )));
             }
         }
-        if opts.check_pin_mux && (cpu.x[0xF01F] & 0x10) != 0x10 {
+        if !model.power_cut_triggered && opts.check_pin_mux && (cpu.x[0xF01F] & 0x10) != 0x10 {
             return Err(EmuError::Assertion(format!(
                 "PIN_MUX (0xF01F) bit 4 not high at idle: 0x{:02X}",
                 cpu.x[0xF01F]
@@ -2123,5 +2126,40 @@ mod tests {
         assert_eq!(iram.get(&7), Some(&0x08));
         assert_eq!(xram.get(&0), Some(&0xAA));
         assert_eq!(xram.get(&3), Some(&0xDD));
+    }
+
+    #[test]
+    fn power_cut_on_spi_op_halts_runner_cleanly_with_flash_preserved() {
+        // Minimal 8051 program:
+        // MOV P2,#0xFB (CS=0); MOV 0xC9,#0x06; MOV P2,#0xFF (WREN)
+        // MOV P2,#0xFB; MOV 0xC9,#0x20; MOV 0xC9,#0x00; MOV 0xC9,#0x10; MOV 0xC9,#0x00; MOV P2,#0xFF (SE 4K @ 0x1000)
+        // SJMP $
+        let code: &[u8] = &[
+            0x75, 0xA0, 0xFB, 0x75, 0xC9, 0x06, 0x75, 0xA0, 0xFF, 0x75, 0xA0, 0xFB, 0x75, 0xC9,
+            0x20, 0x75, 0xC9, 0x00, 0x75, 0xC9, 0x10, 0x75, 0xC9, 0x00, 0x75, 0xA0, 0xFF, 0x80,
+            0xFE,
+        ];
+        let mut flash = vec![0xAAu8; 0x2000];
+        flash[0x0000..0x0010].fill(0x11);
+
+        let mut opts = ProfileOptions::v2(4);
+        opts.cfg.writable_flash = true;
+        opts.check_forbidden_spi = false;
+        opts.check_pin_mux = false;
+        opts.check_canaries = false;
+        opts.max_insns = Some(1000);
+
+        let script = vec![HostStep::wait(500_000)];
+        let res = run_profile_with_hook(code, &flash, script, opts, |_cpu, model| {
+            model.power_cut_on_spi_op = Some((0x20, 1));
+        })
+        .expect("power cut should return Ok(ProfileResult)");
+
+        assert!(res.model.power_cut_triggered);
+        assert!(res.cpu.icount < 50);
+        // Sector 0 untouched, sector 1 (0x1000..0x2000) partially erased with non-0xFF garbage.
+        assert!(res.model.flash[0x0000..0x0010].iter().all(|&b| b == 0x11));
+        assert!(res.model.flash[0x1000..0x2000].iter().any(|&b| b != 0xFF));
+        assert!(res.model.flash[0x1000..0x2000].contains(&0xFF));
     }
 }

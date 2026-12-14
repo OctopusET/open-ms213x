@@ -63,6 +63,7 @@ enum ms_cap_flag {
 };
 
 #define MS_CAP_FLAGS_VAL ( \
+    MS_CAP_FLASH_SAVE | \
     (MS_HAS_HDMI_TX                    ? MS_CAP_HDMI_TX     : 0U) | \
     (MS_SPDIF_CAPABLE                  ? MS_CAP_SPDIF_OUT   : 0U) | \
     (MS_HAS_EXT_CODEC                  ? MS_CAP_EXT_CODEC   : 0U) | \
@@ -101,6 +102,7 @@ enum ms_cfg_source {
     MS_CFG_SRC_RAM_OVERRIDE  = 1,
     MS_CFG_SRC_HARD_FALLBACK = 2,
     MS_CFG_SRC_RECOVERY      = 3,
+    MS_CFG_SRC_FLASH_NVS     = 4,
 };
 
 enum cfg_subcmd {
@@ -115,6 +117,35 @@ enum cfg_subcmd {
     CFG_SUB_MIXER_SET   = 0x08,
     CFG_SUB_TESTGEN     = 0x09,
     CFG_SUB_OSD_CMD     = 0x0A,
+    CFG_SUB_NVS_CMD     = 0x0B,
+};
+
+enum nvs_action {
+    NVS_ACT_STATUS = 0,
+    NVS_ACT_SAVE   = 1,
+    NVS_ACT_RESET  = 2,
+};
+
+enum nvs_state_id {
+    NVS_STATE_IDLE    = 0,
+    NVS_STATE_PENDING = 1,
+    NVS_STATE_BUSY    = 2,
+};
+
+enum nvs_err_code {
+    NVS_ERR_OK         = 0,
+    NVS_ERR_RECOVERY   = 1,
+    NVS_ERR_FLASH_SIZE = 2,
+    NVS_ERR_CODEC_BUSY = 3,
+    NVS_ERR_SPI_FAIL   = 4,
+    NVS_ERR_BAD_ARG    = 5,
+};
+
+enum nvs_status_flag {
+    NVS_STAT_HAS_SAVED   = 0x01,
+    NVS_STAT_FLASH_OK    = 0x02,
+    NVS_STAT_ACTIVE_SEC  = 0x04,
+    NVS_STAT_MIXER_SAVED = 0x08,
 };
 
 enum cfg_err {
@@ -206,13 +237,34 @@ struct ms_cfg_claim {
 extern __xdata struct ms_cfg_body cfg_live;
 extern __xdata struct ms_cfg_claim cfg_claim;
 extern __xdata uint8_t cfg_source;
+extern __xdata uint8_t cfg_boot_valid;
 extern volatile __xdata uint8_t cfg_dirty;
 extern volatile __xdata uint8_t cfg_dirty2;
+extern volatile __xdata uint8_t cfg_pu_dirty;
+extern volatile __xdata uint8_t edid_cmd_req;
+extern volatile __xdata uint8_t edid_cmd_hold;
+
+extern const __code uint8_t cfg_policy_max[13];
+
+extern volatile __xdata uint8_t nvs_state;
+extern volatile __xdata uint8_t nvs_pending_op;
+extern __xdata uint8_t nvs_last_err;
+extern __xdata uint8_t nvs_flash_ok;
+extern __xdata uint8_t nvs_active_sec;
+extern __xdata uint8_t nvs_active_slot;
+extern __xdata uint8_t nvs_mixer_saved;
+extern __xdata uint8_t nvs_cur_seq[4];
 
 void cfg_init(void) MS_NONBANKED;
+void cfg_reset_ram_live(void) MS_NONBANKED;
+#if MS_AUDIO_MIXER_CAPABLE
+void cfg_mixer_load_defaults(void) MS_NONBANKED;
+#endif
 void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED;
 void cfg_apply_pending(void) MS_NONBANKED;
 void cfg_apply_claimed(void);
+void nvs_boot_load(void);
+void nvs_poll(uint16_t now_tick);
 #if MS_ENABLE_UVC_XU
 uint8_t cfg_get_default_key(uint8_t key) MS_NONBANKED;
 uint8_t cfg_set_key_val(uint8_t key, uint8_t val) MS_NONBANKED;

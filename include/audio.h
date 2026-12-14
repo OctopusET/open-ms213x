@@ -91,6 +91,7 @@ enum mixer_dirty_flag {
 #define MIXER_DEF_MIC_GAIN      0x23U   /* CJC8988 R0/R1: +9.00 dB PGA */
 #define MIXER_DEF_ADC_VOL       0xC3U   /* CJC8988 R21/R22: 0.0 dB ADC */
 #define MIXER_DEF_HP_VOL        0xE8U   /* CJC8988 R10/R11: -11.5 dB DAC */
+#define MIXER_STATE_LEN         9U
 
 struct audio_mixer_state {
     uint8_t capture_src;

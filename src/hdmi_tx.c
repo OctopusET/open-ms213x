@@ -29,13 +29,19 @@ __xdata struct sink_edid_caps sink_caps;
 __xdata uint8_t tx_active;
 static __xdata uint8_t tx_if_buf[32];
 
+static const __code uint8_t tx_csc_tbl[4] = {
+    CSC_RGB, CSC_YCBCR422, CSC_YCBCR444, CSC_RGB
+};
+
 static uint8_t tx_csc_code(uint8_t cs) MS_SAMEBANK
 {
-    if (cs == HDMI_YCBCR444)
-        return CSC_YCBCR444;
-    if (cs == HDMI_YCBCR422)
-        return CSC_YCBCR422;
-    return CSC_RGB;
+    return tx_csc_tbl[cs & 0x03U];
+}
+
+static void tx_zero_if_buf(uint8_t n) MS_SAMEBANK
+{
+    while (n-- != 0U)
+        tx_if_buf[n] = 0U;
 }
 
 static void serm_mode_set(uint8_t mode) MS_SAMEBANK
@@ -97,39 +103,34 @@ static void tx_send_infoframe(uint8_t type, uint8_t ver, uint8_t len) MS_SAMEBAN
 
 static void tx_send_avi(uint8_t tx_cs, uint8_t clamped) MS_SAMEBANK
 {
-    uint8_t i;
     uint8_t col;
+    uint8_t vic;
 
     XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x40U;
-    for (i = 0U; i < 13U; i++)
-        tx_if_buf[i] = 0U;
+    tx_zero_if_buf(13U);
 
     tx_if_buf[0] = (uint8_t)(((tx_cs << 5) & 0x60U) | 0x10U | (rx_info.scan_info & 0x03U));
 
     col = clamped ? 0U : rx_info.colorimetry;
-    if (col == 1U) {
-        tx_if_buf[1] = 0x40U;
-    } else if (col == 2U) {
-        tx_if_buf[1] = 0x80U;
+    vic = 0x08U;
+    if (col == 1U || col == 2U) {
+        vic |= (uint8_t)(col << 6);
     } else if (col != 0U) {
-        tx_if_buf[1] = 0xC0U;
+        vic |= 0xC0U;
         tx_if_buf[2] = (uint8_t)(((col - 3U) << 4) & 0x70U);
     }
+    if (rx_info.aspect_ratio <= 2U)
+        vic |= (uint8_t)(rx_info.aspect_ratio << 4);
+    tx_if_buf[1] = vic;
 
-    if (rx_info.aspect_ratio == 1U)
-        tx_if_buf[1] |= 0x10U;
-    else if (rx_info.aspect_ratio == 2U)
-        tx_if_buf[1] |= 0x20U;
-    tx_if_buf[1] |= 0x08U;
-
-    if (rx_info.vic < 64U)
-        tx_if_buf[3] = rx_info.vic;
-    else if (rx_info.vic == 64U)
-        tx_if_buf[3] = 1U;
-    else if (rx_info.vic == 79U)
-        tx_if_buf[3] = 4U;
-    else
-        tx_if_buf[3] = 0U;
+    vic = rx_info.vic;
+    if (vic == 64U)
+        vic = 1U;
+    else if (vic == 79U)
+        vic = 4U;
+    else if (vic > 64U)
+        vic = 0U;
+    tx_if_buf[3] = vic;
     tx_if_buf[4] = rx_info.clk_rpt & 0x0FU;
 
     if (rx_info.avi_it_content != 0U) {
@@ -147,11 +148,8 @@ static void tx_send_avi(uint8_t tx_cs, uint8_t clamped) MS_SAMEBANK
 
 static void tx_send_audio(void) MS_SAMEBANK
 {
-    uint8_t i;
-
     XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x20U;
-    for (i = 0U; i < 10U; i++)
-        tx_if_buf[i] = 0U;
+    tx_zero_if_buf(10U);
     /* Forward CTA-861 channel count (CC) and speaker allocation (CA); default 2ch. */
     tx_if_buf[0] = (rx_info.audio_channels != 0U) ? (rx_info.audio_channels & 0x07U) : 0x01U;
     tx_if_buf[3] = rx_info.audio_ca;
@@ -161,17 +159,13 @@ static void tx_send_audio(void) MS_SAMEBANK
 
 static void tx_send_vsif(void) MS_SAMEBANK
 {
-    uint8_t i;
-
     XBYTE[REG_TX_PKT_CFG] &= (uint8_t)~0x01U;
     if (rx_info.video_format == 0U)
         return;
 
-    for (i = 0U; i < 27U; i++)
-        tx_if_buf[i] = 0U;
+    tx_zero_if_buf(27U);
     tx_if_buf[0] = 0x03U;
     tx_if_buf[1] = 0x0CU;
-    tx_if_buf[2] = 0x00U;
     tx_if_buf[3] = (uint8_t)(rx_info.video_format << 5);
     tx_if_buf[4] = (rx_info.video_format == 1U)
                  ? rx_info.hdmi_vic
@@ -230,6 +224,18 @@ static const __code struct tx_phy_band tx_phy_bands[4] = {
     { 9250U,   0x0140U, 0x0410U, 0x0005U },
     { 18499U,  0x00A0U, 0x0410U, 0x000AU },
     { 0xFFFFU, 0x0000U, 0x0210U, 0x000FU },
+};
+
+struct tx_serm_op {
+    uint8_t  reg;
+    uint16_t val;
+};
+
+static const __code struct tx_serm_op tx_phy_fixed_ops[4] = {
+    { 0x17U, 0x0006U },
+    { 0x0EU, 0x018CU },
+    { 0x09U, 0x8039U },
+    { 0x19U, 0x0003U },
 };
 
 static const __code struct reg8_op tx_shell_init_seq[] = {
@@ -327,10 +333,8 @@ void hdmi_tx_apply(void)
     XBYTE[REG_SYS_GATE]  |= 0x04U;
     XBYTE[REG_SERM_MODE] &= (uint8_t)~0x08U;
 
-    serm_write16(0x17U, 0x0006U);
-    serm_write16(0x0EU, 0x018CU);
-    serm_write16(0x09U, 0x8039U);
-    serm_write16(0x19U, 0x0003U);
+    for (band = 0U; band < 4U; band++)
+        serm_write16(tx_phy_fixed_ops[band].reg, tx_phy_fixed_ops[band].val);
 
     clk = (rx_info.video_clk != 0U) ? rx_info.video_clk : locked_tmds;
     for (band = 0U; band < 3U; band++) {

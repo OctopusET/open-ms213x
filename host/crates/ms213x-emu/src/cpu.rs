@@ -91,9 +91,9 @@ impl Bus for PlainBus {}
 
 #[derive(Debug, Clone)]
 pub struct C51 {
-    common: Box<[u8; 0x8000]>,
-    upper: Box<[u8; 0x8000]>,
-    banks: Option<Vec<Box<[u8; 0x8000]>>>,
+    code_buf: Vec<u8>,
+    bank_count: usize,
+    banked: bool,
     pub ram: [u8; 256],
     pub sfr: [u8; 256],
     pub x: Box<[u8; 65536]>,
@@ -111,28 +111,17 @@ pub struct C51 {
 
 impl C51 {
     pub fn new(code: &[u8]) -> Self {
-        let mut common = Box::new([0xFFu8; 0x8000]);
-        let mut upper = Box::new([0xFFu8; 0x8000]);
-        let common_n = code.len().min(0x8000);
-        common[..common_n].copy_from_slice(&code[..common_n]);
-
-        let banks = if code.len() > 0x10000 {
-            let mut list = Vec::new();
-            let mut off = 0x8000usize;
-            while off < code.len() {
-                let mut chunk = Box::new([0xFFu8; 0x8000]);
-                let end = (off + 0x8000).min(code.len());
-                chunk[..(end - off)].copy_from_slice(&code[off..end]);
-                list.push(chunk);
-                off += 0x8000;
-            }
-            Some(list)
+        let banked = code.len() > 0x10000;
+        let (code_buf, bank_count) = if banked {
+            let banks_n = (code.len() - 0x8000).div_ceil(0x8000);
+            let mut buf = vec![0xFFu8; (banks_n + 1) * 0x8000];
+            buf[..code.len()].copy_from_slice(code);
+            (buf, banks_n)
         } else {
-            if code.len() > 0x8000 {
-                let n = code.len() - 0x8000;
-                upper[..n].copy_from_slice(&code[0x8000..]);
-            }
-            None
+            let mut buf = vec![0xFFu8; 0x10000];
+            let copy_len = code.len().min(0x10000);
+            buf[..copy_len].copy_from_slice(&code[..copy_len]);
+            (buf, 0)
         };
 
         let mut sfr = [0u8; 256];
@@ -143,9 +132,9 @@ impl C51 {
         sfr[0xB0] = 0xFF;
 
         Self {
-            common,
-            upper,
-            banks,
+            code_buf,
+            bank_count,
+            banked,
             ram: [0u8; 256],
             sfr,
             x: Box::new([0u8; 65536]),
@@ -164,29 +153,30 @@ impl C51 {
 
     #[inline]
     pub fn is_banked(&self) -> bool {
-        self.banks.is_some()
+        self.banked
     }
 
     #[inline]
     pub fn bank_count(&self) -> usize {
-        self.banks.as_ref().map_or(0, Vec::len)
+        self.bank_count
     }
 
     pub fn bank_slice(&self, idx: usize) -> Option<&[u8; 0x8000]> {
-        self.banks.as_ref().and_then(|b| b.get(idx)).map(|b| &**b)
+        if !self.banked || idx >= self.bank_count {
+            return None;
+        }
+        let start = (idx + 1) * 0x8000;
+        self.code_buf[start..start + 0x8000].try_into().ok()
     }
 
     #[inline]
     pub fn read_code(&self, addr: u16) -> u8 {
-        if addr < 0x8000 {
-            self.common[usize::from(addr)]
-        } else if let Some(ref banks) = self.banks {
-            banks
-                .get(usize::from(self.bank))
-                .map_or(0xFF, |b| b[usize::from(addr & 0x7FFF)])
+        let off = if addr < 0x8000 || !self.banked {
+            usize::from(addr)
         } else {
-            self.upper[usize::from(addr & 0x7FFF)]
-        }
+            ((usize::from(self.bank) + 1) << 15) | usize::from(addr & 0x7FFF)
+        };
+        self.code_buf.get(off).copied().unwrap_or(0xFF)
     }
 
     #[inline]
@@ -197,7 +187,7 @@ impl C51 {
 
     #[inline]
     pub fn lin(&self, pc: u16) -> u32 {
-        if pc < 0x8000 || self.banks.is_none() {
+        if pc < 0x8000 || !self.banked {
             u32::from(pc)
         } else {
             0x8000 * (u32::from(self.bank) + 1) + u32::from(pc - 0x8000)
@@ -263,7 +253,7 @@ impl C51 {
             self.ram[usize::from(a)] = v;
         } else {
             self.sfr[usize::from(a)] = v;
-            if a == 0xFF && self.banks.is_some() {
+            if a == 0xFF && self.banked {
                 self.set_bank(v);
             }
             if !is_std_sfr(a) {
@@ -370,6 +360,7 @@ impl C51 {
         }
     }
 
+    #[inline]
     pub fn tick_timers(&mut self, n: u64) {
         let tcon = self.sfr[0x88];
         if (tcon & 0x10) != 0 {
@@ -428,6 +419,7 @@ impl C51 {
         }
     }
 
+    #[cold]
     pub fn check_irq(&mut self) {
         const IRQS: [(u8, u8, u16); 4] = [
             (0, 0x02, 0x0003),

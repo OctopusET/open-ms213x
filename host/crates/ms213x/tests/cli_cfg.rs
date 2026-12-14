@@ -899,3 +899,53 @@ fn cli_config_preset_offline_and_patch_preset_hsdaoh() {
         ms213x_proto::cfg::NosigMode::Colorbar
     );
 }
+
+#[test]
+fn cli_config_and_mixer_nvs_grammar_rejects_invalid_flag_combinations_with_code_2() {
+    let bare = Command::new(bin_path())
+        .args(["config"])
+        .output()
+        .expect("run bare ms213x config");
+    assert_eq!(bare.status.code(), Some(2));
+
+    let conflict = Command::new(bin_path())
+        .args(["config", "--save", "--reset-saved"])
+        .output()
+        .expect("run ms213x config --save --reset-saved");
+    assert_eq!(conflict.status.code(), Some(2));
+
+    for bad_args in [
+        &["config", "--reset-saved", "get"][..],
+        &["config", "--reset-saved", "diff"][..],
+        &["config", "--reset-saved", "reset"][..],
+        &["config", "--reset-saved", "set", "nosig_mode", "colorbar"][..],
+        &["config", "set", "nosig_mode", "colorbar", "--reset-saved"][..],
+        &["config", "get", "--save"][..],
+        &["config", "diff", "--save"][..],
+        &["config", "export", "--save"][..],
+        &["config", "reset", "--save"][..],
+        &["config", "preset", "--save"][..],
+        &["config", "preset", "hsdaoh", "--show", "--save"][..],
+        &["mixer", "get", "--save"][..],
+        &["mixer", "reset", "--save"][..],
+    ] {
+        let out = Command::new(bin_path())
+            .args(bad_args)
+            .output()
+            .expect("run invalid config/mixer nvs CLI args");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for {:?}, stderr={}",
+            bad_args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Valid offline preset --show still works cleanly (exit 0) without --save.
+    let show_ok = Command::new(bin_path())
+        .args(["config", "preset", "hsdaoh", "--show"])
+        .output()
+        .expect("run ms213x config preset hsdaoh --show");
+    assert_eq!(show_ok.status.code(), Some(0));
+}

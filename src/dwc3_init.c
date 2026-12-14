@@ -11,6 +11,7 @@
 #include "board.h"
 #include "cfg.h"
 #include "spi.h"
+#include "reg_ops.h"
 #include "dwc3.h"
 #include "usb.h"
 #include "usb_desc.h"
@@ -26,9 +27,94 @@ static __xdata uint8_t serial_tmp[32];
 #define DWC3_DEVTEN_MASK                0x00000C56UL
 #define DWC3_DALEPENA_ALL               0x0000FFFFUL
 
+struct dwc3_reg_op {
+    uint16_t addr;
+    uint32_t clr;
+    uint32_t set;
+};
+
+static const __code struct dwc3_reg_op dwc3_pre_rst_ops[] = {
+    { DWC3_GUSB3PIPECTL0, DWC3_GUSB3PIPECTL_SUSPHY, 0UL },
+    { DWC3_GUSB2PHYCFG0,  DWC3_GUSB2PHYCFG_SUSPHY,  0UL },
+    { DWC3_DCTL,          0UL,                      DWC3_DCTL_CSFTRST },
+};
+
+static const __code struct dwc3_reg_op dwc3_init_ops[] = {
+    { DWC3_GEVNTADRLO0,  0xFFFFFFFFUL, (uint32_t)DMA_EVENT_BUF },
+    { DWC3_GEVNTADRHI0,  0xFFFFFFFFUL, 0UL },
+    { DWC3_GEVNTSIZ0,    0xFFFFFFFFUL, (uint32_t)DMA_EVENT_BUF_LEN },
+    { DWC3_GEVNTCOUNT0,  0xFFFFFFFFUL, 0UL },
+    { DWC3_GUCTL2,       0UL,          0x00004000UL },
+    { DWC3_GUSB2PHYCFG0, 0xFFFFFFFFUL, 0x0000140FUL },
+    { DWC3_GUCTL1,       0x00000002UL, 0UL },
+    { DWC3_GCTL,         3UL << 12,    2UL << 12 },
+    { DWC3_DCFG,         7UL,          4UL },
+};
+
+static const __code struct dwc3_reg_op dwc3_run_op = {
+    DWC3_DCTL, DWC3_DCTL_KEEP_CONNECT, DWC3_DCTL_RUN_STOP
+};
+
+static const __code struct dwc3_reg_op dwc3_post_ep_ops[] = {
+    { DWC3_DALEPENA,      0xFFFFFFFFUL, DWC3_DALEPENA_ALL },
+    { DWC3_DEVTEN,        0xFFFFFFFFUL, DWC3_DEVTEN_MASK },
+    /* S-series sets REQP1P2P3 only (no SUSPHY bit 17). */
+    { DWC3_GUSB3PIPECTL0, 0UL,          0x01000000UL },
+};
+
+static const __code struct reg8_op dwc3_s_glue_seq[] = {
+    REG8_SET(REG_USB_RST_CTL, 0x03U),
+    REG8_W(REG_USB_PHY_F209,  0x02U),
+    REG8_W(REG_USB_PHY_F221,  0x03U),
+};
+
+static const __code struct reg8_op dwc3_s_tail_seq[] = {
+    REG8_W(REG_USB_GLUE_F082,   0x00U),
+    REG8_W(REG_USB_STARTUP_WIN, 0x3FU),
+    REG8_W(REG_USB_GLUE_F215,   0x01U),
+    REG8_W(REG_ISO_PKT_SIZE16,  0x00U),
+    REG8_SET(REG_SBLK_F73C,     0x02U),
+    REG8_SET(REG_SBLK_F73D,     0x03U),
+};
+
+static __xdata uint16_t dwc3_op_addr;
+static __xdata uint32_t dwc3_op_clr;
+static __xdata uint32_t dwc3_op_set;
+static __xdata uint32_t dwc3_op_val;
+
+static void dwc3_apply_one(void) MS_SAMEBANK
+{
+    if (dwc3_op_clr == 0xFFFFFFFFUL) {
+        dwc3_op_val = dwc3_op_set;
+    } else {
+        dwc3_op_val = dwc3_read32(dwc3_op_addr);
+        dwc3_op_val &= ~dwc3_op_clr;
+        dwc3_op_val |= dwc3_op_set;
+    }
+    dwc3_write32(dwc3_op_addr, dwc3_op_val);
+}
+
+static void dwc3_apply_seq(const __code struct dwc3_reg_op *op, uint8_t n) MS_SAMEBANK
+{
+    while (n-- != 0U) {
+        dwc3_op_addr = op->addr;
+        dwc3_op_clr  = op->clr;
+        dwc3_op_set  = op->set;
+        dwc3_apply_one();
+        op++;
+    }
+}
+
+static void dwc3_dalepena_or(uint8_t bit_mask) MS_SAMEBANK
+{
+    dwc3_op_addr = DWC3_DALEPENA;
+    dwc3_op_clr  = 0UL;
+    dwc3_op_set  = (uint32_t)bit_mask;
+    dwc3_apply_one();
+}
+
 uint8_t dwc3_init(void)
 {
-    uint32_t reg;
     uint16_t retries;
     uint8_t i;
     __xdata uint8_t *p = (__xdata uint8_t *)&dwc;
@@ -38,23 +124,14 @@ uint8_t dwc3_init(void)
         p[i] = 0U;
     dwc.ep0state = EP0_SETUP_PHASE;
 
-    XBYTE[REG_USB_RST_CTL]  |= 0x03U;
-    XBYTE[REG_USB_PHY_F209]  = 0x02U;
-    XBYTE[REG_USB_PHY_F221]  = 0x03U;
+    reg_apply_seq(dwc3_s_glue_seq, REG_SEQ_LEN(dwc3_s_glue_seq));
 
-    reg = dwc3_read32(DWC3_GHWPARAMS3);
-    dwc.num_eps = (uint8_t)((reg >> 12) & 0x3FUL);
+    dwc.num_eps = (uint8_t)((dwc3_read32(DWC3_GHWPARAMS3) >> 12) & 0x3FUL);
     if (dwc.num_eps == 0U || dwc.num_eps > DWC3_MAX_EPS)
         dwc.num_eps = DWC3_MAX_EPS;
 
     /* Clear PHY suspend bits before core soft reset (Linux drivers/usb/dwc3/core.c). */
-    dwc3_write32(DWC3_GUSB3PIPECTL0,
-                 dwc3_read32(DWC3_GUSB3PIPECTL0) & ~DWC3_GUSB3PIPECTL_SUSPHY);
-    dwc3_write32(DWC3_GUSB2PHYCFG0,
-                 dwc3_read32(DWC3_GUSB2PHYCFG0) & ~DWC3_GUSB2PHYCFG_SUSPHY);
-
-    reg = dwc3_read32(DWC3_DCTL);
-    dwc3_write32(DWC3_DCTL, reg | DWC3_DCTL_CSFTRST);
+    dwc3_apply_seq(dwc3_pre_rst_ops, REG_SEQ_LEN(dwc3_pre_rst_ops));
     for (retries = 1000U; retries > 0U; retries--) {
         if ((dwc3_read32(DWC3_DCTL) & DWC3_DCTL_CSFTRST) == 0UL)
             break;
@@ -63,21 +140,7 @@ uint8_t dwc3_init(void)
     if (retries == 0U)
         return 1U;
 
-    /* Event Buffer 0 at DMA 0xFA00 (256 B = 64 events). */
-    dwc3_write32(DWC3_GEVNTADRLO0, (uint32_t)DMA_EVENT_BUF);
-    dwc3_write32(DWC3_GEVNTADRHI0, 0UL);
-    dwc3_write32(DWC3_GEVNTSIZ0,   (uint32_t)DMA_EVENT_BUF_LEN);
-    dwc3_write32(DWC3_GEVNTCOUNT0, 0UL);
-
-    dwc3_write32(DWC3_GUCTL2, dwc3_read32(DWC3_GUCTL2) | 0x00004000UL);
-    dwc3_write32(DWC3_GUSB2PHYCFG0, 0x0000140FUL);
-    dwc3_write32(DWC3_GUCTL1, dwc3_read32(DWC3_GUCTL1) & ~0x00000002UL);
-    reg = (dwc3_read32(DWC3_GCTL) & ~(3UL << 12)) | (2UL << 12);
-    dwc3_write32(DWC3_GCTL, reg);
-
-    /* Gadget speed cap: SuperSpeed (4). */
-    reg = (dwc3_read32(DWC3_DCFG) & ~7UL) | 4UL;
-    dwc3_write32(DWC3_DCFG, reg);
+    dwc3_apply_seq(dwc3_init_ops, REG_SEQ_LEN(dwc3_init_ops));
 
     dwc.eps[0].trb_dma = DMA_EP0_TRB;
     dwc.eps[0].maxpacket = 64U;
@@ -89,8 +152,7 @@ uint8_t dwc3_init(void)
     dwc.eps[DWC3_EP_HID_IN].binterval = 10U;
 
     dwc.speed = USB_SPEED_HIGH;
-    reg = (dwc3_read32(DWC3_DCTL) & ~DWC3_DCTL_KEEP_CONNECT) | DWC3_DCTL_RUN_STOP;
-    dwc3_write32(DWC3_DCTL, reg);
+    dwc3_apply_seq(&dwc3_run_op, 1U);
     for (retries = 5000U; retries > 0U; retries--) {
         if ((dwc3_read32(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) == 0UL)
             break;
@@ -101,27 +163,19 @@ uint8_t dwc3_init(void)
         (void)dwc3_send_ep_cmd(i, DWC3_DEPCMD_SETTRANSFRESOURCE, 1UL, 0UL, 0UL);
 
     dwc3_ep0_set_config(0U, DWC3_DEPCFG_ACTION_INIT);
-    dwc3_write32(DWC3_DALEPENA, dwc3_read32(DWC3_DALEPENA) | 1UL);
+    dwc3_dalepena_or(1U);
     dwc3_ep0_set_config(1U, DWC3_DEPCFG_ACTION_INIT);
-    dwc3_write32(DWC3_DALEPENA, dwc3_read32(DWC3_DALEPENA) | 2UL);
-    dwc3_write32(DWC3_DALEPENA, DWC3_DALEPENA_ALL);
+    dwc3_dalepena_or(2U);
 
     dwc3_ep0_out_start();
-    dwc3_write32(DWC3_DEVTEN, DWC3_DEVTEN_MASK);
-    /* S-series sets REQP1P2P3 only (no SUSPHY bit 17). */
-    dwc3_write32(DWC3_GUSB3PIPECTL0, dwc3_read32(DWC3_GUSB3PIPECTL0) | 0x01000000UL);
+    dwc3_apply_seq(dwc3_post_ep_ops, REG_SEQ_LEN(dwc3_post_ep_ops));
 
-    XBYTE[REG_USB_GLUE_F082]   = 0x00U;
-    XBYTE[REG_USB_STARTUP_WIN] = 0x3FU;
-    XBYTE[REG_USB_GLUE_F215]   = 0x01U;
-    XBYTE[REG_ISO_PKT_SIZE16]  = 0x00U;
-    XBYTE[REG_SBLK_F73C]      |= 0x02U;
-    XBYTE[REG_SBLK_F73D]      |= 0x03U;
+    reg_apply_seq(dwc3_s_tail_seq, REG_SEQ_LEN(dwc3_s_tail_seq));
 
     return 0U;
 }
 
-static uint8_t boot_str_valid(uint16_t xaddr) MS_SAMEBANK
+static uint8_t load_boot_str(uint16_t xaddr, __xdata uint8_t *dst) MS_SAMEBANK
 {
     uint8_t n = XBYTE[xaddr];
     uint8_t i;
@@ -134,17 +188,26 @@ static uint8_t boot_str_valid(uint16_t xaddr) MS_SAMEBANK
         if (ch < 0x20U || ch > 0x7EU)
             return 0U;
     }
-    return n;
-}
-
-static void load_utf16_from_boot(uint16_t xaddr, uint8_t n, __xdata uint8_t *dst) MS_SAMEBANK
-{
     *dst++ = (uint8_t)(n << 1);
     *dst++ = 0x03U;
     xaddr++;
     while (--n != 0U) {
         *dst++ = XBYTE[xaddr++];
         *dst++ = 0x00U;
+    }
+    return 1U;
+}
+
+static void patch_vid_pid(uint16_t xaddr, uint8_t ofs) MS_SAMEBANK
+{
+    uint8_t hi = XBYTE[xaddr];
+    uint8_t lo = XBYTE[xaddr + 1U];
+
+    if (hi != 0xFFU || lo != 0xFFU) {
+        dev_desc_ss[ofs]      = lo;
+        dev_desc_ss[ofs + 1U] = hi;
+        dev_desc_hs[ofs]      = lo;
+        dev_desc_hs[ofs + 1U] = hi;
     }
 }
 
@@ -225,7 +288,6 @@ void usb_descriptors_init(void)
 {
     uint8_t all_digits;
     uint8_t i;
-    uint8_t n;
 
     if (recovery_mode) {
         /* Recovery mode ignores flash header VID/PID/product and uses fixed strings. */
@@ -241,31 +303,17 @@ void usb_descriptors_init(void)
     copy_code_x(dev_desc_hs, DEV_DESC_HS_INIT, 18U);
 
     /* Apply optional BE16 VID/PID overrides from read-only boot header mirror. */
-    if (XBYTE[XRAM_BOOT_HDR_VID] != 0xFFU || XBYTE[XRAM_BOOT_HDR_VID + 1U] != 0xFFU) {
-        dev_desc_ss[8]  = XBYTE[XRAM_BOOT_HDR_VID + 1U];
-        dev_desc_ss[9]  = XBYTE[XRAM_BOOT_HDR_VID];
-        dev_desc_hs[8]  = XBYTE[XRAM_BOOT_HDR_VID + 1U];
-        dev_desc_hs[9]  = XBYTE[XRAM_BOOT_HDR_VID];
-    }
-    if (XBYTE[XRAM_BOOT_HDR_PID] != 0xFFU || XBYTE[XRAM_BOOT_HDR_PID + 1U] != 0xFFU) {
-        dev_desc_ss[10] = XBYTE[XRAM_BOOT_HDR_PID + 1U];
-        dev_desc_ss[11] = XBYTE[XRAM_BOOT_HDR_PID];
-        dev_desc_hs[10] = XBYTE[XRAM_BOOT_HDR_PID + 1U];
-        dev_desc_hs[11] = XBYTE[XRAM_BOOT_HDR_PID];
-    }
+    patch_vid_pid(XRAM_BOOT_HDR_VID, 8U);
+    patch_vid_pid(XRAM_BOOT_HDR_PID, 10U);
 
     /* Product string from X:0x1FE0 (length byte includes itself, 2..16). */
-    n = boot_str_valid(XRAM_BOOT_HDR_VIDEO_STR);
-    if (n != 0U)
-        load_utf16_from_boot(XRAM_BOOT_HDR_VIDEO_STR, n, str_product);
-    else
+    if (load_boot_str(XRAM_BOOT_HDR_VIDEO_STR, str_product) == 0U)
         copy_code_x(str_product, STR_PROD_DEFAULT, (uint8_t)sizeof(STR_PROD_DEFAULT));
 
     /* Audio function string from X:0x1FF0, fallback USB3/USB2 Digital Audio. */
-    n = boot_str_valid(XRAM_BOOT_HDR_AUDIO_STR);
-    if (n != 0U) {
-        load_utf16_from_boot(XRAM_BOOT_HDR_AUDIO_STR, n, str_audio_ss);
-        load_utf16_from_boot(XRAM_BOOT_HDR_AUDIO_STR, n, str_audio_hs);
+    if (load_boot_str(XRAM_BOOT_HDR_AUDIO_STR, str_audio_ss) != 0U) {
+        for (i = 0U; i < str_audio_ss[0]; i++)
+            str_audio_hs[i] = str_audio_ss[i];
     } else {
         copy_code_x(str_audio_ss, STR_AUDIO_SS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_SS_DEFAULT));
         copy_code_x(str_audio_hs, STR_AUDIO_HS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_HS_DEFAULT));

@@ -15,8 +15,8 @@ use crate::image::{
 };
 pub use crate::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
 pub use crate::wire::{
-    CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2, CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, CFG_SUB_OSD_CMD,
-    CFG_SUB_TESTGEN,
+    CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2, CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, CFG_SUB_NVS_CMD,
+    CFG_SUB_OSD_CMD, CFG_SUB_TESTGEN,
 };
 
 pub const MSCF_MAGIC: [u8; 4] = *b"MSCF";
@@ -291,6 +291,7 @@ pub enum MscfSource {
     RamOverride,
     HardFallback,
     Recovery,
+    FlashNvs,
     Unknown(u8),
 }
 
@@ -301,6 +302,7 @@ impl MscfSource {
             1 => Self::RamOverride,
             2 => Self::HardFallback,
             3 => Self::Recovery,
+            4 => Self::FlashNvs,
             other => Self::Unknown(other),
         }
     }
@@ -311,6 +313,7 @@ impl MscfSource {
             Self::RamOverride => 1,
             Self::HardFallback => 2,
             Self::Recovery => 3,
+            Self::FlashNvs => 4,
             Self::Unknown(raw) => raw,
         }
     }
@@ -321,6 +324,7 @@ impl MscfSource {
             Self::RamOverride => "ram_override",
             Self::HardFallback => "hard_fallback",
             Self::Recovery => "recovery",
+            Self::FlashNvs => "flash_nvs",
             Self::Unknown(_) => "unknown",
         }
     }
@@ -706,6 +710,153 @@ impl OsdLiveAction {
 impl fmt::Display for OsdLiveAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// NVS persistence subcommand action for HID `0xA0 0x0B` (`CFG_SUB_NVS_CMD`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum NvsAction {
+    Status = 0,
+    Save = 1,
+    Reset = 2,
+}
+
+impl NvsAction {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Status),
+            1 => Some(Self::Save),
+            2 => Some(Self::Reset),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Save => "save",
+            Self::Reset => "reset",
+        }
+    }
+}
+
+impl fmt::Display for NvsAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Execution state of the firmware NVS worker (`0xA0 0x0B` reply byte `[2]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NvsState {
+    Idle,
+    Pending,
+    Busy,
+    Unknown(u8),
+}
+
+impl NvsState {
+    pub const fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::Idle,
+            1 => Self::Pending,
+            2 => Self::Busy,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Idle => 0,
+            Self::Pending => 1,
+            Self::Busy => 2,
+            Self::Unknown(raw) => raw,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Pending => "pending",
+            Self::Busy => "busy",
+            Self::Unknown(_) => "unknown",
+        }
+    }
+}
+
+impl fmt::Display for NvsState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Unknown(raw) => write!(f, "unknown(0x{raw:02X})"),
+            known => f.write_str(known.as_str()),
+        }
+    }
+}
+
+/// Last NVS worker error code (`0xA0 0x0B` reply byte `[3]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NvsErr {
+    Ok,
+    Recovery,
+    FlashSize,
+    CodecBusy,
+    SpiFail,
+    BadArg,
+    Unknown(u8),
+}
+
+impl NvsErr {
+    pub const fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::Ok,
+            1 => Self::Recovery,
+            2 => Self::FlashSize,
+            3 => Self::CodecBusy,
+            4 => Self::SpiFail,
+            5 => Self::BadArg,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Ok => 0,
+            Self::Recovery => 1,
+            Self::FlashSize => 2,
+            Self::CodecBusy => 3,
+            Self::SpiFail => 4,
+            Self::BadArg => 5,
+            Self::Unknown(raw) => raw,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Recovery => "recovery",
+            Self::FlashSize => "flash_size",
+            Self::CodecBusy => "codec_busy",
+            Self::SpiFail => "spi_fail",
+            Self::BadArg => "bad_arg",
+            Self::Unknown(_) => "unknown",
+        }
+    }
+}
+
+impl fmt::Display for NvsErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Unknown(raw) => write!(f, "unknown(0x{raw:02X})"),
+            known => f.write_str(known.as_str()),
+        }
     }
 }
 
@@ -3674,5 +3825,41 @@ mod tests {
         assert_eq!(prof.deinterlace, Some(DeinterlaceMode::Bypass));
         assert_eq!(prof.spdif_out_mode, None);
         assert_eq!(prof.aspect_mode, None);
+    }
+
+    #[test]
+    fn mscf_source_flash_nvs_and_nvs_enums_roundtrip() {
+        assert_eq!(MscfSource::from_raw(4), MscfSource::FlashNvs);
+        assert_eq!(MscfSource::FlashNvs.to_raw(), 4);
+        assert_eq!(MscfSource::FlashNvs.as_str(), "flash_nvs");
+        assert_eq!(MscfSource::FlashNvs.to_string(), "flash_nvs");
+        assert_eq!(
+            serde_json::to_value(MscfSource::FlashNvs).unwrap(),
+            serde_json::json!("flash_nvs")
+        );
+
+        assert_eq!(NvsAction::from_raw(0), Some(NvsAction::Status));
+        assert_eq!(NvsAction::from_raw(1), Some(NvsAction::Save));
+        assert_eq!(NvsAction::from_raw(2), Some(NvsAction::Reset));
+        assert_eq!(NvsAction::from_raw(3), None);
+        assert_eq!(NvsAction::Save.to_raw(), 1);
+        assert_eq!(NvsAction::Reset.as_str(), "reset");
+
+        assert_eq!(NvsState::from_raw(0), NvsState::Idle);
+        assert_eq!(NvsState::from_raw(1), NvsState::Pending);
+        assert_eq!(NvsState::from_raw(2), NvsState::Busy);
+        assert_eq!(NvsState::from_raw(9), NvsState::Unknown(9));
+        assert_eq!(NvsState::Busy.as_str(), "busy");
+
+        assert_eq!(NvsErr::from_raw(0), NvsErr::Ok);
+        assert_eq!(NvsErr::from_raw(1), NvsErr::Recovery);
+        assert_eq!(NvsErr::from_raw(2), NvsErr::FlashSize);
+        assert_eq!(NvsErr::from_raw(3), NvsErr::CodecBusy);
+        assert_eq!(NvsErr::from_raw(4), NvsErr::SpiFail);
+        assert_eq!(NvsErr::from_raw(5), NvsErr::BadArg);
+        assert_eq!(NvsErr::from_raw(6), NvsErr::Unknown(6));
+        assert_eq!(NvsErr::FlashSize.as_str(), "flash_size");
+        assert_eq!(NvsErr::CodecBusy.as_str(), "codec_busy");
+        assert_eq!(NvsErr::SpiFail.as_str(), "spi_fail");
     }
 }

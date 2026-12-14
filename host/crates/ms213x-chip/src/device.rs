@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use ms213x_hid::{DeviceInfo, Transport};
 use ms213x_proto::ProtoError;
+use ms213x_proto::cfg::MscfBody;
 use ms213x_proto::chip::{ChipFamily, ChipId, ChipModel, refine_model};
 use ms213x_proto::regs::{
     INFO_BLOCK_ADDR, INFO_BLOCK_LEN, InfoBlock, REG_CHIP_ID_213X, REG_CHIP_ID_2109, REG_EDID_GATE,
@@ -52,6 +53,7 @@ impl ChipInfo {
 pub struct Device<T: Transport> {
     pub(crate) transport: T,
     pub(crate) info: ChipInfo,
+    pub(crate) live_cfg_cache: Option<MscfBody>,
 }
 
 impl<T: Transport> Device<T> {
@@ -123,6 +125,7 @@ impl<T: Transport> Device<T> {
         let mut dev = Self {
             transport,
             info: provisional_info,
+            live_cfg_cache: None,
         };
 
         let (info_block, pin_mux, spim_cfg, edid_gate) =

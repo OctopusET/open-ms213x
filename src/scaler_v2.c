@@ -33,8 +33,9 @@ static __xdata uint16_t sc_in_vf;
 static __xdata uint16_t sc_in_pclk;
 static __xdata uint8_t  sc_predec;
 static __xdata uint8_t  sc_fps;
-static volatile __xdata uint32_t sc_num32;
-static volatile __xdata uint32_t sc_den32;
+static __xdata uint16_t sc_pad_tmp;
+static __xdata uint32_t sc_fps_vtot;
+static __xdata uint32_t sc_num32;
 __xdata uint16_t sc_disp_w;
 __xdata uint16_t sc_disp_h;
 __xdata uint16_t sc_pad_x;
@@ -43,13 +44,13 @@ __xdata uint16_t sc_pad_y;
 /* Guarded Q12 upscaler ratio: round((a << 12) / b), clamped to [1, 0x1000]. */
 uint16_t scale_ratio_q12(uint16_t a, uint16_t b)
 {
+    uint32_t num;
     uint16_t r;
 
     if (b == 0U || b <= a)
         return 0x1000U;
-    sc_num32 = ((uint32_t)a << 12) + ((uint32_t)b >> 1);
-    sc_den32 = (uint32_t)b;
-    r = (uint16_t)(sc_num32 / sc_den32);
+    num = ((uint32_t)a << 12) + ((uint32_t)b >> 1);
+    r = (uint16_t)(num / (uint32_t)b);
     if (r == 0U)
         r = 1U;
     if (r > 0x1000U)
@@ -59,11 +60,20 @@ uint16_t scale_ratio_q12(uint16_t a, uint16_t b)
 
 static uint16_t sc_aspect_scale(uint16_t a, uint16_t b, uint16_t d) MS_SAMEBANK
 {
-    sc_num32 = (uint32_t)a * (uint32_t)b;
-    sc_num32 += (uint32_t)(d >> 1);
-    sc_den32 = (uint32_t)d;
-    sc_num32 /= sc_den32;
-    return (sc_num32 > 0xFFFFUL) ? 0xFFFFU : (uint16_t)sc_num32;
+    uint32_t num = ((uint32_t)a * (uint32_t)b + (uint32_t)(d >> 1)) / (uint32_t)d;
+
+    return (num > 0xFFFFUL) ? 0xFFFFU : (uint16_t)num;
+}
+
+static uint16_t sc_clamp_disp(uint16_t dst, uint16_t val) MS_SAMEBANK
+{
+    val &= (uint16_t)~1U;
+    if (val < 64U)
+        val = 64U;
+    if (val > dst || (uint16_t)(dst - val) <= 4U)
+        val = dst;
+    sc_pad_tmp = (uint16_t)(((dst - val) >> 1) & (uint16_t)~1U);
+    return val;
 }
 
 static void scaler_compute_aspect(void) MS_SAMEBANK
@@ -94,40 +104,34 @@ static void scaler_compute_aspect(void) MS_SAMEBANK
     /* Integer aspect scaling (in_timing.vactive is already frame height on 1080i/480i). */
     tmp = sc_aspect_scale(ar_w, sc_dst_h, sc_src_h);
     if (tmp < sc_dst_w) {
-        tmp &= (uint16_t)~1U;
-        if (tmp < 64U)
-            tmp = 64U;
-        if ((uint16_t)(sc_dst_w - tmp) <= 4U)
-            tmp = sc_dst_w;
-        sc_disp_w = tmp;
-        sc_pad_x = (uint16_t)(((sc_dst_w - tmp) >> 1) & (uint16_t)~1U);
+        sc_disp_w = sc_clamp_disp(sc_dst_w, tmp);
+        sc_pad_x = sc_pad_tmp;
     } else if (tmp > sc_dst_w) {
-        tmp = sc_aspect_scale(sc_dst_w, sc_src_h, ar_w) & (uint16_t)~1U;
-        if (tmp < 64U)
-            tmp = 64U;
-        if (tmp > sc_dst_h || (uint16_t)(sc_dst_h - tmp) <= 4U)
-            tmp = sc_dst_h;
-        sc_disp_h = tmp;
-        sc_pad_y = (uint16_t)(((sc_dst_h - tmp) >> 1) & (uint16_t)~1U);
+        sc_disp_h = sc_clamp_disp(sc_dst_h, sc_aspect_scale(sc_dst_w, sc_src_h, ar_w));
+        sc_pad_y = sc_pad_tmp;
     }
 }
 
 static void scaler_compute_win(void) MS_SAMEBANK
 {
     uint16_t tot_fps;
-    uint8_t hi_res;
     uint16_t max_w;
     uint16_t max_h;
-    uint32_t budget;
-    uint32_t wr_lim;
+    uint16_t wr_lim;
 
     if (sc_fps == 0U) sc_fps = 30U;
 
-    hi_res = video_is_hi_res();
-    max_w = (hi_res != 0U) ? OTG_WIN_HI_MAX_W : OTG_WIN_MAX_W;
-    max_h = (hi_res != 0U) ? OTG_WIN_HI_MAX_H : OTG_WIN_MAX_H;
-    budget = (hi_res != 0U) ? PIXEL_BUDGET_210M : PIXEL_BUDGET;
-    wr_lim = (hi_res != 0U) ? 25000UL : 17000UL;
+    if (video_is_hi_res() != 0U) {
+        max_w = OTG_WIN_HI_MAX_W;
+        max_h = OTG_WIN_HI_MAX_H;
+        wr_lim = 25000U;
+        sc_num32 = PIXEL_BUDGET_210M;
+    } else {
+        max_w = OTG_WIN_MAX_W;
+        max_h = OTG_WIN_MAX_H;
+        wr_lim = 17000U;
+        sc_num32 = PIXEL_BUDGET;
+    }
 
     sc_win_w = (sc_src_w < sc_disp_w) ? sc_src_w : sc_disp_w;
     if (sc_win_w > max_w)
@@ -153,17 +157,14 @@ static void scaler_compute_win(void) MS_SAMEBANK
             uint8_t wr_over = 0U;
 
             if (sc_predec == 0U && sc_src_w != 0U) {
-                sc_num32 = (uint32_t)sc_in_pclk * (uint32_t)sc_win_w;
-                sc_num32 /= (uint32_t)sc_src_w;
-                if (sc_num32 > wr_lim)
+                if ((((uint32_t)sc_in_pclk * (uint32_t)sc_win_w) / (uint32_t)sc_src_w)
+                    > (uint32_t)wr_lim)
                     wr_over = 1U;
             }
-            sc_num32 = budget / (uint32_t)sc_win_h;
-            sc_den32 = sc_num32 / (uint32_t)tot_fps;
-            if (sc_den32 < (uint32_t)sc_win_w) {
-                sc_win_w >>= 1;
-            } else if (wr_over != 0U) {
-                if (sc_src_w >= 2560U && sc_disp_w == 1920U && sc_win_w > 1280U)
+            sc_num32 /= ((uint32_t)sc_win_h * (uint32_t)tot_fps);
+            if (sc_num32 < (uint32_t)sc_win_w || wr_over != 0U) {
+                if (sc_num32 >= (uint32_t)sc_win_w && sc_src_w >= 2560U
+                    && sc_disp_w == 1920U && sc_win_w > 1280U)
                     sc_win_w = 1280U;
                 else
                     sc_win_w >>= 1;
@@ -175,9 +176,22 @@ static void scaler_compute_win(void) MS_SAMEBANK
     sc_win_w = (sc_win_w >= 2U) ? (uint16_t)(sc_win_w & (uint16_t)~1U) : 2U;
 }
 
+static uint8_t sc_decim_band(uint16_t num, uint16_t den) MS_SAMEBANK
+{
+    uint16_t r = (uint16_t)((num - 1U) / den);
+
+    if (r < 1U) return 0U;
+    if (r < 2U) return 1U;
+    if (r < 4U) return 2U;
+    if (r < 8U) return 3U;
+    return 4U;
+}
+
+static const __code uint8_t sc_hdecim_tbl[5] = { 0x04U, 0x08U, 0x10U, 0x20U, 0x30U };
+static const __code uint8_t sc_vdecim_tbl[5] = { 0x03U, 0x00U, 0x00U, 0x24U, 0x44U };
+
 static void scaler_apply_state(void) MS_SAMEBANK
 {
-    uint16_t ratio;
     uint8_t sel;
     uint8_t sctl;
 
@@ -197,23 +211,12 @@ static void scaler_apply_state(void) MS_SAMEBANK
     reg_write_le16(REG_OUT_WIDTH,   sc_win_w);
     reg_write_le16(REG_OUT_HEIGHT,  sc_win_h);
 
-    ratio = (uint16_t)((sc_src_w - 1U) / sc_win_w);
-    if (ratio < 1U) {
-        XBYTE[REG_SCALER_HDECIM] = (XBYTE[REG_SCALER_HDECIM] & 0xC0U) | 0x04U;
-    } else {
-        if (ratio < 2U)      sel = 0x08U;
-        else if (ratio < 4U) sel = 0x10U;
-        else if (ratio < 8U) sel = 0x20U;
-        else                 sel = 0x30U;
-        XBYTE[REG_SCALER_HDECIM] = (XBYTE[REG_SCALER_HDECIM] & 0xC3U) | sel;
-    }
+    sel = sc_decim_band(sc_src_w, sc_win_w);
+    XBYTE[REG_SCALER_HDECIM] = (XBYTE[REG_SCALER_HDECIM] & ((sel == 0U) ? 0xC0U : 0xC3U))
+                             | sc_hdecim_tbl[sel];
 
-    ratio = (uint16_t)((sc_src_h - 1U) / sc_win_h);
-    if (ratio < 1U)      sel = 0x03U;
-    else if (ratio < 4U) sel = 0x00U;
-    else if (ratio < 8U) sel = 0x24U;
-    else                 sel = 0x44U;
-    XBYTE[REG_SCALER_VDECIM] = sel;
+    sel = sc_decim_band(sc_src_h, sc_win_h);
+    XBYTE[REG_SCALER_VDECIM] = sc_vdecim_tbl[sel];
 
     /* Stage B: Post-SDRAM Q12 upscaler (0xF65B..0xF663); write disp size to 0xF660/0xF662. */
     reg_write_le16(REG_HSCALE,      scale_ratio_q12(sc_win_w, sc_disp_w));
@@ -262,11 +265,9 @@ void scaler_window_apply(void)
 
 static uint16_t compute_htotal_for_div(uint8_t div) MS_SAMEBANK
 {
-    sc_num32 = 480000000UL / (uint32_t)div;
-    sc_den32 = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
-    if (sc_den32 == 0UL)
+    if (sc_fps_vtot == 0UL)
         return 0U;
-    return (uint16_t)(sc_num32 / sc_den32);
+    return (uint16_t)(480000000UL / ((uint32_t)div * sc_fps_vtot));
 }
 
 void frame_rate_apply(void)
@@ -275,6 +276,7 @@ void frame_rate_apply(void)
     uint8_t active = (XBYTE[REG_SYS_F004] & 0x01U) ? 1U : 0U;
     uint8_t div;
     uint16_t min_ht;
+    uint32_t d;
 
     if (active != 0U)
         video_capture_pause_hw();
@@ -290,21 +292,21 @@ void frame_rate_apply(void)
         stream_fps = 30U;
     if (out_timing.vtotal < out_timing.vactive)
         out_timing.vtotal = (uint16_t)(out_timing.vactive + 45U);
-    out_timing.vfreq = (uint16_t)stream_fps * 100U;
 
     if (out_timing.hactive > OTG_WIN_MAX_W) {
         /* Native 2560x1440@30: 120 MHz read clock (0xF006=3), htotal=2636, vtotal=1518. */
         div = 4U;
     } else {
         min_ht = (uint16_t)(out_timing.hactive + (out_timing.hoffset << 1));
-        sc_den32 = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal * (uint32_t)min_ht;
-        sc_num32 = (sc_den32 != 0UL) ? (480000000UL / sc_den32 + 2UL) : 240UL;
-        if (sc_num32 > 240UL)
+        sc_fps_vtot = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
+        d = sc_fps_vtot * (uint32_t)min_ht;
+        d = (d != 0UL) ? (480000000UL / d + 2UL) : 240UL;
+        if (d > 240UL)
             div = 240U;
-        else if (sc_num32 < 3UL)
+        else if (d < 3UL)
             div = 3U;
         else
-            div = (uint8_t)sc_num32;
+            div = (uint8_t)d;
 
         for (;;) {
             out_timing.htotal = compute_htotal_for_div(div);
@@ -313,6 +315,7 @@ void frame_rate_apply(void)
             if (div == 3U) {
                 min_ht = (uint16_t)(out_timing.hactive + out_timing.hoffset);
                 while (stream_fps > 1U) {
+                    sc_fps_vtot = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
                     out_timing.htotal = compute_htotal_for_div(3U);
                     if (out_timing.htotal > min_ht)
                         break;

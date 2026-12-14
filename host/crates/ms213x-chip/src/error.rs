@@ -6,6 +6,7 @@ use thiserror::Error;
 
 use ms213x_hid::TransportError;
 use ms213x_proto::ProtoError;
+use ms213x_proto::cfg::NvsErr;
 use ms213x_proto::chip::ChipFamily;
 use ms213x_proto::regs::{PIN_MUX_SPI_BIT, SPIM_CFG_ENABLE_MASK};
 
@@ -179,6 +180,13 @@ pub enum ChipError {
 
     #[error("flash operation failed: {0}")]
     FlashOp(String),
+
+    #[error("NVS {op} failed: {reason}")]
+    NvsFailed {
+        op: &'static str,
+        err: Option<NvsErr>,
+        reason: String,
+    },
 }
 
 fn format_reenum_timeout(timeout_secs: f64, port_hint: &str, last_error: Option<&str>) -> String {

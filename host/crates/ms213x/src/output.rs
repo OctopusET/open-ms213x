@@ -2469,4 +2469,30 @@ mod tests {
             "Stream:     locks=4 lock_loss=1 sig_loss=1 clk_chg=2 raw_bypass=3 nosig=hold_stream"
         ));
     }
+
+    #[test]
+    fn format_chip_info_displays_flash_nvs_source_and_flash_save_cap() {
+        use ms213x_hid::MockOpenCfg;
+        use ms213x_proto::cfg::{
+            CAP_FLASH_SAVE, CAP_HDMI_TX, CAP_S_SERIES, MscfBody, TARGET_MS2131S,
+        };
+
+        let mut cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_FLASH_SAVE | CAP_S_SERIES,
+            0,
+            6,
+            &MscfBody::default(),
+        );
+        cfg.nvs_active_source = true;
+        let mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg);
+        let dev = Device::probe(mock).unwrap();
+        let text = format_chip_info(dev.info());
+        assert!(text.contains("source=flash_nvs"));
+        assert!(text.contains("flash_save"));
+
+        let json_val = serde_json::to_value(dev.info()).unwrap();
+        assert_eq!(json_val["open_cfg"]["cfg_source"], "flash_nvs");
+        assert_eq!(json_val["open_cfg"]["caps"]["flash_save"], true);
+    }
 }

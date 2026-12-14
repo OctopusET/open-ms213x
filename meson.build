@@ -255,8 +255,8 @@ if build_firmware
     'irq', 'sfr_win', 'spi', 'dwc3', 'usb', 'usb_desc',
     'cfg_blob', 'cfg', 'hid', 'uvc', 'uac',
   ]
-  fw_bank0_v2_srcs = ['video_common', 'video_v2', 'scaler_v2', 'mjpeg']
-  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3', 'mjpeg']
+  fw_bank0_v2_srcs = ['video_common', 'video_v2', 'scaler_v2', 'mjpeg', 'cfg_nvs']
+  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3', 'mjpeg', 'cfg_nvs']
   fw_bank1_v2_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v2']
   fw_bank1_v3_srcs = ['dwc3_init', 'hdmi_rx', 'edid', 'audio_common', 'audio_v3', 'testgen']
 
@@ -487,6 +487,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'video_v2':      ['xu'],
     'board':         ['cpu_mhz'],
     'mjpeg':         ['qtab_zigzag', 'xu'],
+    'cfg_nvs':       ['hdmi_tx', 'ext_codec', 'uac_out'],
     'osd':           ['osd'],
     'hud':           ['hud', 'hdmi_tx'],
     'scaler_v3':     ['osd', 'hud', 'xu'],
@@ -513,7 +514,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'scaler_v3', 'hdmi_rx', 'edid_filter', 'video_v3', 'dwc3', 'testgen',
     'osd', 'uvc', 'video_v2', 'dwc3_init', 'hdmi_tx', 'scaler_v2',
     'usb', 'cfg', 'hid', 'codec_cjc8988', 'sfr_win', 'video_common',
-    'audio_common', 'hud', 'edid', 'audio_v2', 'spi', 'mjpeg',
+    'audio_common', 'hud', 'edid', 'audio_v2', 'spi', 'mjpeg', 'cfg_nvs',
     'main', 'audio_v3', 'usb_desc', 'testgen_isr', 'uac',
     'reg_ops', 'board', 'irq', 'cfg_blob',
   ]

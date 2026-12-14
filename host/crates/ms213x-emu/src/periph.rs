@@ -964,12 +964,20 @@ pub struct ChipModel {
     pub se_count: usize,
     pub ce_count: usize,
     pub spi_ops: Vec<(u8, usize)>,
+    pub jedec_id: Option<[u8; 3]>,
+    pub power_cut_on_spi_op: Option<(u8, usize)>,
+    pub power_cut_triggered: bool,
+    power_cut_op_hits: usize,
     pub pdec_avi_acks: usize,
     soffn_frac_num: u64,
     soffn_uf: u16,
     force_otg_stall: bool,
 
     pub rega: BTreeMap<u16, u32>,
+    pub rega_c40c_gevntcount: u32,
+    pub rega_c704_dctl: u32,
+    pub rega_c70c_dsts: u32,
+    pub rega_c720_dalepena: u32,
     pub memb: BTreeMap<u16, u32>,
     pub wlog: Vec<(u64, u16, char, u16, u32)>,
     a_wr: [u8; 4],
@@ -1164,6 +1172,7 @@ impl ChipModel {
         }
 
         let mut rega = BTreeMap::new();
+        let mut rega_c70c_dsts = 0u32;
         if matches!(
             cfg.level,
             ModelLevel::Model3 | ModelLevel::Model4 | ModelLevel::Full
@@ -1171,7 +1180,8 @@ impl ChipModel {
             rega.insert(0xC14C, GHWPARAMS3);
         }
         if matches!(cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
-            rega.insert(0xC70C, u32::from(cfg.speed));
+            rega_c70c_dsts = u32::from(cfg.speed);
+            rega.insert(0xC70C, rega_c70c_dsts);
             let mirror_n = flash.len().min(0x30);
             cpu.x[0x1FD0..0x1FD0 + mirror_n].copy_from_slice(&flash[..mirror_n]);
         }
@@ -1221,11 +1231,19 @@ impl ChipModel {
             se_count: 0,
             ce_count: 0,
             spi_ops: Vec::new(),
+            jedec_id: None,
+            power_cut_on_spi_op: None,
+            power_cut_triggered: false,
+            power_cut_op_hits: 0,
             pdec_avi_acks: 0,
             soffn_frac_num: 0,
             soffn_uf: 0,
             force_otg_stall,
             rega,
+            rega_c40c_gevntcount: 0,
+            rega_c704_dctl: 0,
+            rega_c70c_dsts,
+            rega_c720_dalepena: 0,
             memb: BTreeMap::new(),
             wlog: Vec::new(),
             a_wr: [0; 4],
@@ -1412,6 +1430,7 @@ impl ChipModel {
         }
     }
 
+    #[allow(dead_code)]
     #[inline]
     fn fixed_mask(&self, addr: u16) -> Option<(u8, u8)> {
         if addr == 0xF054 {
@@ -1433,8 +1452,8 @@ impl ChipModel {
         for &e in evs {
             put_le32(&mut *self.bm, EVBUF + self.wpos, e);
             self.wpos = (self.wpos + 4) % EVLEN;
-            let cur = self.rega.get(&0xC40C).copied().unwrap_or(0) & 0xFFFF;
-            self.rega.insert(0xC40C, cur + 4);
+            let cur = self.rega_c40c_gevntcount & 0xFFFF;
+            self.set_rega(0xC40C, cur + 4);
         }
         self.next_at = Some(cpu.icount + wait_after);
     }
@@ -1444,8 +1463,8 @@ impl ChipModel {
             for e in evs {
                 put_le32(&mut *self.bm, EVBUF + self.wpos, e);
                 self.wpos = (self.wpos + 4) % EVLEN;
-                let cur = self.rega.get(&0xC40C).copied().unwrap_or(0) & 0xFFFF;
-                self.rega.insert(0xC40C, cur + 4);
+                let cur = self.rega_c40c_gevntcount & 0xFFFF;
+                self.set_rega(0xC40C, cur + 4);
             }
             cpu.sfr[0x88] |= 0x02;
             self.quartet_irq_hits.push((op, addr, cpu.icount));
@@ -1570,7 +1589,7 @@ impl ChipModel {
                 trb0,
                 trb1,
                 link,
-                dalepena: self.rega.get(&0xC720).copied().unwrap_or(0),
+                dalepena: self.rega_c720_dalepena,
                 ep7_cmd_count: self.ep7_cmds.len(),
                 ep7_xfer_active: self.ep7_xfer_active,
                 ep7_nrdy_pending: self.ep7_nrdy_pending,
@@ -1606,7 +1625,8 @@ impl ChipModel {
             return self.flash.get(a).copied().unwrap_or(0xFF);
         }
         if op == 0x9F && (2..=4).contains(&n) {
-            return JEDEC_1M[n - 2];
+            let id = self.jedec_id.unwrap_or(JEDEC_1M);
+            return id[n - 2];
         }
         if op == 0x4B && n > 5 {
             if let Some(uid) = self.cfg.spi_uid {
@@ -1637,6 +1657,65 @@ impl ChipModel {
         0xFF
     }
 
+    fn apply_power_cut_corruption(&mut self, op: u8) {
+        const GARBAGE: [u8; 8] = [0xAA, 0x55, 0x00, 0xFF, 0xA5, 0x3C, 0xF0, 0x0F];
+        match op {
+            0x02 => {
+                let base = (usize::from(self.spi_cmd[1]) << 16)
+                    | (usize::from(self.spi_cmd[2]) << 8)
+                    | usize::from(self.spi_cmd[3]);
+                let page_base = base & !0xFF;
+                let mut ofs = base & 0xFF;
+                let payload = &self.spi_cmd[4..];
+                let prefix_len = (payload.len() / 2).max(1);
+                for (i, &b) in payload[..prefix_len].iter().enumerate() {
+                    let ad = page_base | ofs;
+                    if ad < self.flash.len() {
+                        let prog_byte = if i + 1 == prefix_len { b & 0x5A } else { b };
+                        self.flash[ad] &= prog_byte;
+                    }
+                    ofs = (ofs + 1) & 0xFF;
+                }
+                self.wel = false;
+                self.wip_polls = 0;
+            }
+            0x20 | 0x52 | 0xD8 => {
+                let mask = match op {
+                    0x20 => 0xFFFusize,
+                    0x52 => 0x7FFFusize,
+                    _ => 0xFFFFusize,
+                };
+                let span = mask + 1;
+                let a = ((usize::from(self.spi_cmd[1]) << 16)
+                    | (usize::from(self.spi_cmd[2]) << 8)
+                    | usize::from(self.spi_cmd[3]))
+                    & !mask;
+                let end = self.flash.len().min(a + span);
+                if a < end {
+                    let p1 = end.min(a + 0x400);
+                    self.flash[a..p1].fill(0xFF);
+                    let p2 = end.min(a + 0x800);
+                    for (i, byte) in self.flash[p1..p2].iter_mut().enumerate() {
+                        *byte = GARBAGE[i & 7];
+                    }
+                }
+                self.wel = false;
+                self.wip_polls = 0;
+            }
+            0xC7 | 0x60 => {
+                let p1 = self.flash.len().min(0x400);
+                self.flash[..p1].fill(0xFF);
+                let p2 = self.flash.len().min(0x800);
+                for (i, byte) in self.flash[p1..p2].iter_mut().enumerate() {
+                    *byte = GARBAGE[i & 7];
+                }
+                self.wel = false;
+                self.wip_polls = 0;
+            }
+            _ => {}
+        }
+    }
+
     fn commit_spi_frame(&mut self) {
         if self.spi_cmd.is_empty() {
             return;
@@ -1644,6 +1723,29 @@ impl ChipModel {
         let op = self.spi_cmd[0];
         let len = self.spi_cmd.len();
         self.spi_ops.push((op, len));
+
+        if let Some((cut_op, nth)) = self.power_cut_on_spi_op
+            && op == cut_op
+            && nth > 0
+            && !self.power_cut_triggered
+        {
+            let active_op = match op {
+                0x02 => len >= 5 && self.wel,
+                0x20 | 0x52 | 0xD8 => {
+                    len == 4 && self.wel && !self.disabled_erase_ops.contains(&op)
+                }
+                0xC7 | 0x60 => len == 1 && self.wel && !self.disabled_erase_ops.contains(&op),
+                _ => true,
+            };
+            if active_op {
+                self.power_cut_op_hits += 1;
+                if self.power_cut_op_hits == nth {
+                    self.apply_power_cut_corruption(op);
+                    self.power_cut_triggered = true;
+                    return;
+                }
+            }
+        }
         if op == 0x06 && len == 1 {
             self.wel = true;
         } else if op == 0x04 && len == 1 {
@@ -1716,13 +1818,32 @@ impl ChipModel {
         }
     }
 
+    #[inline]
+    fn set_rega(&mut self, ad: u16, val: u32) {
+        match ad {
+            0xC40C => self.rega_c40c_gevntcount = val,
+            0xC704 => self.rega_c704_dctl = val,
+            0xC70C => self.rega_c70c_dsts = val,
+            0xC720 => self.rega_c720_dalepena = val,
+            _ => {}
+        }
+        self.rega.insert(ad, val);
+    }
+
+    #[inline]
     fn rega_read(&self, ad: u16) -> u32 {
-        self.rega.get(&ad).copied().unwrap_or(0)
+        match ad {
+            0xC40C => self.rega_c40c_gevntcount,
+            0xC704 => self.rega_c704_dctl,
+            0xC70C => self.rega_c70c_dsts,
+            0xC720 => self.rega_c720_dalepena,
+            _ => self.rega.get(&ad).copied().unwrap_or(0),
+        }
     }
 
     fn rega_write(&mut self, cpu: &mut C51, ad: u16, mut val: u32) {
         if self.cfg.level == ModelLevel::Model2 {
-            self.rega.insert(ad, val);
+            self.set_rega(ad, val);
             return;
         }
 
@@ -1760,10 +1881,10 @@ impl ChipModel {
 
             if self.cfg.writable_flash {
                 if ad == 0xC704 {
-                    let prev_run = (self.rega_read(0xC704) & 0x8000_0000) != 0;
+                    let prev_run = (self.rega_c704_dctl & 0x8000_0000) != 0;
                     if (val & (1 << 30)) != 0 {
                         self.wpos = 0;
-                        self.rega.insert(0xC40C, 0);
+                        self.set_rega(0xC40C, 0);
                         self.evq.clear();
                         self.setup_trb = None;
                         self.pending_nrdy = false;
@@ -1790,15 +1911,15 @@ impl ChipModel {
                             cap_path: cpu.x[0xF04C],
                             aud_ctrl: cpu.x[0xF0B0],
                             uac_mute: cpu.x[0xD09D],
-                            dalepena: self.rega_read(0xC720),
-                            gevntcount: self.rega_read(0xC40C),
+                            dalepena: self.rega_c720_dalepena,
+                            gevntcount: self.rega_c40c_gevntcount,
                             ep7_xfer_active: self.ep7_xfer_active,
                             sblk_fifo_dirty: self.sblk_fifo_dirty,
                         });
                         self.disconnect_count += 1;
                         self.record_cold_reset_event(cpu, ColdResetEventKind::Dwc3Disconnect);
-                        let dsts = (self.rega_read(0xC70C) & !7) | spd | (1 << 22);
-                        self.rega.insert(0xC70C, dsts);
+                        let dsts = (self.rega_c70c_dsts & !7) | spd | (1 << 22);
+                        self.set_rega(0xC70C, dsts);
                         self.started = false;
                         self.next_at = None;
                         self.setup_trb = None;
@@ -1810,8 +1931,8 @@ impl ChipModel {
                         self.ep7_wedged = false;
                     } else if !prev_run && new_run {
                         self.reconnect_count += 1;
-                        let dsts = (self.rega_read(0xC70C) & !(7 | (1 << 22))) | spd;
-                        self.rega.insert(0xC70C, dsts);
+                        let dsts = (self.rega_c70c_dsts & !(7 | (1 << 22))) | spd;
+                        self.set_rega(0xC70C, dsts);
                     }
                 }
                 if ad == 0xC80C && (val & 0x400) != 0 && (val & 0x0F) == 6 {
@@ -1908,11 +2029,11 @@ impl ChipModel {
                         self.ep5_bus_expiry_budget -= 1;
                         rec.status = 2;
                         let v = (self.rega_read(0xC85C) & !0x007F_F400) | (2 << 12);
-                        self.rega.insert(0xC85C, v);
+                        self.set_rega(0xC85C, v);
                     } else {
                         rec.status = 0;
                         let v = (self.rega_read(0xC85C) & !0x007F_F400) | (5 << 16);
-                        self.rega.insert(0xC85C, v);
+                        self.set_rega(0xC85C, v);
                     }
                 } else if (val & 0x400) != 0 && (val & 0x0F) == 8 {
                     let aud_sblk_ctl = if self.cfg.is_s_series {
@@ -2097,7 +2218,7 @@ impl ChipModel {
                 }
             } else if ad == 0xC400 && self.cfg.ring_restart {
                 self.wpos = 0;
-                self.rega.insert(0xC40C, 0);
+                self.set_rega(0xC40C, 0);
             }
         }
 
@@ -2110,7 +2231,7 @@ impl ChipModel {
             && (val & 0xF) == 6
         {
             let v = (self.rega_read(0xC87C) & !0x007F_0000) | (1 << 16);
-            self.rega.insert(0xC87C, v);
+            self.set_rega(0xC87C, v);
         }
 
         if is_ep0_out_data {
@@ -2152,10 +2273,10 @@ impl ChipModel {
             }
             val &= !0x400;
         } else if ad == 0xC40C {
-            let prev = self.rega_read(ad) & 0xFFFF;
+            let prev = self.rega_c40c_gevntcount & 0xFFFF;
             val = prev.saturating_sub(val & 0xFFFF);
         }
-        self.rega.insert(ad, val);
+        self.set_rega(ad, val);
     }
 
     fn pc_matches_preempt(&self, cpu: &C51, kind: PreemptKind) -> bool {
@@ -2184,6 +2305,7 @@ impl ChipModel {
         }
     }
 
+    #[inline]
     pub fn tick(&mut self, cpu: &mut C51) {
         if !matches!(self.cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
             return;
@@ -2277,18 +2399,17 @@ impl ChipModel {
                 }
             }
 
-            if let (Some(target), Some(at)) = (&self.glitch_target_mode, self.glitch_switch_at)
+            if let Some(at) = self.glitch_switch_at
                 && cpu.icount >= at
             {
-                let target = target.clone();
+                let target = self.glitch_target_mode.take().unwrap();
                 let sticky = self.scdc_sticky_err;
-                self.glitch_target_mode = None;
                 self.glitch_switch_at = None;
                 self.inject_hdmi_mode(cpu, &target, false, sticky);
             }
 
             if let Some(target_reconn) = self.wait_reenum_target {
-                let cnt = self.rega_read(0xC40C) & 0xFFFC;
+                let cnt = self.rega_c40c_gevntcount & 0xFFFC;
                 if self.reconnect_count >= target_reconn
                     && self.started
                     && self.setup_trb.is_some()
@@ -2319,7 +2440,7 @@ impl ChipModel {
             }
 
             if self.preempt_target.is_some() {
-                let cnt = self.rega_read(0xC40C) & 0xFFFC;
+                let cnt = self.rega_c40c_gevntcount & 0xFFFC;
                 if cnt != 0 {
                     cpu.sfr[0x88] |= 0x02;
                     return;
@@ -2367,19 +2488,18 @@ impl ChipModel {
                 return;
             }
 
-            if let Some((label, cond)) = self.wait_cond.clone() {
+            if let Some((label, cond)) = self.wait_cond.take() {
                 if (cond.0)(cpu, self) {
-                    self.wait_cond = None;
                     self.wait_deadline = None;
                     self.next_at = Some(cpu.icount + 2_000);
                 } else if self.wait_deadline.is_some_and(|dl| cpu.icount >= dl) {
-                    self.wait_cond = None;
                     self.wait_deadline = None;
                     self.record_error(format!(
                         "timed out waiting for condition '{label}' at ic={} (0xF024=0x{:02X}, 0xF6E9=0x{:02X})",
                         cpu.icount, cpu.x[0xF024], cpu.x[0xF6E9]
                     ));
                 } else {
+                    self.wait_cond = Some((label, cond));
                     self.next_at = Some(cpu.icount + 10_000);
                     return;
                 }
@@ -2389,8 +2509,9 @@ impl ChipModel {
         self.tick_model4(cpu);
     }
 
+    #[inline]
     fn tick_model4(&mut self, cpu: &mut C51) {
-        let cnt = self.rega_read(0xC40C) & 0xFFFC;
+        let cnt = self.rega_c40c_gevntcount & 0xFFFC;
         if cnt != 0 {
             cpu.sfr[0x88] |= 0x02;
             return;
@@ -2400,7 +2521,7 @@ impl ChipModel {
             return;
         }
         let Some(next_at) = self.next_at else {
-            if (self.rega_read(0xC704) & 0x8000_0000) != 0 && !self.started {
+            if (self.rega_c704_dctl & 0x8000_0000) != 0 && !self.started {
                 self.started = true;
                 self.next_at = Some(cpu.icount + 200_000);
                 self.push_events(vec![0x101]);
@@ -2415,8 +2536,8 @@ impl ChipModel {
             for e in batch {
                 put_le32(&mut *self.bm, EVBUF + self.wpos, e);
                 self.wpos = (self.wpos + 4) % EVLEN;
-                let cur = self.rega_read(0xC40C) & 0xFFFF;
-                self.rega.insert(0xC40C, cur + 4);
+                let cur = self.rega_c40c_gevntcount & 0xFFFF;
+                self.set_rega(0xC40C, cur + 4);
             }
             self.next_at = Some(cpu.icount + self.cfg.gap);
             return;
@@ -2524,7 +2645,7 @@ impl ChipModel {
             }
             HostAction::UsbResetSpeed { speed, wait_after } => {
                 self.cfg.speed = speed;
-                self.rega.insert(0xC70C, u32::from(speed));
+                self.set_rega(0xC70C, u32::from(speed));
                 self.ep7_xfer_active = false;
                 self.ep7_nrdy_pending = false;
                 self.ep7_wedged = false;
@@ -2745,9 +2866,8 @@ impl ChipModel {
             }
             HostAction::SetSoffn(uf) => {
                 self.soffn_uf = uf & 0x3FFF;
-                let dsts =
-                    (self.rega_read(0xC70C) & !(0x3FFF << 3)) | (u32::from(self.soffn_uf) << 3);
-                self.rega.insert(0xC70C, dsts);
+                let dsts = (self.rega_c70c_dsts & !(0x3FFF << 3)) | (u32::from(self.soffn_uf) << 3);
+                self.set_rega(0xC70C, dsts);
                 push_note(
                     &mut self.results,
                     cpu.icount,
@@ -2779,21 +2899,41 @@ impl ChipModel {
             && !self.wait_cold_reset
             && self.evq.is_empty()
             && !self.pending_nrdy
-            && (self.rega_read(0xC40C) & 0xFFFC) == 0
+            && (self.rega_c40c_gevntcount & 0xFFFC) == 0
     }
-}
 
-impl Bus for ChipModel {
-    fn xread(&mut self, cpu: &mut C51, addr: u16) -> u8 {
-        if addr < self.cfg.regbase {
-            return cpu.x[usize::from(addr)];
-        }
-
+    fn xread_reg(&mut self, cpu: &mut C51, addr: u16) -> u8 {
+        let page = (addr >> 8) as u8;
+        let is_full = self.cfg.level == ModelLevel::Full;
+        let is_s = self.cfg.is_s_series;
         let mut override_val: Option<u8> = None;
 
-        if self.cfg.level == ModelLevel::Full {
-            if self.cfg.is_s_series {
-                if matches!(addr, 0xD116 | 0xD156 | 0xD196 | 0xD1D6 | 0xD216 | 0xD256) {
+        if is_full {
+            match page {
+                0xD1 => match addr {
+                    0xD116 | 0xD156 | 0xD196 | 0xD1D6 if is_s => {
+                        override_val = Some(if let Some(stuck) = self.stuck_pll_status {
+                            stuck
+                        } else if (cpu.x[usize::from(addr - 0x16)] & 0x07) == 0 {
+                            0x07
+                        } else {
+                            0x00
+                        });
+                    }
+                    0xD10B | 0xD11B | 0xD12B | 0xD18B => {
+                        let ctl = cpu.x[usize::from(addr - 0x0B)];
+                        override_val = Some(if (ctl & 0x11) == 0x11 { 0x03 } else { 0x00 });
+                    }
+                    0xD156 if !is_s => {
+                        override_val = Some(if (cpu.x[0xD140] & 0x07) == 0 {
+                            0x07
+                        } else {
+                            0x00
+                        });
+                    }
+                    _ => {}
+                },
+                0xD2 if is_s && matches!(addr, 0xD216 | 0xD256) => {
                     override_val = Some(if let Some(stuck) = self.stuck_pll_status {
                         stuck
                     } else if (cpu.x[usize::from(addr - 0x16)] & 0x07) == 0 {
@@ -2801,150 +2941,309 @@ impl Bus for ChipModel {
                     } else {
                         0x00
                     });
-                } else if addr == 0xF120 && self.sdram_fill_rem > 0 {
+                }
+                0xF0 if addr == 0xF041 => {
+                    self.f041_reads.push(cpu.icount);
+                }
+                0xF1 if is_s && addr == 0xF120 && self.sdram_fill_rem > 0 => {
                     self.sdram_fill_rem -= 1;
                     if self.sdram_fill_rem == 0 {
                         cpu.x[0xF120] &= !0x02;
                     }
                     override_val = Some(cpu.x[0xF120]);
-                } else if (0xFE00..=0xFE6F).contains(&addr) {
+                }
+                0xFE if is_s && (0xFE00..=0xFE6F).contains(&addr) => {
                     self.s_mjpeg_reads.push((cpu.icount, addr));
                 }
-            }
-
-            if override_val.is_none() {
-                if addr == 0xF041 {
-                    self.f041_reads.push(cpu.icount);
-                } else if matches!(addr, 0xD10B | 0xD11B | 0xD12B | 0xD18B) {
-                    let ctl = cpu.x[usize::from(addr - 0x0B)];
-                    override_val = Some(if (ctl & 0x11) == 0x11 { 0x03 } else { 0x00 });
-                } else if addr == 0xD156 && !self.cfg.is_s_series {
-                    override_val = Some(if (cpu.x[0xD140] & 0x07) == 0 {
-                        0x07
-                    } else {
-                        0x00
-                    });
-                }
+                _ => {}
             }
         }
 
         let actual = override_val.unwrap_or(cpu.x[usize::from(addr)]);
 
-        if self.cfg.level == ModelLevel::Full && (self.audit_bus || self.cfg.track_hdmi_bus_always)
-        {
-            let in_isr = !cpu.insvc.is_empty();
-            if (0xE000..=0xEFFF).contains(&addr) {
-                self.hdmi_bus_log.push((in_isr, BusOp::Read, addr, actual));
-                if !in_isr {
-                    if (addr & 3) == 3 {
-                        self.last_main_rd32_b3_ic = cpu.icount as i64;
-                    }
-                    if self.out_stage_armed
-                        && self.hold_out_op == Some(BusOp::Read)
-                        && (addr & 3) == 1
-                        && !self.evq.is_empty()
-                    {
-                        self.fire_out_stage_now(cpu, BusOp::Read, addr);
+        if is_full && (self.audit_bus || self.cfg.track_hdmi_bus_always) {
+            match page {
+                0xE0..=0xEF => {
+                    let in_isr = !cpu.insvc.is_empty();
+                    self.hdmi_bus_log.push((in_isr, BusOp::Read, addr, actual));
+                    if !in_isr {
+                        if (addr & 3) == 3 {
+                            self.last_main_rd32_b3_ic = cpu.icount as i64;
+                        }
+                        if self.out_stage_armed
+                            && self.hold_out_op == Some(BusOp::Read)
+                            && (addr & 3) == 1
+                            && !self.evq.is_empty()
+                        {
+                            self.fire_out_stage_now(cpu, BusOp::Read, addr);
+                        }
                     }
                 }
-            } else if self.audit_bus && addr == 0xF0B0 {
-                self.f0b0_events
-                    .push((cpu.icount, in_isr, BusOp::Read, actual));
+                0xF0 if self.audit_bus && addr == 0xF0B0 => {
+                    let in_isr = !cpu.insvc.is_empty();
+                    self.f0b0_events
+                        .push((cpu.icount, in_isr, BusOp::Read, actual));
+                }
+                _ => {}
             }
         }
 
         actual
     }
 
-    fn xwrite(&mut self, cpu: &mut C51, addr: u16, val: u8) {
-        if let Some(ra) = self.cfg.reenum_flag_addr
-            && addr == ra
-        {
-            self.reenum_flag_writes.push(val);
-        }
-
-        if addr < self.cfg.regbase {
-            cpu.x[usize::from(addr)] = val;
-            return;
-        }
-
+    fn xwrite_reg(&mut self, cpu: &mut C51, addr: u16, val: u8) {
         if self.cfg.track_xdata_writes {
             self.xdata_writes.push((cpu.icount, addr, val));
         }
 
         let pc = cpu.cur_pc;
+        let page = (addr >> 8) as u8;
+        let is_full = self.cfg.level == ModelLevel::Full;
+        let is_s = self.cfg.is_s_series;
         let mut handled = false;
 
-        if self.cfg.level == ModelLevel::Full {
-            if self.cfg.codec_i2c.is_some() {
-                if addr == 0xF01F {
-                    self.pin_mux_writes_detailed
-                        .push((cpu.icount, cpu.bank, pc, val));
-                }
-                if (0xD280..=0xD2A6).contains(&addr) {
-                    self.audio_reg_writes.push((cpu.icount, addr, val));
+        if is_full
+            && let Some((pc_lo, pc_hi, x_lo, x_hi)) = self.cfg.oob_watch
+            && !(is_s && addr == 0xF120 && (val & 0x03) == 0x03)
+            && pc >= pc_lo
+            && pc < pc_hi
+            && addr >= x_lo
+            && addr < x_hi
+        {
+            self.oob_hits.push((cpu.icount, pc, addr, val));
+        }
+
+        match page {
+            0x80..=0x8F if is_full && is_s => {
+                let hi = cpu.x[0xF058];
+                if (hi & 0x80) == 0 {
+                    self.sdram_win_bad_writes.push((cpu.icount, addr));
+                } else {
+                    let sram_page = u32::from(cpu.x[0xF057]) | (u32::from(hi & 0x7F) << 8);
+                    let ofs = u32::from(addr - 0x8000);
+                    let waddr = (sram_page << 10) + (ofs >> 2);
+                    let lane = (ofs & 3) as usize;
+                    let entry = self.sdram_words.entry(waddr).or_insert([0; 4]);
+                    entry[lane] = val;
+                    if (cpu.x[0xF008] & 0x04) != 0 {
+                        self.sdram_win_f008_violations
+                            .push((cpu.icount, cpu.x[0xF008]));
+                    }
+                    if (cpu.x[0xF04C] & 0x01) != 0
+                        || (cpu.x[0xF007] & 0x83) != 0
+                        || (cpu.x[0xFE20] & 0x01) != 0
+                    {
+                        self.sdram_win_cap_violations.push((
+                            cpu.icount,
+                            cpu.x[0xF04C],
+                            cpu.x[0xF007],
+                            cpu.x[0xFE20],
+                        ));
+                    }
+                    if let Some(p3a) = self.pll3_cur_addr {
+                        let p3 = u16::from_le_bytes([
+                            cpu.x[usize::from(p3a)],
+                            cpu.x[usize::from(p3a + 1)],
+                        ]);
+                        if p3 >= 30000 {
+                            self.sdram_win_high_pll3_violations.push((cpu.icount, p3));
+                        }
+                    }
                 }
             }
+            0xD0 if is_full => {
+                if is_s && (0xD090..=0xD0AC).contains(&addr) && addr != 0xD09D {
+                    self.asp_non_mute_writes.push((cpu.icount, addr, val));
+                }
+                if (0xD097..=0xD09A).contains(&addr) {
+                    self.asp_d097_writes.push((addr, val));
+                }
+            }
+            0xD1 if is_full && matches!(addr, 0xD140 | 0xD141) => {
+                self.fracpll_writes.push((cpu.icount, addr, val));
+            }
+            0xD2 if is_full
+                && self.cfg.codec_i2c.is_some()
+                && (0xD280..=0xD2A6).contains(&addr) =>
             {
-                if self.cfg.writable_flash && addr == 0xF21E {
-                    self.f21e_writes.push(val);
-                }
-
-                if addr == 0xF04C {
-                    let now_on = (val & 0x01) != 0;
-                    if self.cap_path_on && !now_on {
-                        self.cap_disables.push(cpu.icount);
-                    } else if !self.cap_path_on && now_on {
-                        self.cap_enables.push(cpu.icount);
+                self.audio_reg_writes.push((cpu.icount, addr, val));
+            }
+            0xE0..=0xEF => {
+                if is_full {
+                    if is_s && page == 0xE2 && (0xE260..=0xE263).contains(&addr) {
+                        self.sao_writes.push((cpu.icount, addr, val));
                     }
-                    self.cap_path_on = now_on;
-                }
-                if addr == 0xF620 && (val & 0x01) != 0 {
-                    self.m4_f620_strobes += 1;
-                }
-
-                if self.cfg.is_s_series {
-                    if addr == 0xF007 && (val & 0x08) == 0 {
-                        self.f007_bit3_cleared.push((cpu.icount, val));
+                    if addr == 0xE240 {
+                        let b0 = val & 0x01;
+                        if b0 == 0 && self.last_aud_fifo_rst == 1 {
+                            self.aud_fifo_resets += 1;
+                            self.aud_fifo_reset_ics.push(cpu.icount);
+                        }
+                        self.last_aud_fifo_rst = b0;
+                    } else if (0xEFB8..=0xEFBB).contains(&addr) {
+                        cpu.x[usize::from(addr - 8)] &= !val;
+                        handled = true;
                     }
-                    if addr == 0xF04C {
-                        let old_v = cpu.x[0xF04C];
-                        if ((old_v ^ val) & 0x01) != 0 {
-                            self.f04c_edges.push((
-                                cpu.icount,
-                                old_v,
-                                val,
-                                cpu.x[0xFCB9],
-                                self.sdram_words.len(),
-                            ));
+
+                    if !handled {
+                        self.hdmi_writes.push((cpu.icount, addr, val));
+                        match addr {
+                            0xE808 => {
+                                let b1 = u8::from((val & 0x02) != 0);
+                                if b1 == 1 && self.last_scdc_cfg_bit1 == 0 {
+                                    self.hpd_scdc_resets += 1;
+                                }
+                                self.last_scdc_cfg_bit1 = b1;
+                            }
+                            0xEF88..=0xEF8B => {
+                                if addr == 0xEF8A && (val & 0x04) != 0 {
+                                    self.pdec_avi_acks += 1;
+                                }
+                                cpu.x[usize::from(addr - 8)] &= !val;
+                                handled = true;
+                            }
+                            0xEFD0..=0xEFD3 => {
+                                cpu.x[usize::from(addr - 8)] &= !val;
+                                handled = true;
+                            }
+                            0xE801 if (val & 0x80) != 0 && !self.scdc_sticky_err => {
+                                put_le32(&mut *cpu.x, 0xE824, 0x8000_0000);
+                                put_le32(&mut *cpu.x, 0xE828, 0x8000_8000);
+                            }
+                            0xE2D7 if self.started => {
+                                let cmd = cpu.x[0xE2D4];
+                                let idx = cpu.x[0xE2C8];
+                                let wval = (get_le32(&*cpu.x, 0xE2CC) & 0xFFFF) as u16;
+                                if cmd == 1 && idx == 0x02 && wval == 0x2260 {
+                                    self.phy_reinit_count += 1;
+                                    if self.scdc_sticky_err {
+                                        self.scdc_sticky_err = false;
+                                        put_le32(&mut *cpu.x, 0xE824, 0x8000_0000);
+                                        put_le32(&mut *cpu.x, 0xE828, 0x8000_8000);
+                                    }
+                                } else if cmd == 1 && idx == 0x03 {
+                                    self.rx_phy_default_count += 1;
+                                }
+                            }
+                            _ => {}
                         }
                     }
-                    if matches!(addr, 0xF14D | 0xF14E | 0xF152 | 0xF153) {
-                        self.s_bogus_tick_writes.push((cpu.icount, addr, val));
-                    }
-                    if addr == 0xF620 && (val & 0x01) != 0 {
-                        self.f620_strobes += 1;
-                    }
-                    if addr == 0xF720 {
-                        self.s_iso_ctl_writes.push((cpu.icount, val));
-                        if val == 0x89 {
-                            self.sblk_fifo_dirty = true;
+                }
+
+                if !handled {
+                    if addr == 0xE2D7 {
+                        let cmd = cpu.x[0xE2D4];
+                        let idx = cpu.x[0xE2C8];
+                        if cmd == 1 {
+                            let v16 = (get_le32(&*cpu.x, 0xE2CC) & 0xFFFF) as u16;
+                            self.ireg.insert(idx, v16);
+                            self.ireg_log.push(('W', idx, v16));
+                        } else if cmd == 2 {
+                            let v16 = self.ireg.get(&idx).copied().unwrap_or(0);
+                            cpu.x[0xE2D0] = (v16 & 0xFF) as u8;
+                            cpu.x[0xE2D1] = (v16 >> 8) as u8;
+                            cpu.x[0xE2D2] = 0;
+                            cpu.x[0xE2D3] = 0;
+                            self.ireg_log.push(('R', idx, v16));
                         }
-                    } else if addr == 0xF72A {
-                        self.s_iso_pkt_writes.push((cpu.icount, val));
-                        if (val & 0x80) != 0 {
-                            if cpu.x[0xF720] != 0x80 {
-                                self.sblk_fifo_dirty = false;
-                            } else if self.sblk_fifo_dirty {
-                                self.dwc3_sblk_flush_violations += 1;
-                                self.dwc3_violations.push(format!(
-                                    "ic={}: S REG_ISO_PKT_SIZE16=0x{val:02X} flush while REG_ISO_CTL==0x80 && sblk_fifo_dirty=true",
-                                    cpu.icount
-                                ));
+                        cpu.x[0xEFE3] = (cpu.x[0xEFE3] & 0x8F) | 0x10;
+                        cpu.x[0xE2D4] = 0;
+                        handled = true;
+                    } else if (0xEFE8..=0xEFEB).contains(&addr) {
+                        cpu.x[usize::from(addr - 8)] &= !val;
+                        handled = true;
+                    } else if (0xE0D8..0xE0E0).contains(&addr) {
+                        cpu.x[usize::from(addr)] = 0x00;
+                        handled = true;
+                    }
+                }
+            }
+            0xF0 => {
+                if is_full {
+                    match addr {
+                        0xF04C => {
+                            let now_on = (val & 0x01) != 0;
+                            if self.cap_path_on && !now_on {
+                                self.cap_disables.push(cpu.icount);
+                            } else if !self.cap_path_on && now_on {
+                                self.cap_enables.push(cpu.icount);
+                            }
+                            self.cap_path_on = now_on;
+                            if is_s {
+                                let old_v = cpu.x[0xF04C];
+                                if ((old_v ^ val) & 0x01) != 0 {
+                                    self.f04c_edges.push((
+                                        cpu.icount,
+                                        old_v,
+                                        val,
+                                        cpu.x[0xFCB9],
+                                        self.sdram_words.len(),
+                                    ));
+                                }
                             }
                         }
+                        0xF007 if is_s && (val & 0x08) == 0 => {
+                            self.f007_bit3_cleared.push((cpu.icount, val));
+                        }
+                        0xF058 if is_s && val == 0x00 => {
+                            self.sdram_win_closes += 1;
+                        }
+                        0xF01F => {
+                            if self.cfg.codec_i2c.is_some() {
+                                self.pin_mux_writes_detailed
+                                    .push((cpu.icount, cpu.bank, pc, val));
+                            }
+                            self.pin_mux_writes.push((cpu.icount, val));
+                            self.record_cold_reset_event(cpu, ColdResetEventKind::PinMux(val));
+                        }
+                        0xF00B => {
+                            self.record_cold_reset_event(
+                                cpu,
+                                ColdResetEventKind::XdataWrite { addr, val },
+                            );
+                        }
+                        0xF062 => {
+                            self.f062_writes.push((cpu.icount, val));
+                        }
+                        0xF063 => {
+                            let b4 = u8::from((val & 0x10) != 0);
+                            if b4 == 1 && self.last_f063_bit4 == 0 {
+                                self.aupll_rst_pulses += 1;
+                            }
+                            self.last_f063_bit4 = b4;
+                        }
+                        0xF00E => {
+                            self.fracpll_writes.push((cpu.icount, addr, val));
+                        }
+                        0xF054 => {
+                            cpu.sfr[0x88] &= !0x20;
+                            if let Some(ppm) = self.cfg.soffn_drift_ppm {
+                                let denom = 3_000u64 * (1_000_000i64 + i64::from(ppm)) as u64;
+                                self.soffn_frac_num += 120_833_000_000u64;
+                                let step = self.soffn_frac_num / denom;
+                                self.soffn_frac_num %= denom;
+                                self.soffn_uf = self.soffn_uf.wrapping_add(step as u16) & 0x3FFF;
+                                let dsts = (self.rega_c70c_dsts & !(0x3FFF << 3))
+                                    | (u32::from(self.soffn_uf) << 3);
+                                self.set_rega(0xC70C, dsts);
+                            }
+                        }
+                        0xF055 => {
+                            cpu.sfr[0x88] &= !0x08;
+                        }
+                        _ => {}
                     }
-                    if addr == 0xF120 {
+                }
+                if addr == 0xF054 {
+                    cpu.x[0xF054] = 0x01;
+                    handled = true;
+                }
+            }
+            0xF1 if is_full => {
+                if is_s {
+                    if matches!(addr, 0xF14D | 0xF14E | 0xF152 | 0xF153) {
+                        self.s_bogus_tick_writes.push((cpu.icount, addr, val));
+                    } else if addr == 0xF120 {
                         if (val & 0x03) == 0x03 {
                             let cnt = u32::from(cpu.x[0xF121])
                                 | (u32::from(cpu.x[0xF122]) << 8)
@@ -2976,400 +3275,306 @@ impl Bus for ChipModel {
                             self.sdram_fill_disable_ics.push(cpu.icount);
                         }
                     }
-                    if addr == 0xF058 && val == 0x00 {
-                        self.sdram_win_closes += 1;
-                    } else if (0x8000..=0x8FFF).contains(&addr) {
-                        let hi = cpu.x[0xF058];
-                        if (hi & 0x80) == 0 {
-                            self.sdram_win_bad_writes.push((cpu.icount, addr));
-                        } else {
-                            let page = u32::from(cpu.x[0xF057]) | (u32::from(hi & 0x7F) << 8);
-                            let ofs = u32::from(addr - 0x8000);
-                            let waddr = (page << 10) + (ofs >> 2);
-                            let lane = (ofs & 3) as usize;
-                            let entry = self.sdram_words.entry(waddr).or_insert([0; 4]);
-                            entry[lane] = val;
-                            if (cpu.x[0xF008] & 0x04) != 0 {
-                                self.sdram_win_f008_violations
-                                    .push((cpu.icount, cpu.x[0xF008]));
-                            }
-                            if (cpu.x[0xF04C] & 0x01) != 0
-                                || (cpu.x[0xF007] & 0x83) != 0
-                                || (cpu.x[0xFE20] & 0x01) != 0
-                            {
-                                self.sdram_win_cap_violations.push((
-                                    cpu.icount,
-                                    cpu.x[0xF04C],
-                                    cpu.x[0xF007],
-                                    cpu.x[0xFE20],
+                }
+                if !handled {
+                    if addr == 0xF120 {
+                        self.iso_ctl_writes.push((cpu.icount, val));
+                        if !is_s && val == 0x89 {
+                            self.sblk_fifo_dirty = true;
+                        }
+                    } else if addr == 0xF12A {
+                        self.iso_pkt_writes.push((cpu.icount, val));
+                        if !is_s && (val & 0x80) != 0 {
+                            if cpu.x[0xF120] != 0x80 {
+                                self.sblk_fifo_dirty = false;
+                            } else if self.sblk_fifo_dirty {
+                                self.dwc3_sblk_flush_violations += 1;
+                                self.dwc3_violations.push(format!(
+                                    "ic={}: V2 REG_ISO_PKT_SIZE16=0x{val:02X} flush while REG_ISO_CTL==0x80 && sblk_fifo_dirty=true",
+                                    cpu.icount
                                 ));
                             }
-                            if let Some(p3a) = self.pll3_cur_addr {
-                                let p3 = u16::from_le_bytes([
-                                    cpu.x[usize::from(p3a)],
-                                    cpu.x[usize::from(p3a + 1)],
-                                ]);
-                                if p3 >= 30000 {
-                                    self.sdram_win_high_pll3_violations.push((cpu.icount, p3));
-                                }
-                            }
                         }
-                    }
-                    if addr == 0xFE26 {
-                        if val == 0 {
-                            self.s_qtab_cur.clear();
-                        }
-                    } else if addr == 0xFE27 {
-                        self.s_qtab_cur.push(val);
-                        if self.s_qtab_cur.len() == 128 {
-                            self.s_mjpeg_qtabs
-                                .push(std::mem::take(&mut self.s_qtab_cur));
-                            self.s_mjpeg_qtab_ics.push(cpu.icount);
-                        }
-                    } else if addr == 0xFE20 {
-                        self.s_mjpeg_ctrl_writes.push((cpu.icount, val));
-                    } else if (0xFE00..=0xFE03).contains(&addr) {
-                        self.s_mjpeg_head_writes.push((cpu.icount, addr, val));
-                    }
-                    if (0xD090..=0xD0AC).contains(&addr) && addr != 0xD09D {
-                        self.asp_non_mute_writes.push((cpu.icount, addr, val));
-                    }
-                    if (0xE260..=0xE263).contains(&addr) {
-                        self.sao_writes.push((cpu.icount, addr, val));
                     }
                 }
-
-                if !handled {
-                    if let Some((pc_lo, pc_hi, x_lo, x_hi)) = self.cfg.oob_watch
-                        && pc >= pc_lo
-                        && pc < pc_hi
-                        && addr >= x_lo
-                        && addr < x_hi
+            }
+            0xF2 if is_full && self.cfg.writable_flash && addr == 0xF21E => {
+                self.f21e_writes.push(val);
+            }
+            0xF5 if is_full => {
+                if addr == 0xF5CF && (val & 0x80) != 0 {
+                    self.eq_reset_pulses += 1;
+                } else if addr == 0xF5C0 && (val & 0x01) != 0 {
+                    let tap = cpu.x[0xF5C1] & 0x1F;
+                    self.eq_sweep_taps.push(tap);
+                    let pass = if !is_s
+                        && cpu.x[0xD123] == 69
+                        && (cpu.x[0xD124] & 0x07) == 3
+                        && let Some(taps_210m) = &self.cfg.eq_pass_taps_210m
                     {
-                        self.oob_hits.push((cpu.icount, pc, addr, val));
-                    }
-                    if addr == 0xF01F {
-                        self.pin_mux_writes.push((cpu.icount, val));
-                        self.record_cold_reset_event(cpu, ColdResetEventKind::PinMux(val));
-                    }
-                    if matches!(addr, 0xF00B | 0xFF11 | 0xFF12 | 0xFF13 | 0xFFFF) {
-                        self.record_cold_reset_event(
-                            cpu,
-                            ColdResetEventKind::XdataWrite { addr, val },
-                        );
-                        if !self.cfg.is_s_series
-                            && addr == 0xFFFF
+                        taps_210m.contains(&tap)
+                    } else {
+                        self.eq_pass_taps.contains(&tap)
+                    };
+                    cpu.x[0xF5C0] = (val & !0x01) | u8::from(pass);
+                    handled = true;
+                }
+            }
+            0xF6 => {
+                if is_full {
+                    if addr == 0xF600 && (val & 0x01) != 0 {
+                        self.f600_writes.push((
+                            cpu.icount,
+                            val,
+                            cpu.x[0xF003],
+                            cpu.x[0xF004],
+                            cpu.x[0xF00B],
+                            cpu.x[0xF00C],
+                        ));
+                    } else if addr == 0xF620 {
+                        if (val & 0x01) != 0 {
+                            self.m4_f620_strobes += 1;
+                            if is_s {
+                                self.f620_strobes += 1;
+                            }
+                        }
+                        self.f620_writes.push((
+                            cpu.icount,
+                            val,
+                            cpu.x[0xF003],
+                            cpu.x[0xF004],
+                            cpu.x[0xF00B],
+                            cpu.x[0xF00C],
+                        ));
+                        if self.cfg.unarmed_setup.is_none()
                             && (val & 0x01) != 0
-                            && self.cold_reset_triggered.is_none()
+                            && !self.force_otg_stall
+                            && (cpu.x[0xF003] & 0xFC) == 0xFC
+                            && (cpu.x[0xF004] & 0x01) == 0x01
+                            && (cpu.x[0xF00B] & 0xFC) == 0xFC
+                            && (cpu.x[0xF00C] & 0x01) == 0x01
                         {
-                            self.cold_reset_triggered = Some(cpu.icount);
+                            cpu.x[0xF620] = val & !0x01;
+                            handled = true;
                         }
-                    }
-                    if (0xD097..=0xD09A).contains(&addr) {
-                        self.asp_d097_writes.push((addr, val));
-                    }
-                    if addr == 0xF062 {
-                        self.f062_writes.push((cpu.icount, val));
-                    }
-                    if addr == 0xFC01 && (val & 0x10) != 0 {
-                        self.fc01_bit4_writes.push((cpu.icount, val));
-                    }
-                    if addr == 0xF063 {
-                        let b4 = u8::from((val & 0x10) != 0);
-                        if b4 == 1 && self.last_f063_bit4 == 0 {
-                            self.aupll_rst_pulses += 1;
-                        }
-                        self.last_f063_bit4 = b4;
-                    }
-                    if addr == 0xFC10 {
-                        self.fc10_writes += 1;
-                        self.fc10_write_ics.push(cpu.icount);
-                    }
-                    if addr == 0xE240 {
-                        let b0 = val & 0x01;
-                        if b0 == 0 && self.last_aud_fifo_rst == 1 {
-                            self.aud_fifo_resets += 1;
-                            self.aud_fifo_reset_ics.push(cpu.icount);
-                        }
-                        self.last_aud_fifo_rst = b0;
-                    }
-                    if (0xEFB8..=0xEFBB).contains(&addr) {
-                        cpu.x[usize::from(addr - 8)] &= !val;
-                        handled = true;
                     }
                 }
-
-                if !handled {
-                    if addr == 0xF826 {
-                        if val == 0 {
-                            self.qtab_cur.clear();
-                        }
-                    } else if addr == 0xF827 {
-                        self.qtab_cur.push(val);
-                        if self.qtab_cur.len() == 128 {
-                            self.mjpeg_qtabs.push(std::mem::take(&mut self.qtab_cur));
-                            self.mjpeg_qtab_ics.push(cpu.icount);
-                        }
-                    } else if addr == 0xF820 {
-                        self.mjpeg_ctrl_writes.push((cpu.icount, val));
-                    } else if (0xF800..=0xF803).contains(&addr) {
-                        self.mjpeg_head_writes.push((cpu.icount, addr, val));
+                if !handled && addr == 0xF620 && (self.cfg.f620_self_clear || is_s) {
+                    cpu.x[0xF620] = val & 0xFE;
+                    handled = true;
+                }
+            }
+            0xF7 if is_full && is_s => {
+                if addr == 0xF720 {
+                    self.s_iso_ctl_writes.push((cpu.icount, val));
+                    if val == 0x89 {
+                        self.sblk_fifo_dirty = true;
                     }
-
-                    if (0xFB00..=0xFB7F).contains(&addr) || (0xFD00..=0xFDFF).contains(&addr) {
-                        self.tx_writes.push((cpu.icount, addr, val));
-                    }
-                    if matches!(addr, 0xD140 | 0xD141 | 0xF00E) {
-                        self.fracpll_writes.push((cpu.icount, addr, val));
-                    }
-                    if addr == 0xFB0B {
-                        self.if_cur = Some((cpu.x[0xFB0A], cpu.x[0xFB09], val, Vec::new()));
-                    } else if addr == 0xFB0D
-                        && let Some((itype, ver, ilen, mut buf)) = self.if_cur.take()
-                    {
-                        buf.push(val);
-                        if buf.len() == usize::from(ilen) + 1 {
-                            self.tx_infoframes.push((itype, ver, ilen, buf.clone()));
-                            self.tx_last_if.insert(itype, (ver, ilen, buf));
-                        } else {
-                            self.if_cur = Some((itype, ver, ilen, buf));
+                } else if addr == 0xF72A {
+                    self.s_iso_pkt_writes.push((cpu.icount, val));
+                    if (val & 0x80) != 0 {
+                        if cpu.x[0xF720] != 0x80 {
+                            self.sblk_fifo_dirty = false;
+                        } else if self.sblk_fifo_dirty {
+                            self.dwc3_sblk_flush_violations += 1;
+                            self.dwc3_violations.push(format!(
+                                "ic={}: S REG_ISO_PKT_SIZE16=0x{val:02X} flush while REG_ISO_CTL==0x80 && sblk_fifo_dirty=true",
+                                cpu.icount
+                            ));
                         }
                     }
-                    if addr == 0xFDE6 && val == 0x10 {
-                        let reg = cpu.x[0xFDE1];
-                        let val16 = u16::from_be_bytes([cpu.x[0xFDE2], cpu.x[0xFDE3]]);
-                        self.serm_writes.push((cpu.icount, reg, val16));
-                        self.serm_regs.insert(reg, val16);
-                        cpu.x[0xFD1C] = 0x02;
-                    } else if addr == 0xFD20 {
-                        if (val & 0x03) != 0 {
-                            cpu.x[0xFD1C] &= !0x03;
-                        }
-                        if (val & 0x0C) != 0 {
-                            cpu.x[0xFD17] &= !0x03;
-                        }
+                }
+            }
+            0xF8 if is_full => {
+                if addr == 0xF826 {
+                    if val == 0 {
+                        self.qtab_cur.clear();
                     }
-                    if addr == 0xFD84 && (val == 0x04 || val == 0x08) {
-                        let slave = cpu.x[0xFD80];
-                        let mut off = usize::from(cpu.x[0xFD81]);
-                        if val == 0x08 {
-                            if cpu.x[0xFD88] != 0x30 {
-                                self.record_error(format!(
-                                    "bad DDC_SEG_POINTER 0x{:02X}",
-                                    cpu.x[0xFD88]
-                                ));
-                            }
-                            off += 256 * usize::from(cpu.x[0xFD8A]);
-                            self.ddc_seg_bursts += 1;
-                        }
-                        if slave == 0x50
-                            && let Some(ref edid) = self.sink_edid
-                            && off + 8 <= edid.len()
-                        {
-                            cpu.x[0xFDA0..0xFDA8].copy_from_slice(&edid[off..off + 8]);
-                            cpu.x[0xFD17] = 0x02;
-                            self.ddc_bursts += 1;
-                        } else {
-                            cpu.x[0xFD17] = 0x01;
-                            self.ddc_nacks += 1;
-                        }
+                } else if addr == 0xF827 {
+                    self.qtab_cur.push(val);
+                    if self.qtab_cur.len() == 128 {
+                        self.mjpeg_qtabs.push(std::mem::take(&mut self.qtab_cur));
+                        self.mjpeg_qtab_ics.push(cpu.icount);
                     }
-
-                    if (0xE000..=0xEFFF).contains(&addr) {
-                        self.hdmi_writes.push((cpu.icount, addr, val));
+                } else if addr == 0xF820 {
+                    self.mjpeg_ctrl_writes.push((cpu.icount, val));
+                } else if (0xF800..=0xF803).contains(&addr) {
+                    self.mjpeg_head_writes.push((cpu.icount, addr, val));
+                }
+            }
+            0xF9 => {
+                if is_full {
+                    if (cpu.x[0xF062] & 0x80) == 0 {
+                        self.record_error(format!(
+                            "EDID write to 0x{addr:04X} while EDID_GATE 0xF062=0x{:02X} closed",
+                            cpu.x[0xF062]
+                        ));
                     }
-                    if (0xF900..=0xF9FF).contains(&addr) {
-                        if (cpu.x[0xF062] & 0x80) == 0 {
+                    self.edid_ram[usize::from(addr - 0xF900)] = val;
+                    self.edid_writes.push((cpu.icount, addr, val));
+                }
+                cpu.x[usize::from(addr)] = 0x00;
+                handled = true;
+            }
+            0xFB if is_full => {
+                if addr <= 0xFB7F {
+                    self.tx_writes.push((cpu.icount, addr, val));
+                }
+                if addr == 0xFB0B {
+                    self.if_cur = Some((cpu.x[0xFB0A], cpu.x[0xFB09], val, Vec::new()));
+                } else if addr == 0xFB0D
+                    && let Some((itype, ver, ilen, mut buf)) = self.if_cur.take()
+                {
+                    buf.push(val);
+                    if buf.len() == usize::from(ilen) + 1 {
+                        self.tx_infoframes.push((itype, ver, ilen, buf.clone()));
+                        self.tx_last_if.insert(itype, (ver, ilen, buf));
+                    } else {
+                        self.if_cur = Some((itype, ver, ilen, buf));
+                    }
+                }
+            }
+            0xFC if is_full => {
+                if addr == 0xFC01 && (val & 0x10) != 0 {
+                    self.fc01_bit4_writes.push((cpu.icount, val));
+                } else if addr == 0xFC10 {
+                    self.fc10_writes += 1;
+                    self.fc10_write_ics.push(cpu.icount);
+                }
+            }
+            0xFD if is_full => {
+                self.tx_writes.push((cpu.icount, addr, val));
+                if addr == 0xFDE6 && val == 0x10 {
+                    let reg = cpu.x[0xFDE1];
+                    let val16 = u16::from_be_bytes([cpu.x[0xFDE2], cpu.x[0xFDE3]]);
+                    self.serm_writes.push((cpu.icount, reg, val16));
+                    self.serm_regs.insert(reg, val16);
+                    cpu.x[0xFD1C] = 0x02;
+                } else if addr == 0xFD20 {
+                    if (val & 0x03) != 0 {
+                        cpu.x[0xFD1C] &= !0x03;
+                    }
+                    if (val & 0x0C) != 0 {
+                        cpu.x[0xFD17] &= !0x03;
+                    }
+                } else if addr == 0xFD84 && (val == 0x04 || val == 0x08) {
+                    let slave = cpu.x[0xFD80];
+                    let mut off = usize::from(cpu.x[0xFD81]);
+                    if val == 0x08 {
+                        if cpu.x[0xFD88] != 0x30 {
                             self.record_error(format!(
-                                "EDID write to 0x{addr:04X} while EDID_GATE 0xF062=0x{:02X} closed",
-                                cpu.x[0xF062]
+                                "bad DDC_SEG_POINTER 0x{:02X}",
+                                cpu.x[0xFD88]
                             ));
                         }
-                        self.edid_ram[usize::from(addr - 0xF900)] = val;
-                        self.edid_writes.push((cpu.icount, addr, val));
+                        off += 256 * usize::from(cpu.x[0xFD8A]);
+                        self.ddc_seg_bursts += 1;
                     }
-                    if addr == 0xF5CF && (val & 0x80) != 0 {
-                        self.eq_reset_pulses += 1;
-                    } else if addr == 0xF5C0 && (val & 0x01) != 0 {
-                        let tap = cpu.x[0xF5C1] & 0x1F;
-                        self.eq_sweep_taps.push(tap);
-                        let pass = if !self.cfg.is_s_series
-                            && cpu.x[0xD123] == 69
-                            && (cpu.x[0xD124] & 0x07) == 3
-                            && let Some(taps_210m) = &self.cfg.eq_pass_taps_210m
-                        {
-                            taps_210m.contains(&tap)
-                        } else {
-                            self.eq_pass_taps.contains(&tap)
-                        };
-                        cpu.x[0xF5C0] = (val & !0x01) | u8::from(pass);
-                        handled = true;
-                    }
-                    if !handled && addr == 0xE808 {
-                        let b1 = u8::from((val & 0x02) != 0);
-                        if b1 == 1 && self.last_scdc_cfg_bit1 == 0 {
-                            self.hpd_scdc_resets += 1;
-                        }
-                        self.last_scdc_cfg_bit1 = b1;
-                    }
-                    if !handled && (0xEF88..=0xEF8B).contains(&addr) {
-                        if addr == 0xEF8A && (val & 0x04) != 0 {
-                            self.pdec_avi_acks += 1;
-                        }
-                        cpu.x[usize::from(addr - 8)] &= !val;
-                        handled = true;
-                    }
-                    if !handled && (0xEFD0..=0xEFD3).contains(&addr) {
-                        cpu.x[usize::from(addr - 8)] &= !val;
-                        handled = true;
-                    }
-                    if !handled && addr == 0xE801 && (val & 0x80) != 0 && !self.scdc_sticky_err {
-                        put_le32(&mut *cpu.x, 0xE824, 0x8000_0000);
-                        put_le32(&mut *cpu.x, 0xE828, 0x8000_8000);
-                    }
-                    if !handled && addr == 0xE2D7 && self.started {
-                        let cmd = cpu.x[0xE2D4];
-                        let idx = cpu.x[0xE2C8];
-                        let wval = (get_le32(&*cpu.x, 0xE2CC) & 0xFFFF) as u16;
-                        if cmd == 1 && idx == 0x02 && wval == 0x2260 {
-                            self.phy_reinit_count += 1;
-                            if self.scdc_sticky_err {
-                                self.scdc_sticky_err = false;
-                                put_le32(&mut *cpu.x, 0xE824, 0x8000_0000);
-                                put_le32(&mut *cpu.x, 0xE828, 0x8000_8000);
-                            }
-                        } else if cmd == 1 && idx == 0x03 {
-                            self.rx_phy_default_count += 1;
-                        }
-                    }
-
-                    if !handled {
-                        if addr == 0xF120 {
-                            self.iso_ctl_writes.push((cpu.icount, val));
-                            if !self.cfg.is_s_series && val == 0x89 {
-                                self.sblk_fifo_dirty = true;
-                            }
-                        } else if addr == 0xF12A {
-                            self.iso_pkt_writes.push((cpu.icount, val));
-                            if !self.cfg.is_s_series && (val & 0x80) != 0 {
-                                if cpu.x[0xF120] != 0x80 {
-                                    self.sblk_fifo_dirty = false;
-                                } else if self.sblk_fifo_dirty {
-                                    self.dwc3_sblk_flush_violations += 1;
-                                    self.dwc3_violations.push(format!(
-                                        "ic={}: V2 REG_ISO_PKT_SIZE16=0x{val:02X} flush while REG_ISO_CTL==0x80 && sblk_fifo_dirty=true",
-                                        cpu.icount
-                                    ));
-                                }
-                            }
-                        }
-                        if addr == 0xF600 && (val & 0x01) != 0 {
-                            self.f600_writes.push((
-                                cpu.icount,
-                                val,
-                                cpu.x[0xF003],
-                                cpu.x[0xF004],
-                                cpu.x[0xF00B],
-                                cpu.x[0xF00C],
-                            ));
-                        } else if addr == 0xF620 {
-                            self.f620_writes.push((
-                                cpu.icount,
-                                val,
-                                cpu.x[0xF003],
-                                cpu.x[0xF004],
-                                cpu.x[0xF00B],
-                                cpu.x[0xF00C],
-                            ));
-                            if self.cfg.unarmed_setup.is_none()
-                                && (val & 0x01) != 0
-                                && !self.force_otg_stall
-                                && (cpu.x[0xF003] & 0xFC) == 0xFC
-                                && (cpu.x[0xF004] & 0x01) == 0x01
-                                && (cpu.x[0xF00B] & 0xFC) == 0xFC
-                                && (cpu.x[0xF00C] & 0x01) == 0x01
-                            {
-                                cpu.x[0xF620] = val & !0x01;
-                                handled = true;
-                            }
-                        }
-                        if !handled {
-                            if addr == 0xF054 {
-                                cpu.sfr[0x88] &= !0x20;
-                                if let Some(ppm) = self.cfg.soffn_drift_ppm {
-                                    let denom = 3_000u64 * (1_000_000i64 + i64::from(ppm)) as u64;
-                                    self.soffn_frac_num += 120_833_000_000u64;
-                                    let step = self.soffn_frac_num / denom;
-                                    self.soffn_frac_num %= denom;
-                                    self.soffn_uf =
-                                        self.soffn_uf.wrapping_add(step as u16) & 0x3FFF;
-                                    let dsts = (self.rega_read(0xC70C) & !(0x3FFF << 3))
-                                        | (u32::from(self.soffn_uf) << 3);
-                                    self.rega.insert(0xC70C, dsts);
-                                }
-                            } else if addr == 0xF055 {
-                                cpu.sfr[0x88] &= !0x08;
-                            }
-                        }
+                    if slave == 0x50
+                        && let Some(ref edid) = self.sink_edid
+                        && off + 8 <= edid.len()
+                    {
+                        cpu.x[0xFDA0..0xFDA8].copy_from_slice(&edid[off..off + 8]);
+                        cpu.x[0xFD17] = 0x02;
+                        self.ddc_bursts += 1;
+                    } else {
+                        cpu.x[0xFD17] = 0x01;
+                        self.ddc_nacks += 1;
                     }
                 }
             }
-        }
-
-        if !handled {
-            if addr == 0xE2D7 {
-                let cmd = cpu.x[0xE2D4];
-                let idx = cpu.x[0xE2C8];
-                if cmd == 1 {
-                    let v16 = (get_le32(&*cpu.x, 0xE2CC) & 0xFFFF) as u16;
-                    self.ireg.insert(idx, v16);
-                    self.ireg_log.push(('W', idx, v16));
-                } else if cmd == 2 {
-                    let v16 = self.ireg.get(&idx).copied().unwrap_or(0);
-                    cpu.x[0xE2D0] = (v16 & 0xFF) as u8;
-                    cpu.x[0xE2D1] = (v16 >> 8) as u8;
-                    cpu.x[0xE2D2] = 0;
-                    cpu.x[0xE2D3] = 0;
-                    self.ireg_log.push(('R', idx, v16));
+            0xFE if is_full && is_s => {
+                if addr == 0xFE26 {
+                    if val == 0 {
+                        self.s_qtab_cur.clear();
+                    }
+                } else if addr == 0xFE27 {
+                    self.s_qtab_cur.push(val);
+                    if self.s_qtab_cur.len() == 128 {
+                        self.s_mjpeg_qtabs
+                            .push(std::mem::take(&mut self.s_qtab_cur));
+                        self.s_mjpeg_qtab_ics.push(cpu.icount);
+                    }
+                } else if addr == 0xFE20 {
+                    self.s_mjpeg_ctrl_writes.push((cpu.icount, val));
+                } else if (0xFE00..=0xFE03).contains(&addr) {
+                    self.s_mjpeg_head_writes.push((cpu.icount, addr, val));
                 }
-                cpu.x[0xEFE3] = (cpu.x[0xEFE3] & 0x8F) | 0x10;
-                cpu.x[0xE2D4] = 0;
-                handled = true;
-            } else if (0xEFE8..=0xEFEB).contains(&addr) {
-                cpu.x[usize::from(addr - 8)] &= !val;
-                handled = true;
-            } else if let Some((k, s)) = self.fixed_mask(addr) {
-                cpu.x[usize::from(addr)] = (val & k) | s;
-                handled = true;
             }
+            0xFF if is_full && matches!(addr, 0xFF11 | 0xFF12 | 0xFF13 | 0xFFFF) => {
+                self.record_cold_reset_event(cpu, ColdResetEventKind::XdataWrite { addr, val });
+                if !is_s
+                    && addr == 0xFFFF
+                    && (val & 0x01) != 0
+                    && self.cold_reset_triggered.is_none()
+                {
+                    self.cold_reset_triggered = Some(cpu.icount);
+                }
+            }
+            _ => {}
         }
 
         if !handled {
             cpu.x[usize::from(addr)] = val;
         }
 
-        if self.cfg.level == ModelLevel::Full && (self.audit_bus || self.cfg.track_hdmi_bus_always)
-        {
-            let in_isr = !cpu.insvc.is_empty();
-            if (0xE000..=0xEFFF).contains(&addr) {
-                self.hdmi_bus_log.push((in_isr, BusOp::Write, addr, val));
-                if !in_isr
-                    && self.out_stage_armed
-                    && self.hold_out_op == Some(BusOp::Write)
-                    && (addr & 3) == 1
-                    && !self.evq.is_empty()
-                {
-                    self.fire_out_stage_now(cpu, BusOp::Write, addr);
+        if is_full && (self.audit_bus || self.cfg.track_hdmi_bus_always) {
+            match page {
+                0xE0..=0xEF => {
+                    let in_isr = !cpu.insvc.is_empty();
+                    self.hdmi_bus_log.push((in_isr, BusOp::Write, addr, val));
+                    if !in_isr
+                        && self.out_stage_armed
+                        && self.hold_out_op == Some(BusOp::Write)
+                        && (addr & 3) == 1
+                        && !self.evq.is_empty()
+                    {
+                        self.fire_out_stage_now(cpu, BusOp::Write, addr);
+                    }
                 }
-            } else if self.audit_bus && addr == 0xF0B0 {
-                self.f0b0_events
-                    .push((cpu.icount, in_isr, BusOp::Write, val));
+                0xF0 if self.audit_bus && addr == 0xF0B0 => {
+                    let in_isr = !cpu.insvc.is_empty();
+                    self.f0b0_events
+                        .push((cpu.icount, in_isr, BusOp::Write, val));
+                }
+                _ => {}
             }
         }
     }
+}
+
+impl Bus for ChipModel {
+    #[inline]
+    fn xread(&mut self, cpu: &mut C51, addr: u16) -> u8 {
+        if addr < self.cfg.regbase {
+            return cpu.x[usize::from(addr)];
+        }
+        self.xread_reg(cpu, addr)
+    }
+
+    #[inline]
+    fn xwrite(&mut self, cpu: &mut C51, addr: u16, val: u8) {
+        if let Some(ra) = self.cfg.reenum_flag_addr
+            && addr == ra
+        {
+            self.reenum_flag_writes.push(val);
+        }
+
+        if addr < self.cfg.regbase {
+            cpu.x[usize::from(addr)] = val;
+            return;
+        }
+        self.xwrite_reg(cpu, addr, val);
+    }
 
     fn sfr_read(&mut self, cpu: &mut C51, a: u8) -> Option<u8> {
-        let pin_mask = if a == 0xA0 {
+        let pin_mask = if self.cfg.pin_masks.is_empty() {
+            if a == 0xA0 {
+                self.cfg.p2_pin_mask
+            } else {
+                0xFF
+            }
+        } else if a == 0xA0 {
             self.cfg
                 .pin_masks
                 .get(&0xA0)
@@ -3396,71 +3601,74 @@ impl Bus for ChipModel {
             return Some(cpu.sfr[usize::from(a)] & pin_mask);
         }
 
-        let mut val: Option<u8> = None;
-
-        if a == 0xC9 {
-            if self.spi_cs != 0 {
-                self.record_cold_reset_event(cpu, ColdResetEventKind::SpimDataDrain);
+        let val: Option<u8> = match a {
+            0xC9 => {
+                if self.spi_cs != 0 {
+                    self.record_cold_reset_event(cpu, ColdResetEventKind::SpimDataDrain);
+                }
+                Some(self.spi_rxq.pop_front().unwrap_or(0xFF))
             }
-            val = Some(self.spi_rxq.pop_front().unwrap_or(0xFF));
-        } else if (0xD1..=0xD4).contains(&a) {
-            let ad = u16::from_le_bytes([cpu.sfr[0xD5], cpu.sfr[0xD6]]);
-            let v32 = self.rega_read(ad);
-            if a == 0xD1 {
-                self.wlog.push((cpu.icount, cpu.cur_pc, 'a', ad, v32));
+            0xD1..=0xD4 => {
+                let ad = u16::from_le_bytes([cpu.sfr[0xD5], cpu.sfr[0xD6]]);
+                let v32 = self.rega_read(ad);
+                if a == 0xD1 {
+                    self.wlog.push((cpu.icount, cpu.cur_pc, 'a', ad, v32));
+                }
+                let mut byte = ((v32 >> (8 * u32::from(a - 0xD1))) & 0xFF) as u8;
+                if a == 0xD4
+                    && self.csft
+                    && ad == 0xC704
+                    && matches!(
+                        self.cfg.level,
+                        ModelLevel::Model3 | ModelLevel::Model4 | ModelLevel::Full
+                    )
+                {
+                    self.csft = false;
+                    byte |= 0x40;
+                }
+                Some(byte)
             }
-            let mut byte = ((v32 >> (8 * u32::from(a - 0xD1))) & 0xFF) as u8;
-            if a == 0xD4
-                && self.csft
-                && ad == 0xC704
-                && matches!(
-                    self.cfg.level,
-                    ModelLevel::Model3 | ModelLevel::Model4 | ModelLevel::Full
-                )
-            {
-                self.csft = false;
-                byte |= 0x40;
-            }
-            val = Some(byte);
-        } else if (0xD9..=0xDC).contains(&a) {
-            if matches!(self.cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
-                if a == 0xD9 {
-                    let ad = u16::from_le_bytes([cpu.sfr[0xDD], cpu.sfr[0xDE]]);
-                    let ad_u = usize::from(ad);
-                    for k in 0..4 {
-                        self.b_rd[k] = if ad_u + k < 65536 {
-                            self.bm[ad_u + k]
-                        } else {
-                            0
-                        };
+            0xD9..=0xDC => {
+                if matches!(self.cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
+                    if a == 0xD9 {
+                        let ad = u16::from_le_bytes([cpu.sfr[0xDD], cpu.sfr[0xDE]]);
+                        let ad_u = usize::from(ad);
+                        for k in 0..4 {
+                            self.b_rd[k] = if ad_u + k < 65536 {
+                                self.bm[ad_u + k]
+                            } else {
+                                0
+                            };
+                        }
+                        self.wlog.push((
+                            cpu.icount,
+                            cpu.cur_pc,
+                            'b',
+                            ad,
+                            u32::from_le_bytes(self.b_rd),
+                        ));
+                        let next = ad.wrapping_add(4);
+                        cpu.sfr[0xDD] = (next & 0xFF) as u8;
+                        cpu.sfr[0xDE] = (next >> 8) as u8;
                     }
-                    self.wlog.push((
-                        cpu.icount,
-                        cpu.cur_pc,
-                        'b',
-                        ad,
-                        u32::from_le_bytes(self.b_rd),
-                    ));
-                    let next = ad.wrapping_add(4);
-                    cpu.sfr[0xDD] = (next & 0xFF) as u8;
-                    cpu.sfr[0xDE] = (next >> 8) as u8;
+                    Some(self.b_rd[usize::from(a - 0xD9)])
+                } else {
+                    let ad = u16::from_le_bytes([cpu.sfr[0xDD], cpu.sfr[0xDE]]);
+                    let v32 = self.memb.get(&ad).copied().unwrap_or(0);
+                    if a == 0xD9 {
+                        self.wlog.push((cpu.icount, cpu.cur_pc, 'b', ad, v32));
+                    }
+                    let r = ((v32 >> (8 * u32::from(a - 0xD9))) & 0xFF) as u8;
+                    if a == 0xDC {
+                        let next = ad.wrapping_add(4);
+                        cpu.sfr[0xDD] = (next & 0xFF) as u8;
+                        cpu.sfr[0xDE] = (next >> 8) as u8;
+                    }
+                    Some(r)
                 }
-                val = Some(self.b_rd[usize::from(a - 0xD9)]);
-            } else {
-                let ad = u16::from_le_bytes([cpu.sfr[0xDD], cpu.sfr[0xDE]]);
-                let v32 = self.memb.get(&ad).copied().unwrap_or(0);
-                if a == 0xD9 {
-                    self.wlog.push((cpu.icount, cpu.cur_pc, 'b', ad, v32));
-                }
-                let r = ((v32 >> (8 * u32::from(a - 0xD9))) & 0xFF) as u8;
-                if a == 0xDC {
-                    let next = ad.wrapping_add(4);
-                    cpu.sfr[0xDD] = (next & 0xFF) as u8;
-                    cpu.sfr[0xDE] = (next >> 8) as u8;
-                }
-                val = Some(r);
             }
-        }
+            _ => None,
+        };
 
         Some(val.unwrap_or(cpu.sfr[usize::from(a)]) & pin_mask)
     }
@@ -3473,98 +3681,108 @@ impl Bus for ChipModel {
             }
         }
 
-        if self.cfg.is_s_series && a == 0xFD {
-            // SFR 0xFD is read-only boot status (0x02) on V3 silicon.
-            cpu.sfr[0xFD] = 0x02;
-        }
-        if a == 0xA8 {
-            let ea_now = (v & 0x80) != 0;
-            if ea_now != self.last_ea_state {
-                self.last_ea_state = ea_now;
-                self.record_cold_reset_event(
-                    cpu,
-                    if ea_now {
-                        ColdResetEventKind::EaEnabled
-                    } else {
-                        ColdResetEventKind::EaDisabled
-                    },
-                );
+        match a {
+            0xFD if self.cfg.is_s_series => {
+                // SFR 0xFD is read-only boot status (0x02) on V3 silicon.
+                cpu.sfr[0xFD] = 0x02;
             }
-        } else if matches!(a, 0xC7 | 0xCA | 0xFA | 0xFC | 0xFE) {
-            self.record_cold_reset_event(cpu, ColdResetEventKind::SfrWrite { addr: a, val: v });
-            if self.cfg.is_s_series
-                && a == 0xFE
-                && (v & 0x01) != 0
-                && self.cold_reset_triggered.is_none()
-            {
-                self.cold_reset_triggered = Some(cpu.icount);
+            0xA8 => {
+                let ea_now = (v & 0x80) != 0;
+                if ea_now != self.last_ea_state {
+                    self.last_ea_state = ea_now;
+                    self.record_cold_reset_event(
+                        cpu,
+                        if ea_now {
+                            ColdResetEventKind::EaEnabled
+                        } else {
+                            ColdResetEventKind::EaDisabled
+                        },
+                    );
+                }
             }
-        }
-
-        if a == 0xA0 {
-            if self.ea_seen {
-                self.p2_writes_post_ea1.push((cpu.icount, cpu.cur_pc, v));
+            0xC7 | 0xCA | 0xFA | 0xFC | 0xFE => {
+                self.record_cold_reset_event(cpu, ColdResetEventKind::SfrWrite { addr: a, val: v });
+                if self.cfg.is_s_series
+                    && a == 0xFE
+                    && (v & 0x01) != 0
+                    && self.cold_reset_triggered.is_none()
+                {
+                    self.cold_reset_triggered = Some(cpu.icount);
+                }
             }
-            if self.osd_audit_active && ((self.osd_last_p2 ^ v) & !0x04) != 0 {
-                self.osd_bad_p2_writes
-                    .push((cpu.icount, cpu.cur_pc, self.osd_last_p2, v));
+            0xA0 => {
+                if self.ea_seen {
+                    self.p2_writes_post_ea1.push((cpu.icount, cpu.cur_pc, v));
+                }
+                if self.osd_audit_active && ((self.osd_last_p2 ^ v) & !0x04) != 0 {
+                    self.osd_bad_p2_writes
+                        .push((cpu.icount, cpu.cur_pc, self.osd_last_p2, v));
+                }
+                self.osd_last_p2 = v;
             }
-            self.osd_last_p2 = v;
+            _ => {}
         }
 
         if self.cfg.level != ModelLevel::Model1 {
-            if a == 0xA0 {
-                let cs = (v >> 2) & 1;
-                if cs != self.spi_cs {
-                    if cs != 0 && !self.spi_cmd.is_empty() {
-                        if self.cfg.writable_flash {
-                            self.commit_spi_frame();
-                        }
-                        let prefix_len = self.spi_cmd.len().min(5);
-                        self.flash_log
-                            .push((self.spi_cmd[..prefix_len].to_vec(), self.spi_cmd.len()));
-                    }
-                    self.spi_cmd.clear();
-                    self.spi_rxq.clear();
-                    self.spi_cs = cs;
-                }
-            } else if a == 0xC9 {
-                let m = if self.spi_cs == 0 {
-                    self.spi_miso(v)
-                } else {
-                    0xFF
-                };
-                self.spi_rxq.push_back(m);
-            } else if a == 0xC8 {
-                cpu.sfr[0xC8] = 0x80 | (v & 0x7F);
-            } else if (0xD1..=0xD4).contains(&a) {
-                self.a_wr[usize::from(a - 0xD1)] = v;
-                if a == 0xD4 {
-                    let ad = u16::from_le_bytes([cpu.sfr[0xD5], cpu.sfr[0xD6]]);
-                    let val = u32::from_le_bytes(self.a_wr);
-                    self.wlog.push((cpu.icount, cpu.cur_pc, 'A', ad, val));
-                    self.rega_write(cpu, ad, val);
-                }
-            } else if (0xD9..=0xDC).contains(&a) {
-                self.b_wr[usize::from(a - 0xD9)] = v;
-                if a == 0xDC {
-                    let ad = u16::from_le_bytes([cpu.sfr[0xDD], cpu.sfr[0xDE]]);
-                    let val = u32::from_le_bytes(self.b_wr);
-                    if matches!(self.cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
-                        let ad_u = usize::from(ad);
-                        for k in 0..4 {
-                            if ad_u + k < 65536 {
-                                self.bm[ad_u + k] = self.b_wr[k];
+            match a {
+                0xA0 => {
+                    let cs = (v >> 2) & 1;
+                    if cs != self.spi_cs {
+                        if cs != 0 && !self.spi_cmd.is_empty() {
+                            if self.cfg.writable_flash {
+                                self.commit_spi_frame();
                             }
+                            let prefix_len = self.spi_cmd.len().min(5);
+                            self.flash_log
+                                .push((self.spi_cmd[..prefix_len].to_vec(), self.spi_cmd.len()));
                         }
-                    } else {
-                        self.memb.insert(ad, val);
+                        self.spi_cmd.clear();
+                        self.spi_rxq.clear();
+                        self.spi_cs = cs;
                     }
-                    self.wlog.push((cpu.icount, cpu.cur_pc, 'B', ad, val));
-                    let next = ad.wrapping_add(4);
-                    cpu.sfr[0xDD] = (next & 0xFF) as u8;
-                    cpu.sfr[0xDE] = (next >> 8) as u8;
                 }
+                0xC9 => {
+                    let m = if self.spi_cs == 0 {
+                        self.spi_miso(v)
+                    } else {
+                        0xFF
+                    };
+                    self.spi_rxq.push_back(m);
+                }
+                0xC8 => {
+                    cpu.sfr[0xC8] = 0x80 | (v & 0x7F);
+                }
+                0xD1..=0xD4 => {
+                    self.a_wr[usize::from(a - 0xD1)] = v;
+                    if a == 0xD4 {
+                        let ad = u16::from_le_bytes([cpu.sfr[0xD5], cpu.sfr[0xD6]]);
+                        let val = u32::from_le_bytes(self.a_wr);
+                        self.wlog.push((cpu.icount, cpu.cur_pc, 'A', ad, val));
+                        self.rega_write(cpu, ad, val);
+                    }
+                }
+                0xD9..=0xDC => {
+                    self.b_wr[usize::from(a - 0xD9)] = v;
+                    if a == 0xDC {
+                        let ad = u16::from_le_bytes([cpu.sfr[0xDD], cpu.sfr[0xDE]]);
+                        let val = u32::from_le_bytes(self.b_wr);
+                        if matches!(self.cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
+                            let ad_u = usize::from(ad);
+                            for k in 0..4 {
+                                if ad_u + k < 65536 {
+                                    self.bm[ad_u + k] = self.b_wr[k];
+                                }
+                            }
+                        } else {
+                            self.memb.insert(ad, val);
+                        }
+                        self.wlog.push((cpu.icount, cpu.cur_pc, 'B', ad, val));
+                        let next = ad.wrapping_add(4);
+                        cpu.sfr[0xDD] = (next & 0xFF) as u8;
+                        cpu.sfr[0xDE] = (next >> 8) as u8;
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -3767,5 +3985,85 @@ mod tests {
             ]
         );
         assert!(!m.cold_reset_events.last().unwrap().ea);
+    }
+
+    #[test]
+    fn jedec_id_override_and_power_cut_hooks() {
+        let mut cpu = C51::new(&[0x00]);
+        let mut cfg = ChipModelConfig::v2(4);
+        cfg.writable_flash = true;
+        let flash = vec![0xFFu8; 0x3000];
+        let mut m = ChipModel::new(&mut cpu, cfg, flash, Vec::new());
+
+        // Custom 64 KiB JEDEC ID override.
+        m.jedec_id = Some([0xEF, 0x40, 0x10]);
+        let id = spi_frame(&mut m, &mut cpu, &[0x9F, 0, 0, 0]);
+        assert_eq!(&id[1..4], &[0xEF, 0x40, 0x10]);
+
+        // Program a 32-byte record normally at 0x0000.
+        let rec = [0x4Eu8, 0x56, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00];
+        let mut cmd = vec![0x02, 0x00, 0x00, 0x00];
+        cmd.extend_from_slice(&rec);
+        cmd.extend(std::iter::repeat_n(0x11, 24));
+        spi_frame(&mut m, &mut cpu, &[0x06]);
+        spi_frame(&mut m, &mut cpu, &cmd);
+        assert_eq!(m.pp_count, 1);
+        assert!(!m.power_cut_triggered);
+
+        // Power cut on 1st 0x02 after arming: partial/corrupt prefix only.
+        m.power_cut_on_spi_op = Some((0x02, 1));
+        let mut cmd2 = vec![0x02, 0x00, 0x00, 0x20];
+        cmd2.extend(std::iter::repeat_n(0xAA, 32));
+        spi_frame(&mut m, &mut cpu, &[0x06]);
+        spi_frame(&mut m, &mut cpu, &cmd2);
+        assert!(m.power_cut_triggered);
+        assert_eq!(m.pp_count, 1);
+        assert_eq!(&m.flash[0x20..0x2F], &[0xAA; 15]);
+        assert_eq!(m.flash[0x2F], 0xAA & 0x5A);
+        assert_eq!(&m.flash[0x30..0x40], &[0xFF; 16]);
+
+        // Power cut on 1st 0x20 sector erase: partial erase + non-0xFF garbage.
+        m.power_cut_triggered = false;
+        m.power_cut_op_hits = 0;
+        m.power_cut_on_spi_op = Some((0x20, 1));
+        m.flash[0x1000..0x2000].fill(0x33);
+        spi_frame(&mut m, &mut cpu, &[0x06]);
+        spi_frame(&mut m, &mut cpu, &[0x20, 0x00, 0x10, 0x00]);
+        assert!(m.power_cut_triggered);
+        assert_eq!(m.se_count, 0);
+        assert!(m.flash[0x1000..0x1400].iter().all(|&b| b == 0xFF));
+        assert!(m.flash[0x1400..0x1800].iter().any(|&b| b != 0xFF));
+        assert!(m.flash[0x1800..0x2000].iter().all(|&b| b == 0x33));
+        // Sector 2 untouched.
+        assert!(m.flash[0x2000..0x3000].iter().all(|&b| b == 0xFF));
+    }
+
+    #[test]
+    fn cached_dwc3_registers_stay_synced_with_rega() {
+        let mut cpu = C51::new(&[0x00]);
+        let mut cfg = ChipModelConfig::v3(4);
+        cfg.writable_flash = true;
+        let mut m = ChipModel::new(&mut cpu, cfg, vec![0xFFu8; 0x100], Vec::new());
+
+        assert_eq!(m.rega_c70c_dsts, m.rega.get(&0xC70C).copied().unwrap_or(0));
+        m.deliver_events_now(&cpu, &[0x101, 0x201], 100);
+        assert_eq!(m.rega_c40c_gevntcount, 8);
+        assert_eq!(m.rega.get(&0xC40C).copied(), Some(8));
+
+        m.rega_write(&mut cpu, 0xC40C, 4);
+        assert_eq!(m.rega_c40c_gevntcount, 4);
+        assert_eq!(m.rega.get(&0xC40C).copied(), Some(4));
+
+        m.rega_write(&mut cpu, 0xC704, 0x8000_0000);
+        assert_eq!(m.rega_c704_dctl, 0x8000_0000);
+        assert_eq!(m.rega.get(&0xC704).copied(), Some(0x8000_0000));
+
+        m.rega_write(&mut cpu, 0xC720, 0x0000_00AB);
+        assert_eq!(m.rega_c720_dalepena, 0x0000_00AB);
+        assert_eq!(m.rega.get(&0xC720).copied(), Some(0x0000_00AB));
+
+        m.rega_write(&mut cpu, 0xC704, 0x0000_0000);
+        assert_eq!(m.rega_c70c_dsts, m.rega.get(&0xC70C).copied().unwrap_or(0));
+        assert_ne!(m.rega_c70c_dsts & (1 << 22), 0);
     }
 }
