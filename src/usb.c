@@ -257,12 +257,14 @@ void usb_descriptors_init(void)
 #endif
         fill_utf16_serial(16U, 0U);
 #if MS_ENABLE_SPI_UID
-    } else if (spi_read_uid(serial_tmp) != 0U) {
+    } else if ((i = spi_read_uid(serial_tmp)) != 0U) {
+        uint8_t nchars = (uint8_t)(i << 1);
 #if MS_UAC_6CH
-        serial_tmp[15] = (uint8_t)((serial_tmp[15] & 0xF0U)
-            | ((serial_tmp[15] + (MS_UAC_6CH_24BIT ? 2U : 1U)) & 0x0FU));
+        i--;
+        serial_tmp[i] = (uint8_t)((serial_tmp[i] & 0xF0U)
+            | ((serial_tmp[i] + (MS_UAC_6CH_24BIT ? 2U : 1U)) & 0x0FU));
 #endif
-        i = 32U;
+        i = nchars;
         while (i > 0U) {
             uint8_t c;
             i--;
@@ -270,7 +272,7 @@ void usb_descriptors_init(void)
             c = ((i & 1U) == 0U) ? (uint8_t)(c >> 4) : (uint8_t)(c & 0x0FU);
             serial_tmp[i] = (c < 10U) ? (uint8_t)(c + '0') : (uint8_t)(c + ('A' - 10U));
         }
-        fill_utf16_serial(32U, 0U);
+        fill_utf16_serial(nchars, 0U);
 #endif
     } else {
         copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
@@ -290,8 +292,9 @@ void usb_descriptors_init(void)
             serial_tmp[i] = (uint8_t)((serial_tmp[i] % 10U) + '0');
         fill_utf16_serial(8U, 1U);
 #if MS_ENABLE_SPI_UID
-    } else if (spi_read_uid(serial_tmp) != 0U) {
-        i = 32U;
+    } else if ((i = spi_read_uid(serial_tmp)) != 0U) {
+        uint8_t nchars = (uint8_t)(i << 1);
+        i = nchars;
         while (i > 0U) {
             uint8_t c;
             i--;
@@ -299,7 +302,7 @@ void usb_descriptors_init(void)
             c = ((i & 1U) == 0U) ? (uint8_t)(c >> 4) : (uint8_t)(c & 0x0FU);
             serial_tmp[i] = (c < 10U) ? (uint8_t)(c + '0') : (uint8_t)(c + ('A' - 10U));
         }
-        fill_utf16_serial(32U, 0U);
+        fill_utf16_serial(nchars, 0U);
 #endif
     } else {
         copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);

@@ -357,8 +357,10 @@ uint32_t spi_flash_size_bytes(void) MS_NONBANKED
 uint8_t spi_read_uid(__xdata uint8_t *dst) MS_NONBANKED
 {
     uint8_t i = 8U;
-    uint8_t or_acc = 0U;
-    uint8_t and_acc = 0xFFU;
+    uint8_t or_lo = 0U;
+    uint8_t and_lo = 0xFFU;
+    uint8_t or_hi = 0U;
+    uint8_t and_hi = 0xFFU;
 
     SPI_ISR_BUMP();
     /* Release continuous-read / QPI mode before JEDEC 0x4B. */
@@ -371,14 +373,20 @@ uint8_t spi_read_uid(__xdata uint8_t *dst) MS_NONBANKED
     spi_set_addr24(0U, 0U);
     spi_cmd_addr(SPI_CMD_RDUID);
     (void)spi_xfer_byte(0xFFU);
-    i = 16U;
-    do {
+    for (i = 0U; i < 16U; i++) {
         uint8_t b = spi_xfer_byte(0xFFU);
         *dst++ = b;
-        or_acc |= b;
-        and_acc &= b;
-    } while (--i != 0U);
+        if (i < 8U) {
+            or_lo |= b;
+            and_lo &= b;
+        } else {
+            or_hi |= b;
+            and_hi &= b;
+        }
+    }
     P2_2 = 1;
-    return (or_acc != 0U && and_acc != 0xFFU) ? 1U : 0U;
+    if (or_hi == 0U || and_hi == 0xFFU)
+        return (or_lo != 0U && and_lo != 0xFFU) ? 8U : 0U;
+    return 16U;
 }
 #endif

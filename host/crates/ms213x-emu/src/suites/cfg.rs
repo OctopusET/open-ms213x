@@ -5092,6 +5092,27 @@ fn check_spi_uid_iserial(
         }
     }
 
+    // 1b. 64-bit SPI UID (bytes 8..15 all 0xFF) trims cleanly to 16-char uppercase hex.
+    let uid64: [u8; 16] = [
+        0xF5, 0x5E, 0x41, 0x17, 0x20, 0x3A, 0x54, 0x58, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF,
+    ];
+    let exp_uid64 = if v3 {
+        match v3_uac_mode {
+            V3UacMode::Standard3Alt => "F55E4117203A5458",
+            V3UacMode::Uac6ch16 => "F55E4117203A5459",
+            V3UacMode::Uac6ch24 => "F55E4117203A545A",
+        }
+    } else {
+        "F55E4117203A5458"
+    };
+    let res64 = run_uid(code, &blank_flash, 4, Some(uid64), true)?;
+    if res64.first_bytes("str3")? != utf16_desc(exp_uid64).as_slice() {
+        return Err(EmuError::Assertion(format!(
+            "{target}: 64-bit SPI UID trim mismatch (want {exp_uid64})"
+        )));
+    }
+
     // 2. Explicit factory flash serial still wins over SPI UID.
     let mut flash_explicit = blank_flash.clone();
     let exp_flash_ser = if v3 {

@@ -234,8 +234,10 @@ static void copy_code_x(__xdata uint8_t *dst, const __code uint8_t *src, uint8_t
 static uint8_t spi_read_uid(__xdata uint8_t *dst) MS_SAMEBANK
 {
     uint8_t i;
-    uint8_t or_acc = 0U;
-    uint8_t and_acc = 0xFFU;
+    uint8_t or_lo = 0U;
+    uint8_t and_lo = 0xFFU;
+    uint8_t or_hi = 0U;
+    uint8_t and_hi = 0xFFU;
 
     /* Release continuous-read / QPI mode before JEDEC 0x4B. */
     P2_2 = 0;
@@ -256,11 +258,18 @@ static uint8_t spi_read_uid(__xdata uint8_t *dst) MS_SAMEBANK
     for (i = 0U; i < 16U; i++) {
         uint8_t b = spi_xfer_byte(0xFFU);
         *dst++ = b;
-        or_acc |= b;
-        and_acc &= b;
+        if (i < 8U) {
+            or_lo |= b;
+            and_lo &= b;
+        } else {
+            or_hi |= b;
+            and_hi &= b;
+        }
     }
     P2_2 = 1;
-    return (or_acc != 0U && and_acc != 0xFFU) ? 1U : 0U;
+    if (or_hi == 0U || and_hi == 0xFFU)
+        return (or_lo != 0U && and_lo != 0xFFU) ? 8U : 0U;
+    return 16U;
 }
 #endif
 
@@ -345,13 +354,15 @@ void usb_descriptors_init(void)
 #endif
         fill_utf16_serial(16U, 0U);
 #if MS_ENABLE_SPI_UID
-    } else if (spi_read_uid(serial_tmp) != 0U) {
+    } else if ((i = spi_read_uid(serial_tmp)) != 0U) {
+        uint8_t nchars = (uint8_t)(i << 1);
 #if MS_UAC_6CH
         /* Perturb last hex nibble (+1 for 16-bit 6ch, +2 for 24-bit 6ch) to bust Windows cache. */
-        serial_tmp[15] = (uint8_t)((serial_tmp[15] & 0xF0U)
-            | ((serial_tmp[15] + (MS_UAC_6CH_24BIT ? 2U : 1U)) & 0x0FU));
+        i--;
+        serial_tmp[i] = (uint8_t)((serial_tmp[i] & 0xF0U)
+            | ((serial_tmp[i] + (MS_UAC_6CH_24BIT ? 2U : 1U)) & 0x0FU));
 #endif
-        i = 32U;
+        i = nchars;
         while (i > 0U) {
             uint8_t c;
             i--;
@@ -359,7 +370,7 @@ void usb_descriptors_init(void)
             c = ((i & 1U) == 0U) ? (uint8_t)(c >> 4) : (uint8_t)(c & 0x0FU);
             serial_tmp[i] = (c < 10U) ? (uint8_t)(c + '0') : (uint8_t)(c + ('A' - 10U));
         }
-        fill_utf16_serial(32U, 0U);
+        fill_utf16_serial(nchars, 0U);
 #endif
     } else {
         copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
