@@ -17,6 +17,7 @@
 #define REG_HDCP_STS            0xE0FCU
 #define REG_MD_HCTRL2           0xE144U
 #define REG_MD_HT0              0xE148U
+#define REG_MD_VTC              0xE160U
 #define REG_MD_VAL              0xE168U
 #define REG_MD_VTH              0xE16CU
 #define REG_MD_VTL              0xE170U

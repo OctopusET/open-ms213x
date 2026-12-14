@@ -5,25 +5,33 @@
 /* Window A/B SFR address latches are global state; bracket all accesses with EA=0
  * and always access D0..D3 in ascending order for silicon and emulator parity. */
 
+union u32_bytes {
+    uint32_t v;
+    uint8_t  b[4];
+};
+
 uint32_t dwc3_read32(uint16_t addr) MS_NONBANKED
 {
     uint8_t saved_ea = EA;
-    uint8_t d0, d1, d2, d3;
+    union u32_bytes u;
 
     EA = 0;
     REGA_ADDR_L = (uint8_t)addr;
     REGA_ADDR_H = (uint8_t)(addr >> 8);
-    d0 = REGA_D0;
-    d1 = REGA_D1;
-    d2 = REGA_D2;
-    d3 = REGA_D3;
+    u.b[0] = REGA_D0;
+    u.b[1] = REGA_D1;
+    u.b[2] = REGA_D2;
+    u.b[3] = REGA_D3;
     if (saved_ea)
         EA = 1;
 
-    return (uint32_t)d0
-        | ((uint32_t)d1 << 8)
-        | ((uint32_t)d2 << 16)
-        | ((uint32_t)d3 << 24);
+    return u.v;
+}
+
+/* Read DWC3_DSTS.SOFFN (bits [16:3], 14-bit 125 us microframe counter). */
+uint16_t dwc3_soffn(void) MS_NONBANKED
+{
+    return (uint16_t)(dwc3_read32(DWC3_DSTS) >> 3) & 0x3FFFU;
 }
 
 void dwc3_write32(uint16_t addr, uint32_t val) MS_NONBANKED
@@ -44,22 +52,19 @@ void dwc3_write32(uint16_t addr, uint32_t val) MS_NONBANKED
 uint32_t dma_read32(uint16_t dma_addr) MS_NONBANKED
 {
     uint8_t saved_ea = EA;
-    uint8_t d0, d1, d2, d3;
+    union u32_bytes u;
 
     EA = 0;
     REGB_ADDR_L = (uint8_t)dma_addr;
     REGB_ADDR_H = (uint8_t)(dma_addr >> 8);
-    d0 = REGB_D0;
-    d1 = REGB_D1;
-    d2 = REGB_D2;
-    d3 = REGB_D3;
+    u.b[0] = REGB_D0;
+    u.b[1] = REGB_D1;
+    u.b[2] = REGB_D2;
+    u.b[3] = REGB_D3;
     if (saved_ea)
         EA = 1;
 
-    return (uint32_t)d0
-        | ((uint32_t)d1 << 8)
-        | ((uint32_t)d2 << 16)
-        | ((uint32_t)d3 << 24);
+    return u.v;
 }
 
 void dma_write32(uint16_t dma_addr, uint32_t val) MS_NONBANKED

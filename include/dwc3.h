@@ -199,6 +199,7 @@ extern __xdata struct dwc3_state dwc;
 
 /* Window A / Window B 32-bit LE bus helpers */
 uint32_t dwc3_read32(uint16_t addr) MS_NONBANKED;
+uint16_t dwc3_soffn(void) MS_NONBANKED;
 void dwc3_write32(uint16_t addr, uint32_t val) MS_NONBANKED;
 uint32_t dma_read32(uint16_t dma_addr) MS_NONBANKED;
 void dma_write32(uint16_t dma_addr, uint32_t val) MS_NONBANKED;

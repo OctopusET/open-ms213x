@@ -2,6 +2,7 @@
 #include "ms213x.h"
 #include "reg_sys.h"
 #include "reg_video.h"
+#include "reg_ops.h"
 #include "irq.h"
 #include "board.h"
 #include "cfg.h"
@@ -40,14 +41,20 @@ static void boot_guard_disarm(void) MS_NONBANKED
     boot_guard_armed = 0U;
 }
 
+static const __code uint8_t boot_guard_magic[4] = {
+    BOOT_GUARD_M0, BOOT_GUARD_M1, BOOT_GUARD_M2, BOOT_GUARD_M3
+};
+
 static void boot_guard_init(void) MS_NONBANKED
 {
     uint8_t strikes;
+    uint8_t i;
 
-    if (XBYTE[XRAM_BOOT_GUARD] == BOOT_GUARD_M0
-        && XBYTE[XRAM_BOOT_GUARD + 1U] == BOOT_GUARD_M1
-        && XBYTE[XRAM_BOOT_GUARD + 2U] == BOOT_GUARD_M2
-        && XBYTE[XRAM_BOOT_GUARD + 3U] == BOOT_GUARD_M3
+    for (i = 0U; i < 4U; i++) {
+        if (XBYTE[XRAM_BOOT_GUARD + i] != boot_guard_magic[i])
+            break;
+    }
+    if (i == 4U
         && XBYTE[XRAM_BOOT_GUARD + 5U] == (uint8_t)(XBYTE[XRAM_BOOT_GUARD + 4U] ^ BOOT_GUARD_CHK_XOR)) {
         strikes = XBYTE[XRAM_BOOT_GUARD + 4U];
         if (strikes >= BOOT_GUARD_STRIKE_LIMIT) {
@@ -60,10 +67,8 @@ static void boot_guard_init(void) MS_NONBANKED
         }
         strikes++;
     } else {
-        XBYTE[XRAM_BOOT_GUARD]      = BOOT_GUARD_M0;
-        XBYTE[XRAM_BOOT_GUARD + 1U] = BOOT_GUARD_M1;
-        XBYTE[XRAM_BOOT_GUARD + 2U] = BOOT_GUARD_M2;
-        XBYTE[XRAM_BOOT_GUARD + 3U] = BOOT_GUARD_M3;
+        for (i = 0U; i < 4U; i++)
+            XBYTE[XRAM_BOOT_GUARD + i] = boot_guard_magic[i];
         strikes = 1U;
     }
     XBYTE[XRAM_BOOT_GUARD + 4U] = strikes;
@@ -71,11 +76,7 @@ static void boot_guard_init(void) MS_NONBANKED
     boot_guard_armed = 1U;
 }
 
-#if MS_IS_S_SERIES
-extern void crt_bank0_select(void) MS_NONBANKED;
-#endif
-
-static void chip_cold_reset(void) MS_NONBANKED
+static void wait_ep0_idle(void) MS_NONBANKED
 {
     uint8_t wait = 50U;
 
@@ -85,6 +86,37 @@ static void chip_cold_reset(void) MS_NONBANKED
         wait--;
     }
     spin2(5U);
+}
+
+static void usb_pulloff_wait(void) MS_NONBANKED
+{
+    /* Match stock 400 ms USB pull-off so host xHCI detects a clean SuperSpeed
+     * disconnect without error -71. */
+    spin2(200U);
+    spin2(200U);
+#if MS_IS_S_SERIES
+    XBYTE[REG_USB_REENUM_F21E] = 0x58U;
+#endif
+}
+
+#if MS_IS_S_SERIES
+extern void crt_bank0_select(void) MS_NONBANKED;
+#endif
+
+static const __code struct reg8_op cold_quiesce_seq[] = {
+    REG8_W(REG_TIMER0_EN, 0x00U),
+    REG8_W(REG_TIMER0_PEND_CLR, 0x00U),
+    REG8_W(REG_WIN_PAGE_HI, 0x00U),
+    REG8_CLR(REG_RX_F581, 0x01U),
+    REG8_CLR(REG_RX_F58B, 0x80U),
+    REG8_SET(REG_CAP_HOLD_F050, 0x01U),
+    REG8_W(XRAM_REENUM_FLAG, 0x00U),
+    REG8_W(XRAM_BOOT_GUARD, 0x00U),
+};
+
+static void chip_cold_reset(void) MS_NONBANKED
+{
+    wait_ep0_idle();
 
     /* Keep all interrupts permanently disabled from disconnect through reset:
      * spin2() is a pure busy-loop, and masking INT0/T0/T1/INT1 prevents any
@@ -93,26 +125,12 @@ static void chip_cold_reset(void) MS_NONBANKED
     IE = 0x00U;
     cold_reset_pending = 0U;
     dwc3_disconnect();
-
-    /* Match stock 400 ms USB pull-off so host xHCI detects a clean SuperSpeed
-     * disconnect without error -71. */
-    spin2(200U);
-    spin2(200U);
-#if MS_IS_S_SERIES
-    XBYTE[REG_USB_REENUM_F21E] = 0x58U;
-#endif
+    usb_pulloff_wait();
 
     /* Quiesce dirty XDATA/MMIO peripherals that survive 8051 core-only reset. */
     TR0 = 0;
     TR1 = 0;
-    XBYTE[REG_TIMER0_EN] = 0x00U;
-    XBYTE[REG_TIMER0_PEND_CLR] = 0x00U;
-    XBYTE[REG_WIN_PAGE_HI] = 0x00U;
-    XBYTE[REG_RX_F581] &= (uint8_t)~0x01U;
-    XBYTE[REG_RX_F58B] &= (uint8_t)~0x80U;
-    XBYTE[REG_CAP_HOLD_F050] |= 0x01U;
-    XBYTE[XRAM_REENUM_FLAG] = 0x00U;
-    XBYTE[XRAM_BOOT_GUARD] = 0x00U;
+    reg_apply_seq(cold_quiesce_seq, REG_SEQ_LEN(cold_quiesce_seq));
 
     /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) and flush stale RX FIFO
      * bytes (SPIM_CFG bit 6 toggle + 4x SPIM_DATA drain) before Mask ROM 0x03. */
@@ -155,15 +173,9 @@ static void chip_cold_reset(void) MS_NONBANKED
 
 static void usb_reenumerate(void) MS_NONBANKED
 {
-    uint8_t wait = 50U;
     uint8_t need_video_stop;
 
-    /* Let EP0 status stage complete before dropping off the bus. */
-    while (wait != 0U && dwc.ep0state != EP0_SETUP_PHASE) {
-        spin2(1U);
-        wait--;
-    }
-    spin2(5U);
+    wait_ep0_idle();
 
     if (!recovery_mode) {
         /* Stop active USB video/audio streamers and endpoints before halting
@@ -221,12 +233,7 @@ static void usb_reenumerate(void) MS_NONBANKED
         demo_cpu_restore_48mhz();
 #endif
 
-    /* Hold pull-up off ~400 ms (matching stock) so hosts detect disconnect. */
-    spin2(200U);
-    spin2(200U);
-#if MS_IS_S_SERIES
-    XBYTE[REG_USB_REENUM_F21E] = 0x58U;
-#endif
+    usb_pulloff_wait();
 
     EA = 0;
     hid_reset_xfer();
@@ -299,6 +306,9 @@ void main(void)
             EA = 0;
             now_tick = tick_count;
             EA = 1;
+#if !MS_IS_S_SERIES
+            audio_v2_servo_poll(now_tick);
+#endif
             if (boot_guard_armed != 0U && now_tick >= BOOT_GUARD_HEALTHY_TICK)
                 boot_guard_disarm();
             if ((uint16_t)(now_tick - last_rx_tick) >= 2U) {

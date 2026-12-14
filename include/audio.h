@@ -40,6 +40,7 @@ void audio_mute_update(void);
 void audio_s_apply_alt(void);
 #else
 void audio_rate_publish(uint32_t rate_hz, uint32_t ref_hz);
+void audio_v2_servo_poll(uint16_t now_tick);
 #endif
 void audio_clk_div_config(uint16_t rate, uint8_t x2);
 void hdmi_rx_audio_fifo_reset(uint8_t hold);
