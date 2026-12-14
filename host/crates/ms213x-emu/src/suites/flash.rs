@@ -1580,12 +1580,7 @@ fn test5_active_stream_fc_recovery(
             disc.cap_path, disc.cap_ctl
         )));
     }
-    let exp_uac_mute: u8 = if v3 && syms.contains_key("_alt_aud_out") {
-        0
-    } else {
-        1
-    };
-    if disc.uac_mute != exp_uac_mute
+    if disc.uac_mute != 1
         || (disc.aud_ctrl & 0x04) == 0
         || (v3 && (disc.aud_ctrl & 0x01) != 0)
     {

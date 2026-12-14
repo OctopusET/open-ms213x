@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
 #include "reg_sys.h"
+#if MS_IS_S_SERIES && MS_UAC_OUT
+#include "reg_audio.h"
+#endif
 #include "board.h"
 #include "dwc3.h"
 #include "usb.h"
@@ -506,7 +509,9 @@ void dwc3_audio_out_stop(void) MS_NONBANKED
     if (recovery_mode || dwc.num_eps <= DWC3_EP_AUDIO_OUT)
         return;
     dwc.aud_out_reconfig_pending = 0U;
+    XBYTE[REG_UAC_MUTE] = 1U;
     dwc3_audio_ep_stop(DWC3_EP_AUDIO_OUT, REG_AUD_OUT_SBLK_CTL);
+    dwc3_audio_zero_bufs(DMA_AUD_OUT_A, DMA_AUD_OUT_B, DMA_AUD_OUT_PKT_LEN);
 }
 
 void dwc3_audio_out_disable(void) MS_NONBANKED

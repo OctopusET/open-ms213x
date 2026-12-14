@@ -4811,13 +4811,15 @@ fn check_audio_mixer_and_uac_out(
             || x_on[0xF025] != 0x40
             || x_on[0xF084] != 0x40
             || x_on[0xD288] != 0x08
-            || x_on[0xD289] != 0xFF
-            || (x_on[0xD28E] & 0x0C) != 0x04
+            || x_on[0xD289] != 0x00
+            || (x_on[0xD28E] & 0x0C) != 0x08
+            || (x_on[0xF01F] & 0x40) != 0x40
+            || (x_on[0xF016] & 0x80) != 0x00
             || x_on[0xF740] != 0x0D
             || x_on[0xF74B] != 0x8A
         {
             return Err(EmuError::Assertion(format!(
-                "{target}: UAC OUT active HW mismatch: D090=0x{:02X} D093=0x{:02X} D095=0x{:02X} D096=0x{:02X} D09C=0x{:02X} D09D=0x{:02X} F0B0=0x{:02X} F025=0x{:02X} D288..89={:02X?} D28E=0x{:02X} F740=0x{:02X} F74B=0x{:02X}",
+                "{target}: UAC OUT active HW mismatch: D090=0x{:02X} D093=0x{:02X} D095=0x{:02X} D096=0x{:02X} D09C=0x{:02X} D09D=0x{:02X} F0B0=0x{:02X} F025=0x{:02X} D288..89={:02X?} D28E=0x{:02X} F01F=0x{:02X} F016=0x{:02X} F740=0x{:02X} F74B=0x{:02X}",
                 x_on[0xD090],
                 x_on[0xD093],
                 x_on[0xD095],
@@ -4828,20 +4830,30 @@ fn check_audio_mixer_and_uac_out(
                 x_on[0xF025],
                 &x_on[0xD288..0xD28A],
                 x_on[0xD28E],
+                x_on[0xF01F],
+                x_on[0xF016],
                 x_on[0xF740],
                 x_on[0xF74B]
             )));
         }
         if x_mut[0xD288] != 0x08
             || x_mut[0xD289] != 0x00
+            || (x_mut[0xD28E] & 0x0C) != 0x08
+            || (x_mut[0xF01F] & 0x40) != 0x40
             || x_mut[0xD09D] != 0x01
             || x_off[0xF740] != 0x00
+            || (x_off[0xD28E] & 0x0C) != 0x00
+            || (x_off[0xF01F] & 0x40) != 0x00
         {
             return Err(EmuError::Assertion(format!(
-                "{target}: UAC OUT mute/stop HW mismatch: mut_D288..89={:02X?} mut_D09D=0x{:02X} off_F740=0x{:02X}",
+                "{target}: UAC OUT mute/stop HW mismatch: mut_D288..89={:02X?} mut_D28E=0x{:02X} mut_F01F=0x{:02X} mut_D09D=0x{:02X} off_F740=0x{:02X} off_D28E=0x{:02X} off_F01F=0x{:02X}",
                 &x_mut[0xD288..0xD28A],
+                x_mut[0xD28E],
+                x_mut[0xF01F],
                 x_mut[0xD09D],
-                x_off[0xF740]
+                x_off[0xF740],
+                x_off[0xD28E],
+                x_off[0xF01F]
             )));
         }
         if slave.regs.get(&3) != Some(&0x1EE) || slave.regs.get(&25) != Some(&0x0C0) {

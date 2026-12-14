@@ -254,8 +254,9 @@ void audio_s_in_route(uint8_t sel) MS_SAMEBANK
 }
 
 #if MS_UAC_OUT
-/* Pure USB OUT auto-monitor when no HDMI signal or mic is active: isolate MIX3 B
- * (PASS B = 0x08/0xFF) so open ES7240 line-in ADC and idle HDMI RX cannot inject hiss. */
+/* Pure USB OUT auto-monitor when no HDMI signal or mic is active: route directly
+ * via MUX5=2 (USB OUT, bypassing MIX3) so idle capture/MIX3 cannot inject hiss or
+ * quiet-tail crackle into playback. */
 static uint8_t mixer_is_pure_usb_auto(void) MS_SAMEBANK
 {
     return (mixer_state.monitor_user_set == 0U
@@ -272,9 +273,6 @@ void audio_mixer_apply_route(void) MS_SAMEBANK
     uint8_t bal;
     uint8_t is_6ch;
     uint8_t want_pin_mux6 = 0U;
-#if MS_UAC_OUT
-    uint8_t pure_usb_auto = 0U;
-#endif
     uint8_t saved_ea;
 
     saved_ea = EA ? 1U : 0U;
@@ -283,10 +281,8 @@ void audio_mixer_apply_route(void) MS_SAMEBANK
     mon = mixer_state.monitor_src;
     bal = mixer_state.balance;
 #if MS_UAC_OUT
-    if (mixer_state.monitor_user_set == 0U && alt_aud_out != 0U) {
-        mon = MIXER_MON_MIX_USB;
-        pure_usb_auto = mixer_is_pure_usb_auto();
-    }
+    if (mixer_state.monitor_user_set == 0U && alt_aud_out != 0U)
+        mon = (mixer_is_pure_usb_auto() != 0U) ? MIXER_MON_USB_OUT : MIXER_MON_MIX_USB;
 #endif
     if (saved_ea != 0U)
         EA = 1;
@@ -339,16 +335,13 @@ void audio_mixer_apply_route(void) MS_SAMEBANK
 #if MS_UAC_OUT
     } else if (mon == MIXER_MON_USB_OUT) {
         want_pin_mux6 = 0x40U;
+        XBYTE[REG_AUD_MIX_D288] = 0x08U;
+        XBYTE[REG_AUD_MIX_D289] = 0x00U;
         XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x0CU) | 0x08U;
         XBYTE[REG_DDC_PAD_F016] &= (uint8_t)~0x80U;
     } else if (mon == MIXER_MON_MIX_USB) {
-        if (pure_usb_auto != 0U) {
-            XBYTE[REG_AUD_MIX_D288] = 0x08U;
-            XBYTE[REG_AUD_MIX_D289] = (host_aud_out_mute != 0U) ? 0x00U : 0xFFU;
-        } else {
-            XBYTE[REG_AUD_MIX_D288] = (host_aud_out_mute != 0U) ? 0x08U : 0x09U;
-            XBYTE[REG_AUD_MIX_D289] = 0x00U;
-        }
+        XBYTE[REG_AUD_MIX_D288] = (host_aud_out_mute != 0U) ? 0x08U : 0x09U;
+        XBYTE[REG_AUD_MIX_D289] = 0x00U;
         XBYTE[REG_AUD_MIX_D28E] = (XBYTE[REG_AUD_MIX_D28E] & (uint8_t)~0x0CU) | 0x04U;
 #endif
     } else {
