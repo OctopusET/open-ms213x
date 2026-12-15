@@ -177,22 +177,22 @@ uint8_t dwc3_init(void)
 
 static uint8_t load_boot_str(uint16_t xaddr, __xdata uint8_t *dst) MS_SAMEBANK
 {
-    uint8_t n = XBYTE[xaddr];
+    const __xdata uint8_t *src = &XBYTE[xaddr];
+    uint8_t n = *src++;
     uint8_t i;
     uint8_t ch;
 
     if (n < 2U || n > 16U)
         return 0U;
     for (i = 1U; i < n; i++) {
-        ch = XBYTE[xaddr + i];
+        ch = src[i - 1U];
         if (ch < 0x20U || ch > 0x7EU)
             return 0U;
     }
     *dst++ = (uint8_t)(n << 1);
     *dst++ = 0x03U;
-    xaddr++;
     while (--n != 0U) {
-        *dst++ = XBYTE[xaddr++];
+        *dst++ = *src++;
         *dst++ = 0x00U;
     }
     return 1U;

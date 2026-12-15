@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
 #include "reg_sys.h"
+#if !MS_IS_S_SERIES
+#include "reg_ops.h"
+#endif
 #include "board.h"
 
 __data uint8_t cpu_mhz = 24U;
@@ -137,6 +140,26 @@ void board_init_gpio_strap(void) MS_NONBANKED
     XBYTE[REG_PAD_F01D] = (XBYTE[REG_PAD_F01D] & 0xF0U) | 0x06U;
 }
 
+#if !MS_IS_S_SERIES
+static const __code struct reg8_op v2_usb_pll_seq[] = {
+    REG8_CLR(REG_SLOT_HOLD, 0x01U),
+    REG8_SET(REG_PLL1_BASE + PLL_OFF_CTL, 0x10U),
+    REG8_W(REG_PLL1_BASE + PLL_OFF_SEED7, 0x2CU),
+    REG8_W(REG_PLL1_BASE + PLL_OFF_SEED8, 0x90U),
+    /* Gate off slot 1 before programming dividers (CLK_GATE bit 2 = slot 1). */
+    REG8_CLR(REG_PLL1_BASE + PLL_OFF_CTL, 0x01U),
+    REG8_CLR(REG_CLK_GATE, 0x04U),
+    REG8_W(REG_PLL1_BASE + PLL_OFF_PREDIV, 0x02U),
+    REG8_W(REG_PLL1_BASE + PLL_OFF_FB_LSB, 0x01U),
+    REG8_W(REG_PLL1_BASE + PLL_OFF_FB_HI, 0x2EU),
+    REG8_RMW(REG_PLL1_BASE + PLL_OFF_POSTDIV, 0xF0U, 0xF0U),
+    REG8_W(REG_PLL1_BASE + PLL_OFF_PROF9, 0x10U),
+    REG8_W(REG_PLL1_BASE + PLL_OFF_PROF10, 0x04U),
+    REG8_RMW(REG_PLL1_BASE + PLL_OFF_POSTDIV, 0x07U, 0x02U),
+    REG8_SET(REG_PLL1_BASE + PLL_OFF_CTL, 0x01U),
+};
+#endif
+
 void board_init_usb_pll(void) MS_NONBANKED
 {
 #if MS_IS_S_SERIES
@@ -156,25 +179,9 @@ void board_init_usb_pll(void) MS_NONBANKED
     XBYTE[REG_SLOT_PWR1] |= 0x01U;
     delay_units(10U);
     XBYTE[REG_SLOT_PWR2] |= 0x01U;
-    XBYTE[REG_SLOT_HOLD] &= (uint8_t)~0x01U;
-    XBYTE[REG_PLL1_BASE + PLL_OFF_CTL]  |= 0x10U;
-    XBYTE[REG_PLL1_BASE + PLL_OFF_SEED7] = 0x2CU;
-    XBYTE[REG_PLL1_BASE + PLL_OFF_SEED8] = 0x90U;
-
-    /* Gate off slot 1 before programming dividers (CLK_GATE bit 2 = slot 1). */
-    XBYTE[REG_PLL1_BASE + PLL_OFF_CTL] &= (uint8_t)~0x01U;
-    XBYTE[REG_CLK_GATE] &= (uint8_t)~0x04U;
-
-    XBYTE[REG_PLL1_BASE + PLL_OFF_PREDIV]  = 0x02U;
-    XBYTE[REG_PLL1_BASE + PLL_OFF_FB_LSB]  = 0x01U;
-    XBYTE[REG_PLL1_BASE + PLL_OFF_FB_HI]   = 0x2EU;
-    XBYTE[REG_PLL1_BASE + PLL_OFF_POSTDIV] = (XBYTE[REG_PLL1_BASE + PLL_OFF_POSTDIV] & 0x0FU) | 0xF0U;
-    XBYTE[REG_PLL1_BASE + PLL_OFF_PROF9]   = 0x10U;
-    XBYTE[REG_PLL1_BASE + PLL_OFF_PROF10]  = 0x04U;
-    XBYTE[REG_PLL1_BASE + PLL_OFF_POSTDIV] = (XBYTE[REG_PLL1_BASE + PLL_OFF_POSTDIV] & 0xF8U) | 0x02U;
+    reg_apply_seq(v2_usb_pll_seq, REG_SEQ_LEN(v2_usb_pll_seq));
 
     /* Release and poll lock (bounded so emulator without PLL model never hangs). */
-    XBYTE[REG_PLL1_BASE + PLL_OFF_CTL] |= 0x01U;
     delay_units(10U);
     XBYTE[REG_CLK_GATE] |= 0x04U;
     for (retries = 0U; retries < 100U; retries++) {

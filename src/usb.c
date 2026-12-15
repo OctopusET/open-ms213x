@@ -113,25 +113,31 @@ static void ep0_send_xdata_str(const __xdata uint8_t *s) MS_NONBANKED
     ep0_send_xdata(s, s[0]);
 }
 
+static void ep0_send_u8(uint8_t v) MS_NONBANKED
+{
+    ep0_scratch[0] = v;
+    ep0_send_xdata(ep0_scratch, 1U);
+}
+
 #if !MS_BANKED
 static uint8_t load_boot_str(uint16_t xaddr, __xdata uint8_t *dst) MS_NONBANKED
 {
-    uint8_t n = XBYTE[xaddr];
+    const __xdata uint8_t *src = &XBYTE[xaddr];
+    uint8_t n = *src++;
     uint8_t i;
     uint8_t ch;
 
     if (n < 2U || n > 16U)
         return 0U;
     for (i = 1U; i < n; i++) {
-        ch = XBYTE[xaddr + i];
+        ch = src[i - 1U];
         if (ch < 0x20U || ch > 0x7EU)
             return 0U;
     }
     *dst++ = (uint8_t)(n << 1);
     *dst++ = 0x03U;
-    xaddr++;
     while (--n != 0U) {
-        *dst++ = XBYTE[xaddr++];
+        *dst++ = *src++;
         *dst++ = 0x00U;
     }
     return 1U;
@@ -431,6 +437,7 @@ static void handle_set_address(void) MS_NONBANKED
 static void handle_get_descriptor(void) MS_NONBANKED
 {
     const __code uint8_t *src;
+    const __xdata uint8_t *xstr;
     uint16_t len;
 
     if (setup.bmRequestType == 0x80U) {
@@ -478,43 +485,47 @@ static void handle_get_descriptor(void) MS_NONBANKED
 
         case USB_DT_STRING:
             if (setup.wValue_lo == 0U) {
-                ep0_send_code(STR_LANGID, sizeof(STR_LANGID));
-                return;
+                src = STR_LANGID;
+                len = sizeof(STR_LANGID);
+                goto send_code;
             }
             if (setup.wIndex == 0U)
                 goto stall;
             if (setup.wValue_lo == 1U) {
-                ep0_send_code(STR_MFG, sizeof(STR_MFG));
-                return;
+                src = STR_MFG;
+                len = sizeof(STR_MFG);
+                goto send_code;
             }
             if (setup.wValue_lo == 2U || setup.wValue_lo == 5U) {
-                ep0_send_xdata_str(str_product);
-                return;
+                xstr = str_product;
+            } else if (setup.wValue_lo == 3U || setup.wValue_lo == 7U) {
+                xstr = (dwc.speed == USB_SPEED_SUPER) ? str_serial_ss : str_serial_hs;
+            } else if (setup.wValue_lo == 4U && !recovery_mode) {
+                xstr = (dwc.speed == USB_SPEED_SUPER) ? str_audio_ss : str_audio_hs;
+            } else {
+                goto stall;
             }
-            if (setup.wValue_lo == 3U || setup.wValue_lo == 7U) {
-                ep0_send_xdata_str((dwc.speed == USB_SPEED_SUPER) ? str_serial_ss : str_serial_hs);
-                return;
-            }
-            if (setup.wValue_lo == 4U && !recovery_mode) {
-                ep0_send_xdata_str((dwc.speed == USB_SPEED_SUPER) ? str_audio_ss : str_audio_hs);
-                return;
-            }
-            goto stall;
+            ep0_send_xdata_str(xstr);
+            return;
 
         case USB_DT_DEVICE_QUALIFIER:
             if (dwc.speed == USB_SPEED_SUPER)
                 goto stall;
-            if (recovery_mode)
-                ep0_send_code(DEV_QUAL_DESC_REC, sizeof(DEV_QUAL_DESC_REC));
-            else
-                ep0_send_code(DEV_QUAL_DESC, sizeof(DEV_QUAL_DESC));
-            return;
+            if (recovery_mode) {
+                src = DEV_QUAL_DESC_REC;
+                len = sizeof(DEV_QUAL_DESC_REC);
+            } else {
+                src = DEV_QUAL_DESC;
+                len = sizeof(DEV_QUAL_DESC);
+            }
+            goto send_code;
 
         case USB_DT_BOS:
             if (dwc.speed != USB_SPEED_SUPER)
                 goto stall;
-            ep0_send_code(BOS_DESC, sizeof(BOS_DESC));
-            return;
+            src = BOS_DESC;
+            len = sizeof(BOS_DESC);
+            goto send_code;
 
         default:
             goto stall;
@@ -526,27 +537,34 @@ static void handle_get_descriptor(void) MS_NONBANKED
             || setup.wValue_lo != 0U)
             goto stall;
         if (setup.wValue_hi == HID_DT_HID) {
+            len = 9U;
             if (recovery_mode)
-                ep0_send_code(&CFG_DESC_RECOVERY[18], 9U);
+                src = &CFG_DESC_RECOVERY[18];
 #if MS_IS_S_SERIES
             else
-                ep0_send_code(&CFG_DESC_M5_SS[CFG_DESC_M5_SS_HID_OFS], 9U);
+                src = &CFG_DESC_M5_SS[CFG_DESC_M5_SS_HID_OFS];
 #else
             else
-                ep0_send_code(&CFG_DESC_M3_SS[CFG_DESC_M3_SS_HID_OFS], 9U);
+                src = &CFG_DESC_M3_SS[CFG_DESC_M3_SS_HID_OFS];
 #endif
-            return;
+            goto send_code;
         }
         if (setup.wValue_hi == HID_DT_REPORT) {
 #if MS_IS_S_SERIES
             /* Unified 54 B numbered Report ID 1 across SS, HS, FS, and recovery. */
-            ep0_send_code(HID_REPORT_VS, HID_REPORT_VS_LEN);
+            src = HID_REPORT_VS;
+            len = HID_REPORT_VS_LEN;
 #else
-            if (recovery_mode)
-                ep0_send_code(HID_REPORT_VS, HID_REPORT_VS_LEN);
-            else
-                ep0_send_code(HID_REPORT_ALT, HID_REPORT_ALT_LEN);
+            if (recovery_mode) {
+                src = HID_REPORT_VS;
+                len = HID_REPORT_VS_LEN;
+            } else {
+                src = HID_REPORT_ALT;
+                len = HID_REPORT_ALT_LEN;
+            }
 #endif
+        send_code:
+            ep0_send_code(src, len);
             return;
         }
     }
@@ -638,6 +656,19 @@ static uint8_t usb_class_if_dispatch(uint8_t is_out) MS_NONBANKED
     return 0U;
 }
 
+static uint8_t usb_std_if_ok(uint8_t req_type) MS_NONBANKED
+{
+    if (setup.bmRequestType != req_type)
+        return 0U;
+    if (dwc.usb_state != USB_STATE_CONFIGURED)
+        return 0U;
+    if (setup.wIndex_hi != 0U)
+        return 0U;
+    if (setup.wIndex_lo >= usb_active_num_if())
+        return 0U;
+    return 1U;
+}
+
 void usb_setup_dispatch(void) MS_NONBANKED
 {
     uint8_t req_type = setup.bmRequestType & 0x60U;
@@ -663,31 +694,25 @@ void usb_setup_dispatch(void) MS_NONBANKED
             if (setup.bmRequestType != 0x80U || setup.wValue != 0U || setup.wIndex != 0U
                 || setup.wLength == 0U || dwc.usb_state == USB_STATE_DEFAULT)
                 goto stall;
-            ep0_scratch[0] = (dwc.usb_state == USB_STATE_CONFIGURED) ? 1U : 0U;
-            ep0_send_xdata(ep0_scratch, 1U);
+            ep0_send_u8((dwc.usb_state == USB_STATE_CONFIGURED) ? 1U : 0U);
             return;
         case USB_REQ_SET_CONFIGURATION:
             handle_set_configuration();
             return;
         case USB_REQ_GET_INTERFACE:
-            if (setup.bmRequestType != 0x81U || dwc.usb_state != USB_STATE_CONFIGURED
-                || setup.wValue != 0U || setup.wIndex_hi != 0U
-                || setup.wIndex_lo >= usb_active_num_if() || setup.wLength == 0U)
+            if (usb_std_if_ok(0x81U) == 0U || setup.wValue != 0U || setup.wLength == 0U)
                 goto stall;
             if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS)
-                ep0_scratch[0] = alt_aud;
+                ep0_send_u8(alt_aud);
 #if MS_IS_S_SERIES && MS_UAC_OUT
             else if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS_OUT)
-                ep0_scratch[0] = alt_aud_out;
+                ep0_send_u8(alt_aud_out);
 #endif
             else
-                ep0_scratch[0] = 0U;
-            ep0_send_xdata(ep0_scratch, 1U);
+                ep0_send_u8(0U);
             return;
         case USB_REQ_SET_INTERFACE:
-            if (setup.bmRequestType != 0x01U || dwc.usb_state != USB_STATE_CONFIGURED
-                || setup.wIndex_hi != 0U || setup.wIndex_lo >= usb_active_num_if()
-                || setup.wLength != 0U)
+            if (usb_std_if_ok(0x01U) == 0U || setup.wLength != 0U)
                 goto stall;
             if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS) {
                 if (setup.wValue_hi != 0U || usb_disconnecting() != 0U)

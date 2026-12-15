@@ -52,15 +52,17 @@ void hdmi_rx_hpd_set(uint8_t ready)
 void edid_load_fallback_ram(void)
 {
     const volatile __code uint8_t *src = fallback_edid;
-    uint16_t i;
+    volatile __xdata uint8_t *ram = &XBYTE[REG_EDID_RAM];
+    __xdata uint8_t *sh = &XBYTE[XRAM_EDID_SHADOW];
+    uint8_t n = 0U;
     uint8_t b;
 
     XBYTE[REG_EDID_GATE] |= EDID_GATE_OPEN;
-    for (i = 0U; i < EDID_SIZE; i++) {
-        b = src[i];
-        XBYTE[REG_EDID_RAM + i] = b;
-        XBYTE[XRAM_EDID_SHADOW + i] = b;
-    }
+    do {
+        b = *src++;
+        *ram++ = b;
+        *sh++ = b;
+    } while (--n != 0U);
     XBYTE[REG_EDID_GATE] &= (uint8_t)~EDID_GATE_OPEN;
 }
 
@@ -82,10 +84,19 @@ void edid_init(void)
     src_det_last = 0U;
 }
 
+static uint8_t edid_sum_128(const __xdata uint8_t *p) MS_SAMEBANK
+{
+    uint8_t i = 128U;
+    uint8_t sum = 0U;
+
+    while (i-- != 0U)
+        sum = (uint8_t)(sum + *p++);
+    return sum;
+}
+
 static uint8_t edid_stage_valid(void) MS_SAMEBANK
 {
     uint8_t i;
-    uint8_t sum;
 
     if (XBYTE[XRAM_EDID_STAGE] != 0x00U || XBYTE[XRAM_EDID_STAGE + 7U] != 0x00U)
         return 0U;
@@ -94,21 +105,16 @@ static uint8_t edid_stage_valid(void) MS_SAMEBANK
             return 0U;
     }
 
-    sum = 0U;
-    for (i = 0U; i < 128U; i++)
-        sum = (uint8_t)(sum + XBYTE[XRAM_EDID_STAGE + i]);
-    if (sum != 0U)
+    if (edid_sum_128(&XBYTE[XRAM_EDID_STAGE]) != 0U)
         return 0U;
 
     if (XBYTE[XRAM_EDID_STAGE + 126U] >= 1U) {
-        sum = 0U;
-        for (i = 0U; i < 128U; i++)
-            sum = (uint8_t)(sum + XBYTE[XRAM_EDID_STAGE + 128U + i]);
-        if (sum != 0U)
+        if (edid_sum_128(&XBYTE[XRAM_EDID_STAGE + 128U]) != 0U)
             return 0U;
     } else {
-        for (i = 0U; i < 128U; i++)
-            XBYTE[XRAM_EDID_STAGE + 128U + i] = 0x00U;
+        __xdata uint8_t *p = &XBYTE[XRAM_EDID_STAGE + 128U];
+        for (i = 128U; i != 0U; i--)
+            *p++ = 0x00U;
     }
     return 1U;
 }
@@ -116,8 +122,6 @@ static uint8_t edid_stage_valid(void) MS_SAMEBANK
 void edid_apply_runtime_cmd(uint8_t action, uint8_t hold_ticks)
 {
     uint8_t hold = hold_ticks;
-    uint16_t i;
-    uint8_t b;
 
     if (hold == 0U)
         hold = 30U;
@@ -127,15 +131,21 @@ void edid_apply_runtime_cmd(uint8_t action, uint8_t hold_ticks)
         hold = 100U;
 
     if (action == 1U) {
+        const __xdata uint8_t *src = &XBYTE[XRAM_EDID_STAGE];
+        volatile __xdata uint8_t *ram = &XBYTE[REG_EDID_RAM];
+        __xdata uint8_t *sh = &XBYTE[XRAM_EDID_SHADOW];
+        uint8_t n = 0U;
+        uint8_t b;
+
         if (edid_stage_valid() == 0U)
             return;
         hdmi_rx_hpd_set(0U);
         XBYTE[REG_EDID_GATE] |= EDID_GATE_OPEN;
-        for (i = 0U; i < EDID_SIZE; i++) {
-            b = XBYTE[XRAM_EDID_STAGE + i];
-            XBYTE[REG_EDID_RAM + i] = b;
-            XBYTE[XRAM_EDID_SHADOW + i] = b;
-        }
+        do {
+            b = *src++;
+            *ram++ = b;
+            *sh++ = b;
+        } while (--n != 0U);
         XBYTE[REG_EDID_GATE] &= (uint8_t)~EDID_GATE_OPEN;
         edid_runtime_override = 1U;
     } else if (action == 0U) {

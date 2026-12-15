@@ -41,15 +41,21 @@ static void boot_guard_disarm(void) MS_NONBANKED
     boot_guard_armed = 0U;
 }
 
+static const __code uint8_t boot_guard_magic[4] = {
+    BOOT_GUARD_M0, BOOT_GUARD_M1, BOOT_GUARD_M2, BOOT_GUARD_M3
+};
+
 static void boot_guard_init(void) MS_NONBANKED
 {
-    uint8_t strikes = XBYTE[XRAM_BOOT_GUARD + 4U];
+    __xdata uint8_t *bg = (__xdata uint8_t *)XRAM_BOOT_GUARD;
+    uint8_t strikes = bg[4];
+    uint8_t i;
 
-    if (XBYTE[XRAM_BOOT_GUARD + 0U] == BOOT_GUARD_M0
-        && XBYTE[XRAM_BOOT_GUARD + 1U] == BOOT_GUARD_M1
-        && XBYTE[XRAM_BOOT_GUARD + 2U] == BOOT_GUARD_M2
-        && XBYTE[XRAM_BOOT_GUARD + 3U] == BOOT_GUARD_M3
-        && XBYTE[XRAM_BOOT_GUARD + 5U] == (uint8_t)(strikes ^ BOOT_GUARD_CHK_XOR)) {
+    for (i = 0U; i < 4U; i++) {
+        if (bg[i] != boot_guard_magic[i])
+            break;
+    }
+    if (i == 4U && bg[5] == (uint8_t)(strikes ^ BOOT_GUARD_CHK_XOR)) {
         if (strikes >= BOOT_GUARD_STRIKE_LIMIT) {
             /* Two consecutive warm resets occurred before reaching healthy uptime:
              * boot directly into 345f:0001 HID-only recovery mode and reset strikes. */
@@ -60,14 +66,12 @@ static void boot_guard_init(void) MS_NONBANKED
         }
         strikes++;
     } else {
-        XBYTE[XRAM_BOOT_GUARD + 0U] = BOOT_GUARD_M0;
-        XBYTE[XRAM_BOOT_GUARD + 1U] = BOOT_GUARD_M1;
-        XBYTE[XRAM_BOOT_GUARD + 2U] = BOOT_GUARD_M2;
-        XBYTE[XRAM_BOOT_GUARD + 3U] = BOOT_GUARD_M3;
+        for (i = 0U; i < 4U; i++)
+            bg[i] = boot_guard_magic[i];
         strikes = 1U;
     }
-    XBYTE[XRAM_BOOT_GUARD + 4U] = strikes;
-    XBYTE[XRAM_BOOT_GUARD + 5U] = (uint8_t)(strikes ^ BOOT_GUARD_CHK_XOR);
+    bg[4] = strikes;
+    bg[5] = (uint8_t)(strikes ^ BOOT_GUARD_CHK_XOR);
     boot_guard_armed = 1U;
 }
 
@@ -314,7 +318,9 @@ void main(void)
             EA = 1;
             if (nvs_pending_op != 0U)
                 nvs_poll(now_tick);
-#if !MS_IS_S_SERIES
+#if MS_IS_S_SERIES
+            audio_v3_servo_poll(now_tick);
+#else
             audio_v2_servo_poll(now_tick);
 #endif
             if (boot_guard_armed != 0U && now_tick >= BOOT_GUARD_HEALTHY_TICK)

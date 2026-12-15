@@ -551,18 +551,23 @@ void hud_init(void)
     EA = 1;
 }
 
-static void hud_activate_regs(void) MS_SAMEBANK
+static void hud_reset_overlay_state(void) MS_SAMEBANK
 {
-    hud_active = 1U;
     hud_drawn = 0U;
     hud_last_fmt = cur_format;
     hud_last_frm = cur_frame;
     XBYTE[REG_TST_PAT_SEL]    &= (uint8_t)~0x1FU;
     video_mute_set(1U);
-    audio_mute_update();
-    XBYTE[REG_AUD_CTRL]       |= 0x04U;
     XBYTE[REG_RX_F582]        |= 0x08U;
     XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
+}
+
+static void hud_activate_regs(void) MS_SAMEBANK
+{
+    hud_active = 1U;
+    hud_reset_overlay_state();
+    audio_mute_update();
+    XBYTE[REG_AUD_CTRL]       |= 0x04U;
 }
 
 void hud_stream_prepare(void)
@@ -574,13 +579,7 @@ void hud_stream_prepare(void)
 
 void hud_on_mode_change(void)
 {
-    hud_drawn = 0U;
-    hud_last_fmt = cur_format;
-    hud_last_frm = cur_frame;
-    XBYTE[REG_TST_PAT_SEL]    &= (uint8_t)~0x1FU;
-    video_mute_set(1U);
-    XBYTE[REG_RX_F582]        |= 0x08U;
-    XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
+    hud_reset_overlay_state();
 }
 
 void hud_exit(void)

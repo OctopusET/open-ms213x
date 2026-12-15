@@ -639,15 +639,8 @@ void osd_init(void)
     osd_bg_step = 0U;
 }
 
-void osd_on_mode_change(uint16_t win_w, uint16_t win_h, uint8_t decim_x2)
+static void osd_reset_overlay_state(void) MS_SAMEBANK
 {
-    if (win_w > OSD_MAX_CANVAS_W)
-        win_w = OSD_MAX_CANVAS_W;
-    if (win_h > OSD_MAX_CANVAS_H)
-        win_h = OSD_MAX_CANVAS_H;
-    osd_area_w = win_w;
-    osd_area_h = win_h;
-    osd_decim_x2 = decim_x2;
     osd_row_idx = 0U;
     osd_bg_step = 0U;
     osd_last_fmt = cur_format;
@@ -658,19 +651,24 @@ void osd_on_mode_change(uint16_t win_w, uint16_t win_h, uint8_t decim_x2)
     XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
 }
 
+void osd_on_mode_change(uint16_t win_w, uint16_t win_h, uint8_t decim_x2)
+{
+    if (win_w > OSD_MAX_CANVAS_W)
+        win_w = OSD_MAX_CANVAS_W;
+    if (win_h > OSD_MAX_CANVAS_H)
+        win_h = OSD_MAX_CANVAS_H;
+    osd_area_w = win_w;
+    osd_area_h = win_h;
+    osd_decim_x2 = decim_x2;
+    osd_reset_overlay_state();
+}
+
 static void osd_activate_regs(void) MS_SAMEBANK
 {
     osd_logo_active = 1U;
-    osd_row_idx = 0U;
-    osd_bg_step = 0U;
-    osd_last_fmt = cur_format;
-    osd_last_frm = cur_frame;
-    XBYTE[REG_TST_PAT_SEL]    &= (uint8_t)~0x1FU;
-    video_mute_set(1U);
+    osd_reset_overlay_state();
     audio_mute_update();
     XBYTE[REG_AUD_CTRL]       |= 0x04U;
-    XBYTE[REG_RX_F582]        |= 0x08U;
-    XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
 }
 
 void osd_stream_prepare(void)

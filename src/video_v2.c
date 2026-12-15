@@ -139,10 +139,11 @@ static void pixel_pll_program(uint16_t clk_10k) MS_SAMEBANK
     XBYTE[REG_FRACPLL_CTL16] = 0x01U;
 }
 
-static void pixclk_wait_ready(void) MS_SAMEBANK
+static void pixel_pll_prog_wait(void) MS_SAMEBANK
 {
     uint8_t retries;
 
+    pixel_pll_program(pixel_clk_rate);
     for (retries = 0U; retries < PLL_LOCK_POLLS; retries++) {
         if ((XBYTE[REG_FRACPLL_STATUS] & 0x07U) == 0x07U)
             break;
@@ -216,26 +217,18 @@ uint8_t video_is_hi_res(void)
          ? 1U : 0U;
 }
 
-static const __code struct reg8_op frc_win_seq[] = {
-    REG8_W(REG_RX_WIN1_END,        0xFFU),
-    REG8_W(REG_RX_WIN1_END + 1U,   0xFFU),
-    REG8_W(REG_RX_WIN1_END + 2U,   0x0FU),
-    REG8_W(REG_RX_WIN2_END,        0xFFU),
-    REG8_W(REG_RX_WIN2_END + 1U,   0xFFU),
-    REG8_W(REG_RX_WIN2_END + 2U,   0x1FU),
-    REG8_W(REG_RX_WIN1_START,      0x00U),
-    REG8_W(REG_RX_WIN1_START + 1U, 0x00U),
-    REG8_W(REG_RX_WIN1_START + 2U, 0x00U),
-    REG8_W(REG_RX_WIN2_START,      0x00U),
-    REG8_W(REG_RX_WIN2_START + 1U, 0x00U),
-    REG8_W(REG_RX_WIN2_START + 2U, 0x10U),
-    REG8_W(REG_RX_WIN3_START,      0x00U),
-    REG8_W(REG_RX_WIN3_START + 1U, 0x00U),
-    REG8_W(REG_RX_WIN3_START + 2U, 0x18U),
-    REG8_W(REG_RX_WIN3_END,        0xFFU),
-    REG8_W(REG_RX_WIN3_END + 1U,   0xFFU),
-    REG8_W(REG_RX_WIN3_END + 2U,   0x1FU),
-};
+static const __code uint8_t frc_win_end_vals[6]   = { 0xFFU, 0xFFU, 0x0FU, 0xFFU, 0xFFU, 0x1FU };
+static const __code uint8_t frc_win_start_vals[6] = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x10U };
+static const __code uint8_t frc_win3_vals[6]      = { 0x00U, 0x00U, 0x18U, 0xFFU, 0xFFU, 0x1FU };
+
+static void frc_win_write6(uint16_t addr, const __code uint8_t *src) MS_SAMEBANK
+{
+    volatile __xdata uint8_t *dst = &XBYTE[addr];
+    uint8_t n = 6U;
+
+    while (n-- != 0U)
+        *dst++ = *src++;
+}
 
 void video_frc_win_apply(uint8_t single_buf, uint16_t pitch)
 {
@@ -243,7 +236,9 @@ void video_frc_win_apply(uint8_t single_buf, uint16_t pitch)
     gl_flags = 0U;
     reg_write_le16(REG_RX_WIDTH_A, pitch);
     reg_write_le16(REG_RX_WIDTH_B, pitch);
-    reg_apply_seq(frc_win_seq, REG_SEQ_LEN(frc_win_seq));
+    frc_win_write6(REG_RX_WIN1_END,   frc_win_end_vals);
+    frc_win_write6(REG_RX_WIN1_START, frc_win_start_vals);
+    frc_win_write6(REG_RX_WIN3_START, frc_win3_vals);
     if (single_buf != 0U) {
         XBYTE[REG_RX_WIN1_END + 2U]   = 0x1FU;
         XBYTE[REG_RX_WIN2_START + 2U] = 0x00U;
@@ -489,8 +484,7 @@ void pixclk_set_divider(uint8_t div)
         pixel_clk_rate = PIXCLK_MIN_10K;
     else
         pixel_clk_rate = pixclk_div_tbl[div - 3U];
-    pixel_pll_program(pixel_clk_rate);
-    pixclk_wait_ready();
+    pixel_pll_prog_wait();
     pixclk_div_reg = (uint8_t)(div - 1U);
     XBYTE[REG_PIXCLK_DIV] = pixclk_div_reg;
 }
@@ -514,6 +508,9 @@ static const __code struct reg8_op vid_v2_in_seq[] = {
 };
 
 static const __code struct reg8_op vid_v2_border_seq[] = {
+    REG8_W(REG_RX_F583, 0x10U),
+    REG8_W(REG_RX_F58C, 0x25U),
+    REG8_SET(REG_FRONT_F056, 0x01U),
     REG8_SET(REG_RX_F581, 0x21U),
     REG8_SET(REG_RX_F58B, 0x80U),
     REG8_RMW(REG_PIC_F65F, 0x3FU, 0x06U),
@@ -542,23 +539,23 @@ void video_hw_pre_rx_init(void) MS_SAMEBANK
     frc_single_buf = 0U;
     gl_flags = 0U;
     XBYTE[REG_SYS_F008] &= 0xFBU;
-    pixel_pll_program(pixel_clk_rate);
-    pixclk_wait_ready();
+    pixel_pll_prog_wait();
     pll2_enable(0U);
     reg_apply_seq(vid_v2_pad_seq, REG_SEQ_LEN(vid_v2_pad_seq));
+}
+
+static void vid_v2_plls_off(void) MS_SAMEBANK
+{
+    f5ed_f5cf_enable(0U);
+    pll2_power_off();
+    fracpll_enable(0U);
 }
 
 void video_hw_post_rx_init(void) MS_SAMEBANK
 {
     reg_apply_seq(vid_v2_in_seq, REG_SEQ_LEN(vid_v2_in_seq));
     f5ed_f5cf_enable(1U);
-    if (source_scan() != 0U) {
-        eq_tap_cache[0] = XBYTE[REG_RX_EQ_TAP] & 0x1FU;
-        eq_tap_valid = 0x01U;
-    }
-    XBYTE[REG_RX_F583]    = 0x10U;
-    XBYTE[REG_RX_F58C]    = 0x25U;
-    XBYTE[REG_FRONT_F056] |= 0x01U;
+    sdram_eq_tap_apply(0U);
     video_frc_win_apply(0U, 960U);
     reg_apply_seq(vid_v2_border_seq, REG_SEQ_LEN(vid_v2_border_seq));
 }
@@ -567,9 +564,7 @@ void video_hw_idle_park(void) MS_SAMEBANK
 {
     output_recycle_twice();
     reg_apply_seq(vid_v2_sleep_pad_seq, REG_SEQ_LEN(vid_v2_sleep_pad_seq));
-    f5ed_f5cf_enable(0U);
-    pll2_power_off();
-    fracpll_enable(0U);
+    vid_v2_plls_off();
 }
 
 static const __code struct reg8_op cap_v2_resume_tail_seq[] = {
@@ -609,8 +604,7 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
 
     hi_res = video_is_hi_res();
-    pixel_pll_program(pixel_clk_rate);
-    pixclk_wait_ready();
+    pixel_pll_prog_wait();
     XBYTE[REG_PIXCLK_DIV] = pixclk_div_reg;
     pll2_enable(hi_res);
     reg_apply_seq(vid_rst_up_seq, REG_SEQ_LEN(vid_rst_up_seq));
@@ -649,14 +643,6 @@ static const __code struct reg8_op vid_stop_pre_seq[] = {
     REG8_CLR(REG_CAP_PATH_F04C, 0x03U),
 };
 
-static const __code struct reg8_op vid_stop_mid_seq[] = {
-    REG8_SET(REG_CAP_HOLD_F050, 0x01U),
-    REG8_CLR(REG_USB_RST_CTL, 0x20U),
-    REG8_SET(REG_RX_STREAM_KICK, 0x01U),
-    REG8_W(REG_PATH_STATE, 0x32U),
-    REG8_SET(REG_UNIT_OFF, 0x01U),
-};
-
 static const __code struct reg8_op vid_stop_gate_seq[] = {
     /* Preserve USB reset bits [1:0] in REG_USB_RST_CTL (0xF00B) and REG_SYS_F003. */
     REG8_W(REG_PIXCLK_DIV, 0x00U),
@@ -680,11 +666,10 @@ void video_path_stop(void)
     gl_flags = 0U;
     reg_apply_seq(vid_stop_pre_seq, REG_SEQ_LEN(vid_stop_pre_seq));
     mjpeg_encoder_disable();
-    reg_apply_seq(vid_stop_mid_seq, REG_SEQ_LEN(vid_stop_mid_seq));
+    XBYTE[REG_CAP_HOLD_F050] |= 0x01U;
+    reg_apply_seq(&recycle_mid_seq[3], 4U);
     delay_units(5U);
-    f5ed_f5cf_enable(0U);
-    pll2_power_off();
-    fracpll_enable(0U);
+    vid_v2_plls_off();
     reg_apply_seq(vid_stop_gate_seq, REG_SEQ_LEN(vid_stop_gate_seq));
 }
 

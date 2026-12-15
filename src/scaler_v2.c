@@ -34,8 +34,6 @@ static __xdata uint16_t sc_in_pclk;
 static __xdata uint8_t  sc_predec;
 static __xdata uint8_t  sc_fps;
 static __xdata uint16_t sc_pad_tmp;
-static __xdata uint32_t sc_fps_vtot;
-static __xdata uint32_t sc_num32;
 __xdata uint16_t sc_disp_w;
 __xdata uint16_t sc_disp_h;
 __xdata uint16_t sc_pad_x;
@@ -118,6 +116,7 @@ static void scaler_compute_win(void) MS_SAMEBANK
     uint16_t max_w;
     uint16_t max_h;
     uint16_t wr_lim;
+    uint32_t budget;
 
     if (sc_fps == 0U) sc_fps = 30U;
 
@@ -125,12 +124,12 @@ static void scaler_compute_win(void) MS_SAMEBANK
         max_w = OTG_WIN_HI_MAX_W;
         max_h = OTG_WIN_HI_MAX_H;
         wr_lim = 25000U;
-        sc_num32 = PIXEL_BUDGET_210M;
+        budget = PIXEL_BUDGET_210M;
     } else {
         max_w = OTG_WIN_MAX_W;
         max_h = OTG_WIN_MAX_H;
         wr_lim = 17000U;
-        sc_num32 = PIXEL_BUDGET;
+        budget = PIXEL_BUDGET;
     }
 
     sc_win_w = (sc_src_w < sc_disp_w) ? sc_src_w : sc_disp_w;
@@ -161,9 +160,9 @@ static void scaler_compute_win(void) MS_SAMEBANK
                     > (uint32_t)wr_lim)
                     wr_over = 1U;
             }
-            sc_num32 /= ((uint32_t)sc_win_h * (uint32_t)tot_fps);
-            if (sc_num32 < (uint32_t)sc_win_w || wr_over != 0U) {
-                if (sc_num32 >= (uint32_t)sc_win_w && sc_src_w >= 2560U
+            budget /= ((uint32_t)sc_win_h * (uint32_t)tot_fps);
+            if (budget < (uint32_t)sc_win_w || wr_over != 0U) {
+                if (budget >= (uint32_t)sc_win_w && sc_src_w >= 2560U
                     && sc_disp_w == 1920U && sc_win_w > 1280U)
                     sc_win_w = 1280U;
                 else
@@ -225,13 +224,13 @@ static void scaler_apply_state(void) MS_SAMEBANK
     reg_write_le16(REG_SCALE_WIN_H, sc_disp_h);
 
     /* Commit both latches only when OTG/scaler clocks are active; preserve 0xF600[7]. */
-    sctl = (XBYTE[REG_SCALER_STROBE] & (uint8_t)~0x80U)
+    sctl = (XBYTE[REG_SCALER_STROBE] & (uint8_t)~0x81U)
          | ((raw_bypass_mode & RAW_BYPASS_VEHC_BIT) ? 0x80U : 0x00U);
     if ((XBYTE[REG_SYS_F004] & 0x01U) != 0U) {
         XBYTE[REG_SCALER_STROBE] = sctl | 0x01U;
         XBYTE[REG_OTG_STROBE]   |= 0x01U;
     } else {
-        XBYTE[REG_SCALER_STROBE] = sctl & (uint8_t)~0x01U;
+        XBYTE[REG_SCALER_STROBE] = sctl;
     }
 }
 
@@ -263,19 +262,20 @@ void scaler_window_apply(void)
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 }
 
-static uint16_t compute_htotal_for_div(uint8_t div) MS_SAMEBANK
+static uint16_t compute_htotal_for_div(uint8_t div, uint32_t fps_vtot) MS_SAMEBANK
 {
-    if (sc_fps_vtot == 0UL)
+    if (fps_vtot == 0UL)
         return 0U;
-    return (uint16_t)(480000000UL / ((uint32_t)div * sc_fps_vtot));
+    return (uint16_t)(480000000UL / ((uint32_t)div * fps_vtot));
 }
 
 void frame_rate_apply(void)
 {
     uint8_t idx;
-    uint8_t active = (XBYTE[REG_SYS_F004] & 0x01U) ? 1U : 0U;
+    uint8_t active = XBYTE[REG_SYS_F004] & 0x01U;
     uint8_t div;
     uint16_t min_ht;
+    uint32_t fps_vtot;
     uint32_t d;
 
     if (active != 0U)
@@ -298,8 +298,8 @@ void frame_rate_apply(void)
         div = 4U;
     } else {
         min_ht = (uint16_t)(out_timing.hactive + (out_timing.hoffset << 1));
-        sc_fps_vtot = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
-        d = sc_fps_vtot * (uint32_t)min_ht;
+        fps_vtot = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
+        d = fps_vtot * (uint32_t)min_ht;
         d = (d != 0UL) ? (480000000UL / d + 2UL) : 240UL;
         if (d > 240UL)
             div = 240U;
@@ -309,14 +309,14 @@ void frame_rate_apply(void)
             div = (uint8_t)d;
 
         for (;;) {
-            out_timing.htotal = compute_htotal_for_div(div);
+            out_timing.htotal = compute_htotal_for_div(div, fps_vtot);
             if (out_timing.htotal > min_ht)
                 break;
             if (div == 3U) {
                 min_ht = (uint16_t)(out_timing.hactive + out_timing.hoffset);
                 while (stream_fps > 1U) {
-                    sc_fps_vtot = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
-                    out_timing.htotal = compute_htotal_for_div(3U);
+                    fps_vtot = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
+                    out_timing.htotal = compute_htotal_for_div(3U, fps_vtot);
                     if (out_timing.htotal > min_ht)
                         break;
                     stream_fps--;
@@ -331,7 +331,6 @@ void frame_rate_apply(void)
     pixclk_set_divider(div);
     scaler_window_apply();
     out_timing_apply(&out_timing);
-    frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 
     if (active != 0U) {
         XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
@@ -356,10 +355,13 @@ void frame_rate_apply(void)
     sharpness_apply();
 
     if (active != 0U) {
-        XBYTE[REG_CAP_PATH_F04C] |= 0x01U;
-        XBYTE[REG_CAPTURE_CTL]   |= 0x03U;
-        XBYTE[REG_CAP_WIN_F04D]  |= 0x60U;
-        XBYTE[REG_SCALER_STROBE] |= 0x01U;
-        XBYTE[REG_OTG_STROBE]    |= 0x01U;
+        static const __code struct reg8_op sc_v2_resume_seq[] = {
+            REG8_SET(REG_CAP_PATH_F04C, 0x01U),
+            REG8_SET(REG_CAPTURE_CTL, 0x03U),
+            REG8_SET(REG_CAP_WIN_F04D, 0x60U),
+            REG8_SET(REG_SCALER_STROBE, 0x01U),
+            REG8_SET(REG_OTG_STROBE, 0x01U),
+        };
+        reg_apply_seq(sc_v2_resume_seq, REG_SEQ_LEN(sc_v2_resume_seq));
     }
 }

@@ -183,8 +183,7 @@ void spi_read_cur(uint16_t len, __xdata uint8_t *dst) MS_NONBANKED
 
 void spi_read(uint32_t addr, uint16_t len, __xdata uint8_t *dst) MS_NONBANKED
 {
-    spi_ahi = (uint8_t)(addr >> 16);
-    spi_alo = (uint16_t)addr;
+    spi_set_addr24((uint8_t)(addr >> 16), (uint16_t)addr);
     spi_read_cur(len, dst);
 }
 
@@ -292,8 +291,7 @@ uint8_t spi_erase_4k_only(uint32_t addr) MS_NONBANKED
     uint8_t pg = 16U;
     uint8_t b = 0U;
 
-    spi_ahi = (uint8_t)(addr >> 16);
-    spi_alo = (uint16_t)addr & 0xF000U;
+    spi_set_addr24((uint8_t)(addr >> 16), (uint16_t)addr & 0xF000U);
     spi_erase_cmd_wait(SPI_CMD_SE_4K);
     spi_cmd_addr(SPI_CMD_READ);
     do {

@@ -888,6 +888,14 @@ static void tg_read_live_osd_row(void) MS_SAMEBANK
     }
 }
 
+static void tg_write_word_wa(uint32_t addr) MS_SAMEBANK
+{
+    tg_wa = addr;
+    tg_set_addr_wa();
+    tg_sd[8] = 1U;
+    tg_sdram_write_burst_asm();
+}
+
 static void tg_draw_live_osd_row_nv12(void) MS_SAMEBANK
 {
     tg_b1 = (uint8_t)(tg_t0 >> 2);
@@ -908,17 +916,11 @@ static void tg_draw_live_osd_row_nv12(void) MS_SAMEBANK
             tg_sd[1] = tg_osd_luma[tg_b3 & 0x0FU];
             tg_sd[2] = tg_osd_luma[tg_b4 >> 4];
             tg_sd[3] = tg_osd_luma[tg_b4 & 0x0FU];
-            tg_wa = tg_ya;
-            tg_set_addr_wa();
-            tg_sd[8] = 1U;
-            tg_sdram_write_burst_asm();
+            tg_write_word_wa(tg_ya);
             if (tg_b2 != 0U) {
                 tg_sd[0] = 0x80U; tg_sd[1] = 0x80U;
                 tg_sd[2] = 0x80U; tg_sd[3] = 0x80U;
-                tg_wa = tg_uva;
-                tg_set_addr_wa();
-                tg_sd[8] = 1U;
-                tg_sdram_write_burst_asm();
+                tg_write_word_wa(tg_uva);
             }
         }
         tg_ya++;
@@ -939,10 +941,7 @@ static void tg_draw_live_osd_row_yuy2(void) MS_SAMEBANK
         if (pp != 0U) {
             tg_sd[0] = tg_osd_luma[pp >> 4];
             tg_sd[2] = tg_osd_luma[pp & 0x0FU];
-            tg_wa = tg_ya;
-            tg_set_addr_wa();
-            tg_sd[8] = 1U;
-            tg_sdram_write_burst_asm();
+            tg_write_word_wa(tg_ya);
         }
         tg_ya++;
     }
@@ -1076,19 +1075,24 @@ void testgen_init(void)
     tg_stride = 960U;
 }
 
-static void tg_activate_regs(uint8_t kind) MS_SAMEBANK
+static void tg_reset_overlay_state(void) MS_SAMEBANK
 {
-    testgen_active = 1U;
     testgen_ready = 0U;
-    tg_cur_kind = kind;
     tg_last_fmt = cur_format;
     tg_last_frm = cur_frame;
     XBYTE[REG_TST_PAT_SEL]    &= (uint8_t)~0x1FU;
     video_mute_set(1U);
-    audio_mute_update();
-    XBYTE[REG_AUD_CTRL]       |= 0x04U;
     XBYTE[REG_RX_F582]        |= 0x08U;
     XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
+}
+
+static void tg_activate_regs(uint8_t kind) MS_SAMEBANK
+{
+    testgen_active = 1U;
+    tg_cur_kind = kind;
+    tg_reset_overlay_state();
+    audio_mute_update();
+    XBYTE[REG_AUD_CTRL]       |= 0x04U;
 }
 
 void testgen_stream_prepare(void)
@@ -1110,13 +1114,7 @@ void testgen_on_mode_change(uint16_t win_w, uint16_t win_h, uint8_t decim_x2)
     tg_h = win_h;
     tg_decim_x2 = decim_x2;
     tg_stride = (cur_format == UVC_FMT_NV12) ? (tg_w >> 2) : (tg_w >> 1);
-    testgen_ready = 0U;
-    tg_last_fmt = cur_format;
-    tg_last_frm = cur_frame;
-    XBYTE[REG_TST_PAT_SEL]    &= (uint8_t)~0x1FU;
-    video_mute_set(1U);
-    XBYTE[REG_RX_F582]        |= 0x08U;
-    XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
+    tg_reset_overlay_state();
 }
 
 void testgen_exit(void)
