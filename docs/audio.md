@@ -44,7 +44,7 @@ MUX4 (0xD28E[1:0]) -> AUD_CTRL (0xF0B0) -> USB Audio Streamer (0xF700..0xF70D)
 
 S-series routing constraints:
 - `MIX1` accepts only `ASRC2` and `ASRC3` (`ASRC1` feeds channel conversion and HDMI TX input 0).
-- `MIX2` feeds only `MUX4` (USB capture and `MIX3`). External I2S/mic cannot mix into HDMI TX; HDMI TX is a 3-way selector (`0xD28E[5:4]`: `0` ASRC1, `1` ASRC2, `2` HDMI RX).
+- `MIX2` feeds only `MUX4` (USB capture and `MIX3`). External I2S/mic cannot mix into HDMI TX because HDMI TX is a 3-way selector (`0xD28E[5:4]`: `0` ASRC1, `1` ASRC2, `2` HDMI RX).
 - Because `MIX2` is 2ch, 6ch (5.1) UAC MUST bypass it: `MUX4 = 2` (`0xD28E[1:0] = 2`) and `0xD2A2 = 0xD2A4 = 0xD2A6 = 0x00`.
 
 ## HDMI RX ACR Recovery and Errata
@@ -70,27 +70,27 @@ fs_100hz = (((tmds_10khz * 100) >> 7) * N) / CTS
 ### ACR Errata
 
 1. **Stale latched ACR across silence**: `PDEC_ACR_N`/`CTS` stay latched after audio stops or mode changes. Gate validity on `(RX_PKT_AUD_STS & 0x80) != 0 || (RX_AFIFO_STS & 0x1F) != 0` (`0xE364` / `0xE27C`). When invalid, program fallback 48 kHz AUPLL (`AUDIO_RATE_FALLBACK = 4800`) while keeping `locked_audio_fs_100hz = 0` so the first real packet forces reconfiguration.
-2. **CTS jitter hysteresis (+/-2%)**: Minor +/-1..2 CTS drift raises `RX_IRQ_PKT_CTS_CHG` (`RX_IRQ_PKT_STS[22]`). When `RX_IRQ_PKT_N_CHG` is clear, `acr_within_hysteresis()` suppresses AUPLL/FIFO resets if `aud_fs_100hz` is within `+/- ref / 50` of `locked_audio_fs_100hz`. `rx_step_locked()` still polls `RX_IRQ_AFIFO_STS` (`0xEFB0`, mask `0x18`) and resets the FIFO on overflow/underflow.
+2. **CTS jitter hysteresis (+/-2%)**: Minor +/-1..2 CTS drift raises `RX_IRQ_PKT_CTS_CHG` (`RX_IRQ_PKT_STS[22]`). When `RX_IRQ_PKT_N_CHG` is clear, `acr_within_hysteresis()` suppresses AUPLL/FIFO resets if `aud_fs_100hz` is within `+/- ref / 50` of `locked_audio_fs_100hz`. `rx_step_locked()` still polls `RX_IRQ_AFIFO_STS` (`0xEFB0`, mask `0x18`) and resets the FIFO on overflow or underflow.
 3. **High-rate (88.2..192 kHz) FIFO wedge (`0xE27C == 0x1D`)**: `RX_AFIFO_STS[4:0]` can latch `0x1D` (zero fill, permanently wedged) while video and ACR remain valid. When `0x1D` persists for 5 ticks (50 ms), `rx_afifo_wedge_poll()` (`hdmi_rx.c`) performs a non-disruptive PHY CDR kick: write `PHY_REG_FSM_OVR2` (`0x08`) `= 0x0020`, rewrite active EQ preset to ch 0..2 (`0x31`, `0x51`, `0x71`), clear `RX_IRQ_AFIFO_CLR` (`0x18`), pulse `hdmi_rx_audio_fifo_reset(1 -> 0)` (`AUD_FIFO_CTRL[0] = 1` + `REG_AUPLL_FIFO_EN[0] = 0` for `delay_units(100)`), then wait 100 ticks (1 s) cooldown.
 
 ## AUPLL Clock Generator (`0xFC00..0xFC3B`)
 
 | Register | Name | Purpose |
 |---|---|---|
-| `0xFC00` | `REG_AUPLL_FC00` | `[7:4]` `burst_sel` (`1`, `3`, `6`); `[2:0]` hold/reset (`0x07` held, `0x00` run) |
-| `0xFC01` | `REG_AUPLL_FC01` | b1 run (`0x02`); **b4 MUST stay 0** (live `0x06`) |
+| `0xFC00` | `REG_AUPLL_FC00` | `[7:4]` `burst_sel` (`1`, `3`, `6`), `[2:0]` hold/reset (`0x07` held, `0x00` run) |
+| `0xFC01` | `REG_AUPLL_FC01` | b1 run (`0x02`), **b4 MUST stay 0** (live `0x06`) |
 | `0xFC03` | `REG_AUPLL_FC03` | `0x20` |
 | `0xFC05` | `REG_AUPLL_FC05` | `fifo_sel` (`4`, `5`, `6`) |
 | `0xFC07` | `REG_AUPLL_FC07` | V3 clears bit 5 (`0x20`) during divider programming |
 | `0xFC08` | `REG_AUPLL_FC08` | Low byte of `pkt_size` (`0x40`, `0x80`, or `0x100` -> `0x00`) |
 | `0xFC0F` / `0xFC10` | `REG_AUPLL_FC0F/10` | `0x00`, then `0x01` commit strobe |
-| `0xFC16` | `REG_AUPLL_LOCK` | R/O lock (`0x07` locked; watchdog checks `(val & 0x03) == 0x03`) |
+| `0xFC16` | `REG_AUPLL_LOCK` | R/O lock (`0x07` locked, watchdog checks `(val & 0x03) == 0x03`) |
 | `0xFC21..0xFC23` | `CFG_COEF`, `UPD_TIMER` | Loop filter `0x0A`, update timer `0x0300` |
 | `0xFC3B` | `REG_AUPLL_FIFO_EN` | b0 tracks `!fifo_reset` (`0` reset, `1` active) |
 
 Rules enforced in `audio_clk_div_config()`:
 - **Never set `0xFC01[4]`**: Unlocks AUPLL (`0xFC16` drops to `0x01`), breaking RX FIFO clocking and HDMI TX CTS. Keep `0xFC01 &= ~0x50` (live `0x06`).
-- **16-bit quotient & `pkt_size` clamp**: `rate = (aud_fs_100hz * 256) / 100` (400..34000). Keep `n16 = 200000 / rate` 16-bit (avoids mod-256 wrap for `400..781`) and clamp `pkt_size <= 0x100` (`burst_sel = 6`).
+- **16-bit quotient and `pkt_size` clamp**: `rate = (aud_fs_100hz * 256) / 100` (400..34000). Keep `n16 = 200000 / rate` 16-bit (avoids mod-256 wrap for `400..781`) and clamp `pkt_size <= 0x100` (`burst_sel = 6`).
 - **Preserve `REG_EDID_GATE[7]`**: RMW `0xF062[4] = !wide` so bit 7 (EDID RAM gate) is untouched.
 - **Lock watchdog**: After 50 polls with `(XBYTE[0xFC16] & 0x03) != 0x03`, pulse `REG_RX_SYS_F063[4]` low then high.
 
@@ -98,9 +98,9 @@ Rules enforced in `audio_clk_div_config()`:
 
 ### Non-S (V2) (`0xF0A0..0xF0A6`, `0xF0B0..0xF0B8`)
 
-- FIFO watermarks: `0xF0B4 = 0xFF`, `0xF0B5 = 0x1F` (1/8), `0xF0B6 = 0xDF` (7/8), `0xF0B8 = 0x1F`; `REG_AUD_CTRL` (`0xF0B0 = 0x05`, active + muted until UAC starts).
+- FIFO watermarks: `0xF0B4 = 0xFF`, `0xF0B5 = 0x1F` (1/8), `0xF0B6 = 0xDF` (7/8), `0xF0B8 = 0x1F`. `REG_AUD_CTRL` (`0xF0B0 = 0x05`) stays active and muted until UAC starts.
 - Mixer routes HDMI RX direct to USB: `MIX1 = 0x09 0x80`, `MIX2 = 0x08 0xFF`, `MIX3 = 0x08 0x00`, `0xF0A6 |= 0x01`.
-- Nominal 48 kHz N/M triplet `0x40, 0x71, 0x02` (`64/625`) in `0xF084..0xF086`; while `alt_aud != 0`, `audio_v2_servo_poll()` compares Timer 0 ticks against `DWC3_DSTS.SOFFN` and steps `0xF084..0xF086` across a 10-entry exact N<=94/M<=1023 LUT (-186..+178 ppm) to absorb XTAL-vs-host SOF drift, resetting to `64/625` when `alt_aud == 0`. `audio_rate_publish()` mirrors active rate + 192 kHz ref to `0xF841..0xF847`.
+- Nominal 48 kHz N/M triplet is `0x40, 0x71, 0x02` (`64/625`) in `0xF084..0xF086`. While `alt_aud != 0`, `audio_v2_servo_poll()` compares Timer 0 ticks against `DWC3_DSTS.SOFFN` and steps `0xF084..0xF086` across a 10-entry exact N<=94/M<=1023 LUT (-186..+178 ppm) to absorb XTAL-vs-host SOF drift, resetting to `64/625` when `alt_aud == 0`. `audio_rate_publish()` mirrors the active rate and 192 kHz reference to `0xF841..0xF847`.
 
 ### S-Series (V3) (`0xD280..0xD2A7`, `0xF0B0..0xF0BB`)
 
@@ -113,13 +113,13 @@ Rules enforced in `audio_clk_div_config()`:
 | 192 kHz | `0xFF, 0x6F, 0x02` | `REG_AUD_PLL_F00A |= 0x02` |
 
 - **`REG_AUD_CTRL` (`0xF0B0`)**: b0 active (`0x01`), b2 HW mute (`0x04`, mirrored to `REG_UAC_MUTE` `0xD09D`), b3 V3 stream enable (`0x08`), b4 24-bit PCM (`0x10`), b6 6ch PCM (`0x40`). Bits 6 and 4 combine cleanly (`0x59`, `MPS = 864 B = 0x0360`, `S24_3LE` 48 kHz 24-bit 6ch, `-Duac_6ch_24bit=true`).
-- **6-channel HW crossbar (`0xF0B9..0xF0BB`)**: Each byte maps two UAC output slots from HDMI RX channels `0..5` (low nibble = even slot, high nibble = odd slot: `0xF0B9` = 1/0, `0xF0BA` = 3/2, `0xF0BB` = 5/4). Silicon reset `10 32 54` is CEA-861 (`FL, FR, LFE, FC, BL, BR`); `audio_init()` sets `0xF0BA = 0x23` (`10 23 54`) for native SMPTE 5.1 (`FL, FR, FC, LFE, BL, BR`) matching `wChannelConfig = 0x003F` (2ch uses only slots 0..1 via `0xF0B9 = 0x10`).
+- **6-channel HW crossbar (`0xF0B9..0xF0BB`)**: Each byte maps two UAC output slots from HDMI RX channels `0..5` (low nibble = even slot, high nibble = odd slot: `0xF0B9` = 1/0, `0xF0BA` = 3/2, `0xF0BB` = 5/4). Silicon reset `10 32 54` is CEA-861 (`FL, FR, LFE, FC, BL, BR`). `audio_init()` sets `0xF0BA = 0x23` (`10 23 54`) for native SMPTE 5.1 (`FL, FR, FC, LFE, BL, BR`) matching `wChannelConfig = 0x003F` (2ch uses only slots 0..1 via `0xF0B9 = 0x10`).
 - **Channel packing (`0xD2A2`, `0xD2A4`, `0xD2A6`)**: `0x09` for 2ch, `0x00` for 6ch passthrough.
 - **MS2130S**: `audio_init()` sets only `0xD28E[1:0] = 2` (HDMI RX direct) and leaves `0xD090..0xD0AC` and ASRC/mixer untouched.
 
 ## UAC 1.0 Capture and S-Series 6-Channel (5.1) Mode
 
-All targets expose UAC 1.0 IF 2 (AC) + IF 3 (AS) on Sync Iso IN EP5 (`0x82`, `bmAttributes = 0x0D`, USB SOF-locked fixed nominal packets), topology `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)`. All 4 chips keep the UAC path at 0 dB bypass + Master Mute-only (`0xF0B0[2]` / `0xD09D`, with no UAC hardware volume on `0xF0A3`/`0xD287`) so host OS floating-point mixing handles volume cleanly; `-Duac_out=true` on MS2131S likewise exposes Mute-only on `FU(5)`.
+All targets expose UAC 1.0 IF 2 (AC) + IF 3 (AS) on Sync Iso IN EP5 (`0x82`, `bmAttributes = 0x0D`, USB SOF-locked fixed nominal packets) with topology `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)`. All 4 chips keep the UAC path at 0 dB bypass + Master Mute-only (`0xF0B0[2]` / `0xD09D`, no UAC hardware volume on `0xF0A3`/`0xD287`) so host OS floating-point mixing handles volume cleanly. On MS2131S, `-Duac_out=true` likewise exposes Mute-only on `FU(5)`.
 
 | Target / Build | IF 3 Alt Settings (EP `0x82`, 1 ms) | MPS | `0xF0B0` | `0xD2A2/A4/A6` | `0xD28E[1:0]` |
 |---|---|---|---|---|---|
@@ -137,7 +137,7 @@ All targets expose UAC 1.0 IF 2 (AC) + IF 3 (AS) on Sync Iso IN EP5 (`0x82`, `bm
   ```sh
   ms213x write --apply xdata 0xF0BA 0x32
   ```
-- **Windows `usbaudio.sys`**: Latches Alt 1 only (use `-6ch` builds) and caches endpoint format by VID/PID/serial. `MS_UAC_6CH=1` bumps `bcdDevice` (`0x3101`/`0x2101` vs `0x3100`/`0x2100`) and increments the last ASCII digit of the USB serial mod 10 (skipped if `serial_override` is explicitly set) so a replug / `--reboot` creates a fresh 6ch endpoint. Capture with WASAPI, not DirectShow (`dshow` forces 2ch).
+- **Windows `usbaudio.sys`**: Latches Alt 1 only (use `-6ch` builds) and caches endpoint format by VID/PID/serial. `MS_UAC_6CH=1` bumps `bcdDevice` (`0x3101`/`0x2101` vs `0x3100`/`0x2100`) and increments the last ASCII digit of the USB serial mod 10 (skipped if `serial_override` is explicitly set) so a replug or `--reboot` creates a fresh 6ch endpoint. Capture with WASAPI, not DirectShow (`dshow` forces 2ch).
 - **Linux**: Default 3-alt S-series images already stream 6ch on Alt 3, but their fallback EDID advertises 2ch LPCM until a 6ch EDID is loaded (volatile until replug) or a `-6ch` image is flashed:
   ```sh
   ms213x edid write 6ch.edid
@@ -150,7 +150,7 @@ Enabled by `-Dspdif=true` (`MS_ENABLE_SPDIF_I2S_OUT=1`, `MS_CAP_SPDIF_OUT = 0x02
 
 ### 7-Rate ASP Clock Table (`audio_spdif_i2s_apply()`)
 
-`REG_ASP_MCLK_BY_800` (`0xD091..0xD092`, LE16 = `MCLK / 800`; 44.1 kHz uses exact 11.2896 MHz / 800 = `0x3720`) and `REG_ASP_MCLK_RATIO` (`0xD093`):
+`REG_ASP_MCLK_BY_800` (`0xD091..0xD092`, LE16 = `MCLK / 800`, with 44.1 kHz using exact 11.2896 MHz / 800 = `0x3720`) and `REG_ASP_MCLK_RATIO` (`0xD093`):
 
 | Rate | `iec958_fs_code` | `0xD093` (`MCLK_RATIO`) | `0xD091..92` (`MCLK / 800`) | Effective MCLK |
 |---|---|---|---|---|
@@ -165,13 +165,13 @@ Enabled by `-Dspdif=true` (`MS_ENABLE_SPDIF_I2S_OUT=1`, `MS_CAP_SPDIF_OUT = 0x02
 ### MS2131 Pin 73 (`SPDIFOUT`) Enable Sequence
 
 1. Clear `RX_ASAO_CTRL` (`0xE260[10:1]`, mask `0x000007FE`) to unmask S/PDIF (`[4:1]`) and I2S (`[10:5]`).
-2. Keep channel map `0xD097..0xD09A` at reset (`10 32 54 76`); set `0xD0AB = 0x03`, `0xD0AC = 0x00`, `0xD0AA = 0x01`, `0xD09B = 0xFF`, `0xD0A8 = 0x30`, `0xD0A9 = 0x20`, `0xD0A7[7:4] = 0xB`.
+2. Keep channel map `0xD097..0xD09A` at reset (`10 32 54 76`). Set `0xD0AB = 0x03`, `0xD0AC = 0x00`, `0xD0AA = 0x01`, `0xD09B = 0xFF`, `0xD0A8 = 0x30`, `0xD0A9 = 0x20`, `0xD0A7[7:4] = 0xB`.
 3. Assert reset and power on: `0xF00C &= ~0x20`, `0xF004 |= 0x20`, `0xF005 |= 0x10`, `0xF015 &= ~0x14`.
 4. Move `REG_ASP_CTRL` (`0xD090`) from reset `0x01` to `0x02` (`|= 0x02`, then `&= ~0x01`).
 5. Write `0xD091..0xD093` and `REG_ASP_FORMAT` (`0xD096`: `0x11` 16-bit 2ch MS2131, `0x21` 24-bit 2ch MS2131S), release reset (`0xF00C |= 0x20`), enable output (`0xD09C |= 0x08`).
-6. Clear `REG_PIN_MUX` (`0xF01F`) bits `[6:5]` while keeping bit 4 (`0x10`, SPI mux) set; clear `0xF01D[3:0]` from `0x2` to `0x0`.
+6. Clear `REG_PIN_MUX` (`0xF01F`) bits `[6:5]` while keeping bit 4 (`0x10`, SPI mux) set, and clear `0xF01D[3:0]` from `0x2` to `0x0`.
 
-`audio_spdif_i2s_disable()` reverses `0xD090`/`0xD09C`/`0xD0AA` when `MS_HAS_EXT_CODEC=0`; on MS2131S (`MS_HAS_EXT_CODEC=1`), ASP stays running for CJC8988 I2S clocks and only `0xF01D[3:0]` returns to `0x2`.
+`audio_spdif_i2s_disable()` reverses `0xD090`/`0xD09C`/`0xD0AA` when `MS_HAS_EXT_CODEC=0`. On MS2131S (`MS_HAS_EXT_CODEC=1`), ASP stays running for CJC8988 I2S clocks and only `0xF01D[3:0]` returns to `0x2`.
 
 ## External CJC8988 Analog Codec (MS2131S)
 
