@@ -419,9 +419,14 @@ where
 
             if finished {
                 if let Some(t) = done_at {
-                    // Never stop mid-EA=0 critical section (e.g. a 4-byte 0xE000 quartet).
+                    // Never stop mid-EA=0 critical section (e.g. a 4-byte 0xE000 quartet)
+                    // or mid-main-loop CJC8988 bit-banged I2C transfer (PIN_MUX[4] == 0).
                     let ea_enabled = (cpu.sfr[0xA8] & 0x80) != 0;
+                    let codec_i2c_inflight = model.codec_slave.is_some()
+                        && (cpu.x[0xF01F] & 0x10) == 0
+                        && cpu.icount < t + opts.done_grace_insns + 600_000;
                     if cpu.icount >= t + opts.done_grace_insns
+                        && !codec_i2c_inflight
                         && (ea_enabled || cpu.icount >= t + opts.done_grace_insns + 128)
                     {
                         break;

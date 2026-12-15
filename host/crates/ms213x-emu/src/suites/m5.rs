@@ -1155,7 +1155,7 @@ fn check5_trampoline_irq_stress(
             .try_into()
             .expect("0x1FD0..0x2000 is 48 bytes");
 
-        for _ in 0..2_500_000 {
+        for _ in 0..4_000_000 {
             cpu.step(&mut model)?;
             if (cpu.sfr[0xA8] & 0x80) != 0 && cpu.insvc.is_empty() {
                 break;

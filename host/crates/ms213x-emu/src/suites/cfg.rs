@@ -4499,7 +4499,7 @@ fn check_audio_mixer_and_uac_out(
         true,
         hid_if,
     ));
-    script.push(HostStep::wait(400_000));
+    script.push(HostStep::wait(600_000));
 
     script.extend(hid_cfg_steps(
         "set_mic_mute0",
@@ -4513,7 +4513,7 @@ fn check_audio_mixer_and_uac_out(
         true,
         hid_if,
     ));
-    script.push(HostStep::wait(400_000));
+    script.push(HostStep::wait(600_000));
 
     script.extend(hid_cfg_steps(
         "set_cap_hdmi",
@@ -4545,7 +4545,7 @@ fn check_audio_mixer_and_uac_out(
         true,
         hid_if,
     ));
-    script.push(HostStep::wait(400_000));
+    script.push(HostStep::wait(600_000));
     script.push(HostStep::snapshot("after_mixer_reset"));
     script.extend(hid_cfg_steps(
         "get_p0_rst",
@@ -4586,7 +4586,7 @@ fn check_audio_mixer_and_uac_out(
             [0x21, 0x01, 0x00, 0x01, 0x02, 0x05, 0x01, 0x00],
             vec![1],
         ));
-        script.push(HostStep::wait(120_000));
+        script.push(HostStep::wait(350_000));
         script.push(HostStep::control_in(
             "fu5_mute_get1",
             [0xA1, 0x81, 0x00, 0x01, 0x02, 0x05, 0x01, 0x00],
@@ -4597,7 +4597,7 @@ fn check_audio_mixer_and_uac_out(
             "out_get_if0",
             [0x81, 0x0A, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00],
         ));
-        script.push(HostStep::wait(250_000));
+        script.push(HostStep::wait(400_000));
         script.push(HostStep::snapshot("uac_out_stopped"));
         script.extend(hid_cfg_steps(
             "get_p0_uac_off",
@@ -6423,6 +6423,15 @@ fn check_nvs_recovery_and_security(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         hid_if,
     ));
     sc.push(ctx.wait_nvs_idle());
+    if ctx.has_mixer {
+        let busy_addr = sym_u16(ctx.syms, "_codec_i2c_busy")?;
+        let dirty_addr = sym_u16(ctx.syms, "_mixer_dirty")?;
+        sc.push(HostStep::hdmi_wait_cond(
+            "nvs_busy_codec_idle",
+            WaitCond::new(move |c, _| c.x[busy_addr] == 0 && c.x[dirty_addr] == 0),
+            2_000_000,
+        ));
+    }
     sc.push(HostStep::snapshot("nvs_busy_pre"));
     sc.push(HostStep::hdmi_wait_cond(
         "nvs_busy_log0",
