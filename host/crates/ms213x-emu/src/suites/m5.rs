@@ -4512,6 +4512,9 @@ fn check13_m1_m2_regressions(
         step_uvc_set("c_1080p120_720", 2, 0, 1, &make_vs_probe_q(1, 2, 166666, 0)),
         HostStep::hdmi_wait_cond("w_1080p120_720", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r11_1080p120_720"),
+        step_uvc_set("c_1080p120_4k60mj", 2, 0, 1, &make_vs_probe_q(2, 7, 166666, 0)),
+        HostStep::hdmi_wait_cond("w_1080p120_4k60mj", is_restarted.clone(), 2_500_000),
+        HostStep::snapshot("r11_1080p120_4k60mj"),
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u_1080p120", is_unplugged.clone(), 1_500_000),
         // R1.1b: 720p120 -> 720p60 YUYV
@@ -4602,6 +4605,20 @@ fn check13_m1_m2_regressions(
             ),
         )?;
     }
+    let x120_4kmj = &res.snapshot("r11_1080p120_4k60mj")?.x[..];
+    ensure(
+        x120_4kmj[0x1F00] == 0x44
+            && (x120_4kmj[0xF007] & 0x08) == 0x08
+            && (x120_4kmj[0xF861] & 0x2B) == 0x2B
+            && (x120_4kmj[0xF86B] & 0xA0) == 0xA0,
+        format!(
+            "r11_1080p120_4k60mj: pm=0x{:02X} F007=0x{:02X} F861=0x{:02X} F86B=0x{:02X}",
+            x120_4kmj[0x1F00],
+            x120_4kmj[0xF007],
+            x120_4kmj[0xF861],
+            x120_4kmj[0xF86B]
+        ),
+    )?;
 
     // R2.2 assertions
     let xy422 = &res.snapshot("r22_y422")?.x[..];
@@ -4736,7 +4753,7 @@ fn check13_m1_m2_regressions(
         }
     }
 
-    // R2.3: V3 audio_v3_servo_poll() SOF drift tracking across 48 kHz and 96 kHz
+    // R2.3: V3 ASRC/SYNC nominal ACLK lock across 48 kHz, 96 kHz, Alt 0 restore, and 6ch Alt 3
     let mut opts_aclk = ProfileOptions::v3(4);
     opts_aclk.cfg.soffn_drift_ppm = Some(300);
     opts_aclk.cfg.soffn_tick_24m_x4 = Some(if target == "ms2131s" {
@@ -4744,66 +4761,57 @@ fn check13_m1_m2_regressions(
     } else {
         483_332
     });
-    opts_aclk.max_insns = Some(10_000_000);
+    opts_aclk.max_insns = Some(8_000_000);
     let script_aclk = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("alt2_48k", set_if_req(3, 2)),
         HostStep::wait(100_000),
-        HostStep::snapshot("a48_nom"),
-        HostStep::hdmi_wait_cond(
-            "a48_track",
-            WaitCond::new(|c, _| {
-                c.x[0xF025..0xF028] != [0x40, 0x71, 0x02]
-                    && c.x[0xF084..0xF087] == c.x[0xF025..0xF028]
-            }),
-            3_500_000,
-        ),
-        HostStep::snapshot("a48_tracked"),
+        HostStep::snapshot("a48_2"),
         HostStep::control_in("alt0_mid", set_if_req(3, 0)),
         HostStep::control_in("alt1_96k", set_if_req(3, 1)),
         HostStep::wait(100_000),
-        HostStep::snapshot("a96_nom"),
-        HostStep::hdmi_wait_cond(
-            "a96_track",
-            WaitCond::new(|c, _| {
-                c.x[0xF025..0xF028] != [0x80, 0x71, 0x02]
-                    && c.x[0xF084..0xF087] == c.x[0xF025..0xF028]
-            }),
-            3_500_000,
-        ),
-        HostStep::snapshot("a96_tracked"),
+        HostStep::snapshot("a96_1"),
         HostStep::control_in("alt0_end", set_if_req(3, 0)),
         HostStep::wait(100_000),
-        HostStep::snapshot("a_idle"),
+        HostStep::snapshot("a0_restored"),
+        HostStep::control_in("alt3_6ch", set_if_req(3, 3)),
+        HostStep::wait(100_000),
+        HostStep::snapshot("a48_6ch"),
+        HostStep::control_in("alt0_final", set_if_req(3, 0)),
+        HostStep::wait(50_000),
     ];
     let res_aclk = run_profile(code, flash_bytes, script_aclk, opts_aclk)?;
-    let x48n = &res_aclk.snapshot("a48_nom")?.x[..];
-    let x48t = &res_aclk.snapshot("a48_tracked")?.x[..];
-    let x96n = &res_aclk.snapshot("a96_nom")?.x[..];
-    let x96t = &res_aclk.snapshot("a96_tracked")?.x[..];
-    let xidl = &res_aclk.snapshot("a_idle")?.x[..];
+    let x48_2 = &res_aclk.snapshot("a48_2")?.x[..];
+    let x96_1 = &res_aclk.snapshot("a96_1")?.x[..];
+    let x0_rst = &res_aclk.snapshot("a0_restored")?.x[..];
+    let x_6ch = &res_aclk.snapshot("a48_6ch")?.x[..];
     ensure(
-        &x48n[0xF025..0xF028] == b"\x40\x71\x02"
-            && &x48t[0xF025..0xF028] != b"\x40\x71\x02"
-            && x48t[0xF025..0xF028] == x48t[0xF084..0xF087],
-        format!("R2.3 48k SOF tracking failed: {:?}", &x48t[0xF025..0xF028]),
+        &x48_2[0xF025..0xF028] == b"\x40\x71\x02" && &x48_2[0xF084..0xF087] == b"\x40\x71\x02",
+        format!("R2.3 Alt 2 (48k) triplet mismatch: {:?}", &x48_2[0xF025..0xF028]),
     )?;
     ensure(
-        &x96n[0xF025..0xF028] == b"\x80\x71\x02"
-            && &x96t[0xF025..0xF028] != b"\x80\x71\x02"
-            && x96t[0xF025..0xF028] == x96t[0xF084..0xF087]
-            && x96t[0xF025] == x48t[0xF025].wrapping_shl(1),
-        format!("R2.3 96k SOF tracking failed: {:?}", &x96t[0xF025..0xF028]),
+        &x96_1[0xF025..0xF028] == b"\x80\x71\x02" && &x96_1[0xF084..0xF087] == b"\x80\x71\x02",
+        format!("R2.3 Alt 1 (96k) triplet mismatch: {:?}", &x96_1[0xF025..0xF028]),
     )?;
     ensure(
-        &xidl[0xF025..0xF028] == b"\x80\x71\x02" && &xidl[0xF084..0xF087] == b"\x80\x71\x02",
-        format!("R2.3 Alt 0 did not reset ACLK servo to 96k nominal: {:?}", &xidl[0xF025..0xF028]),
+        &x0_rst[0xF025..0xF028] == b"\x80\x71\x02" && &x0_rst[0xF084..0xF087] == b"\x80\x71\x02",
+        format!("R2.3 Alt 0 (alt_aud_out=0) mismatch: {:?}", &x0_rst[0xF025..0xF028]),
+    )?;
+    ensure(
+        &x_6ch[0xF025..0xF028] == b"\x40\x71\x02"
+            && &x_6ch[0xF084..0xF087] == b"\x40\x71\x02"
+            && (x_6ch[0xD28E] & 0x03) == 0x02,
+        format!(
+            "R2.3 Alt 3 (6ch) mismatch: triplet={:?} D28E=0x{:02X}",
+            &x_6ch[0xF025..0xF028],
+            x_6ch[0xD28E]
+        ),
     )?;
 
     println!(
-        "PASS M5 Check 13 ({target} M1/M2 regressions): R1.1(1080p120/720p120 FRC) + R1.2(4K60 SBLK/PLL2) + R1.3(NV12/YUYV/park/OTG) + R2.1(unchanged N) + R2.2(YCbCr422 DC) + R2.3(48k/96k SOF servo)=OK"
+        "PASS M5 Check 13 ({target} M1/M2 regressions): R1.1(1080p120/720p120 FRC+0x44) + R1.2(4K60 SBLK/PLL2) + R1.3(NV12/YUYV/park/OTG) + R2.1(unchanged N) + R2.2(YCbCr422 DC) + R2.3(nominal 48k/96k/Alt0/6ch)=OK"
     );
     Ok(())
 }

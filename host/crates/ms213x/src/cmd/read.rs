@@ -41,7 +41,7 @@ pub fn run(
             }
         }
         ReadSpace::Sfr => {
-            if addr > 0xFF {
+            if !(0x80..=0xFE).contains(&addr) {
                 return Err(CliError::usage(format!(
                     "SFR address 0x{addr:04X} out of range 0x80..=0xFE"
                 )));

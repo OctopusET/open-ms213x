@@ -895,10 +895,30 @@ pub fn run_xcheck_banked_summary_buffered(
                                 .stderr(Stdio::piped())
                                 .spawn()?;
 
-                            if let Some(mut stdin) = child.stdin.take() {
-                                stdin.write_all(cmds.as_bytes())?;
-                            }
-                            let output = child.wait_with_output()?;
+                            let mut stdin = child.stdin.take();
+                            let output = std::thread::scope(
+                                |ws| -> Result<std::process::Output, EmuError> {
+                                    let writer = ws.spawn(|| -> Result<(), std::io::Error> {
+                                        if let Some(mut pipe) = stdin.take() {
+                                            pipe.write_all(cmds.as_bytes())?;
+                                        }
+                                        Ok(())
+                                    });
+                                    let out = child.wait_with_output();
+                                    match writer.join() {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(e))
+                                            if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+                                        Ok(Err(e)) => return Err(e.into()),
+                                        Err(_) => {
+                                            return Err(EmuError::Assertion(
+                                                "s51 stdin writer thread panicked".into(),
+                                            ));
+                                        }
+                                    }
+                                    Ok(out?)
+                                },
+                            )?;
                             let stdout = String::from_utf8_lossy(&output.stdout);
                             let tail = stdout
                                 .rfind("F 0x")

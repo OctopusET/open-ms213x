@@ -108,7 +108,7 @@ fn validate_write_options(opts: WriteOptions) -> Result<(), CliError> {
             }
         }
         WriteSpace::Sfr => {
-            if opts.addr > 0xFF {
+            if !(0x80..=0xFE).contains(&opts.addr) {
                 return Err(CliError::usage(format!(
                     "SFR address 0x{:04X} out of range 0x80..=0xFE",
                     opts.addr
@@ -391,18 +391,20 @@ mod tests {
         .unwrap_err();
         assert_eq!(idata_err.code, 2);
 
-        let sfr_err = run_with_device(
-            &mut dev,
-            WriteOptions {
-                space: WriteSpace::Sfr,
-                addr: 0xFF,
-                value: 0x00,
-                mask: None,
-                apply: true,
-                force: true,
-            },
-        )
-        .unwrap_err();
-        assert_eq!(sfr_err.code, 2);
+        for bad_sfr in [0x7Fu16, 0xFFu16, 0x81u16] {
+            let sfr_err = run_with_device(
+                &mut dev,
+                WriteOptions {
+                    space: WriteSpace::Sfr,
+                    addr: bad_sfr,
+                    value: 0x00,
+                    mask: None,
+                    apply: true,
+                    force: true,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(sfr_err.code, 2, "expected code 2 for SFR 0x{bad_sfr:02X}");
+        }
     }
 }
