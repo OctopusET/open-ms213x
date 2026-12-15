@@ -285,7 +285,7 @@ if build_firmware
       'default_policy': true, 'base_desc': true,
     },
     'ms2131': {
-      'target': 'ms2131', 'banked': 0, 's_series': 0, 'hdmi_tx': 1, 'ext_codec': 0,
+      'target': 'ms2131', 'banked': 0, 's_series': 0, 'hdmi_tx': 1, 'ext_codec': 1,
       'pid': '0x2131U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
       'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 0,
       'default_policy': true, 'base_desc': true,
@@ -322,7 +322,7 @@ if build_firmware
       'pid': '0x2130U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
     },
     'ms2131': {
-      'target': 'ms2131', 'banked': 0, 's_series': 0, 'hdmi_tx': 1, 'ext_codec': 0,
+      'target': 'ms2131', 'banked': 0, 's_series': 0, 'hdmi_tx': 1, 'ext_codec': 1,
       'pid': '0x2131U', 'cpu_mhz': '24U', 'qtab_zigzag': 1,
     },
     'ms2130s': {
@@ -482,7 +482,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'irq':           [],
     'sfr_win':       [],
     'spi':           ['hdmi_tx'],
-    'audio_v2':      [],
+    'audio_v2':      ['ext_codec'],
     'scaler_v2':     ['xu'],
     'video_v2':      ['xu'],
     'board':         ['cpu_mhz', 'ext_codec'],
@@ -497,6 +497,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'hdmi_tx':       ['hdmi_tx', 'cpu_mhz'],
     'dwc3':          ['xu', 'uac_out'],
     'dwc3_init':     ['hdmi_tx', 'pid', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
+    'codec_v2':      ['hdmi_tx', 'ext_codec'],
     'codec_cjc8988': ['hdmi_tx', 'ext_codec', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
     'audio_v3':      ['cpu_mhz', 'hdmi_tx', 'ext_codec', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
     'edid':          ['hdmi_tx', 'uac_6ch', 'uac_6ch_24bit'],
@@ -513,7 +514,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
   fw_tu_order = [
     'scaler_v3', 'hdmi_rx', 'edid_filter', 'video_v3', 'dwc3', 'testgen',
     'osd', 'uvc', 'video_v2', 'dwc3_init', 'hdmi_tx', 'scaler_v2',
-    'usb', 'cfg', 'hid', 'codec_cjc8988', 'sfr_win', 'video_common',
+    'usb', 'cfg', 'hid', 'codec_cjc8988', 'codec_v2', 'sfr_win', 'video_common',
     'audio_common', 'hud', 'edid', 'audio_v2', 'spi', 'mjpeg', 'cfg_nvs',
     'main', 'audio_v3', 'usb_desc', 'testgen_isr', 'uac',
     'reg_ops', 'board', 'irq', 'cfg_blob',
@@ -584,6 +585,8 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     bank1_srcs = v_s_series ? fw_bank1_v3_srcs : fw_bank1_v2_srcs
     if v_s_series and spec['ext_codec'] == 1
       bank1_srcs += ['codec_cjc8988']
+    elif not v_s_series and spec['ext_codec'] == 1
+      bank1_srcs += ['codec_v2']
     endif
     if spec['hdmi_tx'] == 1
       bank1_srcs += ['hdmi_tx']
@@ -906,6 +909,17 @@ shutil.copyfile(src, out_asm)
           suite: 'firmware',
           timeout: 300,
         )
+
+        if vname == 'ms2131'
+          test(
+            'fw-codec-' + vname,
+            py3,
+            args: fw_exec_py + [emu_test_arg, 'codec', '--v2', v_raw, v_map, v_bin],
+            depends: [v_link_target, fw_target, v_bin_dep] + emu_deps,
+            suite: 'firmware',
+            timeout: 120,
+          )
+        endif
 
         if vname in ['ms2130', 'ms2131']
           test(

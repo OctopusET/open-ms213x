@@ -335,7 +335,7 @@ static void s_win_pll2_rearm(void) MS_SAMEBANK
         (void)source_scan();
     }
 #endif
-    XBYTE[REG_RX_STREAM_KICK] |= 0x01U;
+    XBYTE[REG_SDRAM_TAP_TEST] |= 0x01U;
     XBYTE[REG_RX_BLOCK] |= 0x01U;
     if (pm != 0x20U) {
         XBYTE[base + 0x01U] |= 0x01U;
@@ -699,7 +699,7 @@ static const __code struct reg8_op vid_stop_pre_seq[] = {
 static const __code struct reg8_op vid_stop_mid_seq[] = {
     REG8_SET(REG_CAP_HOLD_F050, 0x01U),
     REG8_CLR(REG_USB_RST_CTL, 0x20U),
-    REG8_SET(REG_RX_STREAM_KICK, 0x01U),
+    REG8_SET(REG_SDRAM_TAP_TEST, 0x01U),
     REG8_W(REG_PATH_STATE, 0x32U),
     REG8_SET(REG_UNIT_OFF, 0x01U),
 };

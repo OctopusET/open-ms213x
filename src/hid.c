@@ -117,7 +117,7 @@ static uint8_t hid_spi_busy(void) MS_NONBANKED
 {
     if (erase_pending || nvs_state == NVS_STATE_BUSY)
         return 1U;
-#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+#if MS_HAS_EXT_CODEC
     if (codec_i2c_busy != 0U)
         return 1U;
 #endif

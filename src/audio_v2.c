@@ -164,4 +164,7 @@ void audio_hw_init(void) MS_SAMEBANK
     aclk_cur = ACLK_NOM;
     aclk_reset();
     audio_rate_publish(48000UL, AUDIO_RATE_REF_HZ);
+#if MS_HAS_EXT_CODEC
+    audio_codec_hw_init();
+#endif
 }

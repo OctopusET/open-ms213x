@@ -64,7 +64,7 @@ __xdata uint8_t nvs_cur_seq[4];
 static __xdata uint8_t nvs_next_slot[2];
 static __xdata uint8_t nvs_buf[NVS_SLOT_SIZE];
 static __xdata uint8_t nvs_tmp_buf[NVS_SLOT_SIZE];
-#if MS_AUDIO_MIXER_CAPABLE
+#if MS_HAS_EXT_CODEC
 static __xdata uint8_t nvs_wait_waiting;
 static __xdata uint16_t nvs_wait_start_tick;
 #endif
@@ -99,7 +99,7 @@ static uint8_t nvs_guard_ok(void) MS_SAMEBANK
 {
     if (recovery_mode)
         return NVS_ERR_RECOVERY;
-#if MS_AUDIO_MIXER_CAPABLE
+#if MS_HAS_EXT_CODEC
     if (codec_i2c_busy != 0U)
         return NVS_ERR_CODEC_BUSY;
 #endif
@@ -268,7 +268,7 @@ void nvs_boot_load(void)
     nvs_clear_meta();
     nvs_next_slot[0] = 0U;
     nvs_next_slot[1] = 0U;
-#if MS_AUDIO_MIXER_CAPABLE
+#if MS_HAS_EXT_CODEC
     nvs_wait_waiting = 0U;
 #endif
 
@@ -419,7 +419,7 @@ void nvs_poll(uint16_t now_tick)
     if (op == 0U)
         return;
 
-#if MS_AUDIO_MIXER_CAPABLE
+#if MS_HAS_EXT_CODEC
     if (codec_i2c_busy != 0U) {
         if (nvs_wait_waiting == 0U) {
             nvs_wait_waiting = 1U;
@@ -428,13 +428,9 @@ void nvs_poll(uint16_t now_tick)
         }
         if ((uint16_t)(now_tick - nvs_wait_start_tick) < NVS_CODEC_WAIT_TICKS)
             return;
-        EA = 0;
-        nvs_last_err = NVS_ERR_CODEC_BUSY;
-        nvs_state = NVS_STATE_IDLE;
-        nvs_pending_op = 0U;
-        EA = 1;
+        err = NVS_ERR_CODEC_BUSY;
         nvs_wait_waiting = 0U;
-        return;
+        goto finish;
     }
     nvs_wait_waiting = 0U;
 #else
@@ -453,6 +449,9 @@ void nvs_poll(uint16_t now_tick)
             err = NVS_ERR_BAD_ARG;
     }
 
+#if MS_HAS_EXT_CODEC
+finish:
+#endif
     EA = 0;
     nvs_last_err = err;
     nvs_state = NVS_STATE_IDLE;

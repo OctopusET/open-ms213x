@@ -411,7 +411,7 @@ fn check_offline_patch_and_fallback(
             "has_tx={has_tx} mismatch for {target}"
         )));
     }
-    if target != "ms2131s" && (cap_flags & 0x04) != 0 {
+    if !matches!(target, "ms2131" | "ms2131s") && (cap_flags & 0x04) != 0 {
         return Err(EmuError::Assertion(format!(
             "unexpected CAP_EXT_CODEC on {target}"
         )));

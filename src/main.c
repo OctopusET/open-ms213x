@@ -275,7 +275,7 @@ void main(void)
     if (!recovery_mode)
         demo_boot_init();
 #endif
-#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+#if MS_HAS_EXT_CODEC
     if (!recovery_mode)
         audio_codec_init();
 #endif
@@ -324,7 +324,7 @@ void main(void)
 #if !(MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX)
                 hdmi_rx_poll();
 #endif
-#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+#if MS_HAS_EXT_CODEC
                 audio_codec_poll();
 #endif
             }

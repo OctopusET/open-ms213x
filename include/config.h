@@ -60,9 +60,9 @@
 #endif
 #endif
 
-/* Bit-banged I2C external audio codec (default on for MS2131S CJC8988). */
+/* Bit-banged I2C external audio codec (CJC8988/WM8988 on MS2131 and MS2131S). */
 #ifndef MS_HAS_EXT_CODEC
-#if MS_IS_S_SERIES && MS_HAS_HDMI_TX
+#if MS_HAS_HDMI_TX
 #define MS_HAS_EXT_CODEC        1
 #else
 #define MS_HAS_EXT_CODEC        0

@@ -80,13 +80,13 @@
 #define REG_RX_F5B6             0xF5B6U
 #define REG_RX_F5BE             0xF5BEU
 #define REG_RX_F5BF             0xF5BFU
-#define REG_RX_STREAM_KICK      0xF5C0U
-#define REG_RX_EQ_TAP           0xF5C1U
+#define REG_SDRAM_TAP_TEST      0xF5C0U /* bit 0: SDRAM read-capture tap self-test kick/pass */
+#define REG_SDRAM_TAP           0xF5C1U /* [4:0]: SDRAM read-capture delay tap (0..31) */
 #define REG_RX_F5C2             0xF5C2U
 #define REG_RX_F5C3             0xF5C3U
-#define REG_RX_F5CF             0xF5CFU
+#define REG_RX_F5CF             0xF5CFU /* bit 7: tap load pulse, bit 5: SDRAM PHY gate */
 #define REG_RX_F5D6             0xF5D6U
-#define REG_RX_F5E0             0xF5E0U
+#define REG_RX_F5E0             0xF5E0U /* SDRAM BIST / calibration control */
 #define REG_RX_F5E5             0xF5E5U
 #define REG_RX_F5EA             0xF5EAU
 #define REG_RX_F5ED             0xF5EDU

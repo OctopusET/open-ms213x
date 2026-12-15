@@ -3111,6 +3111,23 @@ fn check18_v2_1440p_genlock(
         }
     }
 
+    // DVI fallback: stop AVI past GL_AVI_TIMEOUT_16UF (800 uframes) and toggle 0xE160.
+    script.push(HostStep::set_soffn(3035));
+    script.push(HostStep::wait(8_000));
+    script.push(HostStep::set_soffn(3036));
+    script.push(HostStep::wait(2_000));
+    script.push(HostStep::poke_xram_slice(0xE160, vec![0x81]));
+    script.push(HostStep::wait(8_000));
+    script.push(HostStep::set_soffn(3041));
+    script.push(HostStep::wait(8_000));
+    script.push(HostStep::poke_xram_slice(0xF620, vec![0x00]));
+    script.push(HostStep::hdmi_wait_cond(
+        "otg_arm_dvi",
+        otg_rearmed,
+        100_000,
+    ));
+    script.push(HostStep::snapshot("gl_dvi_fb"));
+
     let mut opts = ProfileOptions::v2(4);
     opts.cfg.eq_pass_taps_210m = Some((20..=30).collect::<BTreeSet<u8>>());
     opts.max_insns = Some(20_000_000);
@@ -3121,10 +3138,11 @@ fn check18_v2_1440p_genlock(
     let s_big = res.snapshot("gl_big_pull")?;
     let s_small = res.snapshot("gl_small_track")?;
     let s_end = res.snapshot("gl_end")?;
+    let s_dvi = res.snapshot("gl_dvi_fb")?;
 
     ensure!(
-        (get_le32(&s_avi1.x[..], 0xEF80) & (1 << 18)) == 0 && res.model.pdec_avi_acks >= 9,
-        "{target} genlock did not ack AVI 0xEF80[18] via 0xEF88[18]: pdec=0x{:08X} acks={}",
+        (get_le32(&s_avi1.x[..], 0xEF80) & (1 << 18)) == 0 && res.model.pdec_avi_acks == 10,
+        "{target} genlock AVI 0xEF80[18] / ack count mismatch: pdec=0x{:08X} acks={}",
         get_le32(&s_avi1.x[..], 0xEF80),
         res.model.pdec_avi_acks
     );
@@ -3143,16 +3161,24 @@ fn check18_v2_1440p_genlock(
         s_small.x[0xF620]
     );
 
+    let vt_dvi = r16(&s_dvi.x[..], 0xF624);
     ensure!(
-        s_end.cap_disables == s_base.cap_disables,
-        "{target} genlock triggered spurious stall reset: cap_disables {} -> {}",
+        (1464..1518).contains(&vt_dvi) && (s_dvi.x[0xF620] & 0x01) != 0,
+        "{target} genlock DVI 0xE160 fallback VTOTAL={vt_dvi} (want in 1464..1518) F620=0x{:02X}",
+        s_dvi.x[0xF620]
+    );
+
+    ensure!(
+        s_end.cap_disables == s_base.cap_disables && s_dvi.cap_disables == s_base.cap_disables,
+        "{target} genlock triggered spurious stall reset: cap_disables {} -> {}/{}",
         s_base.cap_disables,
-        s_end.cap_disables
+        s_end.cap_disables,
+        s_dvi.cap_disables
     );
 
     println!(
-        "PASS M3 Check 18 ({target} V2 1440p genlock): AVI acks={}, VTOTAL big={} small={} in [1464,4095], 0 stall resets",
-        res.model.pdec_avi_acks, vt_big, vt_small
+        "PASS M3 Check 18 ({target} V2 1440p genlock): AVI acks={}, VTOTAL big={} small={} dvi_fb={} in [1464,4095], 0 stall resets",
+        res.model.pdec_avi_acks, vt_big, vt_small, vt_dvi
     );
     Ok(())
 }

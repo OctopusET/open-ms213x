@@ -70,7 +70,7 @@ enum hdmi_rx_limits {
     CTA_1080I50_FIELD_LINES = 625,
     TMDS_CLK_MIN            = 500,
     TMDS_HIGH_THRESH        = 20000,
-    RX_EQ_TAPS              = 32,
+    SDRAM_TAP_COUNT         = 32,
     RX_READY_WAIT           = 60,
 };
 
@@ -103,29 +103,31 @@ static const __code struct reg8_op rx_s_sdram_phy_seq[] = {
 };
 #endif
 
-static const __code struct reg8_op rx_eq_def_seq[] = {
+/* SDRAM read-capture delay tap calibration (0xF5C0/0xF5C1/0xF5CF/0xF5E0),
+ * distinct from Gen3 HDMI RX PHY TMDS EQ in PHY_REG_EQ_CH0..2. */
+static const __code struct reg8_op sdram_tap_def_seq[] = {
     REG8_CLR(REG_RX_F5E0, 0x70U),
     REG8_W(REG_RX_F5C2, 0x20U),
     REG8_CLR(REG_RX_F5C3, 0x0FU),
     REG8_W(REG_RX_F5D6, 0x03U),
     REG8_RMW(REG_RX_F5CF, 0x0FU, 0x02U),
-    REG8_CLR(REG_RX_EQ_TAP, 0x1FU),
+    REG8_CLR(REG_SDRAM_TAP, 0x1FU),
 };
 
-static void rx_reset_pulse(void) MS_SAMEBANK
+static void sdram_tap_reset_pulse(void) MS_SAMEBANK
 {
     XBYTE[REG_RX_F5CF] |= 0x80U;
     delay_units(1U);
     XBYTE[REG_RX_F5CF] &= (uint8_t)~0x80U;
 }
 
-static void rx_eq_defaults(void) MS_SAMEBANK
+static void sdram_tap_defaults(void) MS_SAMEBANK
 {
-    reg_apply_seq(rx_eq_def_seq, REG_SEQ_LEN(rx_eq_def_seq));
-    rx_reset_pulse();
+    reg_apply_seq(sdram_tap_def_seq, REG_SEQ_LEN(sdram_tap_def_seq));
+    sdram_tap_reset_pulse();
 }
 
-static uint8_t rx_eq_train(void) MS_SAMEBANK
+static uint8_t sdram_tap_train(void) MS_SAMEBANK
 {
     uint8_t tap;
     uint8_t best_start = 0U;
@@ -137,12 +139,12 @@ static uint8_t rx_eq_train(void) MS_SAMEBANK
     uint8_t total;
     uint8_t chosen;
 
-    for (tap = 0U; tap < RX_EQ_TAPS; tap++) {
-        XBYTE[REG_RX_EQ_TAP] = (XBYTE[REG_RX_EQ_TAP] & (uint8_t)~0x1FU) | tap;
-        rx_reset_pulse();
-        XBYTE[REG_RX_STREAM_KICK] |= 0x01U;
+    for (tap = 0U; tap < SDRAM_TAP_COUNT; tap++) {
+        XBYTE[REG_SDRAM_TAP] = (XBYTE[REG_SDRAM_TAP] & (uint8_t)~0x1FU) | tap;
+        sdram_tap_reset_pulse();
+        XBYTE[REG_SDRAM_TAP_TEST] |= 0x01U;
         delay_units(DEMO_RX_READY_WAIT);
-        if ((XBYTE[REG_RX_STREAM_KICK] & 0x01U) != 0U) {
+        if ((XBYTE[REG_SDRAM_TAP_TEST] & 0x01U) != 0U) {
             if (run_start == 0U)
                 head_run++;
             run_len++;
@@ -167,13 +169,13 @@ static uint8_t rx_eq_train(void) MS_SAMEBANK
     }
 
     if (best_run == 0U) {
-        rx_eq_defaults();
+        sdram_tap_defaults();
         return 0U;
     }
 
-    chosen = (uint8_t)((best_start + (best_run >> 1)) & (RX_EQ_TAPS - 1U));
-    XBYTE[REG_RX_EQ_TAP] = (XBYTE[REG_RX_EQ_TAP] & (uint8_t)~0x1FU) | chosen;
-    rx_reset_pulse();
+    chosen = (uint8_t)((best_start + (best_run >> 1)) & (SDRAM_TAP_COUNT - 1U));
+    XBYTE[REG_SDRAM_TAP] = (XBYTE[REG_SDRAM_TAP] & (uint8_t)~0x1FU) | chosen;
+    sdram_tap_reset_pulse();
     return 1U;
 }
 
@@ -183,13 +185,13 @@ uint8_t source_scan(void)
     reg_apply_seq(rx_s_sdram_phy_seq, REG_SEQ_LEN(rx_s_sdram_phy_seq));
     f5ed_f5cf_enable(1U);
 #endif
-    if (rx_eq_train() != 0U)
+    if (sdram_tap_train() != 0U)
         return 1U;
 
-    rx_eq_defaults();
-    XBYTE[REG_RX_STREAM_KICK] |= 0x01U;
+    sdram_tap_defaults();
+    XBYTE[REG_SDRAM_TAP_TEST] |= 0x01U;
     delay_units(DEMO_RX_READY_WAIT);
-    return (XBYTE[REG_RX_STREAM_KICK] & 0x01U) ? 1U : 0U;
+    return (XBYTE[REG_SDRAM_TAP_TEST] & 0x01U) ? 1U : 0U;
 }
 
 uint32_t hdmi_rx_read32(uint16_t addr) MS_SAMEBANK { (void)addr; return 0UL; }
@@ -465,13 +467,14 @@ static const __code struct reg8_op rx_s_sdram_phy_seq[] = {
 };
 #endif
 
-static const __code struct reg8_op rx_eq_def_seq[] = {
+/* SDRAM read-capture delay tap defaults (distinct from Gen3 PHY TMDS EQ). */
+static const __code struct reg8_op sdram_tap_def_seq[] = {
     REG8_CLR(REG_RX_F5E0, 0x70U),
     REG8_W(REG_RX_F5C2, 0x20U),
     REG8_CLR(REG_RX_F5C3, 0x0FU),
     REG8_W(REG_RX_F5D6, 0x03U),
     REG8_RMW(REG_RX_F5CF, 0x0FU, 0x02U),
-    REG8_CLR(REG_RX_EQ_TAP, 0x1FU),
+    REG8_CLR(REG_SDRAM_TAP, 0x1FU),
 };
 
 static volatile __xdata uint16_t rx_seq_addr;
@@ -702,20 +705,21 @@ void hdmirx_init(uint32_t clk_hz)
     rx_hdr_clear();
 }
 
-static void rx_reset_pulse(void) MS_SAMEBANK
+static void sdram_tap_reset_pulse(void) MS_SAMEBANK
 {
     XBYTE[REG_RX_F5CF] |= 0x80U;
     delay_units(1U);
     XBYTE[REG_RX_F5CF] &= (uint8_t)~0x80U;
 }
 
-static void rx_eq_defaults(void) MS_SAMEBANK
+static void sdram_tap_defaults(void) MS_SAMEBANK
 {
-    reg_apply_seq(rx_eq_def_seq, REG_SEQ_LEN(rx_eq_def_seq));
-    rx_reset_pulse();
+    reg_apply_seq(sdram_tap_def_seq, REG_SEQ_LEN(sdram_tap_def_seq));
+    sdram_tap_reset_pulse();
 }
 
-static uint8_t rx_eq_train(void) MS_SAMEBANK
+/* Sweep 32 SDRAM read-capture delay taps (0xF5C1[4:0]) via 0xF5C0[0] self-test. */
+static uint8_t sdram_tap_train(void) MS_SAMEBANK
 {
     uint8_t tap;
     uint8_t best_start = 0U;
@@ -727,12 +731,12 @@ static uint8_t rx_eq_train(void) MS_SAMEBANK
     uint8_t total;
     uint8_t chosen;
 
-    for (tap = 0U; tap < RX_EQ_TAPS; tap++) {
-        XBYTE[REG_RX_EQ_TAP] = (XBYTE[REG_RX_EQ_TAP] & (uint8_t)~0x1FU) | tap;
-        rx_reset_pulse();
-        XBYTE[REG_RX_STREAM_KICK] |= 0x01U;
+    for (tap = 0U; tap < SDRAM_TAP_COUNT; tap++) {
+        XBYTE[REG_SDRAM_TAP] = (XBYTE[REG_SDRAM_TAP] & (uint8_t)~0x1FU) | tap;
+        sdram_tap_reset_pulse();
+        XBYTE[REG_SDRAM_TAP_TEST] |= 0x01U;
         delay_units(RX_READY_WAIT);
-        if ((XBYTE[REG_RX_STREAM_KICK] & 0x01U) != 0U) {
+        if ((XBYTE[REG_SDRAM_TAP_TEST] & 0x01U) != 0U) {
             if (run_start == 0U)
                 head_run++;
             run_len++;
@@ -757,13 +761,13 @@ static uint8_t rx_eq_train(void) MS_SAMEBANK
     }
 
     if (best_run == 0U) {
-        rx_eq_defaults();
+        sdram_tap_defaults();
         return 0U;
     }
 
-    chosen = (uint8_t)((best_start + (best_run >> 1)) & (RX_EQ_TAPS - 1U));
-    XBYTE[REG_RX_EQ_TAP] = (XBYTE[REG_RX_EQ_TAP] & (uint8_t)~0x1FU) | chosen;
-    rx_reset_pulse();
+    chosen = (uint8_t)((best_start + (best_run >> 1)) & (SDRAM_TAP_COUNT - 1U));
+    XBYTE[REG_SDRAM_TAP] = (XBYTE[REG_SDRAM_TAP] & (uint8_t)~0x1FU) | chosen;
+    sdram_tap_reset_pulse();
     return 1U;
 }
 
@@ -774,13 +778,13 @@ uint8_t source_scan(void)
     reg_apply_seq(rx_s_sdram_phy_seq, REG_SEQ_LEN(rx_s_sdram_phy_seq));
     f5ed_f5cf_enable(1U);
 #endif
-    if (rx_eq_train() != 0U)
+    if (sdram_tap_train() != 0U)
         return 1U;
 
-    rx_eq_defaults();
-    XBYTE[REG_RX_STREAM_KICK] |= 0x01U;
+    sdram_tap_defaults();
+    XBYTE[REG_SDRAM_TAP_TEST] |= 0x01U;
     delay_units(RX_READY_WAIT);
-    return (XBYTE[REG_RX_STREAM_KICK] & 0x01U) ? 1U : 0U;
+    return (XBYTE[REG_SDRAM_TAP_TEST] & 0x01U) ? 1U : 0U;
 }
 
 static uint16_t hdmi_rx_get_tmds_clk(void) MS_SAMEBANK

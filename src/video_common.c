@@ -35,17 +35,12 @@ static __xdata uint8_t usb_was_asleep;
 void copy_timing_code(__xdata struct video_timing *dst,
                       const __code struct video_timing *src)
 {
-    dst->polarity   = src->polarity;
-    dst->htotal     = src->htotal;
-    dst->vtotal     = src->vtotal;
-    dst->hactive    = src->hactive;
-    dst->vactive    = src->vactive;
-    dst->pixclk     = src->pixclk;
-    dst->vfreq      = src->vfreq;
-    dst->hoffset    = src->hoffset;
-    dst->voffset    = src->voffset;
-    dst->hsyncwidth = src->hsyncwidth;
-    dst->vsyncwidth = src->vsyncwidth;
+    volatile __xdata uint8_t *d = (volatile __xdata uint8_t *)dst;
+    const __code uint8_t *s = (const __code uint8_t *)src;
+    uint8_t n = (uint8_t)sizeof(*dst);
+
+    while (n-- != 0U)
+        *d++ = *s++;
 }
 
 void video_reset_in_timing_1080p(void)
@@ -53,6 +48,7 @@ void video_reset_in_timing_1080p(void)
     copy_timing_code(&in_timing, &video_modes[VIDEO_MODE_1080P_IDX]);
 }
 
+/* Enable or gate SDRAM PHY power/clock pair (0xF5ED[0] and active-low 0xF5CF[5]). */
 void f5ed_f5cf_enable(uint8_t on)
 {
     if (on != 0U) {

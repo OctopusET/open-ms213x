@@ -40,8 +40,8 @@
 static __xdata uint16_t pixel_clk_rate;
 static __xdata struct video_timing otg_t;
 static __xdata uint16_t otg_win[6];
-static __xdata uint8_t eq_tap_cache[2];
-static __xdata uint8_t eq_tap_valid;
+static __xdata uint8_t sdram_tap_cache[2];
+static __xdata uint8_t sdram_tap_valid;
 static __xdata uint8_t pll2_rate_hi;
 static __xdata uint8_t frc_single_buf;
 static __xdata uint8_t pixclk_div_reg;
@@ -191,18 +191,19 @@ static void pll2_enable(uint8_t hi_210m) MS_SAMEBANK
     }
 }
 
-static void sdram_eq_tap_apply(uint8_t hi_210m) MS_SAMEBANK
+/* Cache and apply PLL2-rate-specific SDRAM read-capture delay tap (0xF5C1[4:0]). */
+static void sdram_tap_apply(uint8_t hi_210m) MS_SAMEBANK
 {
     uint8_t bit = (uint8_t)(hi_210m + 1U);
 
-    if ((eq_tap_valid & bit) == 0U) {
+    if ((sdram_tap_valid & bit) == 0U) {
         if (source_scan() != 0U) {
-            eq_tap_cache[hi_210m] = XBYTE[REG_RX_EQ_TAP] & 0x1FU;
-            eq_tap_valid |= bit;
+            sdram_tap_cache[hi_210m] = XBYTE[REG_SDRAM_TAP] & 0x1FU;
+            sdram_tap_valid |= bit;
         }
     } else if (pll2_rate_hi != hi_210m) {
-        XBYTE[REG_RX_EQ_TAP] = (XBYTE[REG_RX_EQ_TAP] & (uint8_t)~0x1FU)
-                             | eq_tap_cache[hi_210m];
+        XBYTE[REG_SDRAM_TAP] = (XBYTE[REG_SDRAM_TAP] & (uint8_t)~0x1FU)
+                             | sdram_tap_cache[hi_210m];
         XBYTE[REG_RX_F5CF] |= 0x80U;
         delay_units(1U);
         XBYTE[REG_RX_F5CF] &= (uint8_t)~0x80U;
@@ -453,7 +454,7 @@ static const __code struct reg8_op recycle_mid_seq[] = {
     REG8_CLR(REG_UNIT_OFF, 0x01U),
     REG8_SET(REG_RX_BLOCK, 0x01U),
     REG8_CLR(REG_USB_RST_CTL, 0x20U),
-    REG8_SET(REG_RX_STREAM_KICK, 0x01U),
+    REG8_SET(REG_SDRAM_TAP_TEST, 0x01U),
     REG8_W(REG_PATH_STATE, 0x32U),
     REG8_SET(REG_UNIT_OFF, 0x01U),
 };
@@ -539,7 +540,7 @@ void video_hw_pre_rx_init(void) MS_SAMEBANK
 {
     pixel_clk_rate = PIXCLK_MIN_10K;
     pixclk_div_reg = 2U;
-    eq_tap_valid = 0U;
+    sdram_tap_valid = 0U;
     pll2_rate_hi = 0U;
     frc_single_buf = 0U;
     gl_flags = 0U;
@@ -560,7 +561,7 @@ void video_hw_post_rx_init(void) MS_SAMEBANK
 {
     reg_apply_seq(vid_v2_in_seq, REG_SEQ_LEN(vid_v2_in_seq));
     f5ed_f5cf_enable(1U);
-    sdram_eq_tap_apply(0U);
+    sdram_tap_apply(0U);
     video_frc_win_apply(0U, 960U);
     reg_apply_seq(vid_v2_border_seq, REG_SEQ_LEN(vid_v2_border_seq));
 }
@@ -617,7 +618,7 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     f5ed_f5cf_enable(1U);
     XBYTE[REG_PATH_STATE]    = 0x23U;
     XBYTE[REG_UNIT_OFF]     &= (uint8_t)~0x01U;
-    sdram_eq_tap_apply(hi_res);
+    sdram_tap_apply(hi_res);
     XBYTE[REG_RX_BLOCK]     |= 0x01U;
     XBYTE[REG_CAP_HOLD_F050] &= (uint8_t)~0x01U;
 

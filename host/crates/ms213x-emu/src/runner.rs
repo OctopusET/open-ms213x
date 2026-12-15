@@ -15,7 +15,8 @@ use crate::EmuError;
 use crate::cpu::{Bus, C51, PlainBus, is_std_sfr};
 use crate::fixtures::{FORBIDDEN_SPI_OPS, find_s51, gd};
 use crate::periph::{
-    ChipModel, ChipModelConfig, HostStep, ModelLevel, Snapshot, StepOutcome, StepResult,
+    ChipModel, ChipModelConfig, CodecI2cConfig, HostStep, ModelLevel, Snapshot, StepOutcome,
+    StepResult,
 };
 
 pub const UCSIM_GUARD_SCR: &str = "\
@@ -422,8 +423,7 @@ where
                     // Never stop mid-EA=0 critical section (e.g. a 4-byte 0xE000 quartet)
                     // or mid-main-loop CJC8988 bit-banged I2C transfer (PIN_MUX[4] == 0).
                     let ea_enabled = (cpu.sfr[0xA8] & 0x80) != 0;
-                    let codec_i2c_inflight = model.codec_slave.is_some()
-                        && (cpu.x[0xF01F] & 0x10) == 0
+                    let codec_i2c_inflight = (cpu.x[0xF01F] & 0x10) == 0
                         && cpu.icount < t + opts.done_grace_insns + 600_000;
                     if cpu.icount >= t + opts.done_grace_insns
                         && !codec_i2c_inflight
@@ -619,7 +619,15 @@ pub fn run_m4_sim(
     let mut cfg = if v3 {
         ChipModelConfig::v3(speed)
     } else {
-        ChipModelConfig::v2(speed)
+        let mut c = ChipModelConfig::v2(speed);
+        if syms.contains_key("_codec_i2c_busy") {
+            c.codec_i2c = Some(CodecI2cConfig {
+                respond: true,
+                stuck_scl_low: false,
+            });
+            c.p2_pin_mask = 0xFD;
+        }
+        c
     };
     cfg.gap = 3_000;
     cfg.track_sfr_writes = true;

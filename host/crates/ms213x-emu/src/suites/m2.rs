@@ -143,7 +143,7 @@ fn suite1_boot_ireg_parity(
     let expected_taps: Vec<u8> = (0u8..32u8).collect();
     ensure!(
         m.eq_sweep_taps.len() >= 34 && m.eq_sweep_taps[..32] == expected_taps[..],
-        "rx_eq_train taps={:?}",
+        "sdram_tap_train taps={:?}",
         &m.eq_sweep_taps[..m.eq_sweep_taps.len().min(32)]
     );
     ensure!(
@@ -154,12 +154,12 @@ fn suite1_boot_ireg_parity(
     let snap = &res.snapshot("post_boot")?.x[..];
     ensure!(
         (snap[0xF5C1] & 0x1F) == 14,
-        "rx_eq_train settled tap={}, want 14",
+        "sdram_tap_train settled tap={}, want 14",
         snap[0xF5C1] & 0x1F
     );
     ensure!(
         m.eq_reset_pulses == 33,
-        "expected 33 rx_reset_pulse calls (32+1), got {}",
+        "expected 33 sdram_tap_reset_pulse calls (32+1), got {}",
         m.eq_reset_pulses
     );
 
@@ -192,7 +192,7 @@ fn suite1_boot_ireg_parity(
     );
 
     println!(
-        "PASS M2 Suite 1 (Boot + 232B IREG + EQ + EDID): 98/98 W32 (392B, 232B IREG, 4R+16W, 20 ICLR), hdcp_wr=0, eq_tap=14, edid=256/256 OK"
+        "PASS M2 Suite 1 (Boot + 232B IREG + SDRAM tap + EDID): 98/98 W32 (392B, 232B IREG, 4R+16W, 20 ICLR), hdcp_wr=0, sdram_tap=14, edid=256/256 OK"
     );
     Ok(())
 }

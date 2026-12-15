@@ -865,6 +865,7 @@ pub struct ChipModelConfig {
     pub track_xdata_writes: bool,
     pub track_sfr_writes: bool,
     pub track_hdmi_bus_always: bool,
+    /// Passing SDRAM read-capture delay taps (0xF5C1[4:0]) when PLL2 runs at 210 MHz.
     pub eq_pass_taps_210m: Option<BTreeSet<u8>>,
     pub spi_uid: Option<[u8; 16]>,
     pub spi_uid_zbit_strict: bool,
@@ -1066,6 +1067,7 @@ pub struct ChipModel {
 
     pub edid_ram: [u8; 256],
     pub edid_writes: Vec<(u64, u16, u8)>,
+    /// SDRAM read-capture delay tap calibration state (0xF5C0/0xF5C1/0xF5CF).
     pub eq_pass_taps: BTreeSet<u8>,
     pub eq_sweep_taps: Vec<u8>,
     pub eq_reset_pulses: usize,
@@ -1187,6 +1189,8 @@ pub struct ChipModel {
 
     pub codec_slave: Option<Cjc8988I2cSlave>,
     pub audio_reg_writes: Vec<(u64, u16, u8)>,
+    pub p0_reads: Vec<(u64, u16)>,
+    pub p0_writes: Vec<(u64, u16, u8)>,
 
     pub xdata_writes: Vec<(u64, u16, u8)>,
     pub sfr_writes: Vec<(u64, u8, u8)>,
@@ -1452,6 +1456,8 @@ impl ChipModel {
             reenum_flag_writes: Vec::new(),
             codec_slave,
             audio_reg_writes: Vec::new(),
+            p0_reads: Vec::new(),
+            p0_writes: Vec::new(),
             xdata_writes: Vec::new(),
             sfr_writes: Vec::new(),
             spim_data_writes: Vec::new(),
@@ -3481,6 +3487,7 @@ impl ChipModel {
                 self.f21e_writes.push(val);
             }
             0xF5 if is_full => {
+                // 0xF5CF[7]: SDRAM read-capture tap load pulse, 0xF5C0[0]: tap self-test.
                 if addr == 0xF5CF && (val & 0x80) != 0 {
                     self.eq_reset_pulses += 1;
                 } else if addr == 0xF5C0 && (val & 0x01) != 0 {
@@ -3796,6 +3803,9 @@ impl ChipModel {
             self.cfg.pin_masks.get(&a).copied().unwrap_or(0xFF)
         };
 
+        if a == 0x80 {
+            self.p0_reads.push((cpu.icount, cpu.cur_pc));
+        }
         if let Some(ref slave) = self.codec_slave {
             if a == 0x80
                 && let Some(p0) = self.cfg.p0_val
@@ -3894,6 +3904,9 @@ impl ChipModel {
         }
 
         match a {
+            0x80 => {
+                self.p0_writes.push((cpu.icount, cpu.cur_pc, v));
+            }
             0xFD if self.cfg.is_s_series => {
                 // SFR 0xFD is read-only boot status (0x02) on V3 silicon.
                 cpu.sfr[0xFD] = 0x02;

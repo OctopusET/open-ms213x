@@ -185,7 +185,8 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     }
 
     /* Keep S/PDIF ([4:1]) and I2S ([10:5]) enabled in HDMI RX audio output control. */
-    hdmi_rx_clear_bits32(RX_ASAO_CTRL, (0x3FFUL << 1));
+    if ((hdmi_rx_read32(RX_ASAO_CTRL) & (0x3FFUL << 1)) != 0UL)
+        hdmi_rx_clear_bits32(RX_ASAO_CTRL, (0x3FFUL << 1));
 
     /* 0xD090..0xD0AC serial port bring-up; leave 0xD097..0xD09A at silicon reset 10 32 54 76. */
     reg_apply_seq(asp_bringup_seq, REG_SEQ_LEN(asp_bringup_seq));
@@ -258,7 +259,7 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
 
 void audio_spdif_i2s_disable(void)
 {
-#if !(MS_IS_S_SERIES && MS_HAS_EXT_CODEC)
+#if !MS_HAS_EXT_CODEC
     XBYTE[REG_ASP_CTRL] = (XBYTE[REG_ASP_CTRL] & (uint8_t)~0x02U) | 0x01U;
     XBYTE[REG_ASP_D09C] &= (uint8_t)~0x08U;
     XBYTE[REG_ASP_D0AA]  = 0x00U;
@@ -286,8 +287,12 @@ void audio_init(void)
     audio_watchdog_reset();
     audio_mute_update();
 #if !MS_IS_S_SERIES && MS_SPDIF_CAPABLE
+#if MS_HAS_EXT_CODEC
+    audio_spdif_i2s_apply(IEC958_FS_48000);
+#else
     if (cfg_live.spdif_out_mode != 0U)
         audio_spdif_i2s_apply(IEC958_FS_48000);
+#endif
 #endif
 }
 
@@ -377,8 +382,8 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
         hdmi_tx_set_audio_rate(iec958_fs_code);
 #endif
 #if MS_SPDIF_CAPABLE
-#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
-#if MS_UAC_OUT
+#if MS_HAS_EXT_CODEC
+#if MS_IS_S_SERIES && MS_UAC_OUT
     if (alt_aud_out == 0U)
         audio_spdif_i2s_apply(iec958_fs_code);
 #else

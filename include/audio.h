@@ -54,6 +54,15 @@ void audio_spdif_i2s_disable(void);
 void audio_spdif_i2s_sync(void);
 #endif
 
+#if MS_HAS_EXT_CODEC
+extern __xdata uint8_t mic_plugged;
+extern __xdata uint8_t codec_inited;
+extern volatile __xdata uint8_t codec_i2c_busy;
+
+void audio_codec_init(void);
+void audio_codec_poll(void);
+#endif
+
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
 enum mixer_capture_src {
     MIXER_CAP_AUTO = 0,
@@ -107,12 +116,7 @@ struct audio_mixer_state {
 
 extern __xdata struct audio_mixer_state mixer_state;
 extern volatile __xdata uint8_t mixer_dirty;
-extern __xdata uint8_t mic_plugged;
-extern __xdata uint8_t codec_inited;
-extern volatile __xdata uint8_t codec_i2c_busy;
 
-void audio_codec_init(void);
-void audio_codec_poll(void);
 void audio_mixer_sync(void);
 #endif
 
