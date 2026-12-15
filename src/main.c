@@ -318,9 +318,7 @@ void main(void)
             EA = 1;
             if (nvs_pending_op != 0U)
                 nvs_poll(now_tick);
-#if MS_IS_S_SERIES
-            audio_v3_servo_poll(now_tick);
-#else
+#if !MS_IS_S_SERIES
             audio_v2_servo_poll(now_tick);
 #endif
             if (boot_guard_armed != 0U && now_tick >= BOOT_GUARD_HEALTHY_TICK)

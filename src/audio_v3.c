@@ -5,7 +5,6 @@
 #include "reg_ops.h"
 #include "config.h"
 #include "cfg.h"
-#include "dwc3.h"
 #include "uac.h"
 #include "audio.h"
 #include "audio_internal.h"
@@ -16,77 +15,20 @@ void audio_s_apply_alt(void)
     XBYTE[REG_AUD_CTRL] &= (uint8_t)~0x01U;
 }
 
-void audio_v3_servo_poll(uint16_t now_tick)
-{
-    (void)now_tick;
-}
-
 void audio_hw_init(void) MS_SAMEBANK
 {
 }
 #else
-/* V3 audio clock N/M divider servo locked to USB DSTS.SOFFN (parameterized by MS_CPU_MHZ).
- * Uses the same 10 exact N/M ratios (-186..+178 ppm around 64/625 at 48 kHz, doubled N at
- * 96 kHz, static 0xFF/0x6F/0x02 at 192 kHz) and updates 0xF025..0xF027 + 0xF084..0xF086
- * bracketed by REG_SYS_F00D[2]. */
-#define ACLK_NOM            5U
-#define ACLK_CNT            10U
-#define ACLK_POLL_TICKS     20U
-#define ACLK_MAX_TICKS      30U
-#define ACLK_ERR_CLAMP      16000
-
-#if MS_CPU_MHZ == 96U
-/* Timer 0 reload 0x01D4 (468) at 96 MHz: (469 * 1024 + 1) / 4 = 120,064.25 24 MHz clocks/tick. */
-#define ACLK_T0_REM4        16U
-#define ACLK_T0_REM16       1
-#define ACLK_UF_CENTER      1U
-#define ACLK_UF_CENTER_4CLK 750
-#elif MS_CPU_MHZ == 48U
-/* Timer 0 reload 0x00EA (234) at 48 MHz: (235 * 1024 + 1) / 2 = 120,320.5 24 MHz clocks/tick. */
-#define ACLK_T0_REM4        80U
-#define ACLK_T0_REM16       2
-#define ACLK_UF_CENTER      3U
-#define ACLK_UF_CENTER_4CLK 2250
-#else
-/* Timer 0 reload 0x0075 (117) at 24 MHz: 118 * 1024 + 1 = 120,833 24 MHz clocks/tick. */
-#define ACLK_T0_REM4        208U
-#define ACLK_T0_REM16       4
-#define ACLK_UF_CENTER      7U
-#define ACLK_UF_CENTER_4CLK 5250
-#endif
-
+/* V3 audio clock N/M divider setup (nominal 64/625 at 48 kHz, doubled N at 96 kHz).
+ * Applied only on rate/alt transitions via 0xF025..0xF027 + 0xF084..0xF086 bracketed
+ * by REG_SYS_F00D[2]; V3 ASRC/USB SYNC tracks host SOF without live stepping. */
 enum aud_s_rate_mode {
     AUD_RATE_48K  = 0,
     AUD_RATE_96K  = 1,
     AUD_RATE_192K = 2,
 };
 
-static const __code uint8_t aclk_n[ACLK_CNT]          = { 43, 73, 30, 77, 47, 64, 81, 17, 89, 72 };
-static const __code uint8_t aclk_ml[ACLK_CNT]         = { 0xA4, 0xC9, 0x25, 0xF0, 0xCB, 0x71, 0x17, 0xA6, 0x65, 0xBF };
-static const __code uint8_t aclk_mh[ACLK_CNT]         = { 1, 2, 1, 2, 1, 2, 3, 0, 3, 2 };
-static const __code int8_t  aclk_thr[ACLK_CNT - 1]    = { -42, -32, -22, -12, -4, 2, 14, 32, 42 };
-static const __code int8_t  aclk_step4_base[ACLK_CNT] = { -90, -74, -52, -30, -16, 0, 10, 45, 78, 86 };
-
-static __xdata uint8_t  aclk_valid;
-static __xdata uint8_t  aclk_cur;
-static __xdata uint8_t  aclk_rate_mode;
-static __xdata uint8_t  aclk_last_alt;
-#if MS_UAC_OUT
-static __xdata uint8_t  aclk_last_out_alt;
-#endif
-static __xdata uint16_t aclk_t;
-static __xdata uint16_t aclk_uf;
-static __xdata int16_t  aclk_err;       /* 4-clock units (of 24 MHz clock) */
-static __xdata int16_t  aclk_errf;
-static __xdata uint8_t  aclk_rem;
-
-static void aclk_reset(void) MS_SAMEBANK
-{
-    aclk_valid = 0U;
-    aclk_err = 0;
-    aclk_errf = 0;
-    aclk_rem = 0U;
-}
+static __xdata uint8_t aclk_rate_mode;
 
 static void aclk_write_triplet(uint8_t r0, uint8_t r1, uint8_t r2) MS_SAMEBANK
 {
@@ -100,148 +42,27 @@ static void aclk_write_triplet(uint8_t r0, uint8_t r1, uint8_t r2) MS_SAMEBANK
     XBYTE[REG_SYS_F00D]     |= 0x04U;
 }
 
-static void aclk_apply(uint8_t idx) MS_SAMEBANK
-{
-    uint8_t r0;
-    uint8_t r1;
-    uint8_t r2;
-
-    if (idx == aclk_cur)
-        return;
-    aclk_cur = idx;
-    if (aclk_rate_mode == AUD_RATE_192K) {
-        r0 = 0xFFU;
-        r1 = 0x6FU;
-        r2 = 0x02U;
-    } else {
-        r0 = (aclk_rate_mode == AUD_RATE_96K) ? (uint8_t)(aclk_n[idx] << 1) : aclk_n[idx];
-        r1 = aclk_ml[idx];
-        r2 = aclk_mh[idx];
-    }
-    aclk_write_triplet(r0, r1, r2);
-}
-
 static void audio_s_rate_set(uint32_t rate_hz) MS_SAMEBANK
 {
     uint8_t mode = AUD_RATE_48K;
+    uint8_t r0 = 0x40U;
+    uint8_t r1 = 0x71U;
+    uint8_t r2 = 0x02U;
 
     if (rate_hz == 96000UL) {
         mode = AUD_RATE_96K;
+        r0 = 0x80U;
     } else if (rate_hz == 192000UL) {
         mode = AUD_RATE_192K;
+        r0 = 0xFFU;
+        r1 = 0x6FU;
         XBYTE[REG_AUD_PLL_F00A] |= 0x02U;
     }
 
+    if (mode == aclk_rate_mode)
+        return;
     aclk_rate_mode = mode;
-    aclk_reset();
-    aclk_cur = 0xFFU;
-    aclk_apply(ACLK_NOM);
-}
-
-void audio_v3_servo_poll(uint16_t now_tick)
-{
-    uint16_t dt16;
-    uint16_t uf;
-    uint16_t duf;
-    int16_t diff_uf;
-    int16_t d_clk;
-    int16_t err;
-    int8_t tgt;
-    uint8_t dt;
-    uint8_t k;
-    uint8_t alt;
-    uint8_t dirty;
-    uint8_t asleep;
-    uint8_t ust;
-#if MS_UAC_OUT
-    uint8_t out_alt;
-#endif
-
-    EA = 0;
-    alt = alt_aud;
-    dirty = aud_cfg_dirty;
-#if MS_UAC_OUT
-    out_alt = alt_aud_out;
-    dirty |= aud_out_cfg_dirty;
-#endif
-    asleep = dwc.dev_asleep;
-    ust = dwc.usb_state;
-    EA = 1;
-
-    if (alt != aclk_last_alt
-#if MS_UAC_OUT
-        || out_alt != aclk_last_out_alt
-#endif
-       ) {
-        aclk_last_alt = alt;
-#if MS_UAC_OUT
-        aclk_last_out_alt = out_alt;
-#endif
-        aclk_reset();
-    }
-
-    if (dirty != 0U) {
-        aclk_reset();
-        return;
-    }
-
-    if ((alt == 0U
-#if MS_UAC_OUT
-         && out_alt == 0U
-#endif
-        )
-        || asleep != 0U
-        || ust != USB_STATE_CONFIGURED
-        || aclk_rate_mode == AUD_RATE_192K) {
-        if (aclk_valid != 0U || aclk_cur != ACLK_NOM) {
-            aclk_reset();
-            aclk_apply(ACLK_NOM);
-        }
-        return;
-    }
-
-    dt16 = (uint16_t)(now_tick - aclk_t);
-    if (aclk_valid != 0U && dt16 < ACLK_POLL_TICKS)
-        return;
-
-    uf = dwc3_soffn();
-    duf = (uint16_t)((uf - aclk_uf) & 0x3FFFU);
-    aclk_t = now_tick;
-    aclk_uf = uf;
-    if (aclk_valid == 0U) {
-        aclk_valid = 1U;
-        return;
-    }
-
-    if (dt16 > ACLK_MAX_TICKS)
-        goto bad;
-    dt = (uint8_t)dt16;
-
-    diff_uf = (int16_t)((uint16_t)dt * 40U + ACLK_UF_CENTER) - (int16_t)duf;
-    if ((uint16_t)(diff_uf + 5) > 10U)
-        goto bad;
-    d_clk = (int16_t)(diff_uf * 750) + (int16_t)((uint16_t)dt * ACLK_T0_REM4) - ACLK_UF_CENTER_4CLK;
-    if ((uint16_t)(d_clk + 3000) > 6000U)
-        goto bad;
-
-    err = (int16_t)dt * (int16_t)(aclk_step4_base[aclk_cur] + ACLK_T0_REM16) + (int16_t)aclk_rem;
-    aclk_rem = (uint8_t)(err & 0x0FU);
-    err = aclk_err + d_clk + (err >> 4);
-    if (err > ACLK_ERR_CLAMP)
-        err = ACLK_ERR_CLAMP;
-    else if (err < -ACLK_ERR_CLAMP)
-        err = -ACLK_ERR_CLAMP;
-    aclk_err = err;
-    aclk_errf += (err - aclk_errf) >> 4;
-
-    tgt = (int8_t)(-(aclk_errf >> 8));
-    for (k = 0U; k < ACLK_CNT - 1U && tgt >= aclk_thr[k]; k++)
-        ;
-    aclk_apply(k);
-    return;
-
-bad:
-    aclk_valid = 0U;
+    aclk_write_triplet(r0, r1, r2);
 }
 
 struct aud_alt_profile {
@@ -382,10 +203,7 @@ static const __code struct reg8_op aud_s_mix_seq[] = {
 void audio_hw_init(void) MS_SAMEBANK
 {
     XBYTE[REG_RX_SYS_F061] |= 0x50U;
-    aclk_last_alt = 0U;
-#if MS_UAC_OUT
-    aclk_last_out_alt = 0U;
-#endif
+    aclk_rate_mode = 0xFFU;
     audio_s_rate_set(48000UL);
     reg_apply_seq(aud_s_core_seq, REG_SEQ_LEN(aud_s_core_seq));
 
