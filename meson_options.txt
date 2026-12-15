@@ -3,7 +3,7 @@
 option('host',
   type: 'feature',
   value: 'auto',
-  description: 'Build Rust ms213x host CLI via Cargo')
+  description: 'Build Rust ms213xtool host CLI via Cargo')
 
 option('firmware',
   type: 'feature',
@@ -118,4 +118,4 @@ option('udevdir',
 option('install_firmware',
   type: 'boolean',
   value: false,
-  description: 'Install built firmware .bin images into datadir/open-ms213x/firmware')
+  description: 'Install built firmware .bin images into datadir/libre213x/firmware')

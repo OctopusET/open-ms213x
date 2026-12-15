@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
-project('open-ms213x',
+project('libre213x',
   version: '0.5.4',
   license: 'GPL-2.0-only',
   meson_version: '>= 1.1',
@@ -9,6 +9,8 @@ project('open-ms213x',
 py3 = find_program('python3', required: true)
 host_manifest = meson.project_source_root() / 'host' / 'Cargo.toml'
 host_target_dir = meson.project_build_root() / 'host' / 'target'
+harness_manifest = meson.project_source_root() / 'tests' / 'harness' / 'Cargo.toml'
+harness_target_dir = meson.project_build_root() / 'tests' / 'harness' / 'target'
 
 cargo_build_py = '''
 import os, pathlib, shutil, subprocess, sys, tempfile
@@ -20,7 +22,7 @@ if not env.get("CARGO_HOME"):
     if not (env.get("HOME") or env.get("USERPROFILE")):
         env["CARGO_HOME"] = str(tpath / "cargo-home")
 env["CARGO_TARGET_DIR"] = str(tpath)
-cmd = [cargo, "build", "--manifest-path", manifest, "--target-dir", str(tpath), "-p", bname, "--bin", bname]
+cmd = [cargo, "build", "--manifest-path", manifest, "--target-dir", str(tpath), "--bin", bname]
 cmd += ["--release"] if prof == "release" else ([] if prof == "debug" else ["--profile", prof])
 if offline_arg == "1" or env.get("CARGO_NET_OFFLINE", "").strip().lower() in ("1", "true", "yes"):
     cmd.append("--frozen")
@@ -47,17 +49,24 @@ if not (dst.is_file() and src.stat().st_size == dst.stat().st_size and src.read_
 
 cargo_found = false
 cargo_offline_arg = get_option('cargo_offline') ? '1' : '0'
-cargo_build_prefix = []
+host_cargo_build_prefix = []
+harness_cargo_build_prefix = []
 if not get_option('host').disabled()
   cargo_req = get_option('host').enabled()
   cargo = find_program('cargo', required: cargo_req)
   cargo_found = cargo.found()
   if cargo_found
-    cargo_build_prefix = [
+    host_cargo_build_prefix = [
       py3, '-c', cargo_build_py,
       cargo.full_path(),
       host_manifest,
       host_target_dir,
+    ]
+    harness_cargo_build_prefix = [
+      py3, '-c', cargo_build_py,
+      cargo.full_path(),
+      harness_manifest,
+      harness_target_dir,
     ]
   endif
 endif
@@ -72,7 +81,52 @@ install_udev = get_option('udev').enabled() or (
   get_option('udev').auto() and host_machine.system() == 'linux'
 )
 
-subdir('host')
+if not get_option('host').disabled() and cargo_found
+  build_host = true
+endif
+
+if build_host
+  exe_name = host_machine.system() == 'windows' ? 'ms213xtool.exe' : 'ms213xtool'
+  host_cargo_profile = get_option('cargo_profile')
+
+  ms213x_bin = custom_target(
+    'ms213xtool',
+    output: exe_name,
+    command: host_cargo_build_prefix + [
+      host_cargo_profile,
+      cargo_offline_arg,
+      'ms213xtool',
+      '@OUTPUT@',
+    ],
+    build_by_default: true,
+    build_always_stale: true,
+    install: true,
+    install_dir: get_option('bindir'),
+  )
+  ms213x_bin_path = meson.current_build_dir() / exe_name
+
+  cargo_test_args = [
+    'test',
+    '--manifest-path', host_manifest,
+    '--target-dir', host_target_dir,
+  ]
+  if host_cargo_profile == 'release'
+    cargo_test_args += ['--release']
+  endif
+  if get_option('cargo_offline')
+    cargo_test_args += ['--frozen']
+  endif
+
+  test(
+    'host-cargo-test',
+    cargo,
+    args: cargo_test_args,
+    env: {'CARGO_TARGET_DIR': host_target_dir},
+    depends: [ms213x_bin],
+    suite: 'host',
+    timeout: 300,
+  )
+endif
 fs = import('fs')
 
 build_firmware = false
@@ -144,7 +198,7 @@ if build_firmware
   mkimage_py = files('tools/mkimage.py')
   mkimage_path = meson.current_source_dir() / 'tools' / 'mkimage.py'
   check_static_path = meson.current_source_dir() / 'tools' / 'check_static.py'
-  test_check_static_path = meson.current_source_dir() / 'tools' / 'test_check_static.py'
+  test_check_static_path = meson.current_source_dir() / 'tests' / 'test_check_static.py'
   gen_fw_data_py = files('tools/gen_fw_data.py')
   gen_fw_data_path = meson.current_source_dir() / 'tools' / 'gen_fw_data.py'
 
@@ -159,28 +213,28 @@ if build_firmware
 
   fw_gen_usb = custom_target(
     'fw-gen-usb-desc',
-    input: files('data/usb_descriptors.json'),
+    input: files('firmware/data/usb_descriptors.json'),
     output: ['usb_desc_gen.h', 'uvc_tables_gen.h'],
     depend_files: gen_fw_data_py,
     command: [py3, '-B', gen_fw_data_path, 'usb_desc', '@INPUT@', '@OUTPUT0@', '@OUTPUT1@'],
   )
   fw_gen_edid = custom_target(
     'fw-gen-edid',
-    input: files('data/edid_fallback.json'),
+    input: files('firmware/data/edid_fallback.json'),
     output: 'edid_fallback_gen.h',
     depend_files: gen_fw_data_py,
     command: [py3, '-B', gen_fw_data_path, 'edid', '@INPUT@', '@OUTPUT@'],
   )
   fw_gen_mjpeg = custom_target(
     'fw-gen-mjpeg-qtab',
-    input: files('data/mjpeg_qtab.json'),
+    input: files('firmware/data/mjpeg_qtab.json'),
     output: 'mjpeg_qtab_gen.h',
     depend_files: gen_fw_data_py,
     command: [py3, '-B', gen_fw_data_path, 'mjpeg', '@INPUT@', '@OUTPUT@'],
   )
   fw_gen_modes = custom_target(
     'fw-gen-video-modes',
-    input: files('data/video_modes.json'),
+    input: files('firmware/data/video_modes.json'),
     output: 'video_modes_gen.h',
     depend_files: gen_fw_data_py,
     command: [py3, '-B', gen_fw_data_path, 'video_modes', '@INPUT@', '@OUTPUT@'],
@@ -195,7 +249,7 @@ if build_firmware
     emu_bin = custom_target(
       'ms213x-emu',
       output: emu_exe_name,
-      command: cargo_build_prefix + [
+      command: harness_cargo_build_prefix + [
         fw_tool_profile,
         cargo_offline_arg,
         'ms213x-emu',
@@ -218,37 +272,37 @@ if build_firmware
   endif
 
   fw_headers = files(
-    'include/audio.h',
-    'include/audio_internal.h',
-    'include/board.h',
-    'include/cfg.h',
-    'include/config.h',
-    'include/dwc3.h',
-    'include/edid_filter.h',
-    'include/hdmi_rx.h',
-    'include/hdmi_tx.h',
-    'include/hid.h',
-    'include/hud.h',
-    'include/irq.h',
-    'include/mjpeg.h',
-    'include/ms213x.h',
-    'include/nosig_overlay.h',
-    'include/osd.h',
-    'include/reg_audio.h',
-    'include/reg_hdmi_rx.h',
-    'include/reg_hdmi_tx.h',
-    'include/reg_ops.h',
-    'include/reg_sys.h',
-    'include/reg_video.h',
-    'include/scaler.h',
-    'include/spi.h',
-    'include/testgen.h',
-    'include/uac.h',
-    'include/usb.h',
-    'include/usb_desc.h',
-    'include/uvc.h',
-    'include/video.h',
-    'include/video_internal.h',
+    'firmware/include/audio.h',
+    'firmware/include/audio_internal.h',
+    'firmware/include/board.h',
+    'firmware/include/cfg.h',
+    'firmware/include/config.h',
+    'firmware/include/dwc3.h',
+    'firmware/include/edid_filter.h',
+    'firmware/include/hdmi_rx.h',
+    'firmware/include/hdmi_tx.h',
+    'firmware/include/hid.h',
+    'firmware/include/hud.h',
+    'firmware/include/irq.h',
+    'firmware/include/mjpeg.h',
+    'firmware/include/ms213x.h',
+    'firmware/include/nosig_overlay.h',
+    'firmware/include/osd.h',
+    'firmware/include/reg_audio.h',
+    'firmware/include/reg_hdmi_rx.h',
+    'firmware/include/reg_hdmi_tx.h',
+    'firmware/include/reg_ops.h',
+    'firmware/include/reg_sys.h',
+    'firmware/include/reg_video.h',
+    'firmware/include/scaler.h',
+    'firmware/include/spi.h',
+    'firmware/include/testgen.h',
+    'firmware/include/uac.h',
+    'firmware/include/usb.h',
+    'firmware/include/usb_desc.h',
+    'firmware/include/uvc.h',
+    'firmware/include/video.h',
+    'firmware/include/video_internal.h',
   )
 
   fw_isr_srcs = [
@@ -261,13 +315,13 @@ if build_firmware
   fw_bank1_v3_srcs = ['dwc3_init', 'hdmi_rx', 'edid', 'audio_common', 'audio_v3', 'testgen']
 
   if build_host
-    ms213x_test_env = {'MS213X': ms213x_bin_path}
+    ms213x_test_env = {'MS213XTOOL': ms213x_bin_path, 'MS213X': ms213x_bin_path}
     ms213x_test_deps = [ms213x_bin]
     ms213x_test_flags = []
   else
-    sys_ms213x = find_program('ms213x', required: false)
+    sys_ms213x = find_program('ms213xtool', required: false)
     if sys_ms213x.found()
-      ms213x_test_env = {'MS213X': sys_ms213x.full_path()}
+      ms213x_test_env = {'MS213XTOOL': sys_ms213x.full_path(), 'MS213X': sys_ms213x.full_path()}
       ms213x_test_deps = []
       ms213x_test_flags = []
     else
@@ -444,10 +498,10 @@ if build_firmware
     selected_variants = get_option('presets')
   endif
 
-  fw_install_dir = get_option('datadir') / 'open-ms213x' / 'firmware'
-  fw_src_dir = meson.current_source_dir()
+  fw_install_dir = get_option('datadir') / 'libre213x' / 'firmware'
+  fw_src_dir = meson.current_source_dir() / 'firmware'
   fw_inc_dir = fw_src_dir / 'include'
-  fw_default_splash = fw_src_dir / 'assets' / 'no-signal.png'
+  fw_default_splash = fw_src_dir / 'data' / 'no-signal.png'
   fw_build_dir = meson.current_build_dir()
   fw_exec_py = ['-c', 'import subprocess, sys; raise SystemExit(subprocess.call(sys.argv[1:]))']
 
@@ -663,7 +717,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
 
   compiled_objs = {}
   foreach stem : ordered_stems
-    src_file = files('src' / (stem + '.c'))
+    src_file = files('firmware/src' / (stem + '.c'))
     foreach obj_key : keys_by_stem[stem]
       cspec = compile_specs[obj_key]
       if compile_shared[obj_key]
@@ -699,7 +753,7 @@ shutil.copyfile(src, out_asm)
   foreach crt_stem, owner_v : crt_owner
     crt_rel = custom_target(
       'fw-shared-' + crt_stem,
-      input: files('crt' / (crt_stem + '.asm')),
+      input: files('firmware/src/crt' / (crt_stem + '.asm')),
       output: 'shared__' + crt_stem + '.rel',
       command: [sdas8051, '-plosgffw', '@OUTPUT@', '@INPUT@'],
     )
@@ -711,7 +765,7 @@ shutil.copyfile(src, out_asm)
     foreach asm_stem : ['testgen_isr_asm', 'testgen_asm']
       asm_obj = custom_target(
         'fw-shared-' + asm_stem,
-        input: files('src' / (asm_stem + '.asm')),
+        input: files('firmware/src' / (asm_stem + '.asm')),
         output: ['shared__' + asm_stem + '.rel', 'shared__' + asm_stem + '.asm'],
         command: [
           py3, '-c', fw_asm_py, '@INPUT@', '@OUTPUT0@', '@OUTPUT1@',
@@ -1030,13 +1084,28 @@ stamp.write_text(chr(10).join(sorted(wanted)) + chr(10), encoding="utf-8")
     build_by_default: true,
   )
 endif
-subdir('udev')
+if install_udev
+  udevdir = get_option('udevdir')
+  if udevdir == ''
+    udev_dep = dependency('udev', required: false)
+    if udev_dep.found()
+      udevdir = udev_dep.get_variable('udevdir', default_value: 'lib/udev')
+    else
+      udevdir = 'lib/udev'
+    endif
+  endif
+
+  install_data(
+    'host/udev/71-libre213x.rules',
+    install_dir: udevdir / 'rules.d',
+  )
+endif
 
 test(
   'hw-test-self-test',
   py3,
   args: ['-m', 'ms213x_hwtest', 'self-test'],
-  env: {'PYTHONPATH': meson.project_source_root() / 'tools' / 'hw-test'},
+  env: {'PYTHONPATH': meson.project_source_root() / 'tests' / 'hw'},
   suite: 'tools',
   timeout: 60,
 )
@@ -1055,4 +1124,4 @@ summary({
   'cargo': cargo_summary,
   'images': build_firmware ? selected_variants : [],
   'udev': install_udev,
-}, section: 'open-ms213x', bool_yn: true)
+}, section: 'libre213x', bool_yn: true)

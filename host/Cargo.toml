@@ -1,48 +1,50 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
-[workspace]
-resolver = "3"
-members = [
-    "crates/ms213x-proto",
-    "crates/ms213x-hid",
-    "crates/ms213x-chip",
-    "crates/ms213x",
-    "crates/ms213x-fwtool",
-    "crates/ms213x-emu",
-]
-
-[workspace.package]
+[package]
+name = "ms213xtool"
 version = "0.5.4"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-2.0-only"
-repository = "https://github.com/OctopusET/open-ms213x"
+repository = "https://github.com/libre213x/libre213x"
+readme = "README.md"
+description = "Control, inspect, configure, and flash MacroSilicon MS213x HDMI capture devices"
+keywords = ["ms2130", "ms2131", "ms213x", "macrosilicon", "firmware"]
+categories = ["command-line-utilities", "hardware-support", "multimedia::video"]
 
-[workspace.dependencies]
-clap = { version = "4.6.9", features = ["derive"] }
-nusb = "0.2.9"
-png = "0.18.1"
+[features]
+default = ["cli", "hid"]
+cli = ["dep:clap", "hid", "osd-png"]
+hid = ["dep:nusb", "dep:hidapi"]
+osd-png = ["dep:png"]
+
+[[bin]]
+name = "ms213xtool"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[dependencies]
+clap = { version = "4.6.9", features = ["derive"], optional = true }
+nusb = { version = "0.2.9", optional = true }
+png = { version = "0.18.1", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 thiserror = "2.0.21"
 toml = "1.2.3"
-ms213x-proto = { version = "0.5.4", path = "crates/ms213x-proto" }
-ms213x-hid = { version = "0.5.4", path = "crates/ms213x-hid" }
-ms213x-chip = { version = "0.5.4", path = "crates/ms213x-chip" }
-ms213x-fwtool = { version = "0.5.4", path = "crates/ms213x-fwtool" }
 
-[profile.emu]
-inherits = "dev"
-opt-level = 3
-debug = "line-tables-only"
-debug-assertions = false
-overflow-checks = false
-codegen-units = 1
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native"], optional = true }
 
-[workspace.lints.rust]
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+hidapi = { version = "2.6.7", optional = true }
+
+[dev-dependencies]
+png = "0.18.1"
+
+[lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 
-[workspace.lints.clippy]
+[lints.clippy]
 all = { level = "warn", priority = -1 }

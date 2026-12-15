@@ -433,64 +433,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "ms213x"
+name = "ms213xtool"
 version = "0.5.4"
 dependencies = [
  "clap",
- "ms213x-chip",
- "ms213x-hid",
- "ms213x-proto",
- "png",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ms213x-chip"
-version = "0.5.4"
-dependencies = [
- "ms213x-hid",
- "ms213x-proto",
- "serde",
- "thiserror",
-]
-
-[[package]]
-name = "ms213x-emu"
-version = "0.5.4"
-dependencies = [
- "clap",
- "ms213x-fwtool",
- "ms213x-proto",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "ms213x-fwtool"
-version = "0.5.4"
-dependencies = [
- "clap",
- "ms213x-proto",
- "thiserror",
-]
-
-[[package]]
-name = "ms213x-hid"
-version = "0.5.4"
-dependencies = [
  "hidapi",
- "ms213x-proto",
  "nusb",
- "serde",
- "thiserror",
-]
-
-[[package]]
-name = "ms213x-proto"
-version = "0.5.4"
-dependencies = [
  "png",
  "serde",
  "serde_json",

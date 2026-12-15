@@ -2,6 +2,7 @@
 /build/
 build*/
 /host/target/
+/tests/harness/target/
 /build*/
 
 # Python caches
