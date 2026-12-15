@@ -681,6 +681,17 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     endforeach
   endforeach
 
+  # Assemble standalone sdas8051 .asm sources and mirror the .asm next to .rel
+  # so fw_link_py stages <vname>__<stem>.asm for check_static.py ISR/OSEG audit.
+  fw_asm_py = '''
+import shutil, subprocess, sys
+src, out_rel, out_asm = sys.argv[1], sys.argv[2], sys.argv[3]
+rc = subprocess.call(sys.argv[4:] + [out_rel, src])
+if rc != 0:
+    raise SystemExit(rc)
+shutil.copyfile(src, out_asm)
+'''
+
   crt_objs = {}
   foreach crt_stem, owner_v : crt_owner
     crt_rel = custom_target(
@@ -691,6 +702,22 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     )
     crt_objs += {crt_stem: crt_rel}
   endforeach
+
+  asm_objs = {}
+  if crt_owner.has_key('crt_ms213xs')
+    foreach asm_stem : ['testgen_isr_asm', 'testgen_asm']
+      asm_obj = custom_target(
+        'fw-shared-' + asm_stem,
+        input: files('src' / (asm_stem + '.asm')),
+        output: ['shared__' + asm_stem + '.rel', 'shared__' + asm_stem + '.asm'],
+        command: [
+          py3, '-c', fw_asm_py, '@INPUT@', '@OUTPUT0@', '@OUTPUT1@',
+          sdas8051.full_path(), '-plosgffw',
+        ],
+      )
+      asm_objs += {asm_stem: asm_obj[0]}
+    endforeach
+  endif
 
   foreach vname : selected_variants
     spec = variant_specs[vname]
@@ -709,6 +736,9 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     foreach k : v_plan['isr']
       isr_rels += [compiled_objs[k][0]]
     endforeach
+    if spec['s_series'] == 1
+      isr_rels += [asm_objs['testgen_isr_asm']]
+    endif
     bank0_rels = []
     foreach k : v_plan['b0']
       bank0_rels += [compiled_objs[k][0]]
@@ -717,6 +747,9 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     foreach k : v_plan['b1']
       bank1_rels += [compiled_objs[k][0]]
     endforeach
+    if spec['s_series'] == 1
+      bank1_rels += [asm_objs['testgen_asm']]
+    endif
 
     if not v_banked
       # Link crt_ms213x.rel first so DPTR-only startup overrides mcs51.lib.
