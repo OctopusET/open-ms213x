@@ -24,16 +24,11 @@ pub fn run(
     len: Option<usize>,
     json: bool,
 ) -> Result<(), CliError> {
-    let transport = UnifiedTransport::open(selector)?;
-    let mut dev = Device::probe(transport)?;
-
-    let (space_name, bytes, sfr_name) = match space {
+    match space {
         ReadSpace::Xdata => {
-            let count = len.unwrap_or(16);
-            if count == 0 {
+            if len == Some(0) {
                 return Err(CliError::usage("length must be >= 1"));
             }
-            ("xdata", dev.read_xdata(addr, count)?, None)
         }
         ReadSpace::Idata => {
             if addr > 0xFF {
@@ -41,11 +36,9 @@ pub fn run(
                     "IDATA address 0x{addr:04X} out of range 0x00..=0xFF"
                 )));
             }
-            let count = len.unwrap_or(16);
-            if count == 0 {
+            if len == Some(0) {
                 return Err(CliError::usage("length must be >= 1"));
             }
-            ("idata", dev.read_idata(addr as u8, count)?, None)
         }
         ReadSpace::Sfr => {
             if addr > 0xFF {
@@ -56,6 +49,22 @@ pub fn run(
             if len.is_some_and(|l| l != 1) {
                 return Err(CliError::usage("SFR read reads exactly 1 byte at a time"));
             }
+        }
+    }
+
+    let transport = UnifiedTransport::open(selector)?;
+    let mut dev = Device::probe(transport)?;
+
+    let (space_name, bytes, sfr_name) = match space {
+        ReadSpace::Xdata => {
+            let count = len.unwrap_or(16);
+            ("xdata", dev.read_xdata(addr, count)?, None)
+        }
+        ReadSpace::Idata => {
+            let count = len.unwrap_or(16);
+            ("idata", dev.read_idata(addr as u8, count)?, None)
+        }
+        ReadSpace::Sfr => {
             let sfr = addr as u8;
             let val = dev.read_sfr(sfr)?;
             let name = sfr_info(dev.info().family, sfr).map(|s| s.name);

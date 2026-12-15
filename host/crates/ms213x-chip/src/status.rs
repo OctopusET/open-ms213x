@@ -27,8 +27,8 @@ use ms213x_proto::regs::{
     XRAM_TELEMETRY_LEN, decode_telemetry_ext, decode_telemetry_mirror,
 };
 use ms213x_proto::video::{
-    HdmiTxStatus, MjpegStatus, OsdStatus, PictureControls, ScalerStatus, decode_hdmi_tx,
-    decode_mjpeg_block, decode_picture_controls, decode_scaler, decode_z6_osd,
+    HdmiTxStatus, MjpegStatus, OsdStatus, PictureControls, ScalerStatus, XRAM_V3_PATH_MODE,
+    decode_hdmi_tx, decode_mjpeg_block, decode_picture_controls, decode_scaler, decode_z6_osd,
     v3_video_clock_gated,
 };
 
@@ -304,10 +304,16 @@ impl<T: Transport> Device<T> {
                 // including S2_OUT_W/H and 0xF632/0xF633 mode flags), out_fmt, and OTG timing.
                 let f6_block = self.read_xdata(0xF610, 0x30)?;
                 let mut scaler = decode_scaler(ChipFamily::V3, 0xF610, &f6_block);
-                if let Some(ref mut s) = scaler
-                    && let Ok(f06c) = self.read_xdata_u8(REG_V3_PATH_FLAGS)
-                {
-                    s.apply_v3_path_flags(f06c);
+                if let Some(ref mut s) = scaler {
+                    if let Ok(f06c) = self.read_xdata_u8(REG_V3_PATH_FLAGS) {
+                        s.apply_v3_path_flags(f06c);
+                    }
+                    if self.info.open_cfg.is_some()
+                        && let Ok(pm) = self.read_xdata_u8(XRAM_V3_PATH_MODE)
+                        && pm != 0
+                    {
+                        s.apply_v3_path_mode(pm);
+                    }
                 }
                 let fc_block = self.read_xdata(0xFC80, 0x3A)?;
                 let picture = decode_picture_controls(ChipFamily::V3, 0xFC80, &fc_block);

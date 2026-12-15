@@ -104,12 +104,25 @@ impl HdmiRxRegs {
         }
     }
 
+    /// Effective TMDS-to-pixel clock bits per channel (`8` for DVI or YCbCr 4:2:2,
+    /// where TMDS clock stays 1x even for 10/12 bpc deep color).
+    pub const fn tmds_clock_bpc(&self) -> u8 {
+        let dvi_mode = ((self.pdec_sts >> 28) & 1) != 0;
+        let avi_y = ((self.pdec_avi_pb >> 5) & 0x03) as u8;
+        if dvi_mode || avi_y == 1 {
+            8
+        } else {
+            self.color_depth_bpc()
+        }
+    }
+
     /// Torn-read coherence check across redundant HDMI RX timing registers.
     ///
-    /// In deep-color modes (`> 8 bpc`), `MD_HTIMING1` (`0xE184`) runs on the TMDS clock while
-    /// `MD_HTIMING1_LL` (`0xE198`) runs on the divided pixel clock, so `h_act_1` scales by
-    /// `bpc / 8` (`*5/4` at 10 bpc, `*3/2` at 12 bpc, `*2` at 16 bpc) within `+-2` pixels to
-    /// allow for fractional TMDS clock rounding (e.g. `2400..2401` for `1920 @ 10 bpc`).
+    /// In deep-color RGB/4:4:4/4:2:0 modes (`> 8 bpc`), `MD_HTIMING1` (`0xE184`) runs on the TMDS
+    /// clock while `MD_HTIMING1_LL` (`0xE198`) runs on the divided pixel clock, so `h_act_1` scales
+    /// by `bpc / 8` (`*5/4` at 10 bpc, `*3/2` at 12 bpc, `*2` at 16 bpc) within `+-2` pixels to
+    /// allow for fractional TMDS clock rounding (e.g. `2400..2401` for `1920 @ 10 bpc`). In DVI or
+    /// YCbCr 4:2:2, the TMDS clock stays 1x.
     pub const fn timing_is_coherent(&self) -> bool {
         let h_act_1 = (self.md_htiming1 & 0xFFFF) as u16;
         let h_blk_1 = (self.md_htiming1 >> 16) as u16;
@@ -123,7 +136,7 @@ impl HdmiRxRegs {
         let v_act_val = (self.md_val & 0xFFFF) as u16;
         let v_tot_vtl = (self.md_vtl & 0xFFFF) as u16;
 
-        let h_act_coherent = match self.color_depth_bpc() {
+        let h_act_coherent = match self.tmds_clock_bpc() {
             10 => {
                 let expected = ((h_act_ll as u32) * 5 + 2) / 4;
                 (h_act_ll > 0 || h_act_1 == 0) && (h_act_1 as u32).abs_diff(expected) <= 2
@@ -578,11 +591,13 @@ pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
     let vsi = decode_vsi(regs.pdec_vsi_payload0);
 
     // 4:2:0 horizontal doubling: AVI color space Y==3 (or VM_CFG_CH_0_1 bit 15 without CH_2 bit 15).
+    // DVI mode carries no AVI/GCP metadata, so ignore AVI-only YCbCr 4:2:0 and pixel repetition.
     let vm_420 = ((regs.vm_cfg_ch_0_1 & 0x8000) != 0) && ((regs.vm_cfg_ch_2 & 0x8000) == 0);
-    let yuv420_doubled = avi.color_space == HdmiColorSpace::YCbCr420 || vm_420;
+    let yuv420_doubled = (!dvi_mode && avi.color_space == HdmiColorSpace::YCbCr420) || vm_420;
     let h_mul: u16 = if yuv420_doubled { 2 } else { 1 };
-    let pr_div: u16 = if !yuv420_doubled && avi.pixel_repetition > 0 {
-        u16::from(avi.pixel_repetition) + 1
+    let effective_pr = if dvi_mode { 0 } else { avi.pixel_repetition };
+    let pr_div: u16 = if !yuv420_doubled && effective_pr > 0 {
+        u16::from(effective_pr) + 1
     } else {
         1
     };
@@ -666,7 +681,7 @@ pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
             v_back_porch: v_bp,
             interlaced,
             yuv420_doubled,
-            pixel_repetition: avi.pixel_repetition,
+            pixel_repetition: effective_pr,
             h_freq_hz,
             v_freq_mhz,
             coherent: regs.timing_is_coherent(),
@@ -677,9 +692,9 @@ pub fn decode_hdmi_rx(regs: &HdmiRxRegs) -> HdmiRxStatus {
 
     let pixel_clock_hz = compute_pixel_clock_hz(
         tmds_clock_hz,
-        color_depth_bpc,
+        regs.tmds_clock_bpc(),
         yuv420_doubled,
-        avi.pixel_repetition,
+        effective_pr,
     );
 
     HdmiRxStatus {
@@ -1222,5 +1237,73 @@ mod tests {
         assert_eq!(st_3d.vsi.video_format, VsiVideoFormat::Stereo3d);
         assert_eq!(st_3d.vsi.structure_3d, Some(6));
         assert_eq!(st_3d.vsi.structure_3d_name(), Some("Top-and-Bottom"));
+    }
+
+    #[test]
+    fn ycbcr422_deep_color_and_dvi_keep_1x_tmds_clock_and_coherence() {
+        // 1080p60 YCbCr 4:2:2 with 10-bit/12-bit GCP: TMDS clock remains 148.5 MHz (1x)
+        // and md_htiming1 matches md_htiming1_ll without 5/4 or 3/2 scaling.
+        let base_422 = HdmiRxRegs {
+            src_detect: Some(0x01),
+            ckm_result: 0x0003_6301,
+            vm_cfg_ch_0_1: 0,
+            vm_cfg_ch_2: 0,
+            hdmi_sts: 0x5200_0752,
+            hdcp_sts: 0,
+            md_ht0: 0x1680_0000,
+            md_ht1: 2200u32 << 16,
+            md_vsc: 0,
+            md_vtc: 400_000,
+            md_val: 1080,
+            md_vtl: 1125,
+            md_sts: MD_STS_SYNC_VALID,
+            md_htiming1: (280u32 << 16) | 1920,
+            md_htiming2: (44u32 << 16) | 88,
+            md_vtiming1: (45u32 << 16) | 1080,
+            md_vtiming2: (5u32 << 16) | 4,
+            md_vtiming3: 36,
+            md_htiming1_ll: (280u32 << 16) | 1920,
+            md_htiming2_ll: (44u32 << 16) | 88,
+            pdec_sts: 0,
+            pdec_vsi_payload0: 0,
+            pdec_gcp_avmute: 0x0000_0050,
+            pdec_avi_hb: 0x00E5_0D02,
+            pdec_avi_pb: (1u32 << 5) | (16u32 << 24),
+        };
+
+        let st_10 = decode_hdmi_rx(&base_422);
+        assert_eq!(st_10.avi.color_space, HdmiColorSpace::YCbCr422);
+        assert_eq!(st_10.color_depth_bpc, 10);
+        assert_eq!(base_422.tmds_clock_bpc(), 8);
+        assert_eq!(st_10.pixel_clock_hz, st_10.tmds_clock_hz);
+        assert!(st_10.timing.unwrap().coherent);
+
+        let regs_12 = HdmiRxRegs {
+            hdmi_sts: 0x6200_0752,
+            pdec_gcp_avmute: 0x0000_0060,
+            ..base_422
+        };
+        let st_12 = decode_hdmi_rx(&regs_12);
+        assert_eq!(st_12.color_depth_bpc, 12);
+        assert_eq!(regs_12.tmds_clock_bpc(), 8);
+        assert_eq!(st_12.pixel_clock_hz, st_12.tmds_clock_hz);
+        assert!(st_12.timing.unwrap().coherent);
+
+        // DVI mode: ignore stale AVI 4:2:0 / PR and stale GCP deep color for TMDS scaling.
+        let regs_dvi = HdmiRxRegs {
+            pdec_sts: 1u32 << 28,
+            pdec_avi_hb: 1u32 << 24,
+            pdec_avi_pb: (3u32 << 5) | (97u32 << 24),
+            ..base_422
+        };
+        let st_dvi = decode_hdmi_rx(&regs_dvi);
+        assert!(st_dvi.dvi_mode);
+        assert_eq!(regs_dvi.tmds_clock_bpc(), 8);
+        assert_eq!(st_dvi.pixel_clock_hz, st_dvi.tmds_clock_hz);
+        let t_dvi = st_dvi.timing.unwrap();
+        assert!(!t_dvi.yuv420_doubled);
+        assert_eq!(t_dvi.pixel_repetition, 0);
+        assert_eq!(t_dvi.h_active, 1920);
+        assert!(t_dvi.coherent);
     }
 }

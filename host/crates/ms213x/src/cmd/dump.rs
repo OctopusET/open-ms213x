@@ -59,6 +59,14 @@ pub fn run(
             "--image-only cannot be combined with an explicit --len",
         ));
     }
+    if image_only && offset.is_some_and(|o| o != 0) {
+        return Err(CliError::usage(
+            "--image-only cannot be combined with a non-zero --offset",
+        ));
+    }
+    if len == Some(0) {
+        return Err(CliError::usage("--len must be greater than 0"));
+    }
     if exit_hid_only && !enter_hid_only {
         return Err(CliError::usage("--stay-in-recovery requires --recovery"));
     }

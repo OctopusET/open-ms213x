@@ -6419,6 +6419,7 @@ fn check_nvs_recovery_and_security(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         hid_if,
     ));
     sc.push(ctx.wait_nvs_idle());
+    sc.push(HostStep::snapshot("nvs_busy_pre"));
     sc.push(HostStep::hdmi_wait_cond(
         "nvs_busy_log0",
         WaitCond::new(move |_c, m| {
@@ -6441,6 +6442,13 @@ fn check_nvs_recovery_and_security(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         "g_f4_busy",
         hid_get(0x0301, hid_if, if numbered { 9 } else { 8 }),
     ));
+    sc.push(norm_spi_set(
+        "pinmux_busy",
+        [0xB6, 0xF0, 0x1F, 0xA5, 0, 0, 0, 0],
+    ));
+    sc.push(norm_spi_set("p3_busy", [0xC6, 0xB0, 0x5A, 0, 0, 0, 0, 0]));
+    sc.push(norm_spi_set("p3cfg_busy", [0xC6, 0xB1, 0xA5, 0, 0, 0, 0, 0]));
+    sc.push(HostStep::snapshot("nvs_busy_guards"));
     sc.push(HostStep::hdmi_wait_cond(
         "nvs_busy_log1",
         WaitCond::new(move |_c, m| {
@@ -6568,6 +6576,26 @@ fn check_nvs_recovery_and_security(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         return Err(EmuError::Assertion(format!(
             "{}: HID SPI commands touched SPI while nvs_state=BUSY ({log0} -> {log1})",
             ctx.target
+        )));
+    }
+    let pre_busy = res.snapshot("nvs_busy_pre")?;
+    let at_busy = res.snapshot("nvs_busy_guards")?;
+    if at_busy.x[0xF01F] != pre_busy.x[0xF01F] || at_busy.x[0xF01F] == 0xA5 {
+        return Err(EmuError::Assertion(format!(
+            "{}: REG_PIN_MUX mutated while nvs_state=BUSY (0x{:02X} -> 0x{:02X})",
+            ctx.target, pre_busy.x[0xF01F], at_busy.x[0xF01F]
+        )));
+    }
+    if at_busy.sfr[0xB0] != pre_busy.sfr[0xB0] || at_busy.sfr[0xB0] == 0x5A {
+        return Err(EmuError::Assertion(format!(
+            "{}: P3 mutated while nvs_state=BUSY (0x{:02X} -> 0x{:02X})",
+            ctx.target, pre_busy.sfr[0xB0], at_busy.sfr[0xB0]
+        )));
+    }
+    if at_busy.sfr[0xB1] != pre_busy.sfr[0xB1] || at_busy.sfr[0xB1] == 0xA5 {
+        return Err(EmuError::Assertion(format!(
+            "{}: P3_CFG mutated while nvs_state=BUSY (0x{:02X} -> 0x{:02X})",
+            ctx.target, pre_busy.sfr[0xB1], at_busy.sfr[0xB1]
         )));
     }
     if hid_cfg_reply(&res, "info_rec", true)?[5] != 3

@@ -342,10 +342,11 @@ where
     let mut bank_mismatches: usize = 0;
     let mut isr_banked_hits: usize = 0;
     let mut done_at: Option<u64> = None;
+    let audit_ea0 = opts.audit_ea0_and_banks && cpu.is_banked();
 
     for _ in 0..max_insns {
-        let pc = cpu.pc;
-        if opts.audit_ea0_and_banks && cpu.is_banked() {
+        if audit_ea0 {
+            let pc = cpu.pc;
             if !cpu.insvc.is_empty() && pc >= 0x8000 {
                 isr_banked_hits += 1;
             }
@@ -392,39 +393,42 @@ where
             break;
         }
 
-        if model.cold_reset_triggered.is_some()
-            && !model.wait_cold_reset
-            && model.idx >= script_len
-            && model.results.len() == script_len
+        if model.results.len() == script_len || (opts.wait_for_idle_ring && model.idx >= script_len)
         {
-            break;
-        }
-
-        let finished = if opts.wait_for_idle_ring {
-            model.idx >= script_len
-                && !model.has_active_transfer()
-                && model.wait_reenum_target.is_none()
+            if model.cold_reset_triggered.is_some()
                 && !model.wait_cold_reset
-                && model.evq.is_empty()
-                && !model.pending_nrdy
-                && (model.rega_c40c_gevntcount & 0xFFFC) == 0
-        } else {
-            model.results.len() == script_len
-                && !model.has_active_transfer()
-                && model.evq.is_empty()
-        };
+                && model.idx >= script_len
+                && model.results.len() == script_len
+            {
+                break;
+            }
 
-        if finished {
-            if let Some(t) = done_at {
-                // Never stop mid-EA=0 critical section (e.g. a 4-byte 0xE000 quartet).
-                let ea_enabled = (cpu.sfr[0xA8] & 0x80) != 0;
-                if cpu.icount >= t + opts.done_grace_insns
-                    && (ea_enabled || cpu.icount >= t + opts.done_grace_insns + 128)
-                {
-                    break;
-                }
+            let finished = if opts.wait_for_idle_ring {
+                model.idx >= script_len
+                    && !model.has_active_transfer()
+                    && model.wait_reenum_target.is_none()
+                    && !model.wait_cold_reset
+                    && model.evq.is_empty()
+                    && !model.pending_nrdy
+                    && (model.rega_c40c_gevntcount & 0xFFFC) == 0
             } else {
-                done_at = Some(cpu.icount);
+                model.results.len() == script_len
+                    && !model.has_active_transfer()
+                    && model.evq.is_empty()
+            };
+
+            if finished {
+                if let Some(t) = done_at {
+                    // Never stop mid-EA=0 critical section (e.g. a 4-byte 0xE000 quartet).
+                    let ea_enabled = (cpu.sfr[0xA8] & 0x80) != 0;
+                    if cpu.icount >= t + opts.done_grace_insns
+                        && (ea_enabled || cpu.icount >= t + opts.done_grace_insns + 128)
+                    {
+                        break;
+                    }
+                } else {
+                    done_at = Some(cpu.icount);
+                }
             }
         }
     }
@@ -774,7 +778,10 @@ fn snapshot_cut(cpu: &mut C51) -> BankCut {
     }
 }
 
-pub fn run_xcheck_banked_summary(args: &XcheckBankedArgs) -> Result<XcheckSummary, EmuError> {
+pub fn run_xcheck_banked_summary_buffered(
+    args: &XcheckBankedArgs,
+) -> Result<(XcheckSummary, Vec<String>), EmuError> {
+    let mut lines = Vec::new();
     let s51 =
         find_s51().ok_or_else(|| EmuError::Assertion("s51 / ucsim_51 not found in PATH".into()))?;
     let img = fs::read(&args.code).map_err(|source| EmuError::IoPath {
@@ -797,7 +804,10 @@ pub fn run_xcheck_banked_summary(args: &XcheckBankedArgs) -> Result<XcheckSummar
             cuts.push(snapshot_cut(&mut cpu));
         }
         if !cpu.irq_log.is_empty() {
-            println!("interrupt taken at {}, stopping the cut list", cpu.icount);
+            lines.push(format!(
+                "interrupt taken at {}, stopping the cut list",
+                cpu.icount
+            ));
             break;
         }
     }
@@ -806,12 +816,8 @@ pub fn run_xcheck_banked_summary(args: &XcheckBankedArgs) -> Result<XcheckSummar
         0x81, 0x82, 0x83, 0xD0, 0xE0, 0xF0, 0xA0, 0xA8, 0xB8, 0x88, 0x89,
     ];
 
-    let mut bad = 0usize;
     let total_pieces = cuts.len().saturating_sub(1);
-
-    for k in 0..total_pieces {
-        let c0 = &cuts[k];
-        let c1 = &cuts[k + 1];
+    for c0 in cuts.iter().take(total_pieces) {
         let hx = args.workdir.join(format!("flat{}.hex", c0.bank));
         if !hx.exists() {
             let mut flat = Vec::with_capacity(0x10000);
@@ -826,103 +832,162 @@ pub fn run_xcheck_banked_summary(args: &XcheckBankedArgs) -> Result<XcheckSummar
             flat.resize(0x10000, 0xFF);
             write_ihex_file(&flat, &hx)?;
         }
+    }
 
-        let mut cmds = String::with_capacity(16384);
-        cmds.push_str("fill xram 0 0xffff 0\nfill iram 0 0xff 0\n");
-        for a in (0..256).step_by(16) {
-            let _ = write!(cmds, "set mem iram 0x{a:02x}");
-            for v in &c0.ram[a..a + 16] {
-                let _ = write!(cmds, " 0x{v:02x}");
+    type PieceResult = Result<(bool, String), EmuError>;
+    let mut piece_results: Vec<Option<PieceResult>> = (0..total_pieces).map(|_| None).collect();
+    if total_pieces > 0 {
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(total_pieces)
+            .max(1);
+        let slot_mutexes: Vec<std::sync::Mutex<Option<PieceResult>>> =
+            (0..total_pieces).map(|_| std::sync::Mutex::new(None)).collect();
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let k = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if k >= total_pieces {
+                            break;
+                        }
+                        let c0 = &cuts[k];
+                        let c1 = &cuts[k + 1];
+                        let hx = args.workdir.join(format!("flat{}.hex", c0.bank));
+                        let res = (|| -> Result<(bool, String), EmuError> {
+                            let mut cmds = String::with_capacity(16384);
+                            cmds.push_str("fill xram 0 0xffff 0\nfill iram 0 0xff 0\n");
+                            for a in (0..256).step_by(16) {
+                                let _ = write!(cmds, "set mem iram 0x{a:02x}");
+                                for v in &c0.ram[a..a + 16] {
+                                    let _ = write!(cmds, " 0x{v:02x}");
+                                }
+                                cmds.push('\n');
+                            }
+                            for (a, &v) in c0.x.iter().enumerate() {
+                                if v != 0 {
+                                    let _ = writeln!(cmds, "set mem xram 0x{a:04x} 0x{v:02x}");
+                                }
+                            }
+                            for &a in &SFRS {
+                                let _ = writeln!(
+                                    cmds,
+                                    "set mem sfr 0x{a:02x} 0x{:02x}",
+                                    c0.sfr[usize::from(a)]
+                                );
+                            }
+                            let steps = c1.icount - c0.icount;
+                            let _ = writeln!(cmds, "pc 0x{:04x}", c0.pc);
+                            let _ = writeln!(cmds, "step {steps}");
+                            cmds.push_str(
+                                "info reg\ndump iram 0 0xff\ndump xram 0 0xffff\ndump sfr 0x80 0xff\nquit\n",
+                            );
+
+                            let mut child = Command::new(&s51)
+                                .arg("-b")
+                                .arg("-t")
+                                .arg("8052")
+                                .arg(&hx)
+                                .stdin(Stdio::piped())
+                                .stdout(Stdio::piped())
+                                .stderr(Stdio::piped())
+                                .spawn()?;
+
+                            if let Some(mut stdin) = child.stdin.take() {
+                                stdin.write_all(cmds.as_bytes())?;
+                            }
+                            let output = child.wait_with_output()?;
+                            let stdout = String::from_utf8_lossy(&output.stdout);
+                            let tail = stdout
+                                .rfind("F 0x")
+                                .map_or(stdout.as_ref(), |pos| &stdout[pos..]);
+
+                            let spc = parse_s51_pc(tail);
+                            let dumps = parse_s51_dumps(tail);
+
+                            let di = dumps
+                                .iram
+                                .iter()
+                                .enumerate()
+                                .filter(|&(a, v)| v.is_some_and(|b| c1.ram[a] != b))
+                                .count();
+                            let dx = dumps
+                                .xram
+                                .iter()
+                                .enumerate()
+                                .filter(|&(a, v)| v.is_some_and(|b| c1.x[a] != b))
+                                .count();
+
+                            let ok = spc == Some(c1.pc)
+                                && di == 0
+                                && dx == 0
+                                && dumps.iram_count == 128
+                                && dumps.xram_count == 65536;
+                            let spc_str = match spc {
+                                Some(v) => format!("{v:04X}"),
+                                None => "NONE".to_string(),
+                            };
+                            let line = format!(
+                                "piece {:2} bank {}  icount {:8}..{:8} ({:7} steps)  pc mine {:04X} s51 {}  iram diff {} of {}  xram diff {} of {}  {}",
+                                k,
+                                c0.bank,
+                                c0.icount,
+                                c1.icount,
+                                steps,
+                                c1.pc,
+                                spc_str,
+                                di,
+                                dumps.iram_count,
+                                dx,
+                                dumps.xram_count,
+                                if ok { "OK" } else { "DIFF" }
+                            );
+                            Ok((ok, line))
+                        })();
+                        if let Ok(mut slot) = slot_mutexes[k].lock() {
+                            *slot = Some(res);
+                        }
+                    }
+                });
             }
-            cmds.push('\n');
+        });
+        for (dst, mtx) in piece_results.iter_mut().zip(slot_mutexes) {
+            *dst = mtx.into_inner().ok().flatten();
         }
-        for (a, &v) in c0.x.iter().enumerate() {
-            if v != 0 {
-                let _ = writeln!(cmds, "set mem xram 0x{a:04x} 0x{v:02x}");
-            }
-        }
-        for &a in &SFRS {
-            let _ = writeln!(
-                cmds,
-                "set mem sfr 0x{a:02x} 0x{:02x}",
-                c0.sfr[usize::from(a)]
-            );
-        }
-        let steps = c1.icount - c0.icount;
-        let _ = writeln!(cmds, "pc 0x{:04x}", c0.pc);
-        let _ = writeln!(cmds, "step {steps}");
-        cmds.push_str("info reg\ndump iram 0 0xff\ndump xram 0 0xffff\ndump sfr 0x80 0xff\nquit\n");
+    }
 
-        let mut child = Command::new(&s51)
-            .arg("-b")
-            .arg("-t")
-            .arg("8052")
-            .arg(&hx)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-
-        let stdin_pipe = child.stdin.take();
-        let output = std::thread::scope(|s| -> std::io::Result<std::process::Output> {
-            let writer = s.spawn(move || -> std::io::Result<()> {
-                if let Some(mut stdin) = stdin_pipe {
-                    stdin.write_all(cmds.as_bytes())?;
-                }
-                Ok(())
-            });
-            let out = child.wait_with_output()?;
-            let _ = writer.join();
-            Ok(out)
-        })?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let tail = stdout
-            .rfind("F 0x")
-            .map_or(stdout.as_ref(), |pos| &stdout[pos..]);
-
-        let spc = parse_s51_pc(tail);
-        let (iram_map, xram_map) = parse_s51_dumps(tail);
-
-        let di = iram_map.iter().filter(|&(&a, &v)| c1.ram[a] != v).count();
-        let dx = xram_map.iter().filter(|&(&a, &v)| c1.x[a] != v).count();
-
-        let ok = spc == Some(c1.pc)
-            && di == 0
-            && dx == 0
-            && iram_map.len() == 128
-            && xram_map.len() == 65536;
+    let mut bad = 0usize;
+    for item in piece_results {
+        let (ok, line) = item.ok_or_else(|| EmuError::Assertion("missing xcheck piece".into()))??;
         if !ok {
             bad += 1;
         }
-        let spc_str = match spc {
-            Some(v) => format!("{v:04X}"),
-            None => "NONE".to_string(),
-        };
-        println!(
-            "piece {:2} bank {}  icount {:8}..{:8} ({:7} steps)  pc mine {:04X} s51 {}  iram diff {} of {}  xram diff {} of {}  {}",
-            k,
-            c0.bank,
-            c0.icount,
-            c1.icount,
-            steps,
-            c1.pc,
-            spc_str,
-            di,
-            iram_map.len(),
-            dx,
-            xram_map.len(),
-            if ok { "OK" } else { "DIFF" }
-        );
+        lines.push(line);
     }
 
     let bank_seq: String = cuts.iter().map(|c| c.bank.to_string()).collect();
-    println!("pieces {total_pieces}, differing {bad}, bank sequence {bank_seq}");
+    lines.push(format!(
+        "pieces {total_pieces}, differing {bad}, bank sequence {bank_seq}"
+    ));
 
-    Ok(XcheckSummary {
-        pieces: total_pieces,
-        differing: bad,
-        bank_seq,
-    })
+    Ok((
+        XcheckSummary {
+            pieces: total_pieces,
+            differing: bad,
+            bank_seq,
+        },
+        lines,
+    ))
+}
+
+pub fn run_xcheck_banked_summary(args: &XcheckBankedArgs) -> Result<XcheckSummary, EmuError> {
+    let (summary, lines) = run_xcheck_banked_summary_buffered(args)?;
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(summary)
 }
 
 pub fn run_xcheck_banked(args: &XcheckBankedArgs) -> Result<(), EmuError> {
@@ -953,28 +1018,50 @@ fn parse_s51_pc(text: &str) -> Option<u16> {
     None
 }
 
-fn parse_s51_dumps(text: &str) -> (BTreeMap<usize, u8>, BTreeMap<usize, u8>) {
-    let mut iram = BTreeMap::new();
-    let mut xram = BTreeMap::new();
+struct S51Dumps {
+    iram: [Option<u8>; 128],
+    iram_count: usize,
+    xram: Box<[Option<u8>; 65536]>,
+    xram_count: usize,
+}
+
+fn parse_s51_dumps(text: &str) -> S51Dumps {
+    let mut iram = [None; 128];
+    let mut iram_count = 0usize;
+    let mut xram: Box<[Option<u8>; 65536]> = vec![None; 65536]
+        .into_boxed_slice()
+        .try_into()
+        .expect("65536 elements");
+    let mut xram_count = 0usize;
+    let mut seen_dumps = 0u8;
     for line in text.lines() {
         let Some(rest) = line.strip_prefix("0x") else {
             continue;
         };
-        let addr_hex: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
-        if !(2..=4).contains(&addr_hex.len()) {
+        let hex_len = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_hexdigit())
+            .count();
+        if !(2..=4).contains(&hex_len) {
             continue;
         }
-        let after_addr = &rest[addr_hex.len()..];
+        let addr_hex = &rest[..hex_len];
+        let after_addr = &rest[hex_len..];
         let spaces = after_addr.bytes().take_while(|&b| b == b' ').count();
         if spaces < 10 {
             continue;
         }
-        let Ok(addr) = usize::from_str_radix(&addr_hex, 16) else {
+        let Ok(addr) = usize::from_str_radix(addr_hex, 16) else {
             continue;
         };
-        let is_iram = addr_hex.len() == 2;
-        if is_iram && addr >= 0x80 {
-            continue;
+        let is_iram = hex_len == 2;
+        if is_iram {
+            if addr >= 0x80 {
+                continue;
+            }
+            seen_dumps |= 1;
+        } else {
+            seen_dumps |= 2;
         }
         let data_part = &after_addr[spaces..];
         let mut idx = 0usize;
@@ -983,15 +1070,29 @@ fn parse_s51_dumps(text: &str) -> (BTreeMap<usize, u8>, BTreeMap<usize, u8>) {
                 break;
             }
             if let Ok(byte) = u8::from_str_radix(tok, 16) {
-                let target = if is_iram { &mut iram } else { &mut xram };
-                target.entry(addr + idx).or_insert(byte);
+                let slot = addr + idx;
+                if is_iram {
+                    if let Some(cell @ None) = iram.get_mut(slot) {
+                        *cell = Some(byte);
+                        iram_count += 1;
+                    }
+                } else if let Some(cell @ None) = xram.get_mut(slot) {
+                    *cell = Some(byte);
+                    xram_count += 1;
+                }
                 idx += 1;
             } else {
                 break;
             }
         }
     }
-    (iram, xram)
+    let _ = seen_dumps;
+    S51Dumps {
+        iram,
+        iram_count,
+        xram,
+        xram_count,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1696,11 +1797,8 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
         } else {
             "none".to_string()
         };
-        let bw_pairs: Vec<String> = cpu
-            .bank_writes
-            .iter()
-            .map(|(k, v)| format!("{k}: {v}"))
-            .collect();
+        let bw = cpu.bank_writes_map();
+        let bw_pairs: Vec<String> = bw.iter().map(|(k, v)| format!("{k}: {v}")).collect();
         println!(
             "banks: SFR FF writes {{{}}}, switches {}, banks selected {:?}, first switch at icount {}, switches before the main loop {}, duplicated window {}, thunks {}",
             bw_pairs.join(", "),
@@ -1891,7 +1989,7 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
             "written": written_vec,
             "status": bus.status_order,
             "irqs": cpu.irq_log.len(),
-            "bank_writes": cpu.bank_writes,
+            "bank_writes": cpu.bank_writes_map(),
             "bank_switches": bank_sw,
             "bank_switches_init": sw_at_loop,
             "banks": banks_vec,
@@ -2121,11 +2219,11 @@ mod tests {
 0x00          01 02 03 04 05 06 07 08 ........\n\
 0x0000          aa bb cc dd ........\n";
         assert_eq!(parse_s51_pc(dump), Some(0x02A0));
-        let (iram, xram) = parse_s51_dumps(dump);
-        assert_eq!(iram.get(&0), Some(&0x01));
-        assert_eq!(iram.get(&7), Some(&0x08));
-        assert_eq!(xram.get(&0), Some(&0xAA));
-        assert_eq!(xram.get(&3), Some(&0xDD));
+        let dumps = parse_s51_dumps(dump);
+        assert_eq!(dumps.iram[0], Some(0x01));
+        assert_eq!(dumps.iram[7], Some(0x08));
+        assert_eq!(dumps.xram[0], Some(0xAA));
+        assert_eq!(dumps.xram[3], Some(0xDD));
     }
 
     #[test]

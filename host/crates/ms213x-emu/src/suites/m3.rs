@@ -1239,6 +1239,9 @@ fn check6_7_8_uac_and_acr_aupll(
         HostStep::hdmi_acr(0x80, 0x01, 297_000, 12288, N_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_nchg_same_rate"),
+        HostStep::hdmi_acr(0x80, 0x01, 297_000, 12288, N_ONLY),
+        HostStep::wait(100_000),
+        HostStep::snapshot("h_nchg_unchanged"),
         HostStep::hdmi_acr(0x80, 0x01, 0, 6144, CTS_ONLY),
         HostStep::wait(40_000),
         HostStep::snapshot("h_cts_zero"),
@@ -1388,13 +1391,19 @@ fn check6_7_8_uac_and_acr_aupll(
             && (get_le32(&res_h.snapshot("h_nchg_same_rate")?.x[..], 0xEF80) & N_ONLY) == 0,
         "8G nchg regs mismatch"
     );
+    ensure!(
+        win_cnt(&mh.aud_fifo_reset_ics, "h_nchg_same_rate", "h_nchg_unchanged")? == 0
+            && win_cnt(&mh.fc10_write_ics, "h_nchg_same_rate", "h_nchg_unchanged")? == 0
+            && (get_le32(&res_h.snapshot("h_nchg_unchanged")?.x[..], 0xEF80) & N_ONLY) == 0,
+        "8G unchanged N spurious AFIFO/FC10 reset"
+    );
 
     ensure!(
-        win_cnt(&mh.aud_fifo_reset_ics, "h_nchg_same_rate", "h_cts_zero")? == 1,
+        win_cnt(&mh.aud_fifo_reset_ics, "h_nchg_unchanged", "h_cts_zero")? == 1,
         "8G cts0 fifo reset"
     );
     ensure!(
-        win_cnt(&mh.fc10_write_ics, "h_nchg_same_rate", "h_cts_zero")? == 1,
+        win_cnt(&mh.fc10_write_ics, "h_nchg_unchanged", "h_cts_zero")? == 1,
         "8G cts0 fc10"
     );
     let xz = &res_h.snapshot("h_cts_zero")?.x[..];
@@ -2141,6 +2150,10 @@ fn check15_edid_filter_fuzz_regressions(
         .get("_edid_fsm_state")
         .ok_or_else(|| EmuError::Assertion("missing _edid_fsm_state".into()))?
         as usize;
+    let sink_caps_addr = *syms
+        .get("_sink_caps")
+        .ok_or_else(|| EmuError::Assertion("missing _sink_caps".into()))?
+        as usize;
     let rst_path = super::variant_sibling(map_path, "edid_filter.rst");
     let rst_text = fs::read_to_string(&rst_path).map_err(|source| EmuError::IoPath {
         path: rst_path,
@@ -2309,6 +2322,21 @@ fn check15_edid_filter_fuzz_regressions(
     pay_narrow_hb.extend_from_slice(&b0_nhb);
     pay_narrow_hb.extend_from_slice(&c_nhb);
 
+    // M3: HF-VSDB only (no HDMI 1.4b VSDB) -> ef_has_hdmi stays 0, sink_caps.is_hdmi == 0
+    let mut c_hf_only = [0u8; 128];
+    c_hf_only[0..4].copy_from_slice(&[0x02, 0x03, 0x00, 0xF1]);
+    let hf_only_body: [u8; 10] = [0x41, 16, 0x67, 0xD8, 0x5D, 0xC4, 0x01, 0x78, 0x80, 0x00];
+    c_hf_only[4..4 + hf_only_body.len()].copy_from_slice(&hf_only_body);
+    c_hf_only[2] = (4 + hf_only_body.len()) as u8;
+    let pay_hf_vsdb_only = mk_256(c_hf_only);
+
+    // M3: DVI monitor (128B, ext_count=0, no CTA) -> sink_caps.is_hdmi == 0, valid synthesized 256B CTA
+    let pay_dvi_no_cta = build_base_edid_block0(BaseEdidParams {
+        ext_count: 0,
+        ..BaseEdidParams::default()
+    })
+    .to_vec();
+
     for (label, payload) in [
         ("fuzz_exploit_oob", pay_exploit_oob),
         ("fuzz_dtd0_nz", pay_dtd0_nz),
@@ -2317,6 +2345,8 @@ fn check15_edid_filter_fuzz_regressions(
         ("fuzz_dirty_650", pay_dirty_650),
         ("fuzz_uw_3440", pay_uw_3440),
         ("fuzz_narrow_hb", pay_narrow_hb),
+        ("fuzz_hf_vsdb_only", pay_hf_vsdb_only),
+        ("fuzz_dvi_no_cta", pay_dvi_no_cta),
     ] {
         let script = vec![
             HostStep::control_in("dev", gd(1, 0, 18, 0)),
@@ -2390,6 +2420,22 @@ fn check15_edid_filter_fuzz_regressions(
             let hb = u16::from(out_edid[cta_dtd_ofs + 3])
                 | (u16::from(out_edid[cta_dtd_ofs + 4] & 0x0F) << 8);
             ensure!(hb == 110, "fuzz_narrow_hb CTA DTD hblank={hb}, want 110");
+        }
+        if label == "fuzz_hf_vsdb_only" || label == "fuzz_dvi_no_cta" {
+            let xs = &res.snapshot(label)?.x[..];
+            ensure!(
+                xs[sink_caps_addr] == 0,
+                "{label}: sink_caps.is_hdmi={}, want 0",
+                xs[sink_caps_addr]
+            );
+            ensure!(
+                !ed_out.contains("HDMI Forum"),
+                "{label}: HF-VSDB leaked into output"
+            );
+            ensure!(
+                ed_out.contains("CEA-861") || ed_out.contains("CTA-861"),
+                "{label}: missing synthesized CTA extension"
+            );
         }
     }
 

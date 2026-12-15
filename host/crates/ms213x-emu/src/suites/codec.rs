@@ -546,7 +546,7 @@ fn test_recovery_isolation(
         (s.bus_transitions, s.writes.len())
     };
     let reg0 = model.audio_reg_writes.len();
-    let bw0 = cpu.bank_writes.clone();
+    let bw0 = cpu.bank_counts;
 
     for _ in 0..25 {
         run_poll_tick(&mut cpu, &mut model, None, 2_000)?;
@@ -569,10 +569,11 @@ fn test_recovery_isolation(
         "HID-only mode wrote 0xD280..0xD2A6 during poll",
     )?;
     ensure(
-        cpu.bank_writes == bw0,
+        cpu.bank_counts == bw0,
         format!(
             "HID-only poll switched banks: {:?} -> {:?}",
-            bw0, cpu.bank_writes
+            bw0,
+            cpu.bank_writes_map()
         ),
     )?;
     ensure(

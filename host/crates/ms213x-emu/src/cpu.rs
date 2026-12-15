@@ -92,6 +92,7 @@ impl Bus for PlainBus {}
 #[derive(Debug, Clone)]
 pub struct C51 {
     code_buf: Vec<u8>,
+    page_bases: [usize; 2],
     bank_count: usize,
     banked: bool,
     pub ram: [u8; 256],
@@ -102,7 +103,7 @@ pub struct C51 {
     pub cyc: u64,
     pub icount: u64,
     pub bank: u8,
-    pub bank_writes: BTreeMap<u8, u64>,
+    pub bank_counts: [u64; 256],
     pub insvc: Vec<u8>,
     pub irq_log: Vec<(u64, u8, u16)>,
     pub timer_div: u64,
@@ -114,7 +115,8 @@ impl C51 {
         let banked = code.len() > 0x10000;
         let (code_buf, bank_count) = if banked {
             let banks_n = (code.len() - 0x8000).div_ceil(0x8000);
-            let mut buf = vec![0xFFu8; (banks_n + 1) * 0x8000];
+            // Extra trailing 32 KiB 0xFF page acts as an out-of-range bank sentinel.
+            let mut buf = vec![0xFFu8; (banks_n + 2) * 0x8000];
             buf[..code.len()].copy_from_slice(code);
             (buf, banks_n)
         } else {
@@ -133,6 +135,7 @@ impl C51 {
 
         Self {
             code_buf,
+            page_bases: [0, 0x8000],
             bank_count,
             banked,
             ram: [0u8; 256],
@@ -143,12 +146,22 @@ impl C51 {
             cyc: 0,
             icount: 0,
             bank: 0,
-            bank_writes: BTreeMap::new(),
+            bank_counts: [0u64; 256],
             insvc: Vec::new(),
             irq_log: Vec::new(),
             timer_div: 1,
             movx_ri: 0,
         }
+    }
+
+    pub fn bank_writes_map(&self) -> BTreeMap<u8, u64> {
+        let mut out = BTreeMap::new();
+        for (idx, &cnt) in self.bank_counts.iter().enumerate() {
+            if cnt > 0 {
+                out.insert(idx as u8, cnt);
+            }
+        }
+        out
     }
 
     #[inline]
@@ -169,20 +182,20 @@ impl C51 {
         self.code_buf[start..start + 0x8000].try_into().ok()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn read_code(&self, addr: u16) -> u8 {
-        let off = if addr < 0x8000 || !self.banked {
-            usize::from(addr)
-        } else {
-            ((usize::from(self.bank) + 1) << 15) | usize::from(addr & 0x7FFF)
-        };
-        self.code_buf.get(off).copied().unwrap_or(0xFF)
+        let off = self.page_bases[usize::from(addr >> 15)] | usize::from(addr & 0x7FFF);
+        self.code_buf[off]
     }
 
     #[inline]
     pub fn set_bank(&mut self, v: u8) {
-        *self.bank_writes.entry(v).or_insert(0) += 1;
+        self.bank_counts[usize::from(v)] += 1;
         self.bank = v;
+        if self.banked {
+            let idx = (usize::from(v) + 1).min(self.bank_count + 1);
+            self.page_bases[1] = idx << 15;
+        }
     }
 
     #[inline]
@@ -458,6 +471,7 @@ impl C51 {
         }
     }
 
+    #[inline]
     pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<(), EmuError> {
         let pc = self.pc;
         self.cur_pc = pc;
@@ -1071,8 +1085,11 @@ mod tests {
         assert_eq!(cpu.bank, 0);
         assert_eq!(cpu.sfr[0xE0], 0xB0);
         assert_eq!(cpu.lin(0x8000), 0x08000);
-        assert_eq!(cpu.bank_writes.get(&1), Some(&1));
-        assert_eq!(cpu.bank_writes.get(&0), Some(&1));
+        assert_eq!(cpu.bank_counts[1], 1);
+        assert_eq!(cpu.bank_counts[0], 1);
+        let bw = cpu.bank_writes_map();
+        assert_eq!(bw.get(&1), Some(&1));
+        assert_eq!(bw.get(&0), Some(&1));
     }
 
     #[test]
@@ -1111,5 +1128,35 @@ mod tests {
             cpu.step(&mut bus),
             Err(EmuError::UndefinedOpcode { pc: 0 })
         ));
+    }
+
+    #[test]
+    fn out_of_range_bank_reads_0xff_sentinel_and_flat_stays_unbanked() {
+        let mut img = vec![0x00u8; 0x18000];
+        // MOV 0xFF, #5 (out-of-range bank); MOV DPTR, #0x8000; CLR A; MOVC A, @A+DPTR
+        let code: &[u8] = &[0x75, 0xFF, 0x05, 0x90, 0x80, 0x00, 0xE4, 0x93];
+        img[..code.len()].copy_from_slice(code);
+        img[0x08000] = 0x11;
+        img[0x10000] = 0x22;
+
+        let mut cpu = C51::new(&img);
+        let mut bus = PlainBus;
+        for _ in 0..4 {
+            cpu.step(&mut bus).unwrap();
+        }
+        assert_eq!(cpu.bank, 5);
+        assert_eq!(cpu.sfr[0xE0], 0xFF);
+        assert_eq!(cpu.bank_counts[5], 1);
+
+        // Flat <= 64 KiB ignores SFR 0xFF banking for code fetches.
+        let mut flat = vec![0x00u8; 0x10000];
+        flat[..code.len()].copy_from_slice(code);
+        flat[0x8000] = 0x77;
+        let mut flat_cpu = C51::new(&flat);
+        assert!(!flat_cpu.is_banked());
+        for _ in 0..4 {
+            flat_cpu.step(&mut bus).unwrap();
+        }
+        assert_eq!(flat_cpu.sfr[0xE0], 0x77);
     }
 }

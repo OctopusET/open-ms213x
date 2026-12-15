@@ -1366,10 +1366,10 @@ fn stress_s_hid_concurrency(
             &res.model.p2_writes_post_ea1[..res.model.p2_writes_post_ea1.len().min(8)]
         )));
     }
-    if v3 && (!res.cpu.bank_writes.contains_key(&0) || !res.cpu.bank_writes.contains_key(&1)) {
+    if v3 && (res.cpu.bank_counts[0] == 0 || res.cpu.bank_counts[1] == 0) {
         return Err(EmuError::Assertion(format!(
             "{target} expected both banks 0 and 1 active: {:?}",
-            res.cpu.bank_writes
+            res.cpu.bank_writes_map()
         )));
     }
 

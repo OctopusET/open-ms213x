@@ -22,7 +22,7 @@ use crate::fixtures::{
 use crate::periph::{ChipModel, ChipModelConfig, HostStep, StepOutcome, WaitCond};
 use crate::runner::{
     ProfileOptions, XcheckBankedArgs, host_s_script_for_hid, run_flash_profile, run_profile,
-    run_profile_s, run_profile_with_hook, run_xcheck_banked_summary,
+    run_profile_s, run_profile_with_hook, run_xcheck_banked_summary_buffered,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -1039,7 +1039,7 @@ fn check3_hid_safety_and_v3_commands(
     Ok(())
 }
 
-fn check4_xcheck_banked(code_path: &Path, target: &str) -> Result<(), EmuError> {
+fn check4_xcheck_banked(code_path: &Path, target: &str) -> Result<Vec<String>, EmuError> {
     let parent = code_path.parent().unwrap_or_else(|| Path::new("."));
     let wd = parent.join(format!(".xcheck_m5_{}_{}", target, std::process::id()));
     fs::create_dir_all(&wd).map_err(|source| EmuError::IoPath {
@@ -1052,7 +1052,7 @@ fn check4_xcheck_banked(code_path: &Path, target: &str) -> Result<(), EmuError> 
         pieces: 10,
         workdir: wd.clone(),
     };
-    let res = run_xcheck_banked_summary(&args);
+    let res = run_xcheck_banked_summary_buffered(&args);
 
     if let Ok(entries) = fs::read_dir(&wd) {
         for ent in entries.flatten() {
@@ -1064,7 +1064,7 @@ fn check4_xcheck_banked(code_path: &Path, target: &str) -> Result<(), EmuError> 
     }
     let _ = fs::remove_dir(&wd);
 
-    let summary = res?;
+    let (summary, mut lines) = res?;
     ensure(
         summary.pieces >= 6 && summary.differing == 0,
         format!(
@@ -1073,11 +1073,11 @@ fn check4_xcheck_banked(code_path: &Path, target: &str) -> Result<(), EmuError> 
         ),
     )?;
 
-    println!(
+    lines.push(format!(
         "PASS M5 Check 4 ({target} xcheck_banked emu vs s51): pieces={}, differing={}, seq={}",
         summary.pieces, summary.differing, summary.bank_seq
-    );
-    Ok(())
+    ));
+    Ok(lines)
 }
 
 fn check5_trampoline_irq_stress(
@@ -4335,6 +4335,15 @@ fn check12_s_bringup_regressions(
             && x4k_on[0xFE03] == 0x01,
         "mj_4k60_on mismatch",
     )?;
+    ensure(
+        (x4k_on[0xF5C0] & 0x01) == 0x01
+            && x4k_on[0xF5C2] == 0x20
+            && (x4k_on[0xF5C1] & 0x1F) != 0,
+        format!(
+            "mj_4k60_on SDRAM PHY state: F5C0=0x{:02X} F5C1=0x{:02X} F5C2=0x{:02X}",
+            x4k_on[0xF5C0], x4k_on[0xF5C1], x4k_on[0xF5C2]
+        ),
+    )?;
     for off_tag in ["mj_4k60_off", "mj_1440p_off"] {
         let xoff = &res_mj.snapshot(off_tag)?.x[..];
         ensure(
@@ -4374,6 +4383,15 @@ fn check12_s_bringup_regressions(
             && (x14_on[0xF00E] & 0x0C) == 0x0C,
         "mj_1440p_on mismatch",
     )?;
+    ensure(
+        (x14_on[0xF5C0] & 0x01) == 0x01
+            && x14_on[0xF5C2] == 0x20
+            && (x14_on[0xF5C1] & 0x1F) != 0,
+        format!(
+            "mj_1440p_on post-park SDRAM PHY state: F5C0=0x{:02X} F5C1=0x{:02X} F5C2=0x{:02X}",
+            x14_on[0xF5C0], x14_on[0xF5C1], x14_on[0xF5C2]
+        ),
+    )?;
     let xy_on = &res_mj.snapshot("yuy2_post_mj_on")?.x[..];
     ensure(
         xy_on[vrun_addr] == 1
@@ -4386,6 +4404,15 @@ fn check12_s_bringup_regressions(
             && (xy_on[0xD1C0] & 0x07) == 0x00
             && (xy_on[0xF00E] & 0x0C) == 0x0C,
         "yuy2_post_mj_on mismatch",
+    )?;
+    ensure(
+        (xy_on[0xF5C0] & 0x01) == 0x01
+            && xy_on[0xF5C2] == 0x20
+            && (xy_on[0xF5C1] & 0x1F) != 0,
+        format!(
+            "yuy2_post_mj_on post-park SDRAM PHY state: F5C0=0x{:02X} F5C1=0x{:02X} F5C2=0x{:02X}",
+            xy_on[0xF5C0], xy_on[0xF5C1], xy_on[0xF5C2]
+        ),
     )?;
 
     let script_hs = vec![
@@ -4427,6 +4454,360 @@ H1(zeroTRB/haltPark/0_PHY)+H4(F050=0)+M1(VEHC=0x11)+M3(COMMIT)+M4(unarmed={})=OK
     Ok(())
 }
 
+fn check13_m1_m2_regressions(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let sig_addr = sym_addr(syms, "_signal_present")?;
+    let rx_st_addr = sym_addr(syms, "_rx_state")?;
+    let rx_info_addr = sym_addr(syms, "_rx_info")?;
+    let in_timing_addr = sym_addr(syms, "_in_timing")?;
+    let vrun_addr = sym_addr(syms, "_video_running")?;
+    let vs_dirty_addr = sym_addr(syms, "_vs_dirty")?;
+    let is_locked = is_locked_cond(sig_addr, rx_st_addr);
+    let is_unplugged =
+        WaitCond::new(move |c, _| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+    let is_restarted = WaitCond::new(move |c, _| {
+        c.x[vrun_addr] == 1 && c.x[vs_dirty_addr] == 0 && (c.x[0xFCB9] & 1) == 0
+    });
+    let ep83_clr_halt: [u8; 8] = [0x02, 0x01, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00];
+
+    let hdmi_spec = |name: &str| {
+        crate::fixtures::hdmi_mode(name)
+            .ok_or_else(|| EmuError::Assertion(format!("missing hdmi fixture {name}")))
+    };
+
+    // R1.1: 1080p120 (297 MHz, 120 Hz) and 720p120 (148.5 MHz, 120 Hz) -> YUYV FRC
+    let mode_1080p120 = hdmi_spec("1080p60_rgb")?.with_overrides(
+        true,
+        &[(0xE09C, 0x0002_C602), (0xE148, 0x0B1C_0000)],
+    );
+    let mode_720p120 = hdmi_spec("720p60_hdmi")?.with_overrides(
+        true,
+        &[(0xE09C, 0x0002_6302), (0xE148, 0x10AA_0000)],
+    );
+    // R2.2: YCbCr422 with nonzero GCP deep-color depth (CD=5 -> 10b)
+    let mode_y422_10b = hdmi_spec("1080p60_rgb")?.with_overrides(
+        true,
+        &[
+            (0xE0BC, 0x5000_0300),
+            (0xE380, 0x0000_0050),
+            (0xE3A4, 0x1000_A820),
+        ],
+    );
+
+    let script_r1 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::ep7_in(400_000),
+        // R1.1a: 1080p120 -> 1080p60 / 720p60 YUYV
+        HostStep::hdmi_raw_mode("m_1080p120", mode_1080p120),
+        HostStep::hdmi_wait_cond("lock_1080p120", is_locked.clone(), 3_000_000),
+        step_uvc_set("c_1080p120_1080", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
+        HostStep::hdmi_wait_cond("w_1080p120_1080", is_restarted.clone(), 2_500_000),
+        HostStep::snapshot("r11_1080p120_1080"),
+        step_uvc_set("c_1080p120_720", 2, 0, 1, &make_vs_probe_q(1, 2, 166666, 0)),
+        HostStep::hdmi_wait_cond("w_1080p120_720", is_restarted.clone(), 2_500_000),
+        HostStep::snapshot("r11_1080p120_720"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_1080p120", is_unplugged.clone(), 1_500_000),
+        // R1.1b: 720p120 -> 720p60 YUYV
+        HostStep::hdmi_raw_mode("m_720p120", mode_720p120),
+        HostStep::hdmi_wait_cond("lock_720p120", is_locked.clone(), 3_000_000),
+        step_uvc_set("c_720p120_720", 2, 0, 1, &make_vs_probe_q(1, 2, 166666, 0)),
+        HostStep::hdmi_wait_cond("w_720p120_720", is_restarted.clone(), 2_500_000),
+        HostStep::snapshot("r11_720p120_720"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_720p120", is_unplugged.clone(), 1_500_000),
+        // R2.2: YCbCr422 with nonzero GCP CD on S-series
+        HostStep::hdmi_raw_mode("m_y422_10b", mode_y422_10b),
+        HostStep::hdmi_wait_cond("lock_y422", is_locked.clone(), 3_000_000),
+        HostStep::snapshot("r22_y422"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_y422", is_unplugged.clone(), 1_500_000),
+        // R2.1: RX_IRQ_PKT_N_CHG with unchanged N -> 0 spurious AFIFO resets
+        HostStep::hdmi_acr(0x80, 0x01, 148_500, 6144, 0),
+        HostStep::hdmi_mode("1080p60_rgb", false),
+        HostStep::hdmi_wait_cond("lock_r21", is_locked.clone(), 3_000_000),
+        HostStep::wait(120_000),
+        HostStep::snapshot("r21_pre"),
+        HostStep::hdmi_acr(0x80, 0x01, 148_500, 6144, 1 << 23),
+        HostStep::wait(120_000),
+        HostStep::snapshot("r21_post"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_r21", is_unplugged.clone(), 1_500_000),
+        // R1.2 & R1.3: YUY2 -> 4K60 MJPEG -> NV12 -> NV12 -> YUY2 -> stop/park & OTG off
+        HostStep::hdmi_mode("4k60_y420", false),
+        HostStep::hdmi_wait_cond("lock_4k", is_locked, 3_000_000),
+        step_uvc_set("c_r12_yuy2", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
+        HostStep::hdmi_wait_cond("w_r12_yuy2", is_restarted.clone(), 2_500_000),
+        HostStep::snapshot("r12_yuy2"),
+        step_uvc_set("c_r12_4k60mj", 2, 0, 1, &make_vs_probe_q(2, 7, 166666, 0)),
+        HostStep::hdmi_wait_cond("w_r12_4k60mj", is_restarted.clone(), 2_500_000),
+        HostStep::snapshot("r12_4k60mj"),
+        step_uvc_set("c_r13_nv12_a", 2, 0, 1, &make_vs_probe_q(3, 1, 166666, 0)),
+        HostStep::hdmi_wait_cond("w_r13_nv12_a", is_restarted.clone(), 2_500_000),
+        HostStep::snapshot("r13_nv12_a"),
+        step_uvc_set("c_r13_nv12_b", 2, 0, 1, &make_vs_probe_q(3, 2, 166666, 0)),
+        HostStep::hdmi_wait_cond("w_r13_nv12_b", is_restarted.clone(), 2_500_000),
+        HostStep::snapshot("r13_nv12_b"),
+        step_uvc_set("c_r13_yuy2", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
+        HostStep::hdmi_wait_cond("w_r13_yuy2", is_restarted, 2_500_000),
+        HostStep::snapshot("r13_yuy2"),
+        HostStep::control_in("r13_stop", ep83_clr_halt),
+        HostStep::wait(150_000),
+        HostStep::snapshot("r13_parked"),
+        // Unplug while parked (OTG clocks off) to exercise s_otg_strobe_wait skip
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_r13", is_unplugged, 1_500_000),
+        HostStep::snapshot("r13_unplugged_parked"),
+    ];
+
+    let mut opts = ProfileOptions::v3(4);
+    opts.cfg.track_xdata_writes = true;
+    opts.max_insns = Some(48_000_000);
+    let res = run_profile(code, flash_bytes, script_r1, opts)?;
+    let m = &res.model;
+
+    // R1.1 assertions
+    for (tag, exp_s1w, exp_s2out, exp_f007_68, exp_f06c) in [
+        ("r11_1080p120_1080", 960u16, 1920u16, 0x28u8, 0x04u8),
+        ("r11_1080p120_720", 960, 1280, 0x28, 0x04),
+        ("r11_720p120_720", 1280, 1280, 0x08, 0x06),
+    ] {
+        let x = &res.snapshot(tag)?.x[..];
+        ensure(
+            x[0x1F00] == 0x01
+                && (x[0xF007] & 0x68) == exp_f007_68
+                && x[0xF06C] == exp_f06c
+                && r16(x, 0xF610) == exp_s1w
+                && r16(x, 0xF614) == exp_s1w
+                && r16(x, 0xF624) == exp_s2out
+                && (x[0xF581] & 0x2B) == 0x2B
+                && (x[0xF58B] & 0xA0) == 0xA0
+                && x[0xF5BF] == 0x00,
+            format!(
+                "{tag}: pm=0x{:02X} F007=0x{:02X} F06C=0x{:02X} sc1={}->{} sc2_out={} F581=0x{:02X} F58B=0x{:02X}",
+                x[0x1F00],
+                x[0xF007],
+                x[0xF06C],
+                r16(x, 0xF610),
+                r16(x, 0xF614),
+                r16(x, 0xF624),
+                x[0xF581],
+                x[0xF58B]
+            ),
+        )?;
+    }
+
+    // R2.2 assertions
+    let xy422 = &res.snapshot("r22_y422")?.x[..];
+    let pclk_y422 = r16(xy422, in_timing_addr + 9);
+    ensure(
+        xy422[sig_addr] == 1
+            && xy422[rx_info_addr + 7] == 1
+            && xy422[rx_info_addr + 8] == 0
+            && (14845..=14860).contains(&pclk_y422),
+        format!(
+            "R2.2 S YCbCr422 mismatch: sig={} cs={} cd={} pclk={pclk_y422}",
+            xy422[sig_addr],
+            xy422[rx_info_addr + 7],
+            xy422[rx_info_addr + 8]
+        ),
+    )?;
+
+    // R2.1 assertions
+    let r21_lo = res.snapshot("r21_pre")?.ic;
+    let r21_hi = res.snapshot("r21_post")?.ic;
+    let r21_resets = m
+        .aud_fifo_reset_ics
+        .iter()
+        .filter(|&&ic| ic > r21_lo && ic <= r21_hi)
+        .count();
+    ensure(
+        r21_resets == 0,
+        format!("R2.1 unchanged N produced {r21_resets} spurious AFIFO resets"),
+    )?;
+
+    // R1.2 assertions
+    ensure(
+        m.dwc3_sblk_flush_violations == 0
+            && m.sdram_win_bad_writes.is_empty()
+            && m.sdram_win_f008_violations.is_empty()
+            && m.sdram_win_cap_violations.is_empty(),
+        format!(
+            "R1.2/R1.3 HW invariants violated: sblk={} bad={} f008={} cap={}",
+            m.dwc3_sblk_flush_violations,
+            m.sdram_win_bad_writes.len(),
+            m.sdram_win_f008_violations.len(),
+            m.sdram_win_cap_violations.len()
+        ),
+    )?;
+    let r12_lo = res.snapshot("r12_yuy2")?.ic;
+    let r12_hi = res.snapshot("r12_4k60mj")?.ic;
+    let r12_writes: Vec<(u64, u16, u8)> = m
+        .xdata_writes
+        .iter()
+        .copied()
+        .filter(|&(ic, _, _)| ic > r12_lo && ic <= r12_hi)
+        .collect();
+    let idx_en = r12_writes
+        .iter()
+        .rposition(|&(_, a, v)| a == 0xF720 && v == 0x89)
+        .ok_or_else(|| EmuError::Assertion("R1.2 missing F720=0x89 after 4K60 MJ switch".into()))?;
+    let mut flush_step = 0u8;
+    for &(_, a, v) in &r12_writes[..idx_en] {
+        match (flush_step, a, v) {
+            (0, 0xF72A, 0x80) => flush_step = 1,
+            (1, 0xF720, 0x80) => flush_step = 2,
+            (2, 0xF72A, 0x00) => flush_step = 3,
+            _ => {}
+        }
+    }
+    ensure(
+        flush_step == 3,
+        format!("R1.2 missing SBLK flush sequence before F720=0x89 (stage {flush_step})"),
+    )?;
+    let idx_rearm = r12_writes
+        .iter()
+        .rposition(|&(_, a, v)| a == 0xF861 && (v & 0x01) != 0)
+        .ok_or_else(|| EmuError::Assertion("R1.2 missing 0xF861 arm for 4K60 MJPG".into()))?;
+    let idx_f04c = r12_writes
+        .iter()
+        .rposition(|&(_, a, v)| a == 0xF04C && (v & 0x01) != 0)
+        .ok_or_else(|| EmuError::Assertion("R1.2 missing 0xF04C|=0x01 for 4K60 MJPG".into()))?;
+    ensure(
+        idx_rearm < idx_f04c,
+        "R1.2 0xF860 rearm occurred after 0xF04C|=0x01",
+    )?;
+    let x_mj4k = &res.snapshot("r12_4k60mj")?.x[..];
+    ensure(
+        x_mj4k[0x1F00] == 0x28
+            && (x_mj4k[0xF008] & 0x04) == 0x04
+            && (x_mj4k[0xF5C0] & 0x01) == 0x01
+            && x_mj4k[0xF5C2] == 0x20
+            && (x_mj4k[0xF5C1] & 0x1F) != 0,
+        format!(
+            "R1.2 4K60 MJPG end state: pm=0x{:02X} F008=0x{:02X} F5C0=0x{:02X} F5C1=0x{:02X} F5C2=0x{:02X}",
+            x_mj4k[0x1F00],
+            x_mj4k[0xF008],
+            x_mj4k[0xF5C0],
+            x_mj4k[0xF5C1],
+            x_mj4k[0xF5C2]
+        ),
+    )?;
+
+    // R1.3 assertions
+    let x_nva = &res.snapshot("r13_nv12_a")?.x[..];
+    let x_nvb = &res.snapshot("r13_nv12_b")?.x[..];
+    ensure(
+        x_nva[0xF5BF] == 0x07 && x_nvb[0xF5BF] == 0x07,
+        "R1.3 NV12 rapid switch did not arm dual-buf 0xF5BF=0x07",
+    )?;
+    let x_y2 = &res.snapshot("r13_yuy2")?.x[..];
+    ensure(
+        x_y2[0xF5BF] == 0x00
+            && (x_y2[0xF861] & 0x2B) == 0x00
+            && (x_y2[0xFE81] & 0x2B) == 0x00,
+        "R1.3 NV12 -> YUY2 leaked F5BF/F861/FE81",
+    )?;
+    let x_pk = &res.snapshot("r13_parked")?.x[..];
+    ensure(
+        x_pk[0xF5BF] == 0x00
+            && (x_pk[0xF861] & 0x2B) == 0x00
+            && (x_pk[0xF86B] & 0xA0) == 0x00
+            && (x_pk[0xF581] & 0x2B) == 0x00
+            && (x_pk[0xF58B] & 0xA0) == 0x00
+            && (x_pk[0xFE81] & 0x2B) == 0x00
+            && (x_pk[0xFE8B] & 0xA0) == 0x00,
+        "R1.3 stop/park teardown left F5BF/F860/F580/FE80 armed",
+    )?;
+    let mut cur_f004 = 0u8;
+    for &(ic, a, v) in &m.xdata_writes {
+        if a == 0xF004 {
+            cur_f004 = v;
+        } else if a == 0xF620 && (v & 0x01) != 0 && (cur_f004 & 0x01) == 0 {
+            return Err(EmuError::Assertion(format!(
+                "R1.3 s_otg_strobe_wait wrote 0xF620=0x{v:02X} at ic={ic} with F004=0x{cur_f004:02X}"
+            )));
+        }
+    }
+
+    // R2.3: V3 audio_v3_servo_poll() SOF drift tracking across 48 kHz and 96 kHz
+    let mut opts_aclk = ProfileOptions::v3(4);
+    opts_aclk.cfg.soffn_drift_ppm = Some(300);
+    opts_aclk.cfg.soffn_tick_24m_x4 = Some(if target == "ms2131s" {
+        481_282
+    } else {
+        483_332
+    });
+    opts_aclk.max_insns = Some(10_000_000);
+    let script_aclk = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("alt2_48k", set_if_req(3, 2)),
+        HostStep::wait(100_000),
+        HostStep::snapshot("a48_nom"),
+        HostStep::hdmi_wait_cond(
+            "a48_track",
+            WaitCond::new(|c, _| {
+                c.x[0xF025..0xF028] != [0x40, 0x71, 0x02]
+                    && c.x[0xF084..0xF087] == c.x[0xF025..0xF028]
+            }),
+            3_500_000,
+        ),
+        HostStep::snapshot("a48_tracked"),
+        HostStep::control_in("alt0_mid", set_if_req(3, 0)),
+        HostStep::control_in("alt1_96k", set_if_req(3, 1)),
+        HostStep::wait(100_000),
+        HostStep::snapshot("a96_nom"),
+        HostStep::hdmi_wait_cond(
+            "a96_track",
+            WaitCond::new(|c, _| {
+                c.x[0xF025..0xF028] != [0x80, 0x71, 0x02]
+                    && c.x[0xF084..0xF087] == c.x[0xF025..0xF028]
+            }),
+            3_500_000,
+        ),
+        HostStep::snapshot("a96_tracked"),
+        HostStep::control_in("alt0_end", set_if_req(3, 0)),
+        HostStep::wait(100_000),
+        HostStep::snapshot("a_idle"),
+    ];
+    let res_aclk = run_profile(code, flash_bytes, script_aclk, opts_aclk)?;
+    let x48n = &res_aclk.snapshot("a48_nom")?.x[..];
+    let x48t = &res_aclk.snapshot("a48_tracked")?.x[..];
+    let x96n = &res_aclk.snapshot("a96_nom")?.x[..];
+    let x96t = &res_aclk.snapshot("a96_tracked")?.x[..];
+    let xidl = &res_aclk.snapshot("a_idle")?.x[..];
+    ensure(
+        &x48n[0xF025..0xF028] == b"\x40\x71\x02"
+            && &x48t[0xF025..0xF028] != b"\x40\x71\x02"
+            && x48t[0xF025..0xF028] == x48t[0xF084..0xF087],
+        format!("R2.3 48k SOF tracking failed: {:?}", &x48t[0xF025..0xF028]),
+    )?;
+    ensure(
+        &x96n[0xF025..0xF028] == b"\x80\x71\x02"
+            && &x96t[0xF025..0xF028] != b"\x80\x71\x02"
+            && x96t[0xF025..0xF028] == x96t[0xF084..0xF087]
+            && x96t[0xF025] == x48t[0xF025].wrapping_shl(1),
+        format!("R2.3 96k SOF tracking failed: {:?}", &x96t[0xF025..0xF028]),
+    )?;
+    ensure(
+        &xidl[0xF025..0xF028] == b"\x80\x71\x02" && &xidl[0xF084..0xF087] == b"\x80\x71\x02",
+        format!("R2.3 Alt 0 did not reset ACLK servo to 96k nominal: {:?}", &xidl[0xF025..0xF028]),
+    )?;
+
+    println!(
+        "PASS M5 Check 13 ({target} M1/M2 regressions): R1.1(1080p120/720p120 FRC) + R1.2(4K60 SBLK/PLL2) + R1.3(NV12/YUYV/park/OTG) + R2.1(unchanged N) + R2.2(YCbCr422 DC) + R2.3(48k/96k SOF servo)=OK"
+    );
+    Ok(())
+}
+
 pub fn run(args: &M5Args) -> Result<(), EmuError> {
     let code = fs::read(&args.code).map_err(|source| EmuError::IoPath {
         path: args.code.clone(),
@@ -4446,25 +4827,39 @@ pub fn run(args: &M5Args) -> Result<(), EmuError> {
 
     let var = detect_m5_variant(&code, &syms);
 
-    check1_host_s_17_of_17(&code, &flash_bytes, target, var)?;
-    check2_boot_descriptors_and_hid_speeds(&code, &flash_bytes, target, fw_dir, var)?;
-    check3_hid_safety_and_v3_commands(&code, &flash_bytes, target, var.hid_if)?;
-    check4_xcheck_banked(&args.code, target)?;
-    check5_trampoline_irq_stress(&code, &flash_bytes, &syms, target)?;
-    check6_video_scaler_mjpeg_nv12_rgb24(&code, &flash_bytes, &syms, target)?;
-    check6b_highres_highfps_modes(&code, &flash_bytes, &syms, target)?;
-    check7_uac_3alts_and_tx_or_isolation(&code, &flash_bytes, &syms, target)?;
-    check8_nosig_hold_stream(&code, &flash_bytes, &syms, target)?;
-    check9_recovery_isolation(&code, &flash_bytes, target, var.hid_if)?;
-    check10_stuck_pll_ea0_bound(&code, &flash_bytes, &syms, target)?;
+    std::thread::scope(|s| -> Result<(), EmuError> {
+        let h4 = s.spawn(|| check4_xcheck_banked(&args.code, target));
+        let rest_res = (|| -> Result<(), EmuError> {
+            check1_host_s_17_of_17(&code, &flash_bytes, target, var)?;
+            check2_boot_descriptors_and_hid_speeds(&code, &flash_bytes, target, fw_dir, var)?;
+            check3_hid_safety_and_v3_commands(&code, &flash_bytes, target, var.hid_if)?;
+            check5_trampoline_irq_stress(&code, &flash_bytes, &syms, target)?;
+            check6_video_scaler_mjpeg_nv12_rgb24(&code, &flash_bytes, &syms, target)?;
+            check6b_highres_highfps_modes(&code, &flash_bytes, &syms, target)?;
+            check7_uac_3alts_and_tx_or_isolation(&code, &flash_bytes, &syms, target)?;
+            check8_nosig_hold_stream(&code, &flash_bytes, &syms, target)?;
+            check9_recovery_isolation(&code, &flash_bytes, target, var.hid_if)?;
+            check10_stuck_pll_ea0_bound(&code, &flash_bytes, &syms, target)?;
 
-    if let Some(mscf_off) = find_mscf_in_home(&code)
-        && (code[mscf_off + 7] & 0x40) != 0
-    {
-        check11_osd_v3b_splash(&code, &args.bin, &syms, target, args.no_ms213x, fw_dir)?;
-    }
+            if let Some(mscf_off) = find_mscf_in_home(&code)
+                && (code[mscf_off + 7] & 0x40) != 0
+            {
+                check11_osd_v3b_splash(&code, &args.bin, &syms, target, args.no_ms213x, fw_dir)?;
+            }
 
-    check12_s_bringup_regressions(&code, &flash_bytes, &syms, target)?;
+            check12_s_bringup_regressions(&code, &flash_bytes, &syms, target)?;
+            check13_m1_m2_regressions(&code, &flash_bytes, &syms, target)?;
+            Ok(())
+        })();
+
+        let lines4 = h4
+            .join()
+            .map_err(|_| EmuError::Assertion("check4 thread panicked".into()))??;
+        for line in lines4 {
+            println!("{line}");
+        }
+        rest_res
+    })?;
 
     println!("PASS S-series emulator suite ({target})");
     Ok(())

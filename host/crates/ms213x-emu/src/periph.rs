@@ -845,6 +845,7 @@ pub struct ChipModelConfig {
     pub spi_uid: Option<[u8; 16]>,
     pub spi_uid_zbit_strict: bool,
     pub soffn_drift_ppm: Option<i32>,
+    pub soffn_tick_24m_x4: Option<u32>,
 }
 
 impl Default for ChipModelConfig {
@@ -879,6 +880,7 @@ impl Default for ChipModelConfig {
             spi_uid: None,
             spi_uid_zbit_strict: false,
             soffn_drift_ppm: None,
+            soffn_tick_24m_x4: None,
         }
     }
 }
@@ -1153,6 +1155,8 @@ pub struct ChipModel {
     pub xdata_writes: Vec<(u64, u16, u8)>,
     pub sfr_writes: Vec<(u64, u8, u8)>,
     pub spim_data_writes: Vec<(u64, u8)>,
+    has_pin_masks: bool,
+    fast_until: u64,
 }
 
 impl ChipModel {
@@ -1191,8 +1195,9 @@ impl ChipModel {
             cpu.x[0xFC01] = 0x44;
             cpu.x[0xFC16] = 0x03;
             if cfg.is_s_series {
-                // Power-on 0xF007[3] high and V3 Mask ROM boot SFR defaults.
+                // Power-on 0xF007[3] high, 0xF5C2 = 0x30, and V3 Mask ROM boot SFR defaults.
                 cpu.x[0xF007] = 0x08;
+                cpu.x[0xF5C2] = 0x30;
                 cpu.sfr[0xFA] = 0x01;
                 cpu.sfr[0xFC] = 0x00;
                 cpu.sfr[0xFD] = 0x02;
@@ -1213,8 +1218,9 @@ impl ChipModel {
         let irq_stress_active = irq_stress_period > 0;
         let eq_pass_taps: BTreeSet<u8> = (8..=20).collect();
         let force_otg_stall = cfg.force_otg_stall;
+        let has_pin_masks = !cfg.pin_masks.is_empty();
 
-        Self {
+        let mut model = Self {
             cfg,
             error: None,
             ireg,
@@ -1408,7 +1414,53 @@ impl ChipModel {
             xdata_writes: Vec::new(),
             sfr_writes: Vec::new(),
             spim_data_writes: Vec::new(),
+            has_pin_masks,
+            fast_until: 0,
+        };
+        model.recompute_fast_until();
+        model
+    }
+
+    #[inline]
+    fn recompute_fast_until(&mut self) {
+        if !matches!(self.cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
+            self.fast_until = u64::MAX;
+            return;
         }
+        if self.cfg.level == ModelLevel::Full
+            && (self.osd_audit_active
+                || (self.started && self.rand_irq_rng.is_some())
+                || self.wait_reenum_target.is_some()
+                || self.wait_cold_reset
+                || self.preempt_target.is_some()
+                || self.wait_cond.is_some())
+        {
+            self.fast_until = 0;
+            return;
+        }
+        if (self.rega_c40c_gevntcount & 0xFFFC) != 0 {
+            self.fast_until = 0;
+            return;
+        }
+        let mut until = match self.next_at {
+            Some(na) => na,
+            None => {
+                if !self.started && (self.rega_c704_dctl & 0x8000_0000) != 0 {
+                    0
+                } else {
+                    u64::MAX
+                }
+            }
+        };
+        if self.cfg.level == ModelLevel::Full {
+            if self.irq_stress_active && self.started {
+                until = until.min(self.irq_next);
+            }
+            if let Some(at) = self.glitch_switch_at {
+                until = until.min(at);
+            }
+        }
+        self.fast_until = until;
     }
 
     fn record_error(&mut self, msg: String) {
@@ -1456,6 +1508,7 @@ impl ChipModel {
             self.set_rega(0xC40C, cur + 4);
         }
         self.next_at = Some(cpu.icount + wait_after);
+        self.recompute_fast_until();
     }
 
     fn fire_out_stage_now(&mut self, cpu: &mut C51, op: BusOp, addr: u16) {
@@ -1472,6 +1525,7 @@ impl ChipModel {
             self.out_stage_armed = false;
             self.hold_out_op = None;
             self.next_at = Some(cpu.icount + 2_000);
+            self.recompute_fast_until();
         }
     }
 
@@ -1553,12 +1607,14 @@ impl ChipModel {
         self.scdc_sticky_err = sticky_scdc_err;
         self.glitch_target_mode = Some(mode_name.to_string());
         self.glitch_switch_at = Some(cpu.icount + 18_000);
+        self.recompute_fast_until();
     }
 
     pub fn unplug(&mut self, cpu: &mut C51) {
         self.scdc_sticky_err = false;
         self.glitch_target_mode = None;
         self.glitch_switch_at = None;
+        self.recompute_fast_until();
         cpu.x[0xF024] = 0x00;
         put_le32(&mut *cpu.x, 0xE09C, 0x0001_0000);
         put_le32(&mut *cpu.x, 0xE180, 0x0000_0000);
@@ -1605,7 +1661,7 @@ impl ChipModel {
                 cap_disables: self.cap_disables.len(),
                 cap_enables: self.cap_enables.len(),
                 m4_f620_strobes: self.m4_f620_strobes,
-                bank_writes: cpu.bank_writes.clone(),
+                bank_writes: cpu.bank_writes_map(),
             },
         );
     }
@@ -1821,8 +1877,18 @@ impl ChipModel {
     #[inline]
     fn set_rega(&mut self, ad: u16, val: u32) {
         match ad {
-            0xC40C => self.rega_c40c_gevntcount = val,
-            0xC704 => self.rega_c704_dctl = val,
+            0xC40C => {
+                self.rega_c40c_gevntcount = val;
+                self.rega.insert(ad, val);
+                self.recompute_fast_until();
+                return;
+            }
+            0xC704 => {
+                self.rega_c704_dctl = val;
+                self.rega.insert(ad, val);
+                self.recompute_fast_until();
+                return;
+            }
             0xC70C => self.rega_c70c_dsts = val,
             0xC720 => self.rega_c720_dalepena = val,
             _ => {}
@@ -1876,6 +1942,7 @@ impl ChipModel {
                 self.push_events(vec![0x101]);
                 self.push_events(vec![0x201]);
                 self.next_at = Some(cpu.icount + self.cfg.gap);
+                self.recompute_fast_until();
                 return;
             }
 
@@ -2242,6 +2309,7 @@ impl ChipModel {
                 put_le32(&mut *cpu.x, 0xEF80, v);
             }
         }
+        self.recompute_fast_until();
     }
 
     fn rega_write_model3(&mut self, cpu: &C51, ad: u16, mut val: u32) {
@@ -2307,7 +2375,15 @@ impl ChipModel {
 
     #[inline]
     pub fn tick(&mut self, cpu: &mut C51) {
+        if cpu.icount < self.fast_until && (cpu.sfr[0x88] & 0x02) == 0 {
+            return;
+        }
+        self.tick_slow(cpu);
+    }
+
+    fn tick_slow(&mut self, cpu: &mut C51) {
         if !matches!(self.cfg.level, ModelLevel::Model4 | ModelLevel::Full) {
+            self.fast_until = u64::MAX;
             return;
         }
 
@@ -2455,6 +2531,7 @@ impl ChipModel {
                         "timed out waiting to preempt '{label}' ({kind:?}) at ic={}",
                         cpu.icount
                     ));
+                    self.recompute_fast_until();
                     return;
                 }
                 if self.cur.is_none()
@@ -2483,23 +2560,26 @@ impl ChipModel {
                         self.push_events(vec![0x20C2]);
                     }
                     cpu.sfr[0x88] |= 0x02;
+                    self.recompute_fast_until();
                     return;
                 }
                 return;
             }
 
-            if let Some((label, cond)) = self.wait_cond.take() {
+            if let Some((ref label, ref cond)) = self.wait_cond {
                 if (cond.0)(cpu, self) {
+                    self.wait_cond = None;
                     self.wait_deadline = None;
                     self.next_at = Some(cpu.icount + 2_000);
                 } else if self.wait_deadline.is_some_and(|dl| cpu.icount >= dl) {
-                    self.wait_deadline = None;
-                    self.record_error(format!(
+                    let msg = format!(
                         "timed out waiting for condition '{label}' at ic={} (0xF024=0x{:02X}, 0xF6E9=0x{:02X})",
                         cpu.icount, cpu.x[0xF024], cpu.x[0xF6E9]
-                    ));
+                    );
+                    self.wait_cond = None;
+                    self.wait_deadline = None;
+                    self.record_error(msg);
                 } else {
-                    self.wait_cond = Some((label, cond));
                     self.next_at = Some(cpu.icount + 10_000);
                     return;
                 }
@@ -2507,6 +2587,7 @@ impl ChipModel {
         }
 
         self.tick_model4(cpu);
+        self.recompute_fast_until();
     }
 
     #[inline]
@@ -3059,8 +3140,15 @@ impl ChipModel {
                     self.asp_d097_writes.push((addr, val));
                 }
             }
-            0xD1 if is_full && matches!(addr, 0xD140 | 0xD141) => {
-                self.fracpll_writes.push((cpu.icount, addr, val));
+            0xD1 if is_full => {
+                if matches!(addr, 0xD140 | 0xD141) {
+                    self.fracpll_writes.push((cpu.icount, addr, val));
+                } else if is_s && addr == 0xD180 && (val & 0x07) == 0x07 {
+                    // Powering down PLL2 drops the SDRAM PHY out of calibrated state.
+                    cpu.x[0xF5C0] = 0x00;
+                    cpu.x[0xF5C1] = 0x00;
+                    cpu.x[0xF5C2] = 0x30;
+                }
             }
             0xD2 if is_full
                 && self.cfg.codec_i2c.is_some()
@@ -3218,8 +3306,9 @@ impl ChipModel {
                         0xF054 => {
                             cpu.sfr[0x88] &= !0x20;
                             if let Some(ppm) = self.cfg.soffn_drift_ppm {
-                                let denom = 3_000u64 * (1_000_000i64 + i64::from(ppm)) as u64;
-                                self.soffn_frac_num += 120_833_000_000u64;
+                                let tick_x4 = u64::from(self.cfg.soffn_tick_24m_x4.unwrap_or(483_332));
+                                let denom = 12_000u64 * (1_000_000i64 + i64::from(ppm)) as u64;
+                                self.soffn_frac_num += tick_x4 * 1_000_000u64;
                                 let step = self.soffn_frac_num / denom;
                                 self.soffn_frac_num %= denom;
                                 self.soffn_uf = self.soffn_uf.wrapping_add(step as u16) & 0x3FFF;
@@ -3567,7 +3656,37 @@ impl Bus for ChipModel {
         self.xwrite_reg(cpu, addr, val);
     }
 
+    #[inline]
     fn sfr_read(&mut self, cpu: &mut C51, a: u8) -> Option<u8> {
+        if !self.has_pin_masks
+            && self.codec_slave.is_none()
+            && (a != 0xA0 || self.cfg.p2_pin_mask == 0xFF)
+            && !(0xC9..=0xDE).contains(&a)
+        {
+            return Some(cpu.sfr[usize::from(a)]);
+        }
+        self.sfr_read_slow(cpu, a)
+    }
+
+    #[inline]
+    fn sfr_write(&mut self, cpu: &mut C51, a: u8, v: u8) {
+        if !self.cfg.track_sfr_writes
+            && self.codec_slave.is_none()
+            && !self.ea_seen
+            && !self.osd_audit_active
+            && !matches!(
+                a,
+                0xA0 | 0xA8 | 0xC7..=0xCA | 0xD1..=0xD4 | 0xD9..=0xDC | 0xFA | 0xFC..=0xFE
+            )
+        {
+            return;
+        }
+        self.sfr_write_slow(cpu, a, v);
+    }
+}
+
+impl ChipModel {
+    fn sfr_read_slow(&mut self, cpu: &mut C51, a: u8) -> Option<u8> {
         let pin_mask = if self.cfg.pin_masks.is_empty() {
             if a == 0xA0 {
                 self.cfg.p2_pin_mask
@@ -3673,7 +3792,7 @@ impl Bus for ChipModel {
         Some(val.unwrap_or(cpu.sfr[usize::from(a)]) & pin_mask)
     }
 
-    fn sfr_write(&mut self, cpu: &mut C51, a: u8, v: u8) {
+    fn sfr_write_slow(&mut self, cpu: &mut C51, a: u8, v: u8) {
         if self.cfg.track_sfr_writes {
             self.sfr_writes.push((cpu.icount, a, v));
             if a == 0xC9 {
@@ -4065,5 +4184,55 @@ mod tests {
         m.rega_write(&mut cpu, 0xC704, 0x0000_0000);
         assert_eq!(m.rega_c70c_dsts, m.rega.get(&0xC70C).copied().unwrap_or(0));
         assert_ne!(m.rega_c70c_dsts & (1 << 22), 0);
+    }
+
+    #[test]
+    fn fast_tick_skip_wakes_on_dctl_gevntcount_and_wait_cond() {
+        let mut cpu = C51::new(&[0x00]);
+        let cfg = ChipModelConfig::v3(4);
+        let script = vec![
+            HostStep::control_in("dev", [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 18, 0]),
+            HostStep::hdmi_wait_cond(
+                "flag_set",
+                WaitCond::new(|c, _m| c.x[0x1F00] == 0x42),
+                5_000,
+            ),
+        ];
+        let mut m = ChipModel::new(&mut cpu, cfg, vec![0xFFu8; 0x100], script);
+
+        // Before DCTL.RUN (bit 31), tick() fast-skips until u64::MAX without starting enumeration.
+        assert_eq!(m.fast_until, u64::MAX);
+        m.tick(&mut cpu);
+        assert!(!m.started);
+
+        // Setting DCTL.RUN invalidates fast_until so next tick() starts USB event delivery.
+        m.rega_write(&mut cpu, 0xC704, 0x8000_0000);
+        assert_eq!(m.fast_until, 0);
+        m.tick(&mut cpu);
+        assert!(m.started);
+        assert!(m.fast_until > cpu.icount);
+
+        // Delivering an event sets IE0 (TCON bit 1) on tick(), and draining C40C clears it.
+        m.deliver_events_now(&cpu, &[0x101], 1000);
+        m.tick(&mut cpu);
+        assert_ne!(cpu.sfr[0x88] & 0x02, 0);
+        m.rega_write(&mut cpu, 0xC40C, 4);
+        m.tick(&mut cpu);
+        assert_eq!(cpu.sfr[0x88] & 0x02, 0);
+
+        // Armed WaitCond disables fast-skip and resolves as soon as XRAM changes.
+        m.wait_cond = Some((
+            "flag_set".into(),
+            WaitCond::new(|c, _m| c.x[0x1F00] == 0x42),
+        ));
+        m.wait_deadline = Some(cpu.icount + 5_000);
+        m.recompute_fast_until();
+        assert_eq!(m.fast_until, 0);
+        m.tick(&mut cpu);
+        assert!(m.wait_cond.is_some());
+        cpu.x[0x1F00] = 0x42;
+        m.tick(&mut cpu);
+        assert!(m.wait_cond.is_none());
+        assert!(m.error.is_none());
     }
 }

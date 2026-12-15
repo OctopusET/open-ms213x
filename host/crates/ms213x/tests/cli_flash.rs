@@ -258,3 +258,82 @@ fn cli_inspect_json_includes_v3_mirror_ok() {
     let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(val["v3_mirror_ok"], true);
 }
+
+#[test]
+fn cli_dump_patch_read_testgen_and_mixer_edge_validation() {
+    for bad_args in [
+        &["dump", "-o", "out.bin", "--image-only", "--offset", "16"][..],
+        &["dump", "-o", "out.bin", "--len", "0"][..],
+        &["dump", "-o", "out.bin", "--timeout", "0"][..],
+        &["patch", "in.bin", "-o", "out.bin", "--raw-bypass", "4"][..],
+        &[
+            "patch",
+            "in.bin",
+            "-o",
+            "out.bin",
+            "--video",
+            "01234567890123456789012345678901",
+        ][..],
+        &[
+            "patch",
+            "in.bin",
+            "-o",
+            "out.bin",
+            "--serial",
+            "01234567890123456",
+        ][..],
+        &["patch", "in.bin", "-o", "out.bin", "--pu-def", "50,50,50"][..],
+        &[
+            "patch",
+            "in.bin",
+            "-o",
+            "out.bin",
+            "--pu-def",
+            "50,50,101,50",
+        ][..],
+        &[
+            "patch",
+            "in.bin",
+            "-o",
+            "out.bin",
+            "--edid",
+            "e.bin",
+            "--edid-preset",
+            "1080p60-2ch",
+        ][..],
+        &[
+            "patch",
+            "in.bin",
+            "-o",
+            "out.bin",
+            "--splash",
+            "s.png",
+            "--splash-raw",
+            "s.raw",
+        ][..],
+        &["read", "xdata", "0x8000", "0"][..],
+        &["read", "idata", "0x0100"][..],
+        &["read", "sfr", "0x81", "2"][..],
+        &["write", "xdata", "0x0050", "0x11"][..],
+        &["write", "sfr", "0x0100", "0x11"][..],
+        &["write", "xdata", "0xF01F", "0x01", "--mask", "0"][..],
+        &["testgen", "pattern", "invalid-pattern"][..],
+        &["mixer", "set", "master_db", "999"][..],
+    ] {
+        let out = Command::new(bin_path()).args(bad_args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for {:?}, stderr={}",
+            bad_args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Same-file overwrite guard on patch without --force must exit 2 before reading.
+    let same = Command::new(bin_path())
+        .args(["patch", "same.bin", "-o", "same.bin"])
+        .output()
+        .unwrap();
+    assert_eq!(same.status.code(), Some(2));
+}

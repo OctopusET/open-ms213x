@@ -94,15 +94,11 @@ fn evaluate_hazards(
     warnings
 }
 
-fn run_with_device<T: Transport>(
-    dev: &mut Device<T>,
-    opts: WriteOptions,
-) -> Result<WriteOutput, CliError> {
+fn validate_write_options(opts: WriteOptions) -> Result<(), CliError> {
     if opts.mask == Some(0) {
         return Err(CliError::usage("--mask must be non-zero (0x01..=0xFF)"));
     }
-
-    let (space_name, old, sfr_name) = match opts.space {
+    match opts.space {
         WriteSpace::Xdata => {
             if opts.addr < 0x0100 {
                 return Err(CliError::usage(format!(
@@ -110,7 +106,6 @@ fn run_with_device<T: Transport>(
                     opts.addr
                 )));
             }
-            ("xdata", dev.read_xdata_u8(opts.addr)?, None)
         }
         WriteSpace::Sfr => {
             if opts.addr > 0xFF {
@@ -119,6 +114,20 @@ fn run_with_device<T: Transport>(
                     opts.addr
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+fn run_with_device<T: Transport>(
+    dev: &mut Device<T>,
+    opts: WriteOptions,
+) -> Result<WriteOutput, CliError> {
+    validate_write_options(opts)?;
+
+    let (space_name, old, sfr_name) = match opts.space {
+        WriteSpace::Xdata => ("xdata", dev.read_xdata_u8(opts.addr)?, None),
+        WriteSpace::Sfr => {
             let sfr = opts.addr as u8;
             if !is_sfr_writable(dev.info().family, sfr) {
                 return Err(CliError::usage(format!(
@@ -187,6 +196,7 @@ fn run_with_device<T: Transport>(
 }
 
 pub fn run(selector: &DeviceSelector, opts: WriteOptions, json: bool) -> Result<(), CliError> {
+    validate_write_options(opts)?;
     let transport = UnifiedTransport::open(selector)?;
     let mut dev = Device::probe(transport)?;
     let out = run_with_device(&mut dev, opts)?;

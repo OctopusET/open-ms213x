@@ -1298,6 +1298,11 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
     let mode_rgb_q1 = make_corrupt_mode(&[(0xE3A4, 0x1004_A800)])?;
     let mode_rgb_ce_q0 = make_corrupt_mode(&[(0xE3A4, 0x1000_A800)])?;
     let mode_rgb_it_q0 = make_corrupt_mode(&[(0xE3A4, 0x0000_A800)])?;
+    let mode_y422_10b = make_corrupt_mode(&[
+        (0xE0BC, 0x5000_0300),
+        (0xE380, 0x0000_0050),
+        (0xE3A4, 0x1000_A820),
+    ])?;
 
     let mode_1080p_10b = make_corrupt_mode(&[
         (0xE09C, 0x0002_7BC2),
@@ -1363,6 +1368,11 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         HostStep::snapshot("rgb_it_q0"),
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("u_it", is_unplugged.clone(), 1_000_000),
+        HostStep::hdmi_raw_mode("y422_10b", mode_y422_10b),
+        HostStep::hdmi_wait_cond("lock_y422_10b", is_locked_unmuted.clone(), 2_000_000),
+        HostStep::snapshot("y422_10b"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("u_y422", is_unplugged.clone(), 1_000_000),
         HostStep::hdmi_raw_mode("1080p_10b", mode_1080p_10b),
         HostStep::hdmi_wait_cond("lock_1080p_10b", is_locked_unmuted.clone(), 2_000_000),
         HostStep::snapshot("dc_1080p_10b"),
@@ -1430,6 +1440,20 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
         x_it[0xF038] == 0x00 && x_it[0xF039] == 0xB4 && x_it[0xF030] == 0x10,
         "IT default RGB (Q=0, VIC=0) F039=0x{:02X} want 0xB4",
         x_it[0xF039]
+    );
+
+    let xy422 = &res.snapshot("y422_10b")?.x[..];
+    let pclk_y422 = r16(xy422, in_timing_addr + 9);
+    ensure!(
+        xy422[sig_addr] == 1 && xy422[rx_info_addr + 7] == 1 && xy422[rx_info_addr + 8] == 0,
+        "YCbCr422 nonzero GCP mismatch: sig={} cs={} cd={}",
+        xy422[sig_addr],
+        xy422[rx_info_addr + 7],
+        xy422[rx_info_addr + 8]
+    );
+    ensure!(
+        (14845..=14860).contains(&pclk_y422),
+        "YCbCr422 nonzero GCP scaled pixclk={pclk_y422} want unscaled 14845..=14860"
     );
 
     let x10 = &res.snapshot("dc_1080p_10b")?.x[..];

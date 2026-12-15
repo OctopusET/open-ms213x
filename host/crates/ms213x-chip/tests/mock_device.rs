@@ -1786,3 +1786,42 @@ fn read_telemetry_fast_issues_exact_8_b5_transfers_and_rejects_stock() {
         Err(ChipError::Unsupported(_))
     ));
 }
+
+#[test]
+fn read_status_reads_v3_path_mode_on_open_fw_only() {
+    use ms213x_hid::MockOpenCfg;
+    use ms213x_proto::cfg::{CAP_HDMI_TX, CAP_S_SERIES, MscfBody, TARGET_MS2131S};
+    use ms213x_proto::video::{V3PathMode, XRAM_V3_PATH_MODE};
+
+    let mut stock_mock = MockTransport::for_model(ChipModel::Ms2131s);
+    stock_mock.xdata_mut()[usize::from(XRAM_V3_PATH_MODE)] = 0x48;
+    let mut stock_dev = Device::probe(stock_mock).unwrap();
+    let stock_st = stock_dev.read_status().unwrap();
+    assert_eq!(
+        stock_st.scaler.as_ref().and_then(|s| s.v3_path_mode),
+        None,
+        "stock V3 must not interpret XRAM 0x1F00 as open-FW PATH_MODE"
+    );
+
+    let cfg = MockOpenCfg::new(
+        TARGET_MS2131S,
+        CAP_HDMI_TX | CAP_S_SERIES,
+        0,
+        6,
+        &MscfBody::default(),
+    );
+    let mut open_mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg.clone());
+    open_mock.xdata_mut()[usize::from(XRAM_V3_PATH_MODE)] = 0x48;
+    let mut open_dev = Device::probe(open_mock).unwrap();
+    let open_st = open_dev.read_status().unwrap();
+    assert_eq!(
+        open_st.scaler.as_ref().and_then(|s| s.v3_path_mode),
+        Some(V3PathMode::ScaledMjpeg1x2m)
+    );
+    assert_all_logged_opcodes_readonly(open_dev.transport());
+
+    let zero_mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg);
+    let mut zero_dev = Device::probe(zero_mock).unwrap();
+    let zero_st = zero_dev.read_status().unwrap();
+    assert_eq!(zero_st.scaler.as_ref().and_then(|s| s.v3_path_mode), None);
+}

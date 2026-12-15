@@ -626,6 +626,9 @@ fn format_live_status(st: &LiveStatus) -> String {
             if let Some(mode) = sc.v3_capture_mode {
                 let _ = write!(out, " mode={}", mode.as_str());
             }
+            if let Some(pm) = sc.v3_path_mode {
+                let _ = write!(out, " path_mode={}", pm.as_str());
+            }
             if sc.dual_pixel {
                 let _ = write!(
                     out,
@@ -652,6 +655,9 @@ fn format_live_status(st: &LiveStatus) -> String {
             );
             if let Some(mode) = sc.v3_capture_mode {
                 let _ = write!(out, " mode={}", mode.as_str());
+            }
+            if let Some(pm) = sc.v3_path_mode {
+                let _ = write!(out, " path_mode={}", pm.as_str());
             }
             if let Some(fb) = sc.frame_bytes_v2 {
                 let _ = write!(out, " frame_bytes={fb}");
@@ -2494,5 +2500,32 @@ mod tests {
         let json_val = serde_json::to_value(dev.info()).unwrap();
         assert_eq!(json_val["open_cfg"]["cfg_source"], "flash_nvs");
         assert_eq!(json_val["open_cfg"]["caps"]["flash_save"], true);
+    }
+
+    #[test]
+    fn format_live_status_includes_v3_path_mode_when_present() {
+        use ms213x_hid::MockOpenCfg;
+        use ms213x_proto::cfg::{CAP_HDMI_TX, CAP_S_SERIES, MscfBody, TARGET_MS2131S};
+        use ms213x_proto::video::{V3PathMode, XRAM_V3_PATH_MODE};
+
+        let cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            6,
+            &MscfBody::default(),
+        );
+        let mut mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg);
+        mock.xdata_mut()[usize::from(XRAM_V3_PATH_MODE)] = 0x28;
+        let mut dev = Device::probe(mock).unwrap();
+        let st = dev.read_status().unwrap();
+        assert_eq!(
+            st.scaler.as_ref().and_then(|s| s.v3_path_mode),
+            Some(V3PathMode::Direct4kMjpeg1x2m)
+        );
+        let txt = format_live_status(&st);
+        assert!(txt.contains("path_mode=direct-4k-mjpeg-1x2m"), "txt={txt}");
+        let json_val = serde_json::to_value(&st).unwrap();
+        assert_eq!(json_val["scaler"]["v3_path_mode"], "direct_4k_mjpeg_1x2m");
     }
 }
