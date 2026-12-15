@@ -55,7 +55,7 @@ Hardware reference for MacroSilicon MS2130, MS2131 (V2), MS2130S, and MS2131S (V
 | Chip | Default USB ID | Chip ID (`0xFF00..0xFF02`) | CPU Clock | Code SRAM & Flash Layout | Key Hardware Features | Package |
 |---|---|---|---|---|---|---|
 | MS2130 | 345f:2130 | `A7`/`B7 13 0A` | 24 MHz | 64 KiB flat, V2 (`<= 0xFC00` B code) | YUY2, MJPEG, V2 HW aspect borders | QFN-64 |
-| MS2131 | 345f:2131 | `A7`/`B7 13 0A` | 24 MHz | 64 KiB flat, V2 (`<= 0xFC00` B code) | +HDMI TX loop-out, HW DDC, SPDIF/I2S, 8 GPIO | LQFP-100 |
+| MS2131 | 345f:2131 | `A7`/`B7 13 0A` | 24 MHz | 64 KiB flat, V2 (`<= 0xFC00` B code) | +HDMI TX loop-out, HW DDC, SPDIF/I2S, CJC8988, 8 GPIO | LQFP-100 |
 | MS2130S | 345f:2132 | `C7 13 0A` | 24 MHz | 96 KiB banked, V3a (98,356 B) / V3b (116,736 B) | +NV12, RGB24, 6ch UAC, raster Q-table, V3b OSD | QFN-64 |
 | MS2131S | 345f:2133 | `C7 13 0A` | 48 MHz | 96 KiB banked, V3a (98,356 B) / V3b (116,736 B) | +NV12, RGB24, 6ch UAC, HDMI TX, CJC8988, 10 GPIO | LQFP-100 |
 
@@ -69,7 +69,7 @@ Hardware reference for MacroSilicon MS2130, MS2131 (V2), MS2130S, and MS2131S (V
 
 | LQFP-100 Pin | MS2131 | MS2131S | Hardware Impact |
 |---|---|---|---|
-| 56 | `DVSS_6` (GND) | `GPIO14` / `PWM2` (`P0.6`) | 3.5 mm mic jack detect on MS2131S, GND short hazard on MS2131 PCBs |
+| 56 | `DVSS_6` (GND) | `GPIO14` / `PWM2` (`P0.6`) | 3.5 mm mic jack detect on MS2131S (MS2131 uses `P2.1`), GND short hazard if `P0` is driven or read on MS2131 PCBs |
 | 76 | `GPIO0` | `GPIO0` / `I2SIN_SD2` / `PWM0` | Adds alternate I2S input / PWM |
 | 77 | `GPIO1` | `GPIO1` / `I2SOUT_SD2` / `PWM1` | Adds alternate I2S output / PWM |
 | 99 | `DVSS_9` (GND) | `GPIO13` (`P0.5`) | Strapped on MS2131S, GND short hazard on MS2131 PCBs |
@@ -78,14 +78,14 @@ Hardware reference for MacroSilicon MS2130, MS2131 (V2), MS2130S, and MS2131S (V
 
 Each port pairs a data SFR with a direction SFR (`1` = input/release, `0` = output) and pad config SFR: `P0` (`0x80`) / `P1` (`0x90`) / `P1_CFG` (`0xA1`), and `P2` (`0xA0`) / `P3` (`0xB0`) / `P3_CFG` (`0xB1`).
 
-| Pin | Dir Bit | Role (`board.c`, `spi.c`, `audio.c`) |
+| Pin | Dir Bit | Role (`board.c`, `spi.c`, `audio.c`, `codec_v2.c`, `codec_cjc8988.c`) |
 |---|---|---|
-| `P0.6` | `P1.6` | MS2131S mic jack detect input (20-tick low debounce in `audio_codec_poll()`) |
+| `P0.6` | `P1.6` | MS2131S mic jack detect input (active-low, 20-tick debounce in `audio_codec_poll()`, never access `P0` on MS2131) |
 | `P2.0` | `P3.0` | Output high at boot (status LED) |
-| `P2.1` | `P3.1` | Input with pull-up (`P3_CFG[1] = 1`), tied low on many V2/MS2130S boards, so open firmware ignores it at cold boot and enters `345f:0001` only via HID `0xFC` |
+| `P2.1` | `P3.1` | Input with pull-up (`P3_CFG[1] = 1`): MS2131 mic jack detect (active-high when codec `0x34` ACKs), tied low as HDCP strap on many V2/MS2130S boards (ignored at cold boot, `345f:0001` entered only via HID `0xFC`) |
 | `P2.2` | `P3.2` | SPI NOR CS# (active-low, `P3.2 = 0` output, `P2.2 = 1` idle high) |
-| `P2.3` | `P3.3` | CJC8988 bit-banged I2C SDA (MS2131S, shared with SPI bus pins) |
-| `P2.4` | `P3.4` | CJC8988 bit-banged I2C SCL (MS2131S, shared with SPI bus pins) |
+| `P2.3` | `P3.3` | CJC8988 bit-banged I2C SDA (`P2.3` `SDA_IN`, `P3.3` open-drain `SDA`, MS2131 and MS2131S, shared with SPI bus pins) |
+| `P2.4` | `P3.4` | CJC8988 bit-banged I2C SCL (`P2.4` `SCL_IN`, `P3.4` open-drain `SCL`, MS2131 and MS2131S, shared with SPI bus pins) |
 | `P2.6`, `P2.7` | `P3.6`, `P3.7` | Inputs released high at boot |
 
 ## 8051 Memory Architecture and Code Banking
@@ -232,7 +232,7 @@ Both timers ([board.c](../src/board.c)) bypass standard `TL0`/`TH0`/`TL1`/`TH1`:
 | Boot / reset / CPU clock | `0xFF10..0xFF13`, `0xFFFF` | `SFR 0xFD`, `0xFA`, `0xFE`, `0xFC` | `0xFF10..0xFF13` undecoded (`0xFF`) on V3 |
 | Window B DMA RAM | Video B `0x7800`, Aud `0xF000` | Video B `0x7400`, Aud `0xE800` | Separate 64 KiB DMA space, V3 EP0 IN at `0xF000` (2 KiB) |
 
-Unchanged across V2 and V3: ASP (`0xD090..0xD0AC`), DWC3 Window A (`0xC110..0xC89F`), DWC HDMI RX (`0xE000..0xEFFF`), core system/timers (`0xF003..0xF024`, `0xF050..0xF065`, `0xF0B0..0xF0B8`), USB glue (`0xF209..0xF221`), RX front-end / SDRAM win 0 / EQ (`0xF500..0xF5FF`), EDID RAM (`0xF900..0xFAFF`), HDMI TX shell (`0xFB02..0xFB70`), AUPLL (`0xFC00..0xFC3B`), TX misc / DDC / SERM (`0xFD00..0xFDEE`), `CHIP_ID` (`0xFF00..0xFF02`).
+Unchanged across V2 and V3: ASP (`0xD090..0xD0AC`), DWC3 Window A (`0xC110..0xC89F`), DWC HDMI RX (`0xE000..0xEFFF`), core system/timers (`0xF003..0xF024`, `0xF050..0xF065`, `0xF0B0..0xF0B8`), USB glue (`0xF209..0xF221`), RX front-end / SDRAM win 0 / read-capture delay tap (`0xF500..0xF5FF`), EDID RAM (`0xF900..0xFAFF`), HDMI TX shell (`0xFB02..0xFB70`), AUPLL (`0xFC00..0xFC3B`), TX misc / DDC / SERM (`0xFD00..0xFDEE`), `CHIP_ID` (`0xFF00..0xFF02`).
 
 ## Subsystem Errata Index
 

@@ -156,6 +156,15 @@ For `PATH_MODE & 0x0C`, `s_mjpeg_tick_setup()` sets the 150 MHz pacer (`0xF141..
 - **VSYNC / FPS telemetry (`irq.c`)**: `INT1` increments LE32 `0x1F3C..0x1F3F` and `int1_tick_count`. 1 s Timer 1 (`T1_BC..BF`) latches `int1_tick_count` to `0x1F3B` and zeroes it.
 - **Stream stop**: `video_path_stop()` clears `0xF04C[1:0]` (V2) or `0xF04C[2:0]` (V3), disables MJPEG, sets `0xF050[0]`, and preserves USB reset bits (`0xF00B[1:0]` V2 / `[2:0]` V3).
 
+### V2 Single-Buffer 1080p60 Low-Latency Feasibility and Tradeoffs
+
+`open-ms213x` enables `frc_single_buf` (`W1 = W0` merged window) and `video_genlock_poll()` only for `>1080p` modes (`video_is_hi_res()`), where SDRAM cannot hold two full buffers. Extending single-buffer genlock down to `<=1080p60` is intentionally deferred for four reasons:
+
+- **`vtotal` (`0xF624`) vs `htotal` (`0xF622`) modulation**: Current `video_genlock_poll()` modulates `REG_OTG_VTOTAL` (`0xF624`) and hardcodes 120 MHz / `htotal = 2636` timing constants (`GL_OUT_RD_1440P`, `gl_to_lines()`). At 1080p60, fine sub-frame phase slewing requires modulating `REG_OTG_HTOTAL` (`0xF622`) around the active pixel-clock/divider geometry and parameterizing `gl_*` timing math across arbitrary output rates.
+- **`ms2131` 64 KiB CODE budget**: Non-S `ms2131` runs near the flat `0xFC00` (64,512 B) CODE SRAM ceiling once external audio codec support (`codec_v2.c`) is compiled in, leaving too little CODE headroom for generalized 1080p60 genlock logic without risking overflow.
+- **`MSCF` schema and host surface cost**: Making single-buffer 1080p60 opt-in requires adding a new `MSCF` policy field across firmware (`cfg.h`, `cfg_nvs.c`), Rust (`ms213x-proto`, `ms213x`), and WebUI (`web/`), plus UVC/NVS validation and tests.
+- **Tearing risk on USB stalls**: Merging `W0` and `W1` saves roughly one frame (~16.7 ms at 60 Hz) of latency, but removes double-buffered frame isolation. Whenever USB 3.0/2.0 back-pressure or HID bursts stall EP7 bulk transfers or delay `REG_OTG_STROBE` servicing, the live HDMI writer can cross the OTG reader inside the shared SDRAM buffer and produce visible horizontal tearing.
+
 ## Hardware MJPEG Encoder (V2 1-Slice vs V3 8-Slice)
 
 Base `0xF800` (V2) / `0xFE00` (V3). **Mixed endianness**: `FRAME_HEIGHT` (`+0x04`), `128PX_LAST` (`+0x0A`), and `FRAME_WIDTH` (`+0x0C`) are **BE16**, while `ENC_WIDTH` (`+0x21`) and `ENC_HEIGHT` (`+0x23`) are **LE16**.

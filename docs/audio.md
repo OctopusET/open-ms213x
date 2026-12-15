@@ -1,6 +1,6 @@
 # Audio Pipeline, ACR, ASRC, Mixer, UAC, SPDIF, and CJC8988
 
-Sources: `src/{audio_common,audio_v2,audio_v3,codec_cjc8988,uac,hdmi_rx,usb_desc}.c`, `host/crates/ms213x-proto/src/audio.rs`.
+Sources: `src/{audio_common,audio_v2,audio_v3,codec_cjc8988,codec_v2,uac,hdmi_rx,usb_desc}.c`, `host/crates/ms213x-proto/src/audio.rs`.
 
 ## Signal Flow
 
@@ -17,9 +17,11 @@ HDMI RX Audio Packets -> DWC RX ACR + FIFO (0xE240..0xE394)
                          |      -> EP5 Isochronous IN (0x82, 48 kHz 16-bit 2ch)
                          |
                          +--> Audio Serial Port (0xD090..0xD0AC, MS2131)
-                         |      -> Pin 73 SPDIFOUT / I2S Out
+                         |      -> Pin 73 SPDIFOUT / I2S Out (CJC8988 DAC)
                          |
                          +--> HDMI TX Audio Shell (0xFB30..0xFB35, MS2131)
+
+External CJC8988 (I2C 0x34, MS2131) I2S Mic In (P2.1 detect) -> MIX2 (0xF0A2)
 ```
 
 ### S-Series (MS2130S / MS2131S, V3)
@@ -99,7 +101,7 @@ Rules enforced in `audio_clk_div_config()`:
 ### Non-S (V2) (`0xF0A0..0xF0A6`, `0xF0B0..0xF0B8`)
 
 - FIFO watermarks: `0xF0B4 = 0xFF`, `0xF0B5 = 0x1F` (1/8), `0xF0B6 = 0xDF` (7/8), `0xF0B8 = 0x1F`. `REG_AUD_CTRL` (`0xF0B0 = 0x05`) stays active and muted until UAC starts.
-- Mixer routes HDMI RX direct to USB: `MIX1 = 0x09 0x80`, `MIX2 = 0x08 0xFF`, `MIX3 = 0x08 0x00`, `0xF0A6 |= 0x01`.
+- Mixer routes HDMI RX direct to USB: `MIX1 = 0x09 0x80`, `MIX2 = 0x08 0xFF`, `MIX3 = 0x08 0x00`, `0xF0A6 |= 0x01`. On MS2131 with an ACKed external CJC8988 codec, `codec_v2.c` clears `0xF0A4 = 0x00` and `0xF0A6[0] = 0`, keeps `MIX2 = 0x08` (HDMI direct) while mic is unplugged, and switches `MIX2 = 0x09` (HDMI + I2S mic sum) when `P2.1` detects a mic.
 - Nominal 48 kHz N/M triplet is `0x40, 0x71, 0x02` (`64/625`) in `0xF084..0xF086`. While `alt_aud != 0`, `audio_v2_servo_poll()` compares Timer 0 ticks against `DWC3_DSTS.SOFFN` and steps `0xF084..0xF086` across a 10-entry exact N<=94/M<=1023 LUT (-186..+178 ppm) to absorb XTAL-vs-host SOF drift, resetting to `64/625` when `alt_aud == 0`. `audio_rate_publish()` mirrors the active rate and 192 kHz reference to `0xF841..0xF847`.
 
 ### S-Series (V3) (`0xD280..0xD2A7`, `0xF0B0..0xF0BB`)
@@ -171,21 +173,20 @@ Enabled by `-Dspdif=true` (`MS_ENABLE_SPDIF_I2S_OUT=1`, `MS_CAP_SPDIF_OUT = 0x02
 5. Write `0xD091..0xD093` and `REG_ASP_FORMAT` (`0xD096`: `0x11` 16-bit 2ch MS2131, `0x21` 24-bit 2ch MS2131S), release reset (`0xF00C |= 0x20`), enable output (`0xD09C |= 0x08`).
 6. Clear `REG_PIN_MUX` (`0xF01F`) bits `[6:5]` while keeping bit 4 (`0x10`, SPI mux) set, and clear `0xF01D[3:0]` from `0x2` to `0x0`.
 
-`audio_spdif_i2s_disable()` reverses `0xD090`/`0xD09C`/`0xD0AA` when `MS_HAS_EXT_CODEC=0`. On MS2131S (`MS_HAS_EXT_CODEC=1`), ASP stays running for CJC8988 I2S clocks and only `0xF01D[3:0]` returns to `0x2`.
+`audio_spdif_i2s_disable()` reverses `0xD090`/`0xD09C`/`0xD0AA` when `MS_HAS_EXT_CODEC=0`. On both MS2131 and MS2131S (`MS_HAS_EXT_CODEC=1`), ASP stays running for CJC8988 I2S clocks (`REG_ASP_FORMAT` = `0x11` 16-bit 2ch on MS2131, `0x21` 24-bit 2ch on MS2131S) and only `0xF01D[3:0]` returns to `0x2`. When `MS_HAS_EXT_CODEC=1`, `audio_init()` and `hdmi_rx_audio_config()` also keep ASP active unconditionally regardless of `spdif_out_mode`.
 
-## External CJC8988 Analog Codec (MS2131S)
+## External CJC8988 Analog Codec (MS2131 and MS2131S)
 
-Enabled when `MS_HAS_EXT_CODEC=1`: CJC8988 (WM8988-compatible) at 7-bit I2C `0x1A` (write `0x34`) for 3.5 mm mic ADC + headphone DAC, alongside an ES7240 line-in ADC on `I2SIN_SD1`.
+Enabled when `MS_HAS_EXT_CODEC=1` (`MS_CAP_EXT_CODEC = 0x04`): CJC8988 (WM8988-compatible) at 7-bit I2C `0x1A` (write `0x34`) for 3.5 mm mic ADC + headphone DAC (MS2131S also pairs with an ES7240 line-in ADC on `I2SIN_SD1`).
 
-- **Shared GPIO lines**: `SDA` = `P2.3` (`P3.3`), `SCL` = `P2.4` (`P3.4`, up to 8 clock-stretch polls), mic jack detect = `P0.6` (LQFP-100 pin 56, active-low, 20-poll debounce).
-- **Init sequence (`audio_init()` + `audio_codec_init()`)**:
+- **Shared GPIO lines**: `SDA` = `P2.3` (`SDA_IN`) / `P3.3` (open-drain), `SCL` = `P2.4` (`SCL_IN`) / `P3.4` (open-drain, up to 8 clock-stretch polls on MS2131S), shared with SPI bus pins. Mic jack detect differs by chip: MS2131S polls `P0.6` (LQFP-100 pin 56, active-low, 20-poll debounce), while non-S MS2131 MUST never access `P0` (`0x80`, pin 56 is `DVSS_6` GND) and instead polls `P2.1` (pull-up via `P3_CFG[1] = 1`, active-high, 20-poll debounce) only after `0x34` ACKs.
+- **Bus arbitration and retry**: `audio_codec_init()` runs after `spi_init()` (so SPI CS# `P2.2` is high), sets `codec_i2c_busy = 1` (blocking HID SPI / `P2` / `PIN_MUX` writes and deferring main-loop NVS flash ops), saves `REG_PIN_MUX`, clears `0xF01F` bits 7 and 4 (`&= ~0x90`), and runs `i2c_bus_clear()` (START, 9 SCL clocks with SDA high, START, STOP). Because CJC8988 POR can lag cold USB plug-in, `audio_codec_poll()` retries `R15` up to 4 times at 500 ms intervals until ACK, then stops permanently if absent.
+- **Non-S MS2131 (`codec_v2.c`, `MS_AUDIO_MIXER_CAPABLE=0`)**:
+  - Leaves `MS_CAP2_AUDIO_MIXER = 0` (V2 lacks `0xD280..0xD2A7` and HID `0xA0 0x07/0x08` mixer commands). `aud_v2_init_seq` keeps `REG_UNIT_OFF[4] = 0` and `0xF0A6[0] = 1` at boot so codec-less V2 boards run unchanged until `0x34` ACKs `R15`.
+  - On ACK, runs compact fixed-level bring-up (9-bit `(reg << 1) | b8` format): `R15` reset, `delay_units(250)`, muted PGAs/DAC/outputs/ADCs, `R7 = 0x0A` (24-bit I2S slave), `R8 = 0x00` (256fs), `R34..R37` DAC mixers, `R25 = 0x0C0` (`2x50k VMID + VREF`, AIN/ADC off), `R26 = 0x1F8` (DAC + LOUT1/ROUT1 + LOUT2/ROUT2 on), VMID settle `delay_units(50)`, unmutes `R10/R11 = 0xFE`, `R5 = 0x00`, and `R2/R3/R40/R41 = 0xEE` (`-11 dB` with `ZC=1`), then sets V2 codec routing (`REG_UNIT_OFF &= ~0x10`, `0xF0A4 = 0x00`, `0xF0A6 &= ~0x01`, `0xF0A2 = 0x08`, `0xF0A3 = 0xFF`).
+  - Dynamic `P2.1` mic jack routing (only when `codec_inited != 0`): when `P2.1 == 1` for 20 polls, sets `R25 = 0xFC`, unmutes `R0/R1 = 0x23` and `R21/R22 = 0xC3`, and sets `0xF0A2 = 0x09` (HDMI + I2S mic sum). When `P2.1 == 0` (including boards where `P2.1` is tied low as an HDCP strap), sets `0xF0A2 = 0x08` and mutes `R0/R1 = 0xA3`, `R21/R22 = 0x00`, and `R25 = 0xC0`.
+- **MS2131S (`codec_cjc8988.c`, `MS_AUDIO_MIXER_CAPABLE=1`)**:
   1. `audio_init()` enables ASP (`0xD090 = 0x02`, `0xD096 = 0x21`), sets `0xD28E = 0x21` (`MUX4 = 1` MIX2 -> USB, `MUX5 = 0` HDMI RX -> DAC), and clears `0xD2A1[2]`.
-  2. `audio_codec_init()` runs after `spi_init()` (so SPI CS# `P2.2` is driven high), sets `codec_i2c_busy = 1` (blocking HID SPI / `P2` / `PIN_MUX` writes and main-loop NVS flash ops), saves `REG_PIN_MUX`, clears `0xF01F` bits 7 and 4 (`&= ~0x90`), and runs `i2c_bus_clear()` (START, 9 SCL clocks with SDA high, START, STOP).
-  3. Sends 30-pair `cjc8988_init_table` (`byte0[7:1]` = reg, `byte0[0]` = bit 8): SW reset `R15` (aborts on NACK, else `delay_units(250)`), muted PGA/LOUT1/DAC/ADC/LOUT2 (`R0..R3`, `R10..R11`, `R21..R22`, `R40..R41`), zero-cross timeout (`R23 = 0x01`), 24-bit I2S slave (`R7 = 0x0A`), 256fs (`R8 = 0x00`), DAC mixers (`R34..R37`), power-up (`R25 = 0x0C0` 2x50k VMID + VREF with AIN/ADC off while mic idle, `R26 = 0x1E0` DAC + LOUT1/ROUT1 only), waits for VMID settle, programs digital DAC near 0 dB (`R10/R11 = 0xFE`), and ramps analog `LOUT1V/ROUT1V` (`R2/R3`, `ZC=1`) from `-73 dB` (`0x30`) to `-11 dB` (`0x6E`). Runtime `hp_vol` (`1..255`) splits attenuation across analog `R2/R3` (`0..-73 dB`, capped at `0 dB`) first and keeps digital `R10/R11` at `0.0/-0.5 dB` for `hp_vol >= 108`. Mic `AINL/R` + `ADCL/R` (`R25 = 0x0FC`) power on only when `mic_plugged != 0` or `capture` is `mic`/`mix` (and unmuted).
-  4. Restores `REG_PIN_MUX` and clears `codec_i2c_busy`.
-  5. Because CJC8988 POR can lag cold USB plug-in, `audio_codec_poll()` retries up to 4 times at 500 ms intervals until ACK, then stops permanently if absent.
-- **Dynamic mic jack routing (`audio_codec_poll()`, 2ch UAC only)**:
-  - Unplugged (Route 6): `MUX2 = SD1`, `MUX4 = MIX2`, `MIX1 = PASS_A` (`0xD284 = 0x08`), `MIX2 = SUM` (`0xD286 = 0x09`).
-  - Mic plugged (`P0.6 == 0` for 20 polls, Route 11): adds `MUX3 = SD0` (mic ADC), `MIX1 = SUM` (`0xD284 = 0x09`), `MIX2 = SUM` (`0xD286 = 0x09`), sets `REG_SYS_F00D[5]`.
-  - 6ch UAC always forces `MUX4 = 2` (HDMI RX direct).
-- **NVS mixer persistence**: `mixer_state` (capture/monitor routing, balance, mic gain/mute, ADC/HP vol/mute) is volatile in RAM by default. `ms213x mixer --save` / `ms213x config --save` (`0xA0 0x0B`) persists it alongside policy config in 2-sector SPI NVS (`NVS_F_MIXER`), `nvs_boot_load()` restores it at boot before `audio_hw_init()`/`audio_codec_init()`, and `ms213x config --reset-saved` clears NVS and restores `MIXER_DEF_*` defaults.
+  2. Sends 30-pair `cjc8988_init_table` (`byte0[7:1]` = reg, `byte0[0]` = bit 8): SW reset `R15` (aborts on NACK, else `delay_units(250)`), muted PGA/LOUT1/DAC/ADC/LOUT2 (`R0..R3`, `R10..R11`, `R21..R22`, `R40..R41`), zero-cross timeout (`R23 = 0x01`), 24-bit I2S slave (`R7 = 0x0A`), 256fs (`R8 = 0x00`), DAC mixers (`R34..R37`), power-up (`R25 = 0x0C0` 2x50k VMID + VREF with AIN/ADC off while mic idle, `R26 = 0x1E0` DAC + LOUT1/ROUT1 only), waits for VMID settle, programs digital DAC near 0 dB (`R10/R11 = 0xFE`), and ramps analog `LOUT1V/ROUT1V` (`R2/R3`, `ZC=1`) from `-73 dB` (`0x30`) to `-11 dB` (`0x6E`). Runtime `hp_vol` (`1..255`) splits attenuation across analog `R2/R3` (`0..-73 dB`, capped at `0 dB`) first and keeps digital `R10/R11` at `0.0/-0.5 dB` for `hp_vol >= 108`. Mic `AINL/R` + `ADCL/R` (`R25 = 0x0FC`) power on only when `mic_plugged != 0` or `capture` is `mic`/`mix` (and unmuted).
+  3. Dynamic mic jack routing (`audio_codec_poll()`, 2ch UAC only): unplugged (Route 6) sets `MUX2 = SD1`, `MUX4 = MIX2`, `MIX1 = PASS_A` (`0xD284 = 0x08`), `MIX2 = SUM` (`0xD286 = 0x09`). Mic plugged (`P0.6 == 0` for 20 polls, Route 11) adds `MUX3 = SD0` (mic ADC), `MIX1 = SUM` (`0xD284 = 0x09`), `MIX2 = SUM` (`0xD286 = 0x09`), and sets `REG_SYS_F00D[5]`. 6ch UAC always forces `MUX4 = 2` (HDMI RX direct).
+  4. **NVS mixer persistence**: `mixer_state` (capture/monitor routing, balance, mic gain/mute, ADC/HP vol/mute) is volatile in RAM by default. `ms213x mixer --save` / `ms213x config --save` (`0xA0 0x0B`) persists it alongside policy config in 2-sector SPI NVS (`NVS_F_MIXER`), `nvs_boot_load()` restores it at boot before `audio_hw_init()`/`audio_codec_init()`, and `ms213x config --reset-saved` clears NVS and restores `MIXER_DEF_*` defaults.

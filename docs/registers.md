@@ -47,7 +47,7 @@ HID `0xC5`/`0xC6` whitelists 23 R/W SFRs on V2 and 27 R / 26 W on V3 (`0xFD` R/O
 | `0x90` | `P1` | R/W | V2/V3 R/W | Port 0 direction (`1` = input/release, `0` = output) |
 | `0x98` | `SCON` | R/W | V2/V3 R/W | 8051 UART control |
 | `0x99` | `SBUF` | R/W | V2/V3 R/W | 8051 UART data buffer |
-| `0xA0` | `P2` | R/W | V2/V3 R/W | Port 2 data (`P2.0` LED, `P2.1` strap, `P2.2` SPI CS#, `P2.3`/`P2.4` codec I2C) |
+| `0xA0` | `P2` | R/W | V2/V3 R/W | Port 2 data (`P2.0` LED, `P2.1` strap / V2 mic detect, `P2.2` SPI CS#, `P2.3`/`P2.4` codec I2C) |
 | `0xA1` | `P1_CFG` | R/W | V2/V3 R/W | Port 0 pad pull-up / config |
 | `0xA2` | `SFR_A2` | R/W | V2/V3 R/W | Vendor SFR (idle `0x00` on V2, `0x64` on V3) |
 | `0xA8` | `IE` | R/W | None | Interrupt enable (`EX0`, `ET0`, `EX1`, `ET1`, `EA`) |
@@ -308,7 +308,7 @@ On V3, the USB streamer shifts `+0x600` to `0xF700`, freeing `0xF119..0xF151` fo
 | `0xF21E` | `0xF21E` | `REG_USB_REENUM_F21E` (`main.c`) | 8 R/W | Written `0x58` during `usb_reenumerate()` after ~400 ms pull-up off |
 | `0xF221` | `0xF221` | `REG_USB_PHY_F221` | 8 R/W | Written `0x03` in `dwc3_init()` |
 
-### `0xF500..0xF5FF`, `0xF860..0xF89F`, `0xFE80..0xFEBF`: RX Front-End, SDRAM Windows, and Equalizer
+### `0xF500..0xF5FF`, `0xF860..0xF89F`, `0xFE80..0xFEBF`: RX Front-End, SDRAM Windows, and Read-Capture Delay Tap
 
 SDRAM window blocks share offsets (`+0x01` enable, `+0x02` mode/interlace/freeze, `+0x04..+0x1A` 21-bit LE bounds + 16-bit strides, `+0x0E` FRC): Win 0 `0xF580` (V2/V3), Win 2 `0xF860` (V3 MJPEG ring), Win 3 `0xFE80` (V3 NV12 UV).
 
@@ -316,9 +316,9 @@ SDRAM window blocks share offsets (`+0x01` enable, `+0x02` mode/interlace/freeze
 |---|---|---|---|---|
 | `0xF507..0xF514` | `0xF507..0xF514` | `REG_RX_F507..F514` | 8 R/W | RX front-end setup (`F510[3] = 0` drops PLL3 to 160 MHz during V3b OSD blit) |
 | `0xF581..0xF5BF` | `0xF581..0xF5BF` | `REG_RX_F581..F5BF` | 8/16/24 R/W | SDRAM Window 0 (`F582[7]` FRC, `[6]` interlace, `[3]` freeze, `F584..F5AA` win1..3 bounds, `F5BF` `0x07` dual-buf vs `0x00` single-buf) |
-| `0xF5C0` | `0xF5C0` | `REG_RX_STREAM_KICK` | 8 R/W | RX equalizer probe trigger/status (bit 0) |
-| `0xF5C1` | `0xF5C1` | `REG_RX_EQ_TAP` | 8 R/W | `[4:0]` analog HDMI RX equalizer tap (`0..31`) |
-| `0xF5C2..0xF5ED` | `0xF5C2..0xF5ED` | `REG_RX_F5C2..F5ED` | 8 R/W | RX equalizer & SDRAM PHY bring-up (`F5CF[7]` reset, `F5CF[5]` / `F5ED[0]` enable pair, `F5E0` sweep probe) |
+| `0xF5C0` | `0xF5C0` | `REG_SDRAM_TAP_TEST` | 8 R/W | SDRAM read-capture tap self-test trigger/status (bit 0: `1` = pass, requires active VPLL) |
+| `0xF5C1` | `0xF5C1` | `REG_SDRAM_TAP` | 8 R/W | `[4:0]` SDRAM read-capture delay tap (`0..31`, PLL2-rate-dependent, loaded via `0xF5CF[7]`) |
+| `0xF5C2..0xF5ED` | `0xF5C2..0xF5ED` | `REG_RX_F5C2..F5ED` | 8 R/W | SDRAM PHY bring-up and BIST (`F5CF[7]` tap load pulse, `F5CF[5]` / `F5ED[0]` enable pair, `F5E0` SDRAM BIST) |
 | `-` | `0xF860..0xF89F` | `REG_S_MJPEG_SDRAM_BASE` | 8/16/24 R/W | V3 SDRAM Window 2 (direct MJPEG ring, same offset layout as `0xF580`) |
 | `-` | `0xFE80..0xFEBF` | `REG_S_NV12_UV_SDRAM` | 8/16/24 R/W | V3 SDRAM Window 3 (NV12 UV plane, `0xFE82[6]` interlace, `[3]` freeze) |
 
