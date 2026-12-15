@@ -417,8 +417,13 @@ void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED
     uint16_t pkt_len;
     uint8_t i;
 
-    if (recovery_mode || alt_aud == 0U || usb_disconnecting() != 0U)
+    if (recovery_mode || alt_aud == 0U || usb_disconnecting() != 0U
+        || dwc.dev_asleep != 0U) {
+#if MS_IS_S_SERIES
+        dwc.aud_xnr_pending = 0U;
+#endif
         return;
+    }
 #if MS_IS_S_SERIES && !(MS_DEMO_HOOKS && MS_DEMO_UAC_48K_ONLY)
     if (aud_cfg_dirty != 0U) {
         dwc.aud_xnr_pending = 1U;
@@ -858,8 +863,12 @@ static void dwc3_handle_devt(uint8_t type) MS_NONBANKED
             }
         }
     } else if (type == DWC3_DEVT_EOPF) {
-        if (dwc.usb_state == USB_STATE_CONFIGURED)
+        if (dwc.usb_state == USB_STATE_CONFIGURED) {
             dwc.dev_asleep = 1U;
+#if MS_IS_S_SERIES
+            dwc.aud_xnr_pending = 0U;
+#endif
+        }
     }
 }
 

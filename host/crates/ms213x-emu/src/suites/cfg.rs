@@ -6447,7 +6447,10 @@ fn check_nvs_recovery_and_security(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         [0xB6, 0xF0, 0x1F, 0xA5, 0, 0, 0, 0],
     ));
     sc.push(norm_spi_set("p3_busy", [0xC6, 0xB0, 0x5A, 0, 0, 0, 0, 0]));
-    sc.push(norm_spi_set("p3cfg_busy", [0xC6, 0xB1, 0xA5, 0, 0, 0, 0, 0]));
+    sc.push(norm_spi_set(
+        "p3cfg_busy",
+        [0xC6, 0xB1, 0xA5, 0, 0, 0, 0, 0],
+    ));
     sc.push(HostStep::snapshot("nvs_busy_guards"));
     sc.push(HostStep::hdmi_wait_cond(
         "nvs_busy_log1",

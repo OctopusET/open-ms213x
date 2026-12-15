@@ -175,6 +175,12 @@ pub enum HostAction {
     SetSoffn(u16),
     PulseAvi,
     SetOtgStall(bool),
+    ArmEventTrigger {
+        label: String,
+        cond: WaitCond,
+        events: Vec<u32>,
+        timeout: u64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -350,6 +356,24 @@ impl HostStep {
         Self {
             name: "__ep5_end_cmplt__".into(),
             action: HostAction::Ep5EndCmplt,
+        }
+    }
+
+    pub fn arm_event_trigger(
+        label: impl Into<String>,
+        cond: WaitCond,
+        events: Vec<u32>,
+        timeout: u64,
+    ) -> Self {
+        let label = label.into();
+        Self {
+            name: format!("__arm_ev_{label}__"),
+            action: HostAction::ArmEventTrigger {
+                label,
+                cond,
+                events,
+                timeout,
+            },
         }
     }
 
@@ -846,6 +870,7 @@ pub struct ChipModelConfig {
     pub spi_uid_zbit_strict: bool,
     pub soffn_drift_ppm: Option<i32>,
     pub soffn_tick_24m_x4: Option<u32>,
+    pub watch_xram_addrs: Vec<u16>,
 }
 
 impl Default for ChipModelConfig {
@@ -881,6 +906,7 @@ impl Default for ChipModelConfig {
             spi_uid_zbit_strict: false,
             soffn_drift_ppm: None,
             soffn_tick_24m_x4: None,
+            watch_xram_addrs: Vec::new(),
         }
     }
 }
@@ -943,6 +969,14 @@ struct PreemptTarget {
     kind: PreemptKind,
     setup: [u8; 8],
     out_data: Option<Vec<u8>>,
+    deadline: u64,
+}
+
+#[derive(Debug, Clone)]
+struct EventTrigger {
+    label: String,
+    cond: WaitCond,
+    events: Vec<u32>,
     deadline: u64,
 }
 
@@ -1050,6 +1084,8 @@ pub struct ChipModel {
     last_main_rd32_b3_ic: i64,
     preempt_target: Option<PreemptTarget>,
     pub preempt_hits: Vec<(String, u16, u64)>,
+    event_trigger: Option<EventTrigger>,
+    pub event_trigger_hits: Vec<(String, u64)>,
     pub hold_out_op: Option<BusOp>,
     pub out_stage_armed: bool,
     pub quartet_irq_hits: Vec<(BusOp, u16, u64)>,
@@ -1156,6 +1192,8 @@ pub struct ChipModel {
     pub sfr_writes: Vec<(u64, u8, u8)>,
     pub spim_data_writes: Vec<(u64, u8)>,
     has_pin_masks: bool,
+    has_xram_watch: bool,
+    pub xram_watch_log: Vec<(u64, u16, u8)>,
     fast_until: u64,
 }
 
@@ -1219,6 +1257,7 @@ impl ChipModel {
         let eq_pass_taps: BTreeSet<u8> = (8..=20).collect();
         let force_otg_stall = cfg.force_otg_stall;
         let has_pin_masks = !cfg.pin_masks.is_empty();
+        let has_xram_watch = !cfg.watch_xram_addrs.is_empty();
 
         let mut model = Self {
             cfg,
@@ -1315,6 +1354,8 @@ impl ChipModel {
             last_main_rd32_b3_ic: -1000,
             preempt_target: None,
             preempt_hits: Vec::new(),
+            event_trigger: None,
+            event_trigger_hits: Vec::new(),
             hold_out_op: None,
             out_stage_armed: false,
             quartet_irq_hits: Vec::new(),
@@ -1415,6 +1456,8 @@ impl ChipModel {
             sfr_writes: Vec::new(),
             spim_data_writes: Vec::new(),
             has_pin_masks,
+            has_xram_watch,
+            xram_watch_log: Vec::new(),
             fast_until: 0,
         };
         model.recompute_fast_until();
@@ -1433,6 +1476,7 @@ impl ChipModel {
                 || self.wait_reenum_target.is_some()
                 || self.wait_cold_reset
                 || self.preempt_target.is_some()
+                || self.event_trigger.is_some()
                 || self.wait_cond.is_some())
         {
             self.fast_until = 0;
@@ -2566,6 +2610,35 @@ impl ChipModel {
                 return;
             }
 
+            if self.event_trigger.is_some() {
+                let deadline = self.event_trigger.as_ref().unwrap().deadline;
+                if cpu.icount >= deadline {
+                    let label = self.event_trigger.take().unwrap().label;
+                    self.record_error(format!(
+                        "timed out waiting for event trigger '{label}' at ic={}",
+                        cpu.icount
+                    ));
+                    self.recompute_fast_until();
+                } else if (self.rega_c40c_gevntcount & 0xFFFC) == 0 {
+                    let matched = {
+                        let cond = self.event_trigger.as_ref().unwrap().cond.clone();
+                        (cond.0)(cpu, self)
+                    };
+                    if matched {
+                        let trig = self.event_trigger.take().unwrap();
+                        for &e in &trig.events {
+                            put_le32(&mut *self.bm, EVBUF + self.wpos, e);
+                            self.wpos = (self.wpos + 4) % EVLEN;
+                            let cur = self.rega_c40c_gevntcount & 0xFFFF;
+                            self.set_rega(0xC40C, cur + 4);
+                        }
+                        cpu.sfr[0x88] |= 0x02;
+                        self.event_trigger_hits.push((trig.label, cpu.icount));
+                        self.recompute_fast_until();
+                    }
+                }
+            }
+
             if let Some((ref label, ref cond)) = self.wait_cond {
                 if (cond.0)(cpu, self) {
                     self.wait_cond = None;
@@ -2967,6 +3040,22 @@ impl ChipModel {
                 push_note(&mut self.results, cpu.icount, format!("OTG_STALL:{on}"));
                 self.next_at = Some(cpu.icount + 500);
             }
+            HostAction::ArmEventTrigger {
+                label,
+                cond,
+                events,
+                timeout,
+            } => {
+                self.event_trigger = Some(EventTrigger {
+                    label: label.clone(),
+                    cond,
+                    events,
+                    deadline: cpu.icount + timeout,
+                });
+                push_note(&mut self.results, cpu.icount, format!("ARM_EV:{label}"));
+                self.next_at = Some(cpu.icount + 1);
+                self.recompute_fast_until();
+            }
             HostAction::Control { .. } => unreachable!(),
         }
     }
@@ -3306,7 +3395,8 @@ impl ChipModel {
                         0xF054 => {
                             cpu.sfr[0x88] &= !0x20;
                             if let Some(ppm) = self.cfg.soffn_drift_ppm {
-                                let tick_x4 = u64::from(self.cfg.soffn_tick_24m_x4.unwrap_or(483_332));
+                                let tick_x4 =
+                                    u64::from(self.cfg.soffn_tick_24m_x4.unwrap_or(483_332));
                                 let denom = 12_000u64 * (1_000_000i64 + i64::from(ppm)) as u64;
                                 self.soffn_frac_num += tick_x4 * 1_000_000u64;
                                 let step = self.soffn_frac_num / denom;
@@ -3650,6 +3740,9 @@ impl Bus for ChipModel {
         }
 
         if addr < self.cfg.regbase {
+            if self.has_xram_watch && self.cfg.watch_xram_addrs.contains(&addr) {
+                self.xram_watch_log.push((cpu.icount, addr, val));
+            }
             cpu.x[usize::from(addr)] = val;
             return;
         }

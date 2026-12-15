@@ -842,8 +842,9 @@ pub fn run_xcheck_banked_summary_buffered(
             .map_or(4, |n| n.get())
             .min(total_pieces)
             .max(1);
-        let slot_mutexes: Vec<std::sync::Mutex<Option<PieceResult>>> =
-            (0..total_pieces).map(|_| std::sync::Mutex::new(None)).collect();
+        let slot_mutexes: Vec<std::sync::Mutex<Option<PieceResult>>> = (0..total_pieces)
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
 
         std::thread::scope(|scope| {
             for _ in 0..workers {
@@ -980,7 +981,8 @@ pub fn run_xcheck_banked_summary_buffered(
 
     let mut bad = 0usize;
     for item in piece_results {
-        let (ok, line) = item.ok_or_else(|| EmuError::Assertion("missing xcheck piece".into()))??;
+        let (ok, line) =
+            item.ok_or_else(|| EmuError::Assertion("missing xcheck piece".into()))??;
         if !ok {
             bad += 1;
         }
@@ -1058,10 +1060,7 @@ fn parse_s51_dumps(text: &str) -> S51Dumps {
         let Some(rest) = line.strip_prefix("0x") else {
             continue;
         };
-        let hex_len = rest
-            .bytes()
-            .take_while(|b| b.is_ascii_hexdigit())
-            .count();
+        let hex_len = rest.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
         if !(2..=4).contains(&hex_len) {
             continue;
         }

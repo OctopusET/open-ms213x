@@ -601,7 +601,7 @@ void uvc_stream_arm(void) MS_NONBANKED
                   DWC3_TRB_CTRL_NORMAL_NOIOC);
     dwc3_video_kick();
 #if MS_IS_S_SERIES
-    if (video_restarting == 0U)
+    if (video_restarting == 0U && video_running != 0U && vs_dirty == 0U)
         XBYTE[REG_ISO_CTL] = 0x89U;
 #else
     XBYTE[REG_ISO_CTL] = 0x89U;

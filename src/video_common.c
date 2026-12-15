@@ -280,7 +280,8 @@ static void s_sync_audio_alt(void)
         aud_cfg_dirty = 0U;
         if (dwc.aud_xnr_pending != 0U) {
             dwc.aud_xnr_pending = 0U;
-            dwc3_audio_in_start(dwc3_soffn());
+            if (dwc.dev_asleep == 0U)
+                dwc3_audio_in_start(dwc3_soffn());
         }
     }
     EA = 1;

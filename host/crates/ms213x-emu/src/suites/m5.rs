@@ -4336,9 +4336,7 @@ fn check12_s_bringup_regressions(
         "mj_4k60_on mismatch",
     )?;
     ensure(
-        (x4k_on[0xF5C0] & 0x01) == 0x01
-            && x4k_on[0xF5C2] == 0x20
-            && (x4k_on[0xF5C1] & 0x1F) != 0,
+        (x4k_on[0xF5C0] & 0x01) == 0x01 && x4k_on[0xF5C2] == 0x20 && (x4k_on[0xF5C1] & 0x1F) != 0,
         format!(
             "mj_4k60_on SDRAM PHY state: F5C0=0x{:02X} F5C1=0x{:02X} F5C2=0x{:02X}",
             x4k_on[0xF5C0], x4k_on[0xF5C1], x4k_on[0xF5C2]
@@ -4384,9 +4382,7 @@ fn check12_s_bringup_regressions(
         "mj_1440p_on mismatch",
     )?;
     ensure(
-        (x14_on[0xF5C0] & 0x01) == 0x01
-            && x14_on[0xF5C2] == 0x20
-            && (x14_on[0xF5C1] & 0x1F) != 0,
+        (x14_on[0xF5C0] & 0x01) == 0x01 && x14_on[0xF5C2] == 0x20 && (x14_on[0xF5C1] & 0x1F) != 0,
         format!(
             "mj_1440p_on post-park SDRAM PHY state: F5C0=0x{:02X} F5C1=0x{:02X} F5C2=0x{:02X}",
             x14_on[0xF5C0], x14_on[0xF5C1], x14_on[0xF5C2]
@@ -4406,9 +4402,7 @@ fn check12_s_bringup_regressions(
         "yuy2_post_mj_on mismatch",
     )?;
     ensure(
-        (xy_on[0xF5C0] & 0x01) == 0x01
-            && xy_on[0xF5C2] == 0x20
-            && (xy_on[0xF5C1] & 0x1F) != 0,
+        (xy_on[0xF5C0] & 0x01) == 0x01 && xy_on[0xF5C2] == 0x20 && (xy_on[0xF5C1] & 0x1F) != 0,
         format!(
             "yuy2_post_mj_on post-park SDRAM PHY state: F5C0=0x{:02X} F5C1=0x{:02X} F5C2=0x{:02X}",
             xy_on[0xF5C0], xy_on[0xF5C1], xy_on[0xF5C2]
@@ -4467,13 +4461,16 @@ fn check13_m1_m2_regressions(
     let vrun_addr = sym_addr(syms, "_video_running")?;
     let vs_dirty_addr = sym_addr(syms, "_vs_dirty")?;
     let aud_cfg_dirty_addr = sym_addr(syms, "_aud_cfg_dirty")?;
+    let apply_sym = sym_addr(syms, "_audio_s_apply_alt")?;
+    let apply_bank = (apply_sym >> 16) as u8;
+    let apply_pc = (apply_sym & 0xFFFF) as u16;
     let dwc_addr = sym_addr(syms, "_dwc")?;
     let ep5_flags_addr = dwc_addr + 5 * 8 + 4;
+    let dev_asleep_addr = dwc_addr + 89;
     let aud_xnr_addr = dwc_addr + 96;
-    let dma_b_ofs: usize = 0x7400;
+    let dma_b_ofs: u16 = 0x7400;
     let is_locked = is_locked_cond(sig_addr, rx_st_addr);
-    let is_unplugged =
-        WaitCond::new(move |c, _| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+    let is_unplugged = WaitCond::new(move |c, _| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
     let is_restarted = WaitCond::new(move |c, _| {
         c.x[vrun_addr] == 1 && c.x[vs_dirty_addr] == 0 && (c.x[0xFCB9] & 1) == 0
     });
@@ -4485,14 +4482,10 @@ fn check13_m1_m2_regressions(
     };
 
     // R1.1: 1080p120 (297 MHz, 120 Hz) and 720p120 (148.5 MHz, 120 Hz) -> YUYV FRC
-    let mode_1080p120 = hdmi_spec("1080p60_rgb")?.with_overrides(
-        true,
-        &[(0xE09C, 0x0002_C602), (0xE148, 0x0B1C_0000)],
-    );
-    let mode_720p120 = hdmi_spec("720p60_hdmi")?.with_overrides(
-        true,
-        &[(0xE09C, 0x0002_6302), (0xE148, 0x10AA_0000)],
-    );
+    let mode_1080p120 = hdmi_spec("1080p60_rgb")?
+        .with_overrides(true, &[(0xE09C, 0x0002_C602), (0xE148, 0x0B1C_0000)]);
+    let mode_720p120 = hdmi_spec("720p60_hdmi")?
+        .with_overrides(true, &[(0xE09C, 0x0002_6302), (0xE148, 0x10AA_0000)]);
     // R2.2: YCbCr422 with nonzero GCP deep-color depth (CD=5 -> 10b)
     let mode_y422_10b = hdmi_spec("1080p60_rgb")?.with_overrides(
         true,
@@ -4511,16 +4504,34 @@ fn check13_m1_m2_regressions(
         // R1.1a: 1080p120 -> 1080p60 / 720p60 YUYV
         HostStep::hdmi_raw_mode("m_1080p120", mode_1080p120),
         HostStep::hdmi_wait_cond("lock_1080p120", is_locked.clone(), 3_000_000),
-        step_uvc_set("c_1080p120_1080", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
+        step_uvc_set(
+            "c_1080p120_1080",
+            2,
+            0,
+            1,
+            &make_vs_probe_q(1, 1, 166666, 0),
+        ),
         HostStep::hdmi_wait_cond("w_1080p120_1080", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r11_1080p120_1080"),
         step_uvc_set("c_1080p120_720", 2, 0, 1, &make_vs_probe_q(1, 2, 166666, 0)),
         HostStep::hdmi_wait_cond("w_1080p120_720", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r11_1080p120_720"),
-        step_uvc_set("c_1080p120_4k60mj", 2, 0, 1, &make_vs_probe_q(2, 7, 166666, 0)),
+        step_uvc_set(
+            "c_1080p120_4k60mj",
+            2,
+            0,
+            1,
+            &make_vs_probe_q(2, 7, 166666, 0),
+        ),
         HostStep::hdmi_wait_cond("w_1080p120_4k60mj", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r11_1080p120_4k60mj"),
-        step_uvc_set("c_1080p120_1440_144", 2, 0, 1, &make_vs_probe_q(2, 6, 69444, 0)),
+        step_uvc_set(
+            "c_1080p120_1440_144",
+            2,
+            0,
+            1,
+            &make_vs_probe_q(2, 6, 69444, 0),
+        ),
         HostStep::hdmi_wait_cond("w_1080p120_1440_144", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r11_1080p120_1440_144"),
         HostStep::hdmi_unplug(),
@@ -4559,9 +4570,25 @@ fn check13_m1_m2_regressions(
         step_uvc_set("c_r12_4k60mj", 2, 0, 1, &make_vs_probe_q(2, 7, 166666, 0)),
         HostStep::hdmi_wait_cond("w_r12_4k60mj", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r12_4k60mj"),
-        step_uvc_set("c_r12_1440p30mj", 2, 0, 1, &make_vs_probe_q(2, 6, 333333, 0)),
+        step_uvc_set(
+            "c_r12_1440p30mj",
+            2,
+            0,
+            1,
+            &make_vs_probe_q(2, 6, 333333, 0),
+        ),
         HostStep::hdmi_wait_cond("w_r12_1440p30mj", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r12_1440p30mj"),
+        HostStep::arm_event_trigger(
+            "ep7_xip_vs_dirty",
+            WaitCond::new(move |c, m| {
+                c.x[vs_dirty_addr] == 1
+                    && m.ep7_xfer_active
+                    && (get_le32(&*m.bm, 0xF93C) & 0x0801) == 0x0801
+            }),
+            vec![(7 << 1) | (2 << 6)],
+            3_000_000,
+        ),
         step_uvc_set("c_r12_4k30mj", 2, 0, 1, &make_vs_probe_q(2, 7, 333333, 0)),
         HostStep::hdmi_wait_cond("w_r12_4k30mj", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r12_4k30mj"),
@@ -4578,7 +4605,13 @@ fn check13_m1_m2_regressions(
         HostStep::wait(150_000),
         HostStep::snapshot("r13_parked"),
         // Cold recommit while EP7 already primed via CLEAR_HALT (stream_live == 0): skips ENDTRANSFER
-        step_uvc_set("c_r13_cold_recommit", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
+        step_uvc_set(
+            "c_r13_cold_recommit",
+            2,
+            0,
+            1,
+            &make_vs_probe_q(1, 1, 166666, 0),
+        ),
         HostStep::ep7_in(400_000),
         HostStep::hdmi_wait_cond("w_r13_cold_recommit", is_restarted, 2_500_000),
         HostStep::snapshot("r13_cold_recommit"),
@@ -4593,6 +4626,7 @@ fn check13_m1_m2_regressions(
 
     let mut opts = ProfileOptions::v3(4);
     opts.cfg.track_xdata_writes = true;
+    opts.cfg.watch_xram_addrs = vec![vs_dirty_addr as u16];
     opts.max_insns = Some(48_000_000);
     let res = run_profile(code, flash_bytes, script_r1, opts)?;
     let m = &res.model;
@@ -4651,9 +4685,7 @@ fn check13_m1_m2_regressions(
             && (x120_1440_144[0xF86B] & 0xA0) == 0xA0,
         format!(
             "r11_1080p120_1440_144: pm=0x{:02X} F861=0x{:02X} F86B=0x{:02X}",
-            x120_1440_144[0x1F00],
-            x120_1440_144[0xF861],
-            x120_1440_144[0xF86B]
+            x120_1440_144[0x1F00], x120_1440_144[0xF861], x120_1440_144[0xF86B]
         ),
     )?;
 
@@ -4746,11 +4778,7 @@ fn check13_m1_m2_regressions(
             && (x_mj4k[0xF5C1] & 0x1F) != 0,
         format!(
             "R1.2 4K60 MJPG end state: pm=0x{:02X} F008=0x{:02X} F5C0=0x{:02X} F5C1=0x{:02X} F5C2=0x{:02X}",
-            x_mj4k[0x1F00],
-            x_mj4k[0xF008],
-            x_mj4k[0xF5C0],
-            x_mj4k[0xF5C1],
-            x_mj4k[0xF5C2]
+            x_mj4k[0x1F00], x_mj4k[0xF008], x_mj4k[0xF5C0], x_mj4k[0xF5C1], x_mj4k[0xF5C2]
         ),
     )?;
     let x_mj14_30 = &res.snapshot("r12_1440p30mj")?.x[..];
@@ -4764,9 +4792,42 @@ fn check13_m1_m2_regressions(
         ),
     )?;
     let x_mj4k30 = &res.snapshot("r12_4k30mj")?.x[..];
+    let ic_4k30 = res.snapshot("r12_4k30mj")?.ic;
     ensure(
         x_mj4k30[0x1F00] == 0x28,
-        format!("R1.2 4K60->4K30 MJPG pm=0x{:02X} want 0x28", x_mj4k30[0x1F00]),
+        format!(
+            "R1.2 4K60->4K30 MJPG pm=0x{:02X} want 0x28",
+            x_mj4k30[0x1F00]
+        ),
+    )?;
+    let xip_trig_ic = m
+        .event_trigger_hits
+        .iter()
+        .find(|(lbl, _)| lbl == "ep7_xip_vs_dirty")
+        .map(|&(_, ic)| ic)
+        .ok_or_else(|| EmuError::Assertion("R1.2 missing ep7_xip_vs_dirty trigger".into()))?;
+    let ic_vs0 = m
+        .xram_watch_log
+        .iter()
+        .find(|&&(ic, a, v)| ic > xip_trig_ic && usize::from(a) == vs_dirty_addr && v == 0)
+        .map(|&(ic, _, _)| ic)
+        .ok_or_else(|| EmuError::Assertion("R1.2 vs_dirty did not clear after XIP".into()))?;
+    let arm_trb_ran = m.wlog.iter().any(|&(ic, _, kind, ad, val)| {
+        xip_trig_ic < ic && ic <= ic_vs0 && kind == 'B' && ad == 0xF92C && val == 0x0000_0011
+    });
+    let early_f720_89 = m
+        .xdata_writes
+        .iter()
+        .any(|&(ic, a, v)| xip_trig_ic < ic && ic <= ic_vs0 && a == 0xF720 && v == 0x89);
+    let post_f720_89 = m
+        .xdata_writes
+        .iter()
+        .any(|&(ic, a, v)| ic_vs0 < ic && ic <= ic_4k30 && a == 0xF720 && v == 0x89);
+    ensure(
+        arm_trb_ran && !early_f720_89 && post_f720_89,
+        format!(
+            "R1.2 XferInProgress vs_dirty guard failed: arm={arm_trb_ran} early89={early_f720_89} post89={post_f720_89}"
+        ),
     )?;
     let hot_ep7_end = m
         .ep7_cmds
@@ -4787,9 +4848,7 @@ fn check13_m1_m2_regressions(
     )?;
     let x_y2 = &res.snapshot("r13_yuy2")?.x[..];
     ensure(
-        x_y2[0xF5BF] == 0x00
-            && (x_y2[0xF861] & 0x2B) == 0x00
-            && (x_y2[0xFE81] & 0x2B) == 0x00,
+        x_y2[0xF5BF] == 0x00 && (x_y2[0xF861] & 0x2B) == 0x00 && (x_y2[0xFE81] & 0x2B) == 0x00,
         "R1.3 NV12 -> YUY2 leaked F5BF/F861/FE81",
     )?;
     let x_pk = &res.snapshot("r13_parked")?.x[..];
@@ -4810,12 +4869,18 @@ fn check13_m1_m2_regressions(
         .iter()
         .filter(|c| c.op == 8 && ic_pk < c.ic && c.ic <= ic_cold)
         .count();
+    let w_dma_a = m.wlog.iter().any(|&(ic, _, kind, ad, val)| {
+        ic_pk < ic && ic <= ic_cold && kind == 'B' && ad == 0x0000 && val == 0x0000_8C0C
+    });
+    let w_dma_b = m.wlog.iter().any(|&(ic, _, kind, ad, val)| {
+        ic_pk < ic && ic <= ic_cold && kind == 'B' && ad == dma_b_ofs && val == 0x0000_8C0C
+    });
     ensure(
         cold_ep7_end == 0
             && res.snapshot("r13_cold_recommit")?.x[vrun_addr] == 1
-            && m.bm[0..4] == [0x0C, 0x8C, 0x00, 0x00]
-            && m.bm[dma_b_ofs..dma_b_ofs + 4] == [0x0C, 0x8C, 0x00, 0x00],
-        format!("R1.3 cold VS_COMMIT mismatch: end={cold_ep7_end}"),
+            && w_dma_a
+            && w_dma_b,
+        format!("R1.3 cold VS_COMMIT mismatch: end={cold_ep7_end} dma_a={w_dma_a} dma_b={w_dma_b}"),
     )?;
     let x_pk2 = &res.snapshot("r13_parked2")?.x[..];
     ensure(
@@ -4838,6 +4903,8 @@ fn check13_m1_m2_regressions(
 
     // R2.3: V3 ASRC/SYNC nominal ACLK lock across 48 kHz, 96 kHz, Alt 0 restore, and 6ch Alt 3
     let mut opts_aclk = ProfileOptions::v3(4);
+    opts_aclk.cfg.track_xdata_writes = true;
+    opts_aclk.cfg.watch_xram_addrs = vec![aud_cfg_dirty_addr as u16, aud_xnr_addr as u16];
     opts_aclk.cfg.soffn_drift_ppm = Some(300);
     opts_aclk.cfg.soffn_tick_24m_x4 = Some(if target == "ms2131s" {
         481_282
@@ -4864,37 +4931,50 @@ fn check13_m1_m2_regressions(
         HostStep::snapshot("a48_6ch"),
         HostStep::control_in("alt0_final", set_if_req(3, 0)),
         HostStep::wait(50_000),
-        // aud_xnr_pending / s_sync_audio_alt(): XferNotReady(EP5) while aud_cfg_dirty == 1
-        HostStep::control_in("alt1_xnr", set_if_req(3, 1)),
-        HostStep::poke_xram(aud_cfg_dirty_addr as u16, 1),
+        // aud_xnr_pending / s_sync_audio_alt(): inject EP5 XferNotReady mid-audio_s_apply_alt()
         HostStep::snapshot("xnr_pre"),
-        HostStep::ep5_nrdy(0x1000, 0),
+        HostStep::arm_event_trigger(
+            "ep5_nrdy_in_apply",
+            WaitCond::new(move |c, _| {
+                c.bank == apply_bank
+                    && c.pc == apply_pc
+                    && c.x[aud_cfg_dirty_addr] == 1
+                    && c.x[aud_xnr_addr] == 0
+            }),
+            vec![(5 << 1) | (3 << 6) | (0x1000 << 16)],
+            3_000_000,
+        ),
+        HostStep::control_in("alt1_xnr", set_if_req(3, 1)),
         HostStep::wait(100_000),
         HostStep::snapshot("xnr_done"),
         HostStep::control_in("alt0_xnr_end", set_if_req(3, 0)),
         HostStep::wait(50_000),
     ];
-    let mut saw_xnr_pending = false;
-    let res_aclk = run_profile_with_hook(code, flash_bytes, script_aclk, opts_aclk, |c, _| {
-        if c.x[aud_xnr_addr] != 0 {
-            saw_xnr_pending = true;
-        }
-    })?;
+    let res_aclk = run_profile(code, flash_bytes, script_aclk, opts_aclk)?;
     let x48_2 = &res_aclk.snapshot("a48_2")?.x[..];
     let x96_1 = &res_aclk.snapshot("a96_1")?.x[..];
     let x0_rst = &res_aclk.snapshot("a0_restored")?.x[..];
     let x_6ch = &res_aclk.snapshot("a48_6ch")?.x[..];
     ensure(
         &x48_2[0xF025..0xF028] == b"\x40\x71\x02" && &x48_2[0xF084..0xF087] == b"\x40\x71\x02",
-        format!("R2.3 Alt 2 (48k) triplet mismatch: {:?}", &x48_2[0xF025..0xF028]),
+        format!(
+            "R2.3 Alt 2 (48k) triplet mismatch: {:?}",
+            &x48_2[0xF025..0xF028]
+        ),
     )?;
     ensure(
         &x96_1[0xF025..0xF028] == b"\x80\x71\x02" && &x96_1[0xF084..0xF087] == b"\x80\x71\x02",
-        format!("R2.3 Alt 1 (96k) triplet mismatch: {:?}", &x96_1[0xF025..0xF028]),
+        format!(
+            "R2.3 Alt 1 (96k) triplet mismatch: {:?}",
+            &x96_1[0xF025..0xF028]
+        ),
     )?;
     ensure(
         &x0_rst[0xF025..0xF028] == b"\x80\x71\x02" && &x0_rst[0xF084..0xF087] == b"\x80\x71\x02",
-        format!("R2.3 Alt 0 (alt_aud_out=0) mismatch: {:?}", &x0_rst[0xF025..0xF028]),
+        format!(
+            "R2.3 Alt 0 (alt_aud_out=0) mismatch: {:?}",
+            &x0_rst[0xF025..0xF028]
+        ),
     )?;
     ensure(
         &x_6ch[0xF025..0xF028] == b"\x40\x71\x02"
@@ -4906,32 +4986,117 @@ fn check13_m1_m2_regressions(
             x_6ch[0xD28E]
         ),
     )?;
-    let xnr_pre_ic = res_aclk.snapshot("xnr_pre")?.ic;
+    let xnr_pre = res_aclk.snapshot("xnr_pre")?;
     let xnr_done = res_aclk.snapshot("xnr_done")?;
-    let xnr_starts = res_aclk
-        .model
+    let ma = &res_aclk.model;
+    ensure(
+        xnr_pre.x[aud_xnr_addr] == 0
+            && ma
+                .event_trigger_hits
+                .iter()
+                .any(|(l, _)| l == "ep5_nrdy_in_apply"),
+        "R2.3 ep5_nrdy_in_apply did not fire cleanly",
+    )?;
+    let ic_dirty1 = ma
+        .xram_watch_log
+        .iter()
+        .find(|&&(ic, a, v)| ic > xnr_pre.ic && usize::from(a) == aud_cfg_dirty_addr && v == 1)
+        .map(|&(ic, _, _)| ic)
+        .ok_or_else(|| EmuError::Assertion("R2.3 aud_cfg_dirty=1 missing".into()))?;
+    let ic_xnr1 = ma
+        .xram_watch_log
+        .iter()
+        .find(|&&(ic, a, v)| ic > ic_dirty1 && usize::from(a) == aud_xnr_addr && v == 1)
+        .map(|&(ic, _, _)| ic)
+        .ok_or_else(|| {
+            EmuError::Assertion("R2.3 aud_xnr_pending=1 not set while dirty=1".into())
+        })?;
+    let ic_dirty0 = ma
+        .xram_watch_log
+        .iter()
+        .find(|&&(ic, a, v)| ic > ic_dirty1 && usize::from(a) == aud_cfg_dirty_addr && v == 0)
+        .map(|&(ic, _, _)| ic)
+        .ok_or_else(|| EmuError::Assertion("R2.3 aud_cfg_dirty=0 missing".into()))?;
+    let early_starts = ma
         .ep5_cmds
         .iter()
-        .filter(|c| c.op == 6 && c.status == 0 && xnr_pre_ic < c.ic && c.ic <= xnr_done.ic)
+        .filter(|c| c.op == 6 && xnr_pre.ic < c.ic && c.ic <= ic_dirty0)
+        .count();
+    let xnr_starts = ma
+        .ep5_cmds
+        .iter()
+        .filter(|c| c.op == 6 && c.status == 0 && ic_dirty0 < c.ic && c.ic <= xnr_done.ic)
         .count();
     ensure(
-        saw_xnr_pending
+        ic_xnr1 < ic_dirty0
+            && early_starts == 0
             && xnr_done.x[aud_cfg_dirty_addr] == 0
             && xnr_done.x[aud_xnr_addr] == 0
             && xnr_done.x[0xF700] == 0x05
             && (xnr_done.x[ep5_flags_addr] & 0x04) == 0x04
             && xnr_starts >= 1,
         format!(
-            "R2.3 aud_xnr_pending failed: saw={saw_xnr_pending} dirty={} xnr={} F700=0x{:02X} flags=0x{:02X} starts={xnr_starts}",
-            xnr_done.x[aud_cfg_dirty_addr],
-            xnr_done.x[aud_xnr_addr],
-            xnr_done.x[0xF700],
-            xnr_done.x[ep5_flags_addr]
+            "R2.3 aud_xnr_pending failed: xnr1={ic_xnr1} dirty0={ic_dirty0} early={early_starts} F700=0x{:02X} flags=0x{:02X} starts={xnr_starts}",
+            xnr_done.x[0xF700], xnr_done.x[ep5_flags_addr]
         ),
     )?;
 
+    // DWC3_DEVT_EOPF mid-audio_s_apply_alt() while aud_xnr_pending == 1 suppresses EP5
+    let mut opts_eopf = ProfileOptions::v3(4);
+    opts_eopf.cfg.track_xdata_writes = true;
+    opts_eopf.cfg.watch_xram_addrs = vec![aud_xnr_addr as u16, dev_asleep_addr as u16];
+    opts_eopf.max_insns = Some(8_000_000);
+    let script_eopf = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::snapshot("eopf_pre"),
+        HostStep::arm_event_trigger(
+            "eopf_in_apply",
+            WaitCond::new(move |c, _| {
+                c.bank == apply_bank && c.pc == apply_pc && c.x[aud_cfg_dirty_addr] == 1
+            }),
+            vec![(5 << 1) | (3 << 6) | (0x1000 << 16), (6 << 8) | 0x01],
+            3_000_000,
+        ),
+        HostStep::control_in("alt1_eopf", set_if_req(3, 1)),
+        HostStep::wait(100_000),
+        HostStep::snapshot("eopf_done"),
+    ];
+    let res_eopf = run_profile(code, flash_bytes, script_eopf, opts_eopf)?;
+    let me = &res_eopf.model;
+    let eopf_pre = res_eopf.snapshot("eopf_pre")?;
+    let eopf_done = res_eopf.snapshot("eopf_done")?;
+    let eopf_xnr1 = me
+        .xram_watch_log
+        .iter()
+        .find(|&&(ic, a, v)| ic > eopf_pre.ic && usize::from(a) == aud_xnr_addr && v == 1)
+        .map(|&(ic, _, _)| ic)
+        .ok_or_else(|| EmuError::Assertion("R2.3 EOPF probe never saw aud_xnr_pending=1".into()))?;
+    let eopf_xnr0 = me
+        .xram_watch_log
+        .iter()
+        .any(|&(ic, a, v)| ic > eopf_xnr1 && usize::from(a) == aud_xnr_addr && v == 0);
+    let eopf_asleep = me
+        .xram_watch_log
+        .iter()
+        .any(|&(ic, a, v)| ic > eopf_pre.ic && usize::from(a) == dev_asleep_addr && v == 1);
+    ensure(
+        me.event_trigger_hits
+            .iter()
+            .any(|(l, _)| l == "eopf_in_apply")
+            && eopf_xnr0
+            && eopf_asleep
+            && me.ep5_cmds.iter().all(|c| c.op != 6)
+            && eopf_done.x[aud_xnr_addr] == 0
+            && eopf_done.x[dev_asleep_addr] == 1
+            && eopf_done.x[0xF700] == 0x00
+            && (eopf_done.x[ep5_flags_addr] & 0x04) == 0,
+        "R2.3 EOPF mid-apply guard failed to suppress EP5 start",
+    )?;
+
     println!(
-        "PASS M5 Check 13 ({target} M1/M2 regressions): R1.1(1080p120/720p120 FRC+4K60=0x01+1440p144=0x44) + R1.2(4K60 SBLK/PLL2+1440p30=0x44+4K30=0x28) + R1.3(NV12/YUYV/hot-vs-cold/park/OTG) + R2.1(unchanged N) + R2.2(YCbCr422 DC) + R2.3(nominal 48k/96k/Alt0/6ch+aud_xnr_pending)=OK"
+        "PASS M5 Check 13 ({target} M1/M2 regressions): R1.1(1080p120/720p120 FRC+4K60=0x01+1440p144=0x44) + R1.2(4K60 SBLK/PLL2+1440p30=0x44+4K30=0x28+xip_vs_dirty) + R1.3(NV12/YUYV/hot-vs-cold/park/OTG) + R2.1(unchanged N) + R2.2(YCbCr422 DC) + R2.3(nominal 48k/96k/Alt0/6ch+aud_xnr_pending+eopf)=OK"
     );
     Ok(())
 }

@@ -1392,7 +1392,11 @@ fn check6_7_8_uac_and_acr_aupll(
         "8G nchg regs mismatch"
     );
     ensure!(
-        win_cnt(&mh.aud_fifo_reset_ics, "h_nchg_same_rate", "h_nchg_unchanged")? == 0
+        win_cnt(
+            &mh.aud_fifo_reset_ics,
+            "h_nchg_same_rate",
+            "h_nchg_unchanged"
+        )? == 0
             && win_cnt(&mh.fc10_write_ics, "h_nchg_same_rate", "h_nchg_unchanged")? == 0
             && (get_le32(&res_h.snapshot("h_nchg_unchanged")?.x[..], 0xEF80) & N_ONLY) == 0,
         "8G unchanged N spurious AFIFO/FC10 reset"
