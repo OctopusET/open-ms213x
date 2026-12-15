@@ -125,7 +125,7 @@ fn test_normal_boot_and_mic_debounce(
     )?;
 
     let (mut cpu, mut model) = create_sim(code, flash_bytes, true, false, 0xCB, 0xFF);
-    let boot_ic = boot_to_main(&mut cpu, &mut model, 2_500_000)?;
+    let boot_ic = boot_to_main(&mut cpu, &mut model, 4_000_000)?;
 
     ensure(
         cpu.x[0xD2A1] == 0x20,
@@ -209,15 +209,15 @@ fn test_normal_boot_and_mic_debounce(
             (0x2E, 0x01), // R23 ADD1 TOEN=1
             (0x30, 0x00), // R24 ADCDAT driven
             (0x32, 0xC0), // R25 PWR1 VMIDSEL=01 (2x50k) + VREF, AIN/ADC off
-            (0x35, 0xE0), // R26 PWR2 DAC/LOUT1 only (LOUT2/ROUT2 off)
+            (0x35, 0xF8), // R26 PWR2 DAC/LOUT1/ROUT1/LOUT2/ROUT2 on
             (0x40, 0x50), // R32 LINPUT2 +13 dB mic boost
             (0x42, 0x50), // R33 RINPUT2 +13 dB mic boost
             (0x45, 0x52), // R34 LOUTM1 DAC-only
             (0x46, 0x50), // R35 LOUTM2 bypass off
             (0x48, 0x52), // R36 ROUTM1 bypass off
             (0x4B, 0x50), // R37 ROUTM2 DAC-only
-            (0x50, 0x80), // R40 LOUT2V unused muted + ZC
-            (0x53, 0x80), // R41 ROUT2V unused muted + ZC + VU
+            (0x50, 0x80), // R40 LOUT2V analog mute + ZC=1
+            (0x53, 0x80), // R41 ROUT2V analog mute + ZC=1 + VU
         ];
         for pair in expected_init_pairs {
             ensure(
@@ -250,7 +250,22 @@ fn test_normal_boot_and_mic_debounce(
                 r3_vals.last()
             ),
         )?;
-        ensure(r2_vals == r3_vals, "R2 and R3 ramp steps diverged")?;
+        let r40_vals: Vec<u8> = slave
+            .writes
+            .iter()
+            .filter(|&&(reg, _)| reg == 0x50)
+            .map(|&(_, val)| val)
+            .collect();
+        let r41_vals: Vec<u8> = slave
+            .writes
+            .iter()
+            .filter(|&&(reg, _)| reg == 0x53)
+            .map(|&(_, val)| val)
+            .collect();
+        ensure(
+            r2_vals == r3_vals && r40_vals == r2_vals && r41_vals == r3_vals,
+            "R2/R3 and R40/R41 ramp steps diverged",
+        )?;
         ensure(
             r2_vals.len() >= 8 && r2_vals.windows(2).all(|w| w[0] < w[1]),
             format!("R2 ramp not strictly monotonic: {r2_vals:?}"),
@@ -262,11 +277,16 @@ fn test_normal_boot_and_mic_debounce(
             format!("R2/R3 missing ZC or exceeded 0 dB (0x79): {r2_vals:?}"),
         )?;
         ensure(
-            slave.regs.get(&2) == Some(&0x0EE) && slave.regs.get(&3) == Some(&0x1EE),
+            slave.regs.get(&2) == Some(&0x0EE)
+                && slave.regs.get(&3) == Some(&0x1EE)
+                && slave.regs.get(&40) == Some(&0x0EE)
+                && slave.regs.get(&41) == Some(&0x1EE),
             format!(
-                "CJC8988 R2/R3 final 9-bit register mismatch: {:?}/{:?}",
+                "CJC8988 R2/R3/R40/R41 final 9-bit register mismatch: {:?}/{:?}/{:?}/{:?}",
                 slave.regs.get(&2),
-                slave.regs.get(&3)
+                slave.regs.get(&3),
+                slave.regs.get(&40),
+                slave.regs.get(&41)
             ),
         )?;
         ensure(
@@ -285,7 +305,7 @@ fn test_normal_boot_and_mic_debounce(
             slave.regs.get(&7) == Some(&0x00A)
                 && slave.regs.get(&23) == Some(&0x001)
                 && slave.regs.get(&25) == Some(&0x0C0)
-                && slave.regs.get(&26) == Some(&0x1E0),
+                && slave.regs.get(&26) == Some(&0x1F8),
             format!(
                 "CJC8988 R7/R23/R25/R26 mismatch: R7={:?} R23={:?} R25={:?} R26={:?}",
                 slave.regs.get(&7),
@@ -524,7 +544,7 @@ fn test_recovery_isolation(
     map_path: &Path,
 ) -> Result<(), EmuError> {
     let (mut cpu, mut model) = create_sim(code, flash_bytes, true, false, 0x8B, 0xFD);
-    boot_to_main(&mut cpu, &mut model, 2_500_000)?;
+    boot_to_main(&mut cpu, &mut model, 4_000_000)?;
     let wr_init = model.codec_slave.as_ref().map_or(0, |s| s.writes.len());
     ensure(
         wr_init >= 32 && cpu.x[0xD2A1] == 0x20,
@@ -609,7 +629,7 @@ fn test_delayed_por_retry(
         slave.respond = true;
     }
     for _ in 0..50 {
-        run_poll_tick(&mut cpu, &mut model, Some(poll_sym_pc), 2_500_000)?;
+        run_poll_tick(&mut cpu, &mut model, Some(poll_sym_pc), 4_000_000)?;
     }
 
     let n_writes = model.codec_slave.as_ref().map_or(0, |s| s.writes.len());

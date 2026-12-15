@@ -4722,6 +4722,8 @@ fn check_audio_mixer_and_uac_out(
         (0x2D, 0x00),     // R22 RADC muted
         (0x04, 0x80),     // R2  LOUT1V analog muted + ZC
         (0x07, 0x80),     // R3  ROUT1V analog muted + ZC + VU
+        (0x50, 0x80),     // R40 LOUT2V analog muted + ZC
+        (0x53, 0x80),     // R41 ROUT2V analog muted + ZC + VU
         (0x14, 0x00),     // R10 LDAC muted
         (0x17, 0x00),     // R11 RDAC muted + VU
         (0x0A, 0x08),     // R5  DACMU=1
@@ -4734,6 +4736,8 @@ fn check_audio_mixer_and_uac_out(
         (0x17, 0xFE),     // R11 RDAC -0.5 dB + VU
         (0x04, 0xE2),     // R2  LOUT1V -23 dB (0x62 | ZC)
         (0x07, 0xE2),     // R3  ROUT1V -23 dB (0x62 | ZC) + VU
+        (0x50, 0xE2),     // R40 LOUT2V -23 dB (0x62 | ZC)
+        (0x53, 0xE2),     // R41 ROUT2V -23 dB (0x62 | ZC) + VU
     ] {
         if !slave.writes.contains(&expected_pair) {
             return Err(EmuError::Assertion(format!(

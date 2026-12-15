@@ -65,11 +65,11 @@ static const __code uint8_t cjc8988_init_table[30][2] = {
     { 0x46U, 0x50U }, /* R35: LOUTM2 analog bypass off */
     { 0x48U, 0x52U }, /* R36: ROUTM1 analog bypass off */
     { 0x4BU, 0x50U }, /* R37: ROUTM2 DAC-only */
-    { 0x50U, 0x80U }, /* R40: LOUT2V unused, muted + ZC */
-    { 0x53U, 0x80U }, /* R41: ROUT2V unused, muted + ZC + VU */
+    { 0x50U, 0x80U }, /* R40: LOUT2V analog mute + ZC=1 before ramp */
+    { 0x53U, 0x80U }, /* R41: ROUT2V analog mute + ZC=1 + VU */
     { 0x86U, 0x00U }, /* R67: extended control */
     { 0x32U, 0xC0U }, /* R25: PWR1 VMIDSEL=01 (2x50k) + VREF, AIN/ADC off */
-    { 0x35U, 0xE0U }  /* R26: PWR2 DACL/R + LOUT1/ROUT1 on, LOUT2/ROUT2 off */
+    { 0x35U, 0xF8U }  /* R26: PWR2 DACL/R + LOUT1/ROUT1 + LOUT2/ROUT2 on */
 };
 
 static void i2c_sda_high(void) MS_SAMEBANK
@@ -400,6 +400,14 @@ static uint8_t codec_hp_ana_atten(uint8_t vol) MS_SAMEBANK
     return (ana_db > CJC8988_ANA_RANGE_DB) ? CJC8988_ANA_RANGE_DB : ana_db;
 }
 
+static void codec_write_out_vol(uint8_t val) MS_SAMEBANK
+{
+    (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x04U, val); /* R2  LOUT1V */
+    (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x07U, val); /* R3  ROUT1V + VU */
+    (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x50U, val); /* R40 LOUT2V */
+    (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x53U, val); /* R41 ROUT2V + VU */
+}
+
 static void codec_write_hp_regs(uint8_t vol, uint8_t mute) MS_SAMEBANK
 {
     uint8_t ana_db;
@@ -407,9 +415,8 @@ static void codec_write_hp_regs(uint8_t vol, uint8_t mute) MS_SAMEBANK
     uint8_t dac;
 
     if (mute != 0U || vol == 0U) {
-        /* Mute analog amp first (ZC=1, holds VMID bias), then digital DAC. */
-        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x04U, CJC8988_ANA_ZC); /* R2 LOUT1V mute */
-        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x07U, CJC8988_ANA_ZC); /* R3 ROUT1V mute + VU */
+        /* Mute analog amps first (ZC=1, holds VMID bias), then digital DAC. */
+        codec_write_out_vol(CJC8988_ANA_ZC);
         (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x14U, 0x00U);          /* R10 LDAC mute */
         (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x17U, 0x00U);          /* R11 RDAC mute + VU */
         (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x0AU, 0x08U);          /* R5 DACMU=1 */
@@ -420,8 +427,7 @@ static void codec_write_hp_regs(uint8_t vol, uint8_t mute) MS_SAMEBANK
         (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x14U, dac);            /* R10 LDAC */
         (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x17U, dac);            /* R11 RDAC + VU */
         (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x0AU, 0x00U);          /* R5 DACMU=0 */
-        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x04U, (uint8_t)(CJC8988_ANA_ZC | ana)); /* R2 */
-        (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x07U, (uint8_t)(CJC8988_ANA_ZC | ana)); /* R3 + VU */
+        codec_write_out_vol((uint8_t)(CJC8988_ANA_ZC | ana));
     }
 }
 
@@ -521,8 +527,8 @@ void audio_codec_init(void)
     if (acks != 0U) {
         codec_inited = 1U;
         codec_retry_left = 0U;
-        /* Let 50k VMID + LOUT1 DC bias settle while analog output is muted, then
-         * program digital DAC near 0 dB and ramp analog R2/R3 (ZC=1) to target. */
+        /* Let 50k VMID + LOUT1/LOUT2 DC bias settle while analog outputs are muted,
+         * then program digital DAC near 0 dB and ramp analog R2/R3 and R40/R41 (ZC=1). */
         delay_units(50U);
         ana_db = codec_hp_ana_atten(MIXER_DEF_HP_VOL);
         ana_target = (uint8_t)(CJC8988_ANA_0DB - ana_db);
@@ -532,8 +538,7 @@ void audio_codec_init(void)
         (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x17U, dac_target);
         vol = CJC8988_ANA_MIN;
         for (;;) {
-            (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x04U, (uint8_t)(CJC8988_ANA_ZC | vol));
-            (void)i2c_write_reg(CJC8988_I2C_ADDR, 0x07U, (uint8_t)(CJC8988_ANA_ZC | vol));
+            codec_write_out_vol((uint8_t)(CJC8988_ANA_ZC | vol));
             if (vol >= ana_target)
                 break;
             if ((uint8_t)(ana_target - vol) <= CJC8988_ANA_STEP)
