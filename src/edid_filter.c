@@ -317,15 +317,10 @@ static void ef_handle_vdb(uint8_t p, uint8_t len) MS_SAMEBANK
 
 static void ef_handle_vsdb(uint8_t p, uint8_t len) MS_SAMEBANK
 {
-    uint8_t o0 = edid_blk1[p + 1U];
-    uint8_t o1 = edid_blk1[p + 2U];
-    uint8_t o2 = edid_blk1[p + 3U];
     uint8_t start = ef_out_pos;
 
-    if (o0 == 0xD8U && o1 == 0x5DU && o2 == 0xC4U)
-        return; /* Drop HDMI Forum HF-VSDB (>340 MHz / FRL). */
-
-    if (o0 == 0x03U && o1 == 0x0CU && o2 == 0x00U) {
+    /* Keep only HDMI 1.4b VSDB (00-0C-03); drop HF-VSDB and vendor VRR/FreeSync VSDBs. */
+    if (edid_blk1[p + 1U] == 0x03U && edid_blk1[p + 2U] == 0x0CU && edid_blk1[p + 3U] == 0x00U) {
         ef_copy_raw_block(p, (uint8_t)(1U + len));
         if (ef_out_pos > start) {
             sink_caps.is_hdmi = 1U;
@@ -333,9 +328,7 @@ static void ef_handle_vsdb(uint8_t p, uint8_t len) MS_SAMEBANK
             if (len >= 7U && edid_cta_tmp[start + 7U] > 0x44U)
                 edid_cta_tmp[start + 7U] = 0x44U;
         }
-        return;
     }
-    ef_copy_raw_block(p, (uint8_t)(1U + len));
 }
 
 static void ef_handle_ext(uint8_t p, uint8_t len) MS_SAMEBANK
