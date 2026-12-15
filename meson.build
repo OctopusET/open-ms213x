@@ -485,7 +485,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'audio_v2':      [],
     'scaler_v2':     ['xu'],
     'video_v2':      ['xu'],
-    'board':         ['cpu_mhz'],
+    'board':         ['cpu_mhz', 'ext_codec'],
     'mjpeg':         ['qtab_zigzag', 'xu'],
     'cfg_nvs':       ['hdmi_tx', 'ext_codec', 'uac_out'],
     'osd':           ['osd'],

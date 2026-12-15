@@ -126,6 +126,11 @@ void board_init_gpio_strap(void) MS_NONBANKED
     P2_1 = 1;
     P3_6 = 1;
     P3_7 = 1;
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+    /* Pull-up/input init paired with P0.6 mic jack detect on MS2131S. */
+    P1_6 = 1;
+    P1_CFG |= 0x40U;
+#endif
     delay_units(10U);
 
     /* P2.1 is the hardware HDCP strap tied low on non-S and MS2130S boards;

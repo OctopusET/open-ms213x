@@ -17,9 +17,7 @@
 #include "hdmi_rx.h"
 #include "nosig_overlay.h"
 
-#if MS_IS_S_SERIES
 #define REG_USB_REENUM_F21E     0xF21EU
-#endif
 
 /* Compile date string recognized by ms213x inspect. */
 const __code char fw_compile_date[] = __DATE__;
@@ -93,9 +91,7 @@ static void usb_pulloff_wait(void) MS_NONBANKED
      * disconnect without error -71. */
     spin2(200U);
     spin2(200U);
-#if MS_IS_S_SERIES
     XBYTE[REG_USB_REENUM_F21E] = 0x58U;
-#endif
 }
 
 #if MS_IS_S_SERIES

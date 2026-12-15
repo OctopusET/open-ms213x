@@ -71,6 +71,8 @@ SBIT(TF0,        0x88, 5);
 SBIT(TR1,        0x88, 6);
 SBIT(TF1,        0x88, 7);
 
+SBIT(P1_6,       0x90, 6);
+
 SBIT(P2_0,       0xA0, 0);
 SBIT(P2_1,       0xA0, 1);
 SBIT(P2_2,       0xA0, 2);

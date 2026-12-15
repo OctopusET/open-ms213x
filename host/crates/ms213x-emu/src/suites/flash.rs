@@ -973,7 +973,7 @@ fn test3_fc_hid_only_bulk_and_exit(
             res.model.disconnect_count, res.model.reconnect_count
         )));
     }
-    let exp_f21e: &[u8] = if v3 { &[0x58, 0x58, 0x58, 0x58] } else { &[] };
+    let exp_f21e: &[u8] = &[0x58, 0x58, 0x58, 0x58];
     if res.model.f21e_writes.as_slice() != exp_f21e {
         return Err(EmuError::Assertion(format!(
             "unexpected f21e_writes: {:02X?} (want {exp_f21e:02X?})",
