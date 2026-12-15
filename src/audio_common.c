@@ -61,6 +61,7 @@ void audio_spdif_i2s_sync(void) { }
 #else
 static __xdata uint16_t locked_audio_fs_100hz;
 static __xdata uint16_t aud_fs_100hz;
+static __xdata uint32_t prev_aud_acr_n;
 static __xdata uint8_t aupll_unlock_cnt;
 
 /* Unified 7-rate IEC958 / ASP MCLK / HDMI TX audio lookup table (BANK1_CONST). */
@@ -245,7 +246,10 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
         if ((XBYTE[REG_AUD_MIX_D28E] & 0x0CU) == 0x08U)
             clr_mask &= (uint8_t)~0x40U;
 #endif
+        EA = 0;
         XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] & (uint8_t)~clr_mask) | 0x10U;
+        if (saved_ea != 0U)
+            EA = 1;
     }
 #if MS_SPDIF_PAD_MASK != 0
     audio_spdif_pad_set((cfg_live.spdif_out_mode != 0U) ? MS_SPDIF_PAD_VAL : 0x02U);
@@ -279,11 +283,7 @@ void audio_init(void)
     audio_clk_div_config(AUDIO_RATE_FALLBACK, 1U);
     iec958_fs_code = IEC958_FS_48000;
     cur_audio_rate_hz = 48000UL;
-    aud_acr_cts = 0UL;
-    aud_acr_n = 0UL;
-    aud_acr_valid = 0U;
-    locked_audio_fs_100hz = 0U;
-    aupll_unlock_cnt = 0U;
+    audio_watchdog_reset();
     audio_mute_update();
 #if !MS_IS_S_SERIES && MS_SPDIF_CAPABLE
     if (cfg_live.spdif_out_mode != 0U)
@@ -324,6 +324,11 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
         aud_fs_100hz = (fs_calc > 0xFFFFUL) ? 0xFFFFU : (uint16_t)fs_calc;
     }
 
+    /* Suppress spurious RX_IRQ_PKT_N_CHG resets when N did not change and ACR is locked. */
+    if (force != 0U && aud_acr_valid != 0U && locked_audio_fs_100hz != 0U
+        && aud_acr_n == prev_aud_acr_n)
+        force = 0U;
+
     /* 2% ACR CTS hysteresis when N is unchanged; keep anchor unshifted while suppressed. */
     if (force == 0U && acr_within_hysteresis(aud_fs_100hz, locked_audio_fs_100hz) != 0U)
         return 0U;
@@ -334,6 +339,7 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
         XBYTE[REG_AUPLL_FC01] &= (uint8_t)~0x10U;
         audio_clk_div_config(AUDIO_RATE_FALLBACK, 1U);
         locked_audio_fs_100hz = 0U;
+        prev_aud_acr_n = 0UL;
         aud_fs_100hz = 480U;
     } else {
         wide = ((aud_acr_n * 202UL) < (aud_acr_cts * 100UL)) ? 1U : 0U;
@@ -347,6 +353,7 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
         /* Keep 0xFC01[4] clear (0x06 live); setting bit 4 unlocks AUPLL (0xFC16=0x01). */
         audio_clk_div_config(rate, wide);
         locked_audio_fs_100hz = aud_fs_100hz;
+        prev_aud_acr_n = aud_acr_n;
     }
 
     delay_units(100U);
@@ -391,6 +398,7 @@ void audio_watchdog_reset(void)
     aud_acr_n = 0UL;
     aud_acr_valid = 0U;
     locked_audio_fs_100hz = 0U;
+    prev_aud_acr_n = 0UL;
     aupll_unlock_cnt = 0U;
 }
 

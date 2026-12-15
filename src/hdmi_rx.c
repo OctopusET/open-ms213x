@@ -99,6 +99,7 @@ __xdata uint8_t rx_hdr_pkt[26];
 static const __code struct reg8_op rx_s_sdram_phy_seq[] = {
     REG8_CLR(REG_UNIT_OFF, 0x01U),
     SDRAM_PHY_INIT_OPS,
+    REG8_W(REG_RX_F5C2, 0x20U),
 };
 #endif
 
@@ -457,6 +458,7 @@ static const __code struct reg32_op hdmirx_core_init_seq[] = {
 static const __code struct reg8_op rx_s_sdram_phy_seq[] = {
     REG8_CLR(REG_UNIT_OFF, 0x01U),
     SDRAM_PHY_INIT_OPS,
+    REG8_W(REG_RX_F5C2, 0x20U),
 };
 #endif
 
@@ -865,10 +867,22 @@ static uint8_t rx_measure_timing(void) MS_SAMEBANK
     return 1U;
 }
 
-static uint8_t hdmi_rx_read_color_depth(void) MS_SAMEBANK
+/* HDMI YCbCr 4:2:2 always uses 1x TMDS clock (color_depth = 0) even if GCP carries CD. */
+static uint8_t hdmi_rx_read_color_depth(uint8_t cs) MS_SAMEBANK
 {
     uint8_t dcm;
 
+    if (cs == 0xFFU) {
+        rx_r32(RX_PKT_STS);
+        if ((rx_u32[3] & 0x10U) == 0U) {
+            rx_r32(RX_PKT_AVI_DATA);
+            cs = (uint8_t)((rx_u32[0] >> 5) & 0x03U);
+        } else {
+            cs = HDMI_RGB;
+        }
+    }
+    if (cs == HDMI_YCBCR422)
+        return 0U;
     rx_r32(RX_LINK_STS);
     dcm = (uint8_t)(rx_u32[3] >> 4);
     if (dcm < 4U || dcm > 7U)
@@ -906,7 +920,7 @@ static void hdmi_rx_read_tmp_config(void) MS_SAMEBANK
     tmp_info.avi_q_yq      |= (uint8_t)((rx_u32[3] >> 2) & 0x30U);
     tmp_info.avi_it_content = (itc != 0U) ? (uint8_t)(((rx_u32[3] >> 4) & 0x03U) + 1U) : 0U;
 
-    tmp_info.color_depth = hdmi_rx_read_color_depth();
+    tmp_info.color_depth = hdmi_rx_read_color_depth(tmp_info.color_space);
 
     rx_r32(RX_PKT_VSI0);
     vfmt = (uint8_t)((rx_u32[0] >> 5) & 0x07U);
@@ -1297,10 +1311,10 @@ static void rx_afifo_wedge_poll(void) MS_SAMEBANK
     rx_r32(RX_AFIFO_STS);
     if ((rx_u32[0] & (uint8_t)RX_AFIFO_STS_MASK) != (uint8_t)RX_AFIFO_STS_WEDGED)
         goto reset_wedge;
-    if (alt_aud == 0U) {
-        if (rx_u20_nonzero(RX_PKT_ACR_CTS) == 0U || rx_u20_nonzero(RX_PKT_ACR_N) == 0U)
-            goto reset_wedge;
-    }
+    if (rx_info.hdmi_flag == 0U
+        || rx_u20_nonzero(RX_PKT_ACR_CTS) == 0U
+        || rx_u20_nonzero(RX_PKT_ACR_N) == 0U)
+        goto reset_wedge;
     afifo_wedge_ticks++;
     if (afifo_wedge_ticks < AFIFO_WEDGE_TICKS)
         return;
@@ -1417,7 +1431,7 @@ static void rx_step_locked(void) MS_SAMEBANK
         if (rx_hdr_ticks >= 50U)
             rx_hdr_clear();
     }
-    rx_dc_tmp = hdmi_rx_read_color_depth();
+    rx_dc_tmp = hdmi_rx_read_color_depth(rx_info.color_space);
     if (rx_dc_tmp != rx_info.color_depth) {
         rx_info.color_depth = rx_dc_tmp;
         rx_apply_video_stage();
@@ -1700,7 +1714,7 @@ void hdmi_rx_poll(void)
             mdt_clean_ticks = 0U;
             break;
         }
-        rx_dc_tmp = hdmi_rx_read_color_depth();
+        rx_dc_tmp = hdmi_rx_read_color_depth(0xFFU);
         if (rx_dc_tmp != rx_phy_cd) {
             hdmi_rx_pixel_clk_config(rx_dc_tmp);
             rx_w32_u16(RX_IRQ_TIM_CLR, (uint16_t)RX_IRQ_TIM_VALID_CLR);

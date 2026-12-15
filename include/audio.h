@@ -38,6 +38,7 @@ void audio_init(void);
 void audio_mute_update(void);
 #if MS_IS_S_SERIES
 void audio_s_apply_alt(void);
+void audio_v3_servo_poll(uint16_t now_tick);
 #else
 void audio_rate_publish(uint32_t rate_hz, uint32_t ref_hz);
 void audio_v2_servo_poll(uint16_t now_tick);

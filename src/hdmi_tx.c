@@ -292,7 +292,6 @@ void hdmi_tx_apply(void)
     uint8_t tx_cs;
     uint8_t tx_hdmi;
     uint8_t clamped = 0U;
-    uint8_t shell_cs;
     uint16_t clk;
     uint8_t band;
 
@@ -357,8 +356,7 @@ void hdmi_tx_apply(void)
     else
         XBYTE[REG_TX_DVI_MODE] |= 0x01U;
 
-    shell_cs = (tx_cs == HDMI_YCBCR422 && rx_info.color_depth != 0U) ? HDMI_RGB : tx_cs;
-    XBYTE[REG_TX_VID_FMT] = (uint8_t)((shell_cs << 6)
+    XBYTE[REG_TX_VID_FMT] = (uint8_t)((tx_cs << 6)
                                       | ((rx_info.color_depth != 0U) ? 0x04U : 0x00U)
                                       | (rx_info.color_depth & 0x03U));
 

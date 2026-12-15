@@ -552,7 +552,12 @@ void audio_codec_init(void)
             || mixer_state.capture_src == MIXER_CAP_MIC
             || mixer_state.capture_src == MIXER_CAP_MIX)
             mixer_dirty |= MIXER_DIRTY_MIC;
-        if (mixer_state.hp_vol != MIXER_DEF_HP_VOL || mixer_state.hp_mute != 0U)
+        if (mixer_state.hp_vol != MIXER_DEF_HP_VOL
+            || mixer_state.hp_mute != 0U
+#if MS_UAC_OUT
+            || host_aud_out_mute != 0U
+#endif
+           )
             mixer_dirty |= MIXER_DIRTY_HP;
         if (saved_ea != 0U)
             EA = 1;
