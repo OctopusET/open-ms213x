@@ -236,7 +236,7 @@ fn suite1_host1(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
         (3, "cfg", StepOutcome::Data(exp_ss)),
         (4, "bos", StepOutcome::Data(BOS_DESC.to_vec())),
         (5, "str0", StepOutcome::Data(vec![0x04, 0x03, 0x09, 0x04])),
-        (6, "str1", StepOutcome::Data(utf16_desc("open-ms213x"))),
+        (6, "str1", StepOutcome::Data(utf16_desc("libre213x"))),
         (7, "str2", StepOutcome::Data(utf16_desc("Open2131"))),
         (8, "str3", StepOutcome::Data(utf16_desc("12345678"))),
         (9, "set_config", StepOutcome::Ok),

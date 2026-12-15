@@ -142,7 +142,7 @@ fn check1_2_descriptors_and_regression(
         "SS hid_rdesc mismatch"
     );
     ensure!(
-        expect_data(&res_ss, "str1")? == utf16_desc("open-ms213x"),
+        expect_data(&res_ss, "str1")? == utf16_desc("libre213x"),
         "SS str1 mismatch"
     );
     ensure!(

@@ -417,7 +417,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         "SS device PID mismatch",
     )?;
     ensure(
-        res_ss.first_bytes("str1")? == utf16_desc("open-ms213x"),
+        res_ss.first_bytes("str1")? == utf16_desc("libre213x"),
         "SS str1 mismatch",
     )?;
     ensure(

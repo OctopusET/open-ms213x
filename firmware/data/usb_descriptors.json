@@ -305,7 +305,7 @@
   },
   "strings": {
     "langid": 1033,
-    "manufacturer": "open-ms213x",
+    "manufacturer": "libre213x",
     "product_default": {
       "ms2130": "MS2130 Capture",
       "ms2131": "MS2131 Capture",
