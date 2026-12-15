@@ -4,6 +4,8 @@ name: GitHub Pages
 on:
   push:
     branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -29,7 +31,7 @@ jobs:
       - name: Stage static site
         run: |
           mkdir -p _site _site/releases
-          cp web/index.html web/flash.html web/config.html web/patch.html _site/
+          cp web/CNAME web/index.html web/flash.html web/config.html web/patch.html _site/
           cp -r web/js _site/js
 
       - name: Download latest release firmware assets (optional)

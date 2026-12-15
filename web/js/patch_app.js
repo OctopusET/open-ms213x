@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Offline firmware inspector and patcher controller for open-ms213x.
+// Offline firmware inspector and patcher controller for libre213x.
 
 import {
   CFG_KEYS,
@@ -77,7 +77,7 @@ function formatSummaryText(rep) {
       `MSCF: target=${rep.mscf.targetName}, fw=${rep.mscf.fwVerString}, caps=[${rep.mscf.caps.labels.join(', ') || 'none'}], crc=0x${toHex(rep.mscf.storedCrc16, 4)} (${rep.mscf.crcOk ? 'OK' : 'FAIL'})`
     );
   } else {
-    lines.push('MSCF: none (stock or non-MSCF image; offline patching requires open-ms213x MSCF)');
+    lines.push('MSCF: none (patching requires libre213x image)');
   }
   if (rep.edids && rep.edids.length > 0) {
     const e = rep.edids[0].summary;
@@ -252,11 +252,11 @@ async function handlePatchDownload() {
     const res = await patchFirmwareImage(state.bytes, opts);
     const outName = state.filename
       ? state.filename.replace(/\.bin$/i, '-patched.bin')
-      : 'open-ms213x-patched.bin';
+      : 'libre213x-patched.bin';
     triggerDownload(res.bytes, outName);
 
     const changeStr = res.changes.length > 0
-      ? res.changes.map((c) => `${c.field}: ${c.before} -> ${c.after}`).join('; ')
+      ? res.changes.map((c) => `${c.field}: ${c.before} -> ${c.after}`).join(', ')
       : 'no fields changed';
     logLine(
       `Patched ${outName} (${res.fileSize} B, hsum=0x${toHex(res.headerSum, 4)}, csum=0x${toHex(res.codeSum, 4)}, mscf_crc=0x${toHex(res.mscfCrc16, 4)}, SHA-256=${res.report.fullSha256})`
@@ -286,7 +286,7 @@ function init() {
     const file = ev.target.files && ev.target.files[0];
     state.osdFile = file || null;
     $('p-osd-status').textContent = file ? `Selected: ${file.name}` : 'Keep existing splash';
-    if (file) logLine(`Selected V3b splash image: ${file.name}`);
+    if (file) logLine(`Selected OSD image: ${file.name}`);
     updateUI();
   });
   $('btn-osd-clear').addEventListener('click', () => {
@@ -297,7 +297,7 @@ function init() {
   });
   $('btn-patch').addEventListener('click', handlePatchDownload);
   updateUI();
-  logLine('Ready. Load an open-ms213x .bin image to inspect or patch.');
+  logLine('Ready.');
 }
 
 if (typeof document !== 'undefined') {

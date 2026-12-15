@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Automated unit and mock-device verification for the open-ms213x WebHID flasher.
+// Automated unit and mock-device verification for the libre213x WebHID flasher.
 // Run with: node --test web/test_webhid.mjs
 
 import test from 'node:test';
@@ -156,13 +156,13 @@ import {
 } from './js/flasher.js';
 
 // =========================================================================
-// Synthetic firmware image builder (exact match with tools/mkimage.py / image.rs)
+// Synthetic firmware image builder (exact match with tools/mkimage.py / host/src/proto/image.rs)
 // =========================================================================
 
 function buildMscfBlob({
   targetId,
   capFlags,
-  fwVer = [0, 7, 0],
+  fwVer = [0, 6, 0],
   edidCodeAddr = 0x1000,
   edidLen = 256,
   body = {},
@@ -1515,8 +1515,8 @@ test('openCfg (0xA0): live config read/set/NVS save/reset and stock/recovery wri
   // Stock firmware refuses all mutating 0xA0 calls with zero mutating commands sent
   const stockMock = new MockHidDevice({ vid: 0x345F, pid: 0x2133, family: ChipFamily.V3, openCfg: null });
   const stockDev = await Ms213xDevice.openAndProbe(stockMock);
-  await assert.rejects(() => stockDev.setCfgKey(0, 1), /not running open-ms213x/);
-  await assert.rejects(() => stockDev.saveCfgNvs({ pollDelayMs: 0 }), /not running open-ms213x/);
+  await assert.rejects(() => stockDev.setCfgKey(0, 1), /not running libre213x/);
+  await assert.rejects(() => stockDev.saveCfgNvs({ pollDelayMs: 0 }), /not running libre213x/);
   assert.ok(stockMock.txLog.every((t) => isStrictlyReadOnlyPayload(t.data)));
 
   // Recovery mode refuses all mutating 0xA0 calls with zero mutating commands sent
@@ -1553,8 +1553,8 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     assert.ok(indexHtml.includes(`href="${href}"`), `index.html missing ${href} link`);
   }
   const featuresIdx = indexHtml.indexOf('<h2>Features</h2>');
-  const fossIdx = indexHtml.indexOf('<li>Free and Open source Software!</li>');
-  assert.ok(featuresIdx > 0 && fossIdx > featuresIdx, 'index.html must put Free and Open source Software! first under Features');
+  const fossIdx = indexHtml.indexOf('<li>Free and Open source Firmware!</li>');
+  assert.ok(featuresIdx > 0 && fossIdx > featuresIdx, 'index.html must put Free and Open source Firmware! first under Features');
   for (const chip of ['MS2130', 'MS2131', 'MS2130S', 'MS2131S']) {
     assert.ok(indexHtml.includes(chip), `index.html missing ${chip}`);
   }
@@ -1567,16 +1567,36 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     ['patch.html', patchHtml],
   ]) {
     assert.equal(/style\.css/i.test(html), false, `${name} must not link style.css`);
-    assert.equal(/chrome|edge/i.test(html), false, `${name} must not mention browser brands`);
+    assert.equal(/\b(chrome|edge|firefox|safari)\b/i.test(html), false, `${name} must not mention browser brands`);
     assert.equal(/prefers-color-scheme:\s*dark|background(?:-color)?:\s*#[0-3]/i.test(html), false, `${name} must not use dark theme`);
     assert.equal(/box-shadow|linear-gradient|radial-gradient/i.test(html), false, `${name} must not use gradients/shadows`);
     assert.equal(/cdn\.|unpkg\.com|jsdelivr|googleapis\.com/i.test(html), false, `${name} must not reference external CDNs`);
     const body = html.slice(html.indexOf('<body>'));
     assert.equal(/GPL|General Public License/i.test(body), false, `${name} must not have GPL footer in body`);
+    const bodyText = body.replace(/<[^>]+>/g, ' ').replace(/&[a-z0-9#]+;/gi, '');
+    assert.equal(bodyText.includes(';'), false, `${name} must not contain prose semicolons`);
     const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/);
     assert.ok(styleMatch, `${name} missing inline <style>`);
     const styleLines = styleMatch[1].trim().split('\n').filter((l) => l.trim().length > 0);
     assert.ok(styleLines.length <= 5, `${name} inline <style> exceeds 5 lines (${styleLines.length})`);
+  }
+
+  // Unified nav bar on tool pages
+  for (const [name, html, boldLabel] of [
+    ['flash.html', flashHtml, '<b>Flasher</b>'],
+    ['config.html', configHtml, '<b>Config</b>'],
+    ['patch.html', patchHtml, '<b>Patcher</b>'],
+  ]) {
+    assert.ok(html.includes(boldLabel), `${name} missing current-page bold nav ${boldLabel}`);
+    assert.ok(html.includes('href="index.html">Home</a>'), `${name} missing Home nav link`);
+    assert.ok(html.includes('releases">Releases</a>'), `${name} missing Releases nav link`);
+    assert.ok(html.includes('libre213x">GitHub</a>'), `${name} missing GitHub nav link`);
+  }
+
+  // No browser brand names in UI JS files
+  for (const rel of ['js/app.js', 'js/config_app.js', 'js/patch_app.js', 'js/flasher.js', 'js/webhid.js']) {
+    const src = fs.readFileSync(path.join(webDir, rel), 'utf8');
+    assert.equal(/\b(chrome|edge|firefox|safari)\b/i.test(src), false, `${rel} must not mention browser brands`);
   }
 
   // flash.html DOM checks (release-select placed above file-input)
@@ -1743,8 +1763,8 @@ test('flasher: release manifest auto-select, SHA-256 verification, and mismatch 
   const sha2131s = await sha256Hex(img2131s);
 
   const manifestObj = {
-    project: 'open-ms213x',
-    tag: 'v0.7.0',
+    project: 'libre213x',
+    tag: 'v0.6.0',
     commit: 'deadbeef',
     variants: [
       { variant: 'ms2130', file: 'ms2130.bin', size: img2130.length, sha256: sha2130 },
@@ -1769,7 +1789,7 @@ test('flasher: release manifest auto-select, SHA-256 verification, and mismatch 
   };
 
   const manifest = await loadLocalManifest({ fetchImpl: mockFetch });
-  assert.equal(manifest.tag, 'v0.7.0');
+  assert.equal(manifest.tag, 'v0.6.0');
   assert.equal(manifest.variants.length, 5);
 
   assert.equal(
@@ -1815,7 +1835,7 @@ test('telemetry: decodes 0x1F20 TM + 0x1F40 T2 XRAM mirrors and rejects stock fi
     openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps },
   });
 
-  // Populate "TM" mirror (0x1F20..0x1F3F) matching regs.rs unit test
+  // Populate "TM" mirror (0x1F20..0x1F3F) matching host/src/proto/regs.rs unit test
   const tm = mock.xdata.subarray(XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_BASE + 32);
   tm[0] = 0x54; tm[1] = 0x4D; tm[2] = 1; tm[3] = 42;
   tm[4] = 0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80; // signal|hdmi|running|hsync|vsync|hdr

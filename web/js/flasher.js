@@ -30,7 +30,7 @@ import {
   validateFlashImage,
 } from './image.js';
 
-export const GITHUB_REPO = 'OctopusET/open-ms213x';
+export const GITHUB_REPO = 'libre213x/libre213x';
 export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 
 export const FlashReadMethod = Object.freeze({
@@ -116,15 +116,15 @@ export async function readFlashChecked(device, offset, len, { onProgress = null 
       } else {
         warnings.push(
           device.info.unshiftedReport1
-            ? 'Report 3 bulk probe did not match 0xE7+Report1 reference; falling back to 0xE7+Report1'
-            : 'Report 3 bulk probe did not match 0xF5 reference; falling back to 0xF7/0xF5'
+            ? 'Report 3 bulk probe mismatch, falling back to 0xE7+Report1'
+            : 'Report 3 bulk probe mismatch, falling back to 0xF7/0xF5'
         );
       }
     } catch {
       warnings.push(
         device.info.unshiftedReport1
-          ? 'Report 3 bulk read unavailable; falling back to 0xE7+Report1'
-          : 'Report 3 bulk read unavailable (active stream or OS HID stack); falling back to 0xF7/0xF5'
+          ? 'Report 3 bulk read unavailable, falling back to 0xE7+Report1'
+          : 'Report 3 bulk read unavailable, falling back to 0xF7/0xF5'
       );
     }
   }
@@ -140,8 +140,8 @@ export async function readFlashChecked(device, offset, len, { onProgress = null 
       } catch {
         warnings.push(
           device.info.unshiftedReport1
-            ? 'Report 3 interrupted mid-read; finishing with 0xE7+Report1'
-            : 'Report 3 interrupted mid-read; finishing with 0xF7/0xF5'
+            ? 'Report 3 interrupted mid-read, finishing with 0xE7+Report1'
+            : 'Report 3 interrupted mid-read, finishing with 0xF7/0xF5'
         );
         break;
       }
@@ -288,7 +288,7 @@ export async function enterRecovery(device, { onLog = null } = {}) {
   } catch (err) {
     // Stock V2 and open firmware drop USB before the SET_REPORT status stage completes.
     disconnected = true;
-    log(`0xFC 0x01 triggered USB disconnect (${err.message}); device is re-enumerating as 345f:0001.`);
+    log(`0xFC 0x01 disconnected USB (${err.message}), re-enumerating as 345f:0001.`);
   }
   await device.close().catch(() => {});
   return { alreadyInRecovery: false, disconnected };
@@ -343,7 +343,7 @@ export async function writeFlashData(
     if (writeMode === WriteMode.BULK) {
       throw new Error('Report 3 bulk write probe failed');
     }
-    log('Report 3 bulk write probe failed; falling back to 0x34 4-byte write...');
+    log('Report 3 bulk write probe failed, falling back to 0x34 4-byte write...');
     const head8 = await device.readFlash8Unchecked(0);
     if (!allFF(head8)) {
       await device.eraseSector(0);
@@ -397,7 +397,7 @@ export async function writeFlashData(
     if (writeMode === WriteMode.WRITE_4B) {
       throw new Error('0x34 4-byte flash write probe failed');
     }
-    log('0x34 4-byte write probe failed; falling back to 0xF6 1-byte write...');
+    log('0x34 4-byte write probe failed, falling back to 0xF6 1-byte write...');
     const probeCheck = await device.readFlash8Unchecked(probeOfs);
     if (!allFF(probeCheck, 0, 4)) {
       await device.eraseSector(probeOfs);
@@ -434,9 +434,7 @@ export async function flashImage(
   const data = imageBytes instanceof Uint8Array ? imageBytes : new Uint8Array(imageBytes);
 
   if (!backupCompleted && !backupConfirmed) {
-    throw new Error(
-      'SPI flash backup is required before flashing (run Backup or confirm you already have a verified backup)'
-    );
+    throw new Error('SPI flash backup is required before flashing');
   }
   if (device.info.family === ChipFamily.V1) {
     throw new Error('SPI flash programming is only supported on V2/V3 MS213x devices');
@@ -520,7 +518,7 @@ export async function flashImage(
     }
     // Intentionally stay parked in recovery mode so user can retry or restore backup.
     const err = new Error(
-      `Readback SHA-256 MISMATCH (expected ${imgInfo.sha256}, got ${readbackSha}). First diff at 0x${toHex(firstDiff, 6)} (expected 0x${toHex(data[firstDiff], 2)}, got 0x${toHex(readback[firstDiff], 2)}). Device left safely parked in recovery mode - retry flash or restore your backup.`
+      `Readback SHA-256 mismatch (expected ${imgInfo.sha256}, got ${readbackSha}). First diff at 0x${toHex(firstDiff, 6)} (expected 0x${toHex(data[firstDiff], 2)}, got 0x${toHex(readback[firstDiff], 2)}). Device left in recovery mode.`
     );
     err.code = 'READBACK_MISMATCH';
     err.expectedSha256 = imgInfo.sha256;
@@ -566,7 +564,7 @@ export async function rebootAfterFlash(device, { onLog = null } = {}) {
     return { coldReset: true, replugRequired: false };
   }
 
-  log('Atomic cold reset unavailable on running firmware; sending soft exit (0xFC 00 + 0xB6 DD FF 5A)...');
+  log('Cold reset unavailable, sending soft exit (0xFC 00 + 0xB6 DD FF 5A)...');
   try {
     await device.hidOnlyRecovery(false);
     await device.softReenum();
@@ -647,7 +645,7 @@ export async function loadLocalManifest({
     });
   }
   return {
-    project: data.project || 'open-ms213x',
+    project: data.project || 'libre213x',
     tag: data.tag || 'unknown',
     commit: data.commit || null,
     variants,

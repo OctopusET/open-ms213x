@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Pure Web 1.0 WebHID live controller for open-ms213x (status, config, NVS,
-// MS2131S audio mixer, EDID/HPD, S-series testgen, live OSD, and raw XDATA/SFR).
+// WebHID live controller for libre213x (status, config, NVS,
+// MS2131S audio mixer, EDID/HPD, S-series test patterns, live OSD, and raw XDATA/SFR).
 
 import {
   CFG_KEYS,
@@ -73,7 +73,7 @@ function formatDeviceLine(dev) {
   const vidPid = `${toHex(info.vid, 4)}:${toHex(info.pid, 4)}`;
   const mode = dev.isRecoveryMode() ? 'recovery' : 'normal';
   const fw = info.openCfg
-    ? `open-ms213x v${info.openCfg.fwMajor}.${info.openCfg.fwMinor}${info.openCfg2 ? `.${info.openCfg2.fwPatch}` : ''} (${info.openCfg.cfgSource})`
+    ? `libre213x v${info.openCfg.fwMajor}.${info.openCfg.fwMinor}${info.openCfg2 ? `.${info.openCfg2.fwPatch}` : ''} (${info.openCfg.cfgSource})`
     : 'stock';
   return `${info.model} (${vidPid}, ${mode}, ${fw})`;
 }
@@ -278,7 +278,7 @@ async function refreshAllSections() {
       $('tg-force').checked = tg.force;
       $('tg-status').textContent = `active=${tg.active} mode=${tg.modeName}`;
     } catch (err) {
-      logLine(`Testgen read failed: ${err.message}`);
+      logLine(`Pattern read failed: ${err.message}`);
     }
   }
 
@@ -352,7 +352,7 @@ async function handleCfgApply() {
     }
     const fresh = await state.device.readLiveCfg();
     populateCfgForm(fresh);
-    logLine(`Config applied (${changed} key(s) updated in RAM).`);
+    logLine(`Applied config (${changed} updated).`);
   });
 }
 
@@ -362,7 +362,7 @@ async function handleCfgResetRam() {
     await state.device.resetRamCfg();
     const fresh = await state.device.readLiveCfg();
     populateCfgForm(fresh);
-    logLine('RAM config reset to compiled defaults.');
+    logLine('RAM config reset to defaults.');
   });
 }
 
@@ -371,7 +371,7 @@ async function handleNvsSave() {
   await withBusy(async () => {
     const st = await state.device.saveCfgNvs();
     $('nvs-status').textContent = `NVS: saved (sec=${st.activeSector}, slot=${st.activeSlot}, seq=${st.seqLo})`;
-    logLine(`Saved live config to SPI NVS (sector=${st.activeSector}, slot=${st.activeSlot}, seq=${st.seqLo}).`);
+    logLine(`Saved NVS (sector=${st.activeSector}, slot=${st.activeSlot}, seq=${st.seqLo}).`);
   });
 }
 
@@ -382,7 +382,7 @@ async function handleNvsReset() {
     const fresh = await state.device.readLiveCfg();
     populateCfgForm(fresh);
     $('nvs-status').textContent = `NVS: empty (flash_ok=${st.flashOk})`;
-    logLine('Erased SPI NVS and restored factory defaults.');
+    logLine('Reset NVS to defaults.');
   });
 }
 
@@ -471,7 +471,7 @@ async function handleTestgenSet() {
     const force = $('tg-force').checked;
     const res = await state.device.setTestgen(mode, force);
     $('tg-status').textContent = `active=${res.active} mode=${res.modeName}`;
-    logLine(`Testgen set: mode=${res.modeName}, force=${res.force}, active=${res.active}`);
+    logLine(`Pattern set: mode=${res.modeName}, force=${res.force}, active=${res.active}`);
   });
 }
 
@@ -517,7 +517,7 @@ async function handleOsdClear() {
   await withBusy(async () => {
     const res = await state.device.clearLiveOsd();
     $('osd-status').textContent = `valid=${res.valid} force=${res.force}`;
-    logLine('Cleared live OSD banner.');
+    logLine('Cleared live OSD.');
   });
 }
 

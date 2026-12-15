@@ -624,7 +624,7 @@ export async function validateFlashImage(bytes) {
   };
 }
 
-// Strict chip-match guard matching check_target_id_match() in flash_ops.rs:
+// Strict chip-match guard matching check_target_id_match() in host/src/chip/flash_ops.rs:
 // - Silicon family (V2 vs V3) mismatch is NEVER overridable.
 // - MSCF target_id is checked against normal-mode PID (345f:2130..2133) and live openCfg.targetId.
 export function checkTargetIdMatch(imgInfo, chipInfo, allowTargetMismatch = false) {
@@ -678,7 +678,7 @@ export function checkTargetIdMatch(imgInfo, chipInfo, allowTargetMismatch = fals
 }
 
 // =========================================================================
-// Pure JS 260x77 4bpp RGBA -> grayscale OSD splash encoder (matching image.rs)
+// Pure JS 260x77 4bpp RGBA -> grayscale OSD splash encoder (matching host/src/proto/image.rs)
 // =========================================================================
 
 function rgbaPixelToLuma(r, g, b, a) {
@@ -820,7 +820,7 @@ export function encodeOsd4bppFromRgba(width, height, rgba, { fit = 'contain', di
 }
 
 // =========================================================================
-// Offline 3C C3 Firmware Image Patcher (matching cfg.rs + image.rs)
+// Offline 3C C3 Firmware Image Patcher (matching host/src/proto/cfg.rs + image.rs)
 // =========================================================================
 
 export function encodeStringSlot(value) {

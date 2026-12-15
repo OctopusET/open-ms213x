@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Minimal WebHID UI controller for the open-ms213x flasher.
+// Minimal WebHID UI controller for the libre213x flasher.
 
 import { ChipFamily, toHex } from './proto.js';
 import { checkTargetIdMatch, validateFlashImage } from './image.js';
@@ -86,7 +86,7 @@ function formatDeviceLine(dev) {
   const vidPid = `${toHex(info.vid, 4)}:${toHex(info.pid, 4)}`;
   const mode = dev.isRecoveryMode() ? 'recovery' : 'normal';
   const fw = info.openCfg
-    ? `open-ms213x v${info.openCfg.fwMajor}.${info.openCfg.fwMinor}${info.openCfg2 ? `.${info.openCfg2.fwPatch}` : ''}`
+    ? `libre213x v${info.openCfg.fwMajor}.${info.openCfg.fwMinor}${info.openCfg2 ? `.${info.openCfg2.fwPatch}` : ''}`
     : 'stock';
   return `${info.model} (${vidPid}, ${mode}, ${fw})`;
 }
@@ -194,7 +194,7 @@ async function runRecoveryFlash(device) {
   state.device = null;
   state.awaitingRecoveryReconnect = false;
   if (reboot.coldReset) {
-    logLine('Done. Cold reset sent; device is booting new firmware.');
+    logLine('Done. Cold reset sent, booting new firmware.');
   } else {
     logLine('Done. Unplug and replug USB to boot new firmware.');
   }
@@ -382,7 +382,7 @@ async function handleFlash() {
           await runAutoBackup(state.device);
         } catch (err) {
           if (err.code === 'SPI_GATED') {
-            logLine('SPI gated in normal mode; backup will run automatically after entering recovery mode.');
+            logLine('SPI gated in normal mode, backup will run in recovery mode.');
           } else {
             throw err;
           }
@@ -393,7 +393,7 @@ async function handleFlash() {
       state.device = null;
       state.awaitingRecoveryReconnect = true;
       state.pendingFlashAfterRecovery = true;
-      logLine('Wait ~1s, then click "Reconnect recovery device" to continue flashing.');
+      logLine('Wait ~1s, then click "Reconnect recovery device".');
       return;
     }
 

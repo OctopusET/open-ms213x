@@ -374,7 +374,7 @@ export function supportedReport3PayloadLen(len) {
   return null;
 }
 
-// Runtime-mutable MSCF policy keys (matching CfgKey in cfg.rs)
+// Runtime-mutable MSCF policy keys (matching CfgKey in host/src/proto/cfg.rs)
 export const CFG_KEYS = Object.freeze([
   {
     id: 0,
@@ -1124,7 +1124,7 @@ export function encodeOpenCfgOsdCmd(action, argBe16 = 0) {
 }
 
 // =========================================================================
-// Safety validators (mirroring ms213x-proto/src/wire.rs)
+// Safety validators (mirroring host/src/proto/wire.rs)
 // =========================================================================
 
 const ALLOWED_READONLY_OPCODES = new Set([
@@ -2009,7 +2009,7 @@ export function prepareRuntimeEdid(edid) {
   staged.set(bytes.subarray(0, 128), 0);
   if (bytes.length === 128) {
     if (extCount !== 0) {
-      throw new Error('128-byte EDID declares an extension block; provide a full 256-byte EDID');
+      throw new Error('128-byte EDID declares an extension block, provide a 256-byte EDID');
     }
   } else if (extCount >= 1) {
     if (!edidBlockChecksumValid(bytes.subarray(128, 256))) {

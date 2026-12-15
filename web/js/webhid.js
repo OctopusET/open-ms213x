@@ -351,7 +351,7 @@ export class WebHidTransport {
       (payload8[0] === OP_READ_FLASH_8 || payload8[0] === OP_READ_FLASH_BURST)
     ) {
       throw new Error(
-        '0xF5/0xF7 clobber byte 0 on unshifted Report 1 firmware; use readFlash8Unshifted'
+        '0xF5/0xF7 clobber byte 0 on unshifted Report 1 firmware, use readFlash8Unshifted'
       );
     }
     return this._enqueue(() => this._sendAndRecv8Unlocked(payload8, !rawUnshiftedProbe));
@@ -738,7 +738,7 @@ export class Ms213xDevice {
     const spiMuxEnabled = (pinMux & PIN_MUX_SPI_BIT) !== 0;
     if (!spimEnabled || !spiMuxEnabled) {
       const err = new Error(
-        `SPI flash gated (PIN_MUX=0x${toHex(pinMux, 2)}, SPIM_CFG=0x${toHex(spimCfg, 2)}): refusing SPI opcode to prevent stock MS2130S EP0 hang. Enter recovery mode (345f:0001) to initialize SPI safely.`
+        `SPI flash gated (PIN_MUX=0x${toHex(pinMux, 2)}, SPIM_CFG=0x${toHex(spimCfg, 2)}): refusing SPI opcode. Enter recovery mode (345f:0001) first.`
       );
       err.code = 'SPI_GATED';
       err.pinMux = pinMux;
@@ -973,7 +973,7 @@ export class Ms213xDevice {
   _requireOpenCfgReadable() {
     const info = this.info.openCfg;
     if (!info) {
-      throw new Error('Connected device is not running open-ms213x firmware (0xA0 unsupported)');
+      throw new Error('Connected device is not running libre213x firmware (0xA0 unsupported)');
     }
     if (info.schemaVer !== MSCF_SCHEMA_VER) {
       throw new Error(`Unsupported open-cfg schema version ${info.schemaVer}`);

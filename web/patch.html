@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>open-ms213x patcher</title>
+<title>libre213x patcher</title>
 <style>
 body { max-width: 640px; margin: 2em auto; padding: 0 1em; line-height: 1.5; }
 fieldset { margin: 1em 0; }
@@ -12,8 +12,8 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 </style>
 </head>
 <body>
-<h1>open-ms213x patcher</h1>
-<p><a href="index.html">Home</a> | <a href="flash.html">Flasher</a> | <a href="config.html">Config</a> | <b>Patcher</b> | <a href="https://github.com/OctopusET/open-ms213x/releases">Releases</a> | <a href="https://github.com/OctopusET/open-ms213x">GitHub</a></p>
+<h1>libre213x patcher</h1>
+<p><a href="index.html">Home</a> | <a href="flash.html">Flasher</a> | <a href="config.html">Config</a> | <b>Patcher</b> | <a href="https://github.com/libre213x/libre213x/releases">Releases</a> | <a href="https://github.com/libre213x/libre213x">GitHub</a></p>
 <hr>
 <p><input id="bin-input" type="file" accept=".bin"> <span id="bin-status">No image loaded</span></p>
 
@@ -25,8 +25,8 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 <fieldset id="sec-header" hidden>
   <legend>USB Header &amp; Serial</legend>
   <p>
-    <label for="p-vid">VID (hex or blank):</label> <input id="p-vid" type="text" placeholder="default" size="8">
-    <label for="p-pid">PID (hex or blank):</label> <input id="p-pid" type="text" placeholder="default" size="8">
+    <label for="p-vid">VID (hex):</label> <input id="p-vid" type="text" placeholder="default" size="8">
+    <label for="p-pid">PID (hex):</label> <input id="p-pid" type="text" placeholder="default" size="8">
   </p>
   <p>
     <label for="p-video-name">Video name (max 15 ASCII):</label> <input id="p-video-name" type="text" maxlength="15" size="16">
@@ -35,7 +35,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
     <label for="p-audio-name">Audio name (max 15 ASCII):</label> <input id="p-audio-name" type="text" maxlength="15" size="16">
   </p>
   <p>
-    <label for="p-serial">Serial override (8 digits or auto):</label> <input id="p-serial" type="text" value="auto" maxlength="8" size="10">
+    <label for="p-serial">Serial (8 digits or auto):</label> <input id="p-serial" type="text" value="auto" maxlength="8" size="10">
   </p>
 </fieldset>
 
@@ -78,7 +78,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 </fieldset>
 
 <fieldset id="sec-edid-patch" hidden>
-  <legend>Replacement EDID (256 B)</legend>
+  <legend>EDID (256 B)</legend>
   <p>
     <input id="p-edid-file" type="file" accept=".bin,.edid">
     <button id="btn-edid-clear" type="button" disabled>Clear</button>
@@ -87,7 +87,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 </fieldset>
 
 <fieldset id="sec-osd-patch" hidden>
-  <legend>V3b Splash OSD Slot 0 (260x77 4bpp)</legend>
+  <legend>OSD Slot 0 (260x77 4bpp)</legend>
   <p>
     <input id="p-osd-file" type="file" accept=".png,.bin,image/*">
     <label for="p-osd-fit">Fit:</label>

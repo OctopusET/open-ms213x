@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>open-ms213x config</title>
+<title>libre213x config</title>
 <style>
 body { max-width: 640px; margin: 2em auto; padding: 0 1em; line-height: 1.5; }
 fieldset { margin: 1em 0; }
@@ -12,8 +12,8 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 </style>
 </head>
 <body>
-<h1>open-ms213x config</h1>
-<p><a href="index.html">Home</a> | <a href="flash.html">Flasher</a> | <b>Config</b> | <a href="patch.html">Patcher</a> | <a href="https://github.com/OctopusET/open-ms213x/releases">Releases</a> | <a href="https://github.com/OctopusET/open-ms213x">GitHub</a></p>
+<h1>libre213x config</h1>
+<p><a href="index.html">Home</a> | <a href="flash.html">Flasher</a> | <b>Config</b> | <a href="patch.html">Patcher</a> | <a href="https://github.com/libre213x/libre213x/releases">Releases</a> | <a href="https://github.com/libre213x/libre213x">GitHub</a></p>
 <hr>
 <p><button id="btn-connect" type="button">Connect</button> <span id="device-status">Not connected</span></p>
 <p>Status: <span id="live-status">-</span> <button id="btn-refresh-status" type="button" disabled>Refresh</button> <label><input id="auto-refresh" type="checkbox" disabled> Auto 1s</label></p>
@@ -92,7 +92,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 <fieldset id="sec-edid" hidden disabled>
   <legend>EDID &amp; HPD</legend>
   <p>
-    <button id="btn-edid-read" type="button">Read Active EDID</button>
+    <button id="btn-edid-read" type="button">Read EDID</button>
     <button id="btn-edid-download" type="button" disabled>Download .bin</button>
     <span id="edid-summary">-</span>
   </p>
@@ -101,20 +101,20 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
     <label for="edid-hold-ms">HPD hold (ms):</label> <input id="edid-hold-ms" type="number" min="100" max="1000" value="300" size="4">
   </p>
   <p>
-    <button id="btn-edid-upload" type="button" disabled>Upload &amp; Commit</button>
-    <button id="btn-edid-restore" type="button">Restore Default</button>
+    <button id="btn-edid-upload" type="button" disabled>Upload</button>
+    <button id="btn-edid-restore" type="button">Restore</button>
     <button id="btn-edid-hpd" type="button">Pulse HPD</button>
   </p>
 </fieldset>
 
 <fieldset id="sec-testgen" hidden disabled>
-  <legend>Testgen &amp; Live OSD (S-series)</legend>
+  <legend>Test Pattern &amp; Live OSD (S-series)</legend>
   <div id="sub-testgen">
     <p>
-      <label for="tg-mode">Testgen:</label>
+      <label for="tg-mode">Pattern:</label>
       <select id="tg-mode"><option value="0">off</option><option value="1">smpte</option><option value="2">checker</option><option value="3">ramp</option><option value="4">avsync</option></select>
       <label><input id="tg-force" type="checkbox"> Force</label>
-      <button id="btn-tg-set" type="button">Set Testgen</button>
+      <button id="btn-tg-set" type="button">Set Pattern</button>
       <span id="tg-status"></span>
     </p>
   </div>
@@ -136,7 +136,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 </fieldset>
 
 <details id="sec-raw">
-  <summary>Raw XDATA / SFR Read / Write</summary>
+  <summary>Raw XDATA / SFR</summary>
   <p>
     XDATA:
     <label for="raw-xdata-addr">Addr:</label> <input id="raw-xdata-addr" type="text" value="0xFF00" size="6">
