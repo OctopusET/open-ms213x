@@ -399,14 +399,7 @@ void stream_state_sync(void)
     if (vrun == 0U && live != 0U && want != 0U) {
         if (stop_pend != 0U)
             video_path_stop();
-        EA = 0;
         video_restarting = 1U;
-        if ((XBYTE[REG_ISO_CTL] & 0x09U) != 0U) {
-            XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
-            XBYTE[REG_ISO_CTL]        = 0x80U;
-            XBYTE[REG_ISO_PKT_SIZE16] = 0x00U;
-        }
-        EA = 1;
         overlay_prepare();
 #if MS_DEMO_HOOKS
         frame_rate_apply();

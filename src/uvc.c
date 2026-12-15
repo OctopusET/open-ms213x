@@ -601,7 +601,7 @@ void uvc_stream_arm(void) MS_NONBANKED
                   DWC3_TRB_CTRL_NORMAL_NOIOC);
     dwc3_video_kick();
 #if MS_IS_S_SERIES
-    if (video_restarting == 0U && video_running != 0U && vs_dirty == 0U)
+    if (video_restarting == 0U)
         XBYTE[REG_ISO_CTL] = 0x89U;
 #else
     XBYTE[REG_ISO_CTL] = 0x89U;
@@ -1083,18 +1083,23 @@ void uvc_vs_out_complete(void) MS_NONBANKED
             uvc_qtab_req = vs_quality_to_qrow(qual);
         }
         vs_dirty = 1U;
-#if MS_IS_S_SERIES
-        if ((XBYTE[REG_ISO_CTL] & 0x09U) != 0U) {
-            XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
-            XBYTE[REG_ISO_CTL]        = 0x80U;
-            XBYTE[REG_ISO_PKT_SIZE16] = 0x00U;
-        }
-#endif
 
         if (uvc_want_stream() != 0U
-            && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_ENABLED)
-            && !(dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED)) {
-            uvc_stream_start(0U);
+            && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_ENABLED) != 0U) {
+#if MS_IS_S_SERIES
+            if ((dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) != 0U) {
+                uint8_t was_live = stream_live;
+                uvc_stream_stop_ep7();
+                uvc_stream_start(0U);
+                if (was_live != 0U)
+                    stream_live = 1U;
+            } else {
+                uvc_stream_start(0U);
+            }
+#else
+            if (!(dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED))
+                uvc_stream_start(0U);
+#endif
         }
     }
 

@@ -331,10 +331,7 @@ static void s_win_pll2_rearm(void) MS_SAMEBANK
     (void)source_scan();
 #else
     if (osd_sdram_awake == 0U) {
-        if ((XBYTE[REG_CLK_GATE] & 0x04U) == 0U
-            || (XBYTE[REG_SPLL_BASE + (2U << 6) + SPLL_OFF_CTL] & 0x07U) != 0U) {
-            pll_s_program(2U, 20000U);
-        }
+        pll_s_program(2U, 20000U);
         (void)source_scan();
     }
 #endif
@@ -636,8 +633,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
 
     s_capture_ctl_apply();
     XBYTE[REG_CAP_WIN_F04D] |= 0x60U;
-    s_otg_strobe_wait();
 #if MS_DEMO_HOOKS
+    s_otg_strobe_wait();
     if (cur_format == UVC_FMT_MJPEG) {
         s_mjpeg_setup_atomic(1U, 0x03U);
     } else {
@@ -656,6 +653,7 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     } else {
         XBYTE[REG_CAP_PATH_F04C] |= 0x01U;
     }
+    s_otg_strobe_wait();
 #if MS_HAS_OVERLAY
     if (ovl_pre != 0U && overlay_ready() != 0U) {
         *settle_ms = 0U;
@@ -711,14 +709,7 @@ static const __code struct reg8_op cap_pause_seq[] = {
 
 void video_path_stop(void)
 {
-    EA = 0;
     video_restarting = 0U;
-    if ((XBYTE[REG_ISO_CTL] & 0x09U) != 0U) {
-        XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
-        XBYTE[REG_ISO_CTL]        = 0x80U;
-        XBYTE[REG_ISO_PKT_SIZE16] = 0x00U;
-    }
-    EA = 1;
     overlay_exit();
 #if MS_DEMO_HOOKS && MS_DEMO_ON_STREAM_STOP
     demo_on_stream_stop();

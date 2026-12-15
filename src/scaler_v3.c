@@ -205,8 +205,8 @@ static void s_write_le32_x(uint16_t addr, uint32_t v) MS_SAMEBANK
 
 static uint8_t s_pick_vf_mode(uint8_t hi_mode, uint8_t lo_mode) MS_SAMEBANK
 {
-    /* Avoid single-buffer line-chase (0x02) on >65 Hz inputs when decimating frame rate. */
-    if (hi_mode == 0x02U && sc_in_vf > 6500U
+    /* Avoid single-buffer line-chase (0x02/0x28/0x48) on >65 Hz inputs when decimating frame rate. */
+    if ((hi_mode & 0x0AU) != 0U && sc_in_vf > 6500U
         && sc_in_vf > (uint16_t)(sc_out_vf + 90U))
         return lo_mode;
     return ((uint16_t)(sc_in_vf + 90U) >= sc_out_vf) ? hi_mode : lo_mode;
