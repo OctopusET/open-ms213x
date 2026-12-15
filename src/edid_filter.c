@@ -596,7 +596,8 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
             if (len >= 1U)
                 ef_handle_ext(p, len);
         } else {
-            ef_copy_raw_block(p, step);
+            if (len >= 1U)
+                ef_copy_raw_block(p, step);
         }
         p = (uint8_t)(p + step);
     }
