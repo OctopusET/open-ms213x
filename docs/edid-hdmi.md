@@ -1,6 +1,6 @@
 # HDMI RX, HDMI TX Loop-Out, Deep Color, HDR10, and EDID/DDC
 
-Sources: `src/{hdmi_rx,hdmi_tx,edid,edid_filter}.c`, `host/crates/ms213x-proto/src/{hdmi,edid}.rs`.
+Sources: `firmware/src/{hdmi_rx,hdmi_tx,edid,edid_filter}.c`, `host/src/proto/{hdmi,edid}.rs`.
 
 ## Architecture
 
@@ -52,7 +52,7 @@ Downstream Sink (HDMI OUT)
 |---|---|---|
 | `RX_ST_NO_SIGNAL` | `0` | Idle if `0xF024[0] == 0`. Enters `CLK_SETTLE` on `RX_IRQ_LINK_TMDS_CHG` or TMDS `>= 5` MHz (`500`) |
 | `RX_ST_CLK_SETTLE` | `1` | 4 ticks (40 ms) without `RX_IRQ_LINK_TMDS_CHG` and TMDS drift `<= +/-2%` latches `locked_tmds` |
-| `RX_ST_PHY_BRINGUP` | `2` | Sets `PHY_EQCTRL1` (`0x4445` if TMDS `> 200` MHz, else `0x4444`), tests EQ `0x111F`/`0x011F`/`0x211F` via SCDC error counters (`0xE824`/`0xE828`), enables `RX_SYNC_CTRL` |
+| `RX_ST_PHY_BRINGUP` | `2` | Sets `PHY_EQCTRL1_CH0..2` (`0x4445` if TMDS `> 200` MHz, else `0x4444`), tests EQ `0x111F`/`0x011F`/`0x211F` via SCDC error counters (`0xE824`/`0xE828`), enables `RX_SYNC_CTRL` |
 | `RX_ST_MDT_DEBOUNCE` | `3` | Steps EQ on errors (`rx_phy_reinit()` after 2 steps, max 3 retries), applies deep-color divider, requires 5 identical valid timing reads |
 | `RX_ST_LOCKED` | `4` | Monitors `0xF024`, `RX_IRQ_LINK_TMDS_CHG`, `MD_ISTS`, AVI/VSI/DRM/ACR `PDEC_ISTS`, color depth, `AFIFO_ISTS`, AUPLL watchdog, audio FIFO wedge, GCP `AVMUTE` (5-tick unmute debounce) |
 
@@ -79,11 +79,11 @@ Captured under default `PDEC_CTRL` (`0xE300 = 0x00009000`):
 - **Stale hardware latch**: `0xE4C0..0xE4DC` stay latched until unplug even after switching back to SDR. `rx_step_locked()` verifies `(0x87 + 0x01 + 0x1A + sum(PB0..PB26)) & 0xFF == 0`, sets `rx_hdr_valid = 1`, and expires it after 50 ticks (500 ms) without a DRM IRQ (or 150 ms after an AVI change without DRM). Gate host HDR display on `TelemetryMirror.hdr_valid` (`0x1F24[7]`).
 - **No DRM TX slot**: HDMI TX (`0xFB09..0xFB0F`) only has packet slots for VSIF (`0x81`), AVI (`0x82`), and Audio (`0x84`). Downstream CTA-861 colorimetry (`0x05`) and HDR static metadata (`0x06`) EDID blocks and AVI BT.2020 colorimetry pass through intact when `edid_mode` is `auto`.
 
-### Controlling HDR and EDID Filtering (`edid_mode` and `ms213x edid write`)
+### Controlling HDR and EDID Filtering (`edid_mode` and `ms213xtool edid write`)
 
-- **`edid_mode = auto` (`0`, default)**: On TX chips (MS2131 / MS2131S), downstream HW DDC clones the connected sink's EDID through `edid_filter_256()`, which preserves CTA-861 colorimetry (`0x05`) and HDR static metadata (`0x06`) blocks verbatim. Connecting an HDR monitor on HDMI OUT advertises HDR to the upstream source.
-- **`edid_mode = fallback` (`1`)**: Disables downstream DDC cloning on TX chips and forces the compiled SDR-only `fallback_edid` (which has no CTA-861 `0x05` or `0x06` blocks), preventing HDR negotiation even when an HDR monitor is attached. Set live via `ms213x config set edid_mode fallback` (add `--save` to persist in NVS), via UVC XU CS 6, or offline via `ms213x patch --edid-mode fallback`.
-- **`ms213x edid write <file.edid | --preset NAME>` (`HID 0xA0 0x05`, `action = 1`)**: Uploads a validated 128-byte or 256-byte EDID into `0xF900` + `0x2000`, sets `edid_runtime_override = 1` (`0x1F39[7]`), and pulses HPD. This bypasses both `auto` DDC filtering and `fallback_edid` on all four chips (for example, to force an SDR-only preset or load a custom HDR EDID on MS2130 / MS2130S) until `ms213x edid restore` (`action = 0`) or replug. Use `ms213x patch --edid` or `--edid-preset` to bake a custom EDID into flash.
+- **`edid_mode = auto` (`0`, default)**: On TX chips (MS2131 / MS2131S), downstream HW DDC clones the sink EDID through `edid_filter_256()`, preserving CTA-861 colorimetry (`0x05`) and HDR static metadata (`0x06`) blocks verbatim.
+- **`edid_mode = fallback` (`1`)**: Disables downstream DDC cloning on TX chips and serves the compiled SDR-only `fallback_edid` (no CTA-861 `0x05`/`0x06` blocks). Set live via `ms213xtool config set edid_mode fallback` (`config save` for NVS), UVC XU CS 6, or offline via `ms213xtool image patch in.bin out.bin -s edid_mode=fallback`.
+- **`ms213xtool edid write <file.edid | --preset NAME>` (`HID 0xA0 0x05`, `action = 1`)**: Uploads a validated 128 B or 256 B EDID into `0xF900` + `0x2000`, sets `edid_runtime_override = 1` (`0x1F39[7]`), and pulses HPD. Bypasses `auto` DDC and `fallback_edid` on all 4 chips until `ms213xtool edid restore` (`action = 0`) or replug. Use `ms213xtool image patch --edid` or `--edid-preset` to bake an EDID into flash.
 
 ## MS2131 / MS2131S HDMI TX Loop-Out (`0xFB02..0xFDFF`)
 
@@ -123,14 +123,9 @@ Active on TX chips when `cfg_live.edid_mode == 0` and `edid_runtime_override == 
   - **Extended blocks (tag 7)**: Preserves colorimetry (`0x05`) and HDR static metadata (`0x06`) verbatim. Sets `QS = 1` on VCDB (`0x00`).
   - **DVI sinks**: Synthesizes CTA-861 Rev 3 extension and sets `sink_caps.is_hdmi = 0`, `ycc = 0` for DVI RGB loop-out.
 
-## HDMI CEC Hardware Feasibility Audit
+## HDMI CEC (Not Supported)
 
-Hardware HDMI CEC is **not supported** on MS2130, MS2131, MS2130S, or MS2131S silicon or tested boards:
+Hardware HDMI CEC is absent on MS2130, MS2131, MS2130S, and MS2131S:
 
-1. **No hardware CEC register aperture in XDATA (`0xE000..0xEFFF`)**:
-   - MS213x maps only a 4 KiB (`0x1000`-byte) HDMI RX window at `0xE000..0xEFFF`. Addresses above `0xEFFF` belong to system, video, HDMI TX, and chip-ID MMIO (`0xF000..0xFFFF`, with `0xFF00..0xFF02` as `REG_CHIP_ID`).
-   - Within `0xE000..0xEFFF`, `0xE700..0xE7FF` is unallocated between `0xE600` and `0xE800..0xE828` (HDMI 2.0 / SCDC). No CEC control, address, or payload registers exist.
-2. **No bonded CEC pin**:
-   - Neither QFN-64 (MS2130 / MS2130S) nor LQFP-100 (MS2131 / MS2131S) exposes a hardware CEC pin.
-   - HDMI pin 13 (CEC) on both HDMI IN and HDMI OUT is NC on tested boards.
-   - Custom PCBs requiring CEC need an external CEC bridge MCU or an open-drain 5V-tolerant level shifter wired to a spare GPIO (`GPIO6`/`GPIO7` via `P2`/`P3` SFRs) for software bit-banging.
+1. **No CEC MMIO**: `0xE000..0xEFFF` maps only a 4 KiB HDMI RX aperture (`0xF000..0xFFFF` is system/video/TX/ID MMIO, `0xFF00..0xFF02` `REG_CHIP_ID`). Inside `0xE000..0xEFFF`, `0xE700..0xE7FF` is unallocated between `0xE600` and `0xE800..0xE828` (HDMI 2.0 / SCDC).
+2. **No CEC pin**: Neither QFN-64 nor LQFP-100 bonds a CEC pin, and HDMI pin 13 is NC on HDMI IN and OUT on tested boards. Custom PCBs need an external CEC bridge MCU or a 5 V-tolerant open-drain level shifter on a spare GPIO (`GPIO6`/`GPIO7` via `P2`/`P3` SFRs) for software bit-banging.

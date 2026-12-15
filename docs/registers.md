@@ -1,25 +1,25 @@
 # MS213x Register Reference
 
 Dual-family register map for MS2130/MS2131 (V2) and MS2130S/MS2131S (V3), matching
-[ms213x.h](../include/ms213x.h), [dwc3.h](../include/dwc3.h),
-and [regs.rs](../host/crates/ms213x-proto/src/regs.rs). See [hardware.md](hardware.md)
-for memory map, banking, PLLs, and bus bridges.
+[ms213x.h](../firmware/include/ms213x.h), `firmware/include/reg_*.h`,
+[dwc3.h](../firmware/include/dwc3.h), and [regs.rs](../host/src/proto/regs.rs).
+See [hardware.md](hardware.md) for memory map, banking, PLLs, and bus bridges.
 
 ## Bus Access Conventions and Read/Write Hazards
 
-| Bus / Space | Addressing | Commit / Ordering Rule | Host Access (`ms213x`) |
+| Bus / Space | Addressing | Commit / Ordering Rule | Host Access (`ms213xtool`) |
 |---|---|---|---|
-| 8051 SFR (`0x80..0xFF`) | Direct 8-bit | Single-byte atomic, `SFR 0xFF` is write-only on V3 | `ms213x read sfr` (`0xC5`), `ms213x write sfr` (`0xC6`) on whitelisted SFRs |
-| XDATA MMIO (`0xD000..0xFFFF`) | `MOVX @DPTR` | 8-bit unless noted, multi-byte fields are LE unless marked BE | `ms213x read xdata` (`0xB5`), `ms213x write xdata` (`0xB6`) |
+| 8051 SFR (`0x80..0xFF`) | Direct 8-bit | Single-byte atomic, `SFR 0xFF` is write-only on V3 | `ms213xtool reg read sfr` (`0xC5`), `ms213xtool reg write sfr` (`0xC6`) on whitelisted SFRs |
+| XDATA MMIO (`0xD000..0xFFFF`) | `MOVX @DPTR` | 8-bit unless noted, multi-byte fields are LE unless marked BE | `ms213xtool reg read xdata` (`0xB5`), `ms213xtool reg write xdata` (`0xB6`) |
 | HDMI RX MMIO (`0xE000..0xEFFF`) | `MOVX @DPTR` (32-bit LE) | Commits on byte `+3`, bracket `+0..+3` with `EA = 0` | `0xB5` returns 4 B on 4-byte aligned addresses, 1 B otherwise. Single-byte `write` requires `--force` |
 | DWC3 Regs (`0xC110..0xC89F`) | SFR Window A (`0xD1..0xD6`) | Non-incrementing 32-bit LE, commits on `REGA_D3` (`0xD4`) under `EA = 0` | Internal to firmware (`sfr_win.c`) |
 | USB DMA RAM (`0x0000..0xFFFF`) | SFR Window B (`0xD9..0xDE`) | Auto-incrementing 32-bit LE, advances +4 on `REGB_D3` (`0xDC`) under `EA = 0` | Internal to firmware (`sfr_win.c`) |
 
 ### Access Hazards and Non-Readable Windows
 
-- **HDMI RX (`0xE000..0xEFFF`)**: 32-bit LE registers that latch reads and commit writes on byte `+3`. Firmware accesses `+0..+3` ascending with `EA = 0` ([hdmi_rx.c](../src/hdmi_rx.c)). HID `0xB5` ([hid.c](../src/hid.c)) pre-reads aligned `addr` + 4 NOPs before reading 4 B (or double-reads aligned base on unaligned reads, stride 1). Single-byte host writes split transactions and require `--force`.
+- **HDMI RX (`0xE000..0xEFFF`)**: 32-bit LE registers that latch reads and commit writes on byte `+3`. Firmware accesses `+0..+3` ascending with `EA = 0` ([hdmi_rx.c](../firmware/src/hdmi_rx.c)). HID `0xB5` ([hid.c](../firmware/src/hid.c)) pre-reads aligned `addr` + 4 NOPs before reading 4 B (or double-reads aligned base on unaligned reads, stride 1). Single-byte host writes split transactions and require `--force`.
 - **PHY Gen3 indirect reads (`0xE2C8..0xE2D4`)**: Clear `RX_IRQ_LINK_CLR` (`0xEFE8`) `= 0x70000000` before `IREG_CMD = 2`, then poll `RX_IRQ_LINK_STS` (`0xEFE0[30:28] == 1`) before reading `RX_PHY_I2C_RDATA` (`0xE2D0`).
-- **Double-read HID `0xB5` windows** (`xdata_read_stride()` in [wire.rs](../host/crates/ms213x-proto/src/wire.rs)):
+- **Double-read HID `0xB5` windows** (`xdata_read_stride()` in [wire.rs](../host/src/proto/wire.rs)):
   - `0xF300..0xF4FF` (all): 2 reads with 1 ms delay (stride 1).
   - `0xF800..0xF83F` (V2 MJPEG): 2 reads + 4 NOPs (stride 1, stock V2 has 1-transfer pipeline lag).
   - `0xFE00..0xFE6F` (V3 MJPEG): 2 reads + 4 NOPs (stride 1), clock-gated when UVC stopped (`0xF004=0`, `0xF00B=7`, `0xF00C=0`) and echoes last latched byte.
@@ -31,7 +31,7 @@ for memory map, banking, PLLs, and bus bridges.
 
 ## 8051 Special Function Registers (`SFR 0x80..0xFF`)
 
-HID `0xC5`/`0xC6` whitelists 23 R/W SFRs on V2 and 27 R / 26 W on V3 (`0xFD` R/O, never `0xFF`, see `READABLE_SFRS` in [wire.rs](../host/crates/ms213x-proto/src/wire.rs)).
+HID `0xC5`/`0xC6` whitelists 23 R/W SFRs on V2 and 27 R / 26 W on V3 (`0xFD` R/O, never `0xFF`, see `READABLE_SFRS` in [wire.rs](../host/src/proto/wire.rs)).
 
 | SFR | Symbol (`ms213x.h`) | Access | HID `0xC5`/`0xC6` | Description |
 |---|---|---|---|---|
@@ -102,13 +102,13 @@ V2: integer slots at `0xD100 + (slot << 4)` (slot 1 `0xD110` 250 MHz USB, slot 2
 
 | Non-S (V2) | S-Series (V3) | Symbol (`ms213x.h`) | Width / Access | Description |
 |---|---|---|---|---|
-| `0xD110` / `0xD120` | `-` | `REG_PLL1_CTL` / `REG_PLL2_CTL` | 8 R/W | V2 integer PLL control: bit 0 run, bit 4 analog power |
-| `0xD111` / `0xD121` | `-` | `REG_PLL1_PREDIV` / `REG_PLL2_PREDIV` | 8 W | V2 integer pre-divider (`prediv - 1`: `2` -> /3, `3` -> /4) |
-| `0xD112` / `0xD122` | `-` | `REG_PLL1_FB_LSB` / `REG_PLL2_FB_LSB` | 8 W | V2 integer feedback bit 0 of `(mult - 1)` |
-| `0xD113` / `0xD123` | `-` | `REG_PLL1_FB_HI` / `REG_PLL2_FB_HI` | 8 W | V2 integer feedback `(mult - 1) >> 1` |
-| `0xD114` / `0xD124` | `-` | `REG_PLL1_POSTDIV` / `REG_PLL2_POSTDIV` | 8 R/W | `[2:0]` `post_div - 1`, `[7:4]` VCO band |
-| `0xD117..0xD11A` / `0xD127..0xD12A` | `-` | `REG_PLL*_SEED7..PROF10` | 8 W | V2 analog seed (`0x2C`, `0x90`) and VCO loop profile (`0x10`, `0x04`) |
-| `0xD11B` / `0xD12B` | `-` | `REG_PLL1_LOCK` / `REG_PLL2_LOCK` | 8 R | Bit 0: V2 integer PLL lock indicator |
+| `0xD110` / `0xD120` | `-` | `REG_PLL1_BASE`/`PLL2_BASE` + `PLL_OFF_CTL` | 8 R/W | V2 integer PLL control: bit 0 run, bit 4 analog power |
+| `0xD111` / `0xD121` | `-` | `PLL_OFF_PREDIV` (`+0x01`) | 8 W | V2 integer pre-divider (`prediv - 1`: `2` -> /3, `3` -> /4) |
+| `0xD112` / `0xD122` | `-` | `PLL_OFF_FB_LSB` (`+0x02`) | 8 W | V2 integer feedback bit 0 of `(mult - 1)` |
+| `0xD113` / `0xD123` | `-` | `PLL_OFF_FB_HI` (`+0x03`) | 8 W | V2 integer feedback `(mult - 1) >> 1` |
+| `0xD114` / `0xD124` | `-` | `PLL_OFF_POSTDIV` (`+0x04`) | 8 R/W | `[2:0]` `post_div - 1`, `[7:4]` VCO band |
+| `0xD117..0xD11A` / `0xD127..0xD12A` | `-` | `PLL_OFF_SEED7..PROF10` (`+0x07..+0x0A`) | 8 W | V2 analog seed (`0x2C`, `0x90`) and VCO loop profile (`0x10`, `0x04`) |
+| `0xD11B` / `0xD12B` | `-` | `PLL_OFF_LOCK` (`+0x0B`) | 8 R | Bit 0: V2 integer PLL lock indicator |
 | `0xD140` | `base + 0x00` | `REG_FRACPLL_CTL` / `SPLL_OFF_CTL` | 8 R/W | `[7:4]` VCO band (`0x10` <= 1.48 GHz, `0x20` above), `[2:0]` power-down (`0x00` = on, `0x07` = off) |
 | `0xD141` | `base + 0x01` | `REG_FRACPLL_CTL1` / `SPLL_OFF_CTL1` | 8 R/W | Bit 1 tracks enable, bit 6 cleared before reprogramming |
 | `0xD143` | `base + 0x03` | `REG_FRACPLL_CTL3` / `SPLL_OFF_CTL3` | 8 W | Loop gain / fine band (written `0x20`) |
@@ -131,7 +131,7 @@ V2: integer slots at `0xD100 + (slot << 4)` (slot 1 `0xD110` 250 MHz USB, slot 2
 | `-` | `0xD28D` | `REG_AUD_MIX_D28D` | 8 R/W | S-series I2S input muxes: `[2:1]` MUX1, `[4:3]` MUX2, `[6:5]` MUX3 |
 | `-` | `0xD28E` | `REG_AUD_MIX_D28E` | 8 R/W | S-series output muxes: `[1:0]` MUX4 (`2` = HDMI RX direct for 6ch), `[3:2]` MUX5, `[5:4]` HDMI TX |
 | `-` | `0xD292` | `REG_AUD_MIX_D292` | 8 R/W | Audio pad/mixer init mask (written `0xFF`) |
-| `-` | `0xD2A1` | `REG_AUD_MCLK_D2A1` (`audio.c`) | 8 R/W | Clear bit 2 before CJC8988 external codec I2C init |
+| `-` | `0xD2A1` | `REG_AUD_MCLK_D2A1` (`codec_cjc8988.c`) | 8 R/W | Clear bit 2 before CJC8988 external codec I2C init |
 | `-` | `0xD2A2`, `0xD2A4`, `0xD2A6` | `REG_AUD_CH_EN_D2A2/A4/A6` | 8 R/W | Channel enable / mix coefficients: `0x09` for 2ch UAC, `0x00` for 6ch (5.1) UAC |
 
 ### `0xE000..0xEFFF`: Synopsys DWC HDMI RX (32-bit LE)
@@ -204,7 +204,7 @@ Identical on V2 and V3. Commits on byte `+3`, with counters driven by the 24 MHz
 | `0xEFE0` / `0xEFE8` | `RX_IRQ_LINK_STS` / `RX_IRQ_LINK_CLR` | R / W1C | HDMI IRQ status/clear (bit 6 clock change, `[30:28]` IREG completion) |
 | `0xEFF0` | `RX_SW_RST` | W | Controller soft reset (`0x01` main, `0x02` modet, `0x04` HDMI, `0x10` audio on V3) |
 
-Indirect PHY Gen3 registers via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c](../src/hdmi_rx.c)):
+Indirect PHY Gen3 registers via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c](../firmware/src/hdmi_rx.c)):
 
 | IREG Index | Symbol (`hdmi_rx.c`) | Role |
 |---|---|---|
@@ -269,7 +269,7 @@ Indirect PHY Gen3 registers via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c](../src/
 | `0xF098` | `-` | `REG_AUD_GATE_F098` | 8 R/W | V2 audio init gate (`0x11`) |
 | `0xF0A0..0xF0A6` | `-` | `REG_AUD_MIX1..3`, `REG_AUD_MIX_SRC` | R/W | V2 audio mixers (relocated to `0xD284..0xD289` on V3), `0xF0A6[0]` I2S1 source |
 | `0xF0B0` | `0xF0B0` | `REG_AUD_CTRL` | 8 R/W | Bit 0 enable, bit 2 mute, V3 bit 3 run, V3 `[5:4]` width (`0x10`=24b), V3 bit 6 (`0x40`) 6ch |
-| `0xF0B1..0xF0BB` | `0xF0B1..0xF0BB` | `REG_AUD_CLK_F0B1..F0BB` | 8 R/W | Audio clock/FIFO block (`F0B9..F0BB` V3-only 6ch crossbar nibble map: low/high nibble = even/odd UAC slot source `0..5`, silicon reset `10 32 54` CEA-861, `open-ms213x` sets `0xF0BA = 0x23` (`10 23 54`) by default for native SMPTE 5.1 matching `wChannelConfig = 0x003F`) |
+| `0xF0B1..0xF0BB` | `0xF0B1..0xF0BB` | `REG_AUD_CLK_F0B1..F0BB` | 8 R/W | Audio clock/FIFO block (`F0B9..F0BB` V3-only 6ch crossbar nibble map: low/high nibble = even/odd UAC slot source `0..5`, silicon reset `10 32 54` CEA-861, `libre213x` sets `0xF0BA = 0x23` (`10 23 54`) by default for native SMPTE 5.1 matching `wChannelConfig = 0x003F`) |
 
 ### `0xF100..0xF16F` / `0xF700..0xF76F`: USB Streamers and V3 Input / Fill DMA / MJPEG Tick
 
@@ -290,6 +290,7 @@ On V3, the USB streamer shifts `+0x600` to `0xF700`, freeing `0xF119..0xF151` fo
 | `0xF128` | `0xF728` | `REG_ISO_BUF_ADDR` | LE16 R/W | EP7 TRB DMA address (`0xF920`) |
 | `0xF12A` | `0xF72A` | `REG_ISO_PKT_SIZE16` | 8 R/W | Packet size in 16 B units. Write `0x80` before parking `ISO_CTL = 0x80` to flush FIFO |
 | `-` | `0xF73C..0xF73D` | `REG_SBLK_F73C/F73D` | 8 R/W | V3-only USB streamer init registers |
+| `-` | `0xF740..0xF74B` | `REG_AUD_OUT_SBLK_*` | 8 / LE16 R/W | MS2131S EP4 UAC OUT streamer (`+0x00` ctl, `+0x02` buf `0xF000`, `+0x04` len `0x0800`, `+0x06` xfer `0x00C0`, `+0x08` trb `0xF890`, `+0x0B` aux `0x8A`, `MS_UAC_OUT=1`) |
 | `-` | `0xF119..0xF11D` | `REG_S_CAP_F119/11B/OUT_W` | 8 / LE16 R/W | V3 capture staging control and output width mirror |
 | `-` | `0xF120` | `REG_SDRAM_FILL_CTRL` | 8 R/W | V3 SDRAM fill DMA: write `0x03` to start, poll bit 1 busy (<= 250 ms), write `0x00` |
 | `-` | `0xF121..0xF123` | `REG_SDRAM_FILL_CNT_0..2` | LE24 W | V3 SDRAM fill DMA 32-bit word count |
@@ -431,7 +432,7 @@ V3 adds Stage 2 (`0xF622..0xF637`) and shifts OTG to `0xF638..0xF65D`, so `0xF62
 | `0xFC03`, `0xFC05`, `0xFC07`, `0xFC08`, `0xFC0F`, `0xFC10` | `REG_AUPLL_FC*` | 8 R/W | AUPLL divider and enable registers (V3 clears `0xFC07[5]`) |
 | `0xFC16` | `REG_AUPLL_LOCK` | 8 R | AUPLL lock status (`0x07` or `(& 0x03) == 0x03` locked, `0x00` idle) |
 | `0xFC21` | `REG_AUPLL_COEF` | 8 R/W | Loop filter coefficient (`0x0A`) |
-| `0xFC22..0xFC23` | `REG_AUPLL_STEP_LO/M` | 8 R/W | Update timer (`0x00`, `0x03`) |
+| `0xFC22..0xFC23` | `REG_AUPLL_STEP_LO/HI` | 8 R/W | Update timer (`0x00`, `0x03`) |
 | `0xFC3B` | `REG_AUPLL_FIFO_EN` | 8 R/W | Bit 0 toggled `!hold` on RX audio FIFO reset (`0x03` active) |
 
 ### `0xFD00..0xFDEE`: HDMI TX Misc, Hardware DDC Master, and TX Serial Master
@@ -468,15 +469,15 @@ V3 adds Stage 2 (`0xF622..0xF637`) and shifts OTG to `0xF638..0xF65D`, so `0xF62
 | Non-S (V2) | S-Series (V3) | Symbol (`regs.rs`) | Width / Access | Description |
 |---|---|---|---|---|
 | `0xFF00..0xFF02` | `0xFF00..0xFF02` | `REG_CHIP_ID_213X` | 3 B R | Generation ID: `A7`/`B7 13 0A` (V2 non-S) vs `C7 13 0A` (V3 S-series) |
-| `0xFF10..0xFF12` | `-` | `-` | 3 B R/W | Reads `02 01 00` on V2 (`0xFF10` boot status, `0xFF11` boot remap latch `0`=Mask ROM / `1`=CODE SRAM, `0xFF12` reset control), undecoded `FF FF FF` on V3 (replaced by `SFR 0xFD`, `0xFA`, `0xFE`) |
-| `0xFF13` | `-` | `CPU_CLK_SEL` | 8 R/W | V2 bit 0 selects integer PLL slot 0 (`0x00` = 24 MHz XTAL), replaced by `SFR 0xFC` on V3 |
-| `0xFFFF` | `-` | `-` | 8 R/W | V2 MCU reset trigger (write `0x01`): resets 8051 into `0xFF11` mapping (see silicon note below) |
+| `0xFF10..0xFF12` | `-` | `REG_V2_BOOT_REMAP` (`0xFF11`), `REG_V2_RST_CTL` (`0xFF12`) | 3 B R/W | Reads `02 01 00` on V2 (`0xFF10` boot status, `0xFF11` boot remap latch `0`=Mask ROM / `1`=CODE SRAM, `0xFF12` reset control), undecoded `FF FF FF` on V3 (replaced by `SFR 0xFD`, `0xFA`, `0xFE`) |
+| `0xFF13` | `-` | `REG_V2_CPU_CLK_SEL` | 8 R/W | V2 bit 0 selects integer PLL slot 0 (`0x00` = 24 MHz XTAL), replaced by `SFR 0xFC` on V3 |
+| `0xFFFF` | `-` | `REG_V2_MCU_RESET` | 8 R/W | V2 MCU reset trigger (write `0x01`): resets 8051 into `0xFF11` mapping (see below) |
 
 V2 `0xFF11 = 0x00` + `0xFFFF = 0x01` reloads SPI flash via Mask ROM when `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) is held, `SUSPHY` is cleared before `CSFTRST`, and the SPI RX FIFO is drained. See [usb-hid-flash.md](usb-hid-flash.md#safe-erase-0xfe-and-recovery-paths).
 
 ## DWC3 Controller Registers via SFR Window A (`0xC110..0xC89F`)
 
-32-bit LE via `dwc3_read32()` and `dwc3_write32()` ([sfr_win.c](../src/sfr_win.c), [dwc3.h](../include/dwc3.h)), identical on V2 and V3.
+32-bit LE via `dwc3_read32()` and `dwc3_write32()` ([sfr_win.c](../firmware/src/sfr_win.c), [dwc3.h](../firmware/include/dwc3.h)), identical on V2 and V3.
 
 | Offset | Symbol (`dwc3.h`) | Access | Description |
 |---|---|---|---|
@@ -500,24 +501,27 @@ V2 `0xFF11 = 0x00` + `0xFFFF = 0x01` reloads SPI flash via Mask ROM when `REG_US
 
 | Category | Symbol (`dwc3.h`) | Value | Notes |
 |---|---|---|---|
-| Physical EPs | `DWC3_EP_AUDIO_IN` / `VIDEO_IN` / `HID_IN` | `5` / `7` / `9` | EP0 OUT/IN = `0`/`1`, EP2 IN = `5` (`0x82`), EP3 IN = `7` (`0x83`), EP4 IN = `9` (`0x84`) |
+| Physical EPs | `DWC3_EP_AUDIO_OUT` / `AUDIO_IN` / `VIDEO_IN` / `HID_IN` | `4` / `5` / `7` / `9` | EP0 OUT/IN = `0`/`1`, EP2 OUT = `4` (`0x02`, `MS_UAC_OUT=1`), EP2 IN = `5` (`0x82`), EP3 IN = `7` (`0x83`), EP4 IN = `9` (`0x84`) |
 | `DEPCMD` ops | `SETEPCONFIG` / `SETTRANSFRESOURCE` / `SETSTALL` / `CLEARSTALL` / `STARTTRANSFER` / `UPDATETRANSFER` / `ENDTRANSFER` / `DEPSTARTCFG` | `0x01`, `0x02`, `0x04`, `0x05`, `0x06`, `0x07`, `0x08`, `0x09` | Bit 8 `CMDIOC`, bit 10 `CMDACT`, bit 11 `HIPRI_FORCERM` / `CLEARPENDIN`, `[31:16]` resource index |
-| TRB control | `NORMAL_NOIOC` / `NORMAL` / `ISOC_FIRST` / `LINK` | `0x00000011`, `0x00000811`, `0x00000461`, `0x00000081` | Data/isoc/link TRB templates |
+| TRB control | `NORMAL_NOIOC` / `NORMAL` / `ISOC_FIRST` / `ISOC_OUT_FIRST` / `LINK` | `0x00000011`, `0x00000811`, `0x00000461`, `0x00000469`, `0x00000081` | Data/isoc/link TRB templates |
 | EP0 TRBs | `SETUP` / `STATUS2` / `STATUS3` / `DATA` | `0x00000C23`, `0x00000C33`, `0x00000C43`, `0x00000C53` | Control transfer TRB templates |
 
 ## USB Controller DMA RAM Map via SFR Window B (`0x0000..0xFFFF`)
 
-Private 64 KiB DMA RAM ([dwc3.h](../include/dwc3.h)), separate from XDATA. `DMA_HID_BULK_OUT` (`0x0000`) and `DMA_HID_BULK_IN` (`0x4000`) alias `DMA_VIDEO_A`, so open firmware blocks HID bulk reports while UVC video streams. `DMA_HID_IN_BUF` is dedicated, and V3 relocates `DMA_EP0_IN_BUF` to `0xF000` (2 KiB) for full SS descriptors.
+Private 64 KiB DMA RAM ([dwc3.h](../firmware/include/dwc3.h)), separate from XDATA. `DMA_HID_BULK_OUT` (`0x0000`) and `DMA_HID_BULK_IN` (`0x4000`) alias `DMA_VIDEO_A`, so open firmware blocks HID bulk reports while UVC video streams. `DMA_HID_IN_BUF` is dedicated. V3 places `DMA_EP0_IN_BUF` at `0xF000` (2 KiB) for SS descriptors, or relocates it to `0xDC00` when `MS_UAC_OUT=1` uses `0xF000..0xF7FF`.
 
 | Non-S (V2) | S-Series (V3) | Symbol (`dwc3.h`) | Size | Consumer |
 |---|---|---|---|---|
 | `0x0000` | `0x0000` | `DMA_VIDEO_A` / `DMA_HID_BULK_OUT` | `0x7800` / `0x7400` | EP7 video ping-pong half A (shared with HID Report 2/3 OUT when idle) |
 | `0x4000` | `0x4000` | `DMA_HID_BULK_IN` | 4,096 B | HID Report 2/3 bulk IN staging (flash reads) |
 | `0x7800` | `0x7400` | `DMA_VIDEO_B` | `0x7400` / `0x7000` | EP7 video ping-pong half B |
+| `-` | `0xDC00` (`MS_UAC_OUT=1`) | `DMA_EP0_IN_BUF` | 2,048 B | Relocated EP0 IN control data stage when `0xF000..0xF7FF` holds UAC OUT ring |
 | `0xEC00` | `0xE400` | `DMA_HID_IN_BUF` | 1,024 B | Dedicated EP9 HID interrupt IN buffer |
 | `0xF000` / `0xF200` | `0xE800` / `0xEC00` | `DMA_AUD_IN_A` / `DMA_AUD_IN_B` | 2 x 512 B (V2) / 2 x 1,024 B (V3) | EP5 UAC isochronous IN ping-pong ring (`DMA_AUD_IN_RING_LEN`: `0x0400` V2 / `0x0800` V3) |
-| `0xF400` | `0xF000` | `DMA_EP0_IN_BUF` | 1,024 B (V2) / 2,048 B (V3) | EP0 IN control data stage (descriptors, GET_REPORT) |
+| `-` | `0xF000` / `0xF400` (`MS_UAC_OUT=1`) | `DMA_AUD_OUT_A` / `DMA_AUD_OUT_B` | 2 x 1,024 B | EP4 UAC isochronous OUT ping-pong ring (`DMA_AUD_OUT_RING_LEN = 0x0800`) |
+| `0xF400` | `0xF000` (`MS_UAC_OUT=0`) | `DMA_EP0_IN_BUF` | 1,024 B (V2) / 2,048 B (V3) | EP0 IN control data stage (descriptors, GET_REPORT) |
 | `0xF800` | `0xF800` | `DMA_EP0_TRB` | 48 B | EP0 control TRB pool |
+| `-` | `0xF890..0xF8BF` (`MS_UAC_OUT=1`) | `DMA_EP4_TRB`, `TRB1`, `LINK_TRB` | 48 B (3 x 16 B) | EP4 audio OUT TRB ring |
 | `0xF8C0..0xF8EF` | `0xF8C0..0xF8EF` | `DMA_EP5_TRB`, `TRB1`, `LINK_TRB` | 48 B (3 x 16 B) | EP5 audio IN TRB ring |
 | `0xF920..0xF94F` | `0xF920..0xF94F` | `DMA_EP7_TRB`, `TRB1`, `LINK_TRB` | 48 B (3 x 16 B) | EP7 video bulk IN TRB ring (rewrite `LINK_TRB` on every re-arm) |
 | `0xF950..0xF96F` | `0xF950..0xF96F` | `DMA_EP9_TRB`, `LINK_TRB` | 32 B (2 x 16 B) | EP9 HID interrupt IN TRB ring |
@@ -528,7 +532,7 @@ Private 64 KiB DMA RAM ([dwc3.h](../include/dwc3.h)), separate from XDATA. `DMA_
 
 ### Live Telemetry Mirror (`0x1F20..0x1F3F`)
 
-Updated every 10 ms by `hdmi_rx_poll()` (`+0x00..+0x1A`), `fps_lock_irq()` (`+0x1B`), and `int1_isr()` (`+0x1C..+0x1F`). Decoded by `decode_telemetry_mirror()` in [regs.rs](../host/crates/ms213x-proto/src/regs.rs).
+Updated every 10 ms by `hdmi_rx_poll()` (`+0x00..+0x1A`), `fps_lock_irq()` (`+0x1B`), and `int1_isr()` (`+0x1C..+0x1F`). Decoded by `decode_telemetry_mirror()` in [regs.rs](../host/src/proto/regs.rs).
 
 | Offset | XDATA Addr | Type | Field | Notes |
 |---|---|---|---|---|
@@ -553,7 +557,7 @@ Updated every 10 ms by `hdmi_rx_poll()` (`+0x00..+0x1A`), `fps_lock_irq()` (`+0x
 
 ### Extended Live Telemetry Mirror (`0x1F40..0x1F5F`)
 
-Updated alongside `0x1F20..0x1F3F` every 10 ms by `hdmi_rx_poll()`. Decoded by `decode_telemetry_ext()` in [regs.rs](../host/crates/ms213x-proto/src/regs.rs). Safe to read during active capture without touching `0xE000..0xEFFF`.
+Updated alongside `0x1F20..0x1F3F` every 10 ms by `hdmi_rx_poll()`. Decoded by `decode_telemetry_ext()` in [regs.rs](../host/src/proto/regs.rs). Safe to read during active capture without touching `0xE000..0xEFFF`.
 
 | Offset | XDATA Addr | Type | Field | Notes |
 |---|---|---|---|---|

@@ -54,10 +54,10 @@ jobs:
           TAG: ${{ github.ref_name }}
           COMMIT: ${{ github.sha }}
         run: |
-          mkdir -p release-fw "staging/open-ms213x-${TAG}-firmware"
+          mkdir -p release-fw "staging/libre213x-${TAG}-firmware"
           cp build/artifacts/*.bin release-fw/
-          cp build/artifacts/*.bin "staging/open-ms213x-${TAG}-firmware/"
-          cp LICENSE "staging/open-ms213x-${TAG}-firmware/"
+          cp build/artifacts/*.bin "staging/libre213x-${TAG}-firmware/"
+          cp LICENSE "staging/libre213x-${TAG}-firmware/"
 
           python3 - "$TAG" "$COMMIT" <<'PY'
           import hashlib
@@ -70,7 +70,7 @@ jobs:
           commit = sys.argv[2]
           art_dir = Path("build/artifacts")
           stamp = Path("build/artifacts.stamp")
-          ms213x = Path("build/host/ms213x")
+          ms213x = Path("build/ms213xtool")
           expected = [
               "ms2130.bin",
               "ms2130s.bin",
@@ -93,7 +93,7 @@ jobs:
               data = b.read_bytes()
               sha = hashlib.sha256(data).hexdigest()
               proc = subprocess.run(
-                  [str(ms213x), "--json", "inspect", str(b)],
+                  [str(ms213x), "--json", "image", "inspect", str(b)],
                   capture_output=True,
                   text=True,
                   check=True,
@@ -110,7 +110,7 @@ jobs:
               )
 
           manifest = {
-              "project": "open-ms213x",
+              "project": "libre213x",
               "tag": tag,
               "commit": commit,
               "license": "GPL-2.0-only",
@@ -118,13 +118,13 @@ jobs:
           }
           payload = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
           Path("release-fw/MANIFEST.json").write_text(payload, encoding="ascii")
-          Path(f"staging/open-ms213x-{tag}-firmware/MANIFEST.json").write_text(
+          Path(f"staging/libre213x-{tag}-firmware/MANIFEST.json").write_text(
               payload, encoding="ascii"
           )
           PY
 
-          tar -cJf "release-fw/open-ms213x-${TAG}-firmware.tar.xz" \
-            -C staging "open-ms213x-${TAG}-firmware"
+          tar -cJf "release-fw/libre213x-${TAG}-firmware.tar.xz" \
+            -C staging "libre213x-${TAG}-firmware"
 
       - name: Upload firmware release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -180,7 +180,7 @@ jobs:
           fail_on_unmatched_files: true
           files: release-assets/*
           body: |
-            Flash these images with the `ms213x` host CLI built from this repository (see README.md).
+            Flash these images via WebHID at https://libre213x.org or with the `ms213xtool` host CLI built from this repository (see README.md).
             Back up SPI flash before flashing.
 
             ### Firmware images
@@ -194,12 +194,12 @@ jobs:
             | `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b | 5.1 surround 16-bit UAC IN Alt 1 + 6ch EDID, UVC XU, V3b OSD splash, HDMI TX, CJC8988 |
             | `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a | No-signal diagnostic HUD overlay, UVC XU, UAC OUT (CJC8988), HDMI TX, mixer, testgen |
 
-            Customize boot defaults, EDID, splash image, or USB names offline with `ms213x patch`,
-            or build custom feature combinations from source with `meson setup -Dchip=<chip> ...`
-            (see `meson_options.txt`).
+            Customize boot defaults, EDID, splash image, or USB names offline at https://libre213x.org/patch.html
+            or with `ms213xtool image patch`, or build custom feature combinations from source with
+            `meson setup -Dchip=<chip> ...` (see `meson_options.txt`).
 
             ### Other assets
 
-            - `open-ms213x-${{ github.ref_name }}-firmware.tar.xz` and `MANIFEST.json`
+            - `libre213x-${{ github.ref_name }}-firmware.tar.xz` and `MANIFEST.json`
             - `SHA256SUMS` and build provenance attestations
-            - Build the `ms213x` host CLI from source with `meson` or `cargo` (see README.md)
+            - Build the `ms213xtool` host CLI from source with `cargo` or `meson` (see README.md)

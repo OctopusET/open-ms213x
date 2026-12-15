@@ -1,6 +1,6 @@
 # USB DWC3, UVC/UAC, HID Protocol, Config, and SPI Flash
 
-Sources: `src/{dwc3,uvc,usb_desc,hid,cfg,spi}.c`, `host/crates/ms213x-proto/src/{wire,cfg,image}.rs`, `host/crates/ms213x-chip/src/{flash,flash_ops,status}.rs`.
+Sources: `firmware/src/{dwc3,uvc,usb_desc,hid,cfg,spi}.c`, `host/src/proto/{wire,cfg,image}.rs`, `host/src/chip/{flash,flash_ops,status}.rs`.
 
 ## DWC3 Endpoints and Silicon Errata
 
@@ -9,6 +9,7 @@ Sources: `src/{dwc3,uvc,usb_desc,hid,cfg,spi}.c`, `host/crates/ms213x-proto/src/
 | Phys EP | USB Addr | Class / Type | TX FIFO | Max Packet (SS / HS / FS) |
 |---|---|---|---|---|
 | 0 / 1 | `0x00` / `0x80` | Control EP0 | 0 | 512 / 64 / 64 B |
+| 4 | `0x02` | UAC 1.0 Adaptive Iso OUT (`MS_UAC_OUT=1`) | - (OUT) | 192 B (MS2131S, 48 kHz 16-bit 2ch) |
 | 5 | `0x82` | UAC 1.0 Sync Iso IN | 2 | 192 B (V2 / V3 Alt 2), 576 B (V3 Alt 1/3 / 6ch), 864 B (`-Duac_6ch_24bit`) |
 | 7 | `0x83` | UVC Bulk IN | 3 | 1024 B (burst 16) / 512 B / 64 B |
 | 9 | `0x84` | HID Intr IN | 4 | 64 B |
@@ -35,7 +36,7 @@ DWC3 rules enforced in `dwc3.c` and `uvc.c`:
 
 ## UVC and UAC Class Topology
 
-Normal mode exposes 5 composite interfaces (IAD `EF/02/01`):
+Normal mode exposes 5 composite interfaces (IAD `EF/02/01`), or 6 when `MS_UAC_OUT=1` (`ms2131s`, `ms2131s-hud`, or `-Duac_out=true`):
 - **IF 0 (VC) + IF 1 (VS, Bulk IN `0x83`)**: `IT(1) -> PU(2) -> [optional XU(4)] -> OT(3)`.
   - Formats (`bFormatIndex`): `1` YUY2 (V2: 6 frames `<= 2560x1440@30`, V3 SS: 7 frames `<= 4K30/25`), `2` MJPEG (V2: 6 `<= 2560x1440@30`, V3 SS: 8 `<= 1080p240 / 1440p144 / DCI 4K60`), `3` NV12 (V3: 7 `<= 1080p120 / 1440p60 / 4K30`), `4` RGB24 (V3: 5 `<= 1080p60`).
   - `PU(2)`: Brightness (`0x02`), Contrast (`0x03`), Hue (`0x06`), Saturation (`0x07`) on `0..100` (def 50), Sharpness (`0x08`) on `0..1`, and V2-only Backlight Compensation (`0x01`, `0..1`, `bmControls = [0x1F, 0x01]`) mapped to `cfg_live.aspect_mode`.
@@ -52,8 +53,8 @@ Normal mode exposes 5 composite interfaces (IAD `EF/02/01`):
 | `7` | `19` | `aspect_mode` | `0` stretch, `1` aspect (V2 only) |
 | `8` | `20` | `deinterlace` | `0` auto, `1` bypass |
 
-- **IF 2 (AC) + IF 3 (AS, Sync Iso IN `0x82`, `bmAttributes = 0x0D`)**: `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)` ([audio.md](audio.md)).
-- **IF 4 (HID, Intr IN `0x84`)**: Vendor command channel.
+- **IF 2 (AC) + IF 3 (AS IN, Sync Iso IN `0x82`, `bmAttributes = 0x0D`)**: `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)` ([audio.md](audio.md)). With `MS_UAC_OUT=1`, **IF 4 (AS OUT, Adaptive Iso OUT `0x02`, `bmAttributes = 0x09`)** adds headphone DAC playback via `FU(5, Master Mute)`.
+- **IF 4 (or IF 5 with `MS_UAC_OUT=1`) (HID, Intr IN `0x84`)**: Vendor command channel.
 
 ## HID Vendor Transport, Hazards, and Opcodes
 
@@ -69,16 +70,16 @@ Every vendor command is an 8-byte payload over HID Feature `SET_REPORT` / `GET_R
 - **Report 0 bricks stock V3 and recovery**: Stock V3 routes `wValue != 0x0301` directly to `flash_write(0)`. Open V3 STALLs `0x0300` and malformed reports. Open V2 normal accepts `wValue_hi == 0x03`, `wLength == 8` for `libhsdaoh` compatibility (`0x0300 | opcode`), while V2 recovery strictly enforces `0x0301` / 9 B.
 - **Normal-mode SPI write gate and DMA alias**: Open firmware STALLs all general HID SPI flash write/erase opcodes (`0x34`, `0xF6`, `0xF8`, `0xFB`, `0xFE`, `0xFF`, bulk OUT Reports 2/3) in normal mode (`recovery_mode == 0`). The only normal-mode flash write/erase path is `0xA0 0x0B` (`NVS_CMD`), hardcoded to the 2-sector NVS pair, deferred from `usb_isr` to the main loop (`nvs_poll()`), and guarded by JEDEC `spi_flash_size_bytes()` and `codec_i2c_busy == 0` on MS2131S. Because `DMA_HID_BULK_OUT` (`0x0000`) and `DMA_HID_BULK_IN` (`0x4000`) alias `DMA_VIDEO_A`, bulk IN Reports 2/3 are rejected while UVC video is active. While `codec_i2c_busy != 0`, SPI opcodes and `P2`/`SPIM_*`/`PIN_MUX` writes are blocked.
 - **Multi-interface V3 discovery and Report 3 sizing**: Prefer `usagePage == 0xFF00` over `0`, and parse Report 3 count from the descriptor (`4095` -> 4096 B wire, or `4096` -> 4097 B on Windows).
-- **Recovery (`345f:0001`) has 0 endpoints**: Linux `usbhid` creates no `/dev/hidraw*` node. `ms213x` uses raw USB EP0 (`nusb`), reading exact `wDescriptorLength` from the config descriptor (oversized reads leak DMA RAM on stock V2).
+- **Recovery (`345f:0001`) has 0 endpoints**: Linux `usbhid` creates no `/dev/hidraw*` node. `ms213xtool` uses raw USB EP0 (`nusb`), reading exact `wDescriptorLength` from the config descriptor (oversized reads leak DMA RAM on stock V2).
 - **Stock V2 recovery unshifted Report 1**: Stock V2 `345f:0001` overwrites byte 0 with `0x01` without shifting. Avoid `0xF5`/`0xF7` there and use `0xE7` + Report 3 instead. Open firmware stages replies in `hid_tx[9]`.
-- **Stock MS2130S SPI hang**: Boots with `PIN_MUX = 0x00`, `SPIM_CFG = 0x10`, `P3.2 = 1`, so any SPI opcode hangs EP0 until power cycle. `ms213x-chip` checks `0xF01F` and `SFR 0xC7` first. Open firmware initializes SPI at boot and uses bounded polls.
+- **Stock MS2130S SPI hang**: Boots with `PIN_MUX = 0x00`, `SPIM_CFG = 0x10`, `P3.2 = 1`, so any SPI opcode hangs EP0 until power cycle. `ms213xtool::chip` checks `0xF01F` and `SFR 0xC7` first. Open firmware initializes SPI at boot and uses bounded polls.
 
-### HID Vendor Opcodes (`src/hid.c`)
+### HID Vendor Opcodes (`firmware/src/hid.c`)
 
 | Op | Name | Request (`cmd_buf[0..7]`) | Behavior / Reply |
 |---|---|---|---|
 | `0x34` | `WRITE_FLASH_4` | `34 A2 A1 A0 D0..D3` | Program 4 B to 24-bit SPI addr (recovery only) |
-| `0xA0` | `OPEN_CFG` | `A0 sub arg0 arg1 ...` | Open config, caps, live EDID, mixer, testgen, live OSD, NVS (`0x00..0x0B`) |
+| `0xA0` | `OPEN_CFG` | `A0 sub arg0 arg1 ...` | Open config, caps, live EDID, mixer, pattern generator, live OSD, NVS (`0x00..0x0B`) |
 | `0xB5` | `READ_DATA` | `B5 aH aL 00 ...` | Read 4 B IDATA (`aH==0`) or XDATA (`aH!=0`) into `[3..6]`. Double-read windows (`0xF800..3F`, `0xFE00..6F`, `0xF300..F4FF`) return 1 B in `[3]`. `0xE000..EFFF` pre-reads word base |
 | `0xB6` | `WRITE_ONE_BYTE` | `B6 aH aL val ...` | Write 1 B XDATA (`0xF202` -> `0xD002`). `B6 DD FF 5A` or non-zero to `XRAM_REENUM_FLAG` soft-reenumerates |
 | `0xC5` | `READ_SFR_DATA` | `C5 sfr 00 ...` | Read whitelisted SFR (23 V2 / 27 V3, never `0xFF`) into `[2]` |
@@ -95,11 +96,11 @@ Every vendor command is an 8-byte payload over HID Feature `SET_REPORT` / `GET_R
 | `0xFE` | `ERASE_CHIP` | `FE 00 ...` | Trapped into safe `spi_erase_fw_region()` (recovery only, never full chip erase) |
 | `0xFF` | `ERASE_DEFER` | `FF 00 ...` | Arms deferred `spi_erase_fw_region()` in main loop (recovery only) |
 
-Live CLI register access (`ms213x read`/`write`) is covered in [development.md](development.md#telemetry-and-register-peeking-status-read-write).
+Live CLI register access (`ms213xtool reg read`/`reg write`) is covered in [development.md](development.md#telemetry-and-register-peeking-status-reg).
 
 ## 48-Byte `MSCF` Config Block and `0xA0` Protocol
 
-`struct ms_cfg_blob` (`src/cfg_blob.c`) lives in `__code` and is read via a `volatile __code` pointer in `cfg.c` so `ms213x patch` changes are never constant-folded. `tools/mkimage.py` stamps `edid_code_addr` and `crc16` at build time.
+`struct ms_cfg_blob` (`firmware/src/cfg_blob.c`) lives in `__code` and is read via a `volatile __code` pointer in `cfg.c` so `ms213xtool image patch` changes are never constant-folded. `tools/mkimage.py` stamps `edid_code_addr` and `crc16` at build time.
 
 | Ofs | Len | Field | Value / Description |
 |---|---|---|---|
@@ -135,14 +136,14 @@ Replies echo `0xA0` in `[0]` and `sub | 0x80` in `[1]`. Subcommands `0x00..0x0A`
 | `0x0A` | `OSD_CMD` | `A0 0A act [arg0 arg1]` | `act=0` status, `act=1` begin (`len` BE16 `1..10010`), `act=2` commit (`arg0 b0=force`), `act=3` clear, reply `state_flags, rem_hi, rem_lo, 0, 0, err` (S-series V3, `err=3` on V2) |
 | `0x0B` | `NVS_CMD` | `A0 0B act ...` | `act=0` status (read-only), `act=1` save, `act=2` reset, reply `state (0=idle, 1=pending, 2=busy), last_err (0=ok, 1=recovery, 2=flash_size, 3=codec_busy, 4=spi_fail, 5=bad_arg), flags (b0 has_saved, b1 flash_ok, b2 active_sec, b3 mixer_saved), active_slot (0..127 or 0xFF), seq_lo, err` |
 
-### 2-Sector Ping-Pong SPI NVS (`src/cfg_nvs.c`, `MS_CAP_FLASH_SAVE = 0x10`)
+### 2-Sector Ping-Pong SPI NVS (`firmware/src/cfg_nvs.c`, `MS_CAP_FLASH_SAVE = 0x10`)
 
 - **Sector map and capacity guard**:
   - **V2 (`ms2130`, `ms2131`)**: Sector 0 `0x10000..0x10FFF`, Sector 1 `0x11000..0x11FFF`. Requires `spi_flash_size_bytes() >= 128 KiB` (`0x20000`).
   - **V3 (`ms2130s`, `ms2131s`)**: Sector 0 `0x1D000..0x1DFFF`, Sector 1 `0x1E000..0x1EFFF` (safely between OSD slot 0 `0x1A000..0x1C7FF` and OSD slot 1 `0x1F000..0x217FF`). Requires `spi_flash_size_bytes() >= 256 KiB` (`0x40000`).
   - Undersized flash (`0`, `< 128 KiB` V2, or `< 256 KiB` V3) skips NVS at boot (`nvs_flash_ok = 0`) and rejects `Save`/`Reset` with `last_err = 2` (`NVS_ERR_FLASH_SIZE`) and `CFG_ERR_UNSUPPORTED` (`3`), emitting 0 SPI write/erase opcodes.
-- **32-byte slot format (`128` slots per 4 KiB sector)**: `[0..1]` `"NV"`, `[2]` `version=1`, `[3]` `flags` (`b0` policy, `b1` mixer valid), `[4..7]` LE32 `seq` (`1..0xFFFFFFFE`), `[8..20]` 13 policy bytes, `[21..29]` 9 MS2131S mixer bytes, `[30..31]` LE16 CRC-16/CCITT-FALSE over `[0..29]`. `serial_override` is never stored in NVS.
-- **Power-fail safe rollover and deferred execution**: Appends slots `0..127` in the active sector. On rollover, it erases the alternate sector if dirty, writes and readback-verifies `seq + 1` at alternate sector slot `0` **before** erasing the full previous sector via `spi_erase_4k_only()`. `usb_isr` only arms `nvs_pending_op`. Main-loop `nvs_poll()` executes flash operations when `recovery_mode == 0`, `spi_flash_size_bytes()` passes, and `codec_i2c_busy == 0` (waiting up to 500 ms for I2C idle on MS2131S before returning `NVS_ERR_CODEC_BUSY = 3`). `usb_reenumerate()` exiting recovery reloads NVS via `nvs_boot_load()`.
+- **32-byte slot format (`128` slots per 4 KiB sector)**: `[0..1]` `"NV"`, `[2]` `version=1`, `[3]` `flags` (`b0` policy, `b1` mixer valid), `[4..7]` LE32 `seq` (`1..0xFFFFFFFE`), `[8..20]` 13 policy bytes + `[21..29]` 9 MS2131S mixer bytes on V3 (or `[8..21]` 14 policy bytes including `rgb_limit` on V2), `[30..31]` LE16 CRC-16/CCITT-FALSE over `[0..29]`. `serial_override` is never stored in NVS.
+- **Power-fail safe rollover and deferred execution**: Appends slots `0..127` in the active sector. On rollover, it erases the alternate sector if dirty, writes and readback-verifies `seq + 1` at alternate sector slot `0` **before** erasing the full previous sector via `spi_erase_4k_only()`. `usb_isr` only arms `nvs_pending_op`. Main-loop `nvs_poll()` executes flash operations when `recovery_mode == 0`, `spi_flash_size_bytes()` passes, and `codec_i2c_busy == 0` (on `MS_HAS_EXT_CODEC=1`, waiting up to 500 ms for I2C idle before returning `NVS_ERR_CODEC_BUSY = 3`). `usb_reenumerate()` exiting recovery reloads NVS via `nvs_boot_load()`.
 
 Live telemetry mirror (`XRAM_TELEMETRY_BASE`, `0x1F20..0x1F3F`) is documented in [registers.md](registers.md#live-telemetry-mirror-0x1f200x1f3f).
 
@@ -182,10 +183,10 @@ USB `iSerial` (`str3`) resolution priority:
 
 ### Safe Erase (`0xFE`) and Recovery Paths
 
-- **Sector-only erase**: `ms213x flash` erases only needed 4 KiB sectors via `0xFB`, preserving serials, V2/V3 NVS (`0x10000..0x11FFF` / `0x1D000..0x1EFFF`), and `>= 0x019000`. Open firmware also traps `0xFE`/`0xFF` in `spi_erase_fw_region()`: saves serial, erases only `0x0000..0xFFFF` (V2, 16 sectors) or `0x00000..0x18FFF` (V3, 25 sectors), restores serial, and leaves V2/V3 NVS and `>= 0x019000` (OSD slots) intact.
+- **Sector-only erase**: `ms213xtool flash write` erases only needed 4 KiB sectors via `0xFB`, preserving serials, V2/V3 NVS (`0x10000..0x11FFF` / `0x1D000..0x1EFFF`), and `>= 0x019000`. Open firmware also traps `0xFE`/`0xFF` in `spi_erase_fw_region()`: saves serial, erases only `0x0000..0xFFFF` (V2, 16 sectors) or `0x00000..0x18FFF` (V3, 25 sectors), restores serial, and leaves V2/V3 NVS and `>= 0x019000` (OSD slots) intact.
 - **Software recovery (`345f:0001`)**: `0xFC 0x01` soft-reenumerates as `345f:0001`:
   ```sh
-  ms213x flash --in-recovery --no-backup-check --reboot <img.bin>
+  ms213xtool flash write --in-recovery --no-backup-check --reboot <img.bin>
   ```
 - **S-series atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`)**: Advertised by `GET_INFO2` (`MS_CAP2_COLD_RESET = 0x01`), accepted **only in V3 recovery mode** (`recovery_mode != 0`). `chip_cold_reset()` runs in `HOME` (`MS_NONBANKED`):
   1. Wait EP0 status + `spin2(5)`, permanently mask interrupts (`EA = 0`, `IE = 0x00`), call `dwc3_disconnect()`.
@@ -194,5 +195,5 @@ USB `iSerial` (`str3`) resolution priority:
   4. Run `spi_init()`, set `P2_2 = 1`, and wait `delay_units(5)` before Mask ROM `0x03` read.
   5. Zero-gap Bank 0 handoff: `crt_bank0_select()` (`SFR 0xFF = 0`) -> `CPU_CLK_SFR = 0x00` (24 MHz) -> 4x `NOP()` -> `SFR_FA = 0x00` (Mask ROM remap) -> `SFR_FE = 0x01` (**0 NOPs between `SFR_FA` and `SFR_FE`**) -> infinite `NOP()` loop. Separate HID packets or NOPs between `SFR_FA` and `SFR_FE` risk fetching Mask ROM bytes or ISR vectors under SRAM code.
 - **Non-S V2 atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`)**: Also advertises `MS_CAP2_COLD_RESET` in V2 recovery mode. `chip_cold_reset()` disconnects DWC3, holds `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) across `0xFFFF = 0x01`, clears `GUSB3PIPECTL0`/`GUSB2PHYCFG0` `SUSPHY` before `DCTL.CSFTRST`, drains 4 bytes from `SPIM_DATA` RX FIFO, and executes `0xFF13 = 0`, `0xFF12 = 0`, `0xFF11 = 0`, `0xFFFF = 1` (~1.0 s Mask ROM reload, no replug).
-- **`ms213x flash --reboot`**: Sends `0xFC 0x5A 0xA5 0x3C` only after 100% SHA-256 readback passes when `MS_CAP2_COLD_RESET` is advertised (both V2 and V3, ~1.0-1.2 s Mask ROM reload, no replug). Otherwise runs soft `exit_hid_only()` and prompts for USB replug. `ms213x dump` always uses soft `exit_hid_only()`.
+- **`ms213xtool flash write --reboot`**: Sends `0xFC 0x5A 0xA5 0x3C` only after 100% SHA-256 readback passes when `MS_CAP2_COLD_RESET` is advertised (both V2 and V3, ~1.0-1.2 s Mask ROM reload, no replug). Otherwise runs soft `exit_hid_only()` and prompts for USB replug. `ms213xtool flash dump` always uses soft `exit_hid_only()`.
 - **Hard-brick rescue**: Short SPI NOR pin 1 (`CS#`) or pin 2 (`SO`) to GND while plugging USB in to force Mask ROM (`534d:2130/2131` V2, `345f:0001` V3), release once enumerated, and flash with `--in-recovery --no-backup-check --reboot`. Alternatively, disconnect USB power completely and flash the SOIC-8 chip with a 3.3 V external SPI programmer (`flashrom`).

@@ -78,7 +78,7 @@ Hardware reference for MacroSilicon MS2130, MS2131 (V2), MS2130S, and MS2131S (V
 
 Each port pairs a data SFR with a direction SFR (`1` = input/release, `0` = output) and pad config SFR: `P0` (`0x80`) / `P1` (`0x90`) / `P1_CFG` (`0xA1`), and `P2` (`0xA0`) / `P3` (`0xB0`) / `P3_CFG` (`0xB1`).
 
-| Pin | Dir Bit | Role (`board.c`, `spi.c`, `audio.c`, `codec_v2.c`, `codec_cjc8988.c`) |
+| Pin | Dir Bit | Role (`board.c`, `spi.c`, `audio_v2.c`, `audio_v3.c`, `codec_v2.c`, `codec_cjc8988.c`) |
 |---|---|---|
 | `P0.6` | `P1.6` | MS2131S mic jack detect input (active-low, 20-tick debounce in `audio_codec_poll()`, never access `P0` on MS2131) |
 | `P2.0` | `P3.0` | Output high at boot (status LED) |
@@ -94,7 +94,7 @@ Each port pairs a data SFR with a direction SFR (`1` = input/release, `0` = outp
 
 | Space | Address Range | Size | Access Mechanism | Notes |
 |---|---|---|---|---|
-| DATA / IDATA | `0x00..0xFF` | 256 B | Direct (`0x00..0x7F`), `@Ri` (`0x00..0xFF`), bit (`0x20..0x2F`) | Stack grows up from `__start__stack`. Static audit requires `>= 48` B free stack and `l_BSEG <= 16` bits (`<= 2` B) |
+| DATA / IDATA | `0x00..0xFF` | 256 B | Direct (`0x00..0x7F`), `@Ri` (`0x00..0xFF`), bit (`0x20..0x2F`) | Stack grows up from `__start__stack`. Static audit requires `>= 80` B free stack and `l_BSEG <= 16` bits (`<= 2` B) |
 | SFR | `0x80..0xFF` | 128 B | Direct only | Core 8051 SFRs, GPIO, 32-bit Timer 1, SPI master, Window A/B, V3 `0xFA`/`0xFC..0xFF` |
 | CODE (V2) | `0x0000..0xFFFF` | 64 KiB | Fetch, `MOVC` | Flat image loaded from flash `0x0030` (`<= 0xFC00` B) |
 | CODE (V3) | `0x0000..0x7FFF` + 2 x `0x8000..0xFFFF` | 96 KiB | Fetch, `MOVC` (banked via `SFR 0xFF`) | 32 KiB always-mapped `HOME` + `BANK0` / `BANK1` |
@@ -128,18 +128,18 @@ V3 Banked (MS2130S / MS2131S):
 
 ### S-Series Code Banking Invariants
 
-V3 builds use SDCC `--model-huge` and custom trampolines in [crt_ms213xs.asm](../crt/crt_ms213xs.asm):
+V3 builds use SDCC `--model-huge` and custom trampolines in [crt_ms213xs.asm](../firmware/src/crt/crt_ms213xs.asm):
 
 1. **`SFR 0xFF` is write-only**: Never read or write `SFR 0xFF` in C. `crt_ms213xs.asm` keeps a 1-byte DATA mirror (`__bank_shadow`) initialized to `0` alongside `CODEBANK` (`0xFF`) in `GSINIT1` (after `GSINIT0` stack pointer setup).
 2. **Shadow-first trampoline**: `__sdcc_banked_call` updates `__bank_shadow` before writing `SFR 0xFF`, and `__sdcc_banked_ret` pops `__bank_shadow` before writing `SFR 0xFF`. Because every ISR lives in `HOME` and never switches banks, preemption between the two writes is idempotent.
-3. **`MOVC` follows `SFR 0xFF`**: `MOVC A, @A+DPTR` reads from the currently mapped upper bank. All banked TUs (`BANK0`/`BANK1`) compile with `--constseg CONST` in [meson.build](../meson.build) so constant tables stay in `HOME` (`< 0x8000`).
+3. **`MOVC` follows `SFR 0xFF`**: `MOVC A, @A+DPTR` reads from the currently mapped upper bank. In [meson.build](../meson.build), `BANK0`/`BANK1` TUs place module-local tables in `BANK0_CONST`/`BANK1_CONST`, while `edid.c` compiles with `--constseg CONST` so `_fallback_edid` stays in `HOME` (`< 0x8000`) for the `MSCF` pointer.
 4. **Bank boundaries**: `HOME` + `GSINIT*` + `CSEG` + `CONST` + `XINIT` `<= 0x8000`, `BANK0 <= 0x0FFD0` (reserving 48 B for the `B0:FFD0..FFFF` mirror of `C:7FD0..7FFF`), and `BANK1 <= 0x20000`.
 5. **Link order on V3**: `main.rel` must precede `crt_ms213xs.rel` on `sdld` so `__interrupt_vect` stays pinned at `0x0000..0x001D`.
 
 ### Startup, `P2` / `MOVX @Ri` Hazard, and ISR Hygiene
 
-- **`MOVX @Ri` forbidden (`l_PSEG == 0`)**: Paged XDATA opcodes (`0xE2`, `0xE3`, `0xF2`, `0xF3`) drive the upper address onto Port `P2` (`SFR 0xA0`), toggling SPI CS# (`P2.2`) and codec I2C (`P2.3`/`P2.4`). Both [crt_ms213x.asm](../crt/crt_ms213x.asm) and [crt_ms213xs.asm](../crt/crt_ms213xs.asm) override `__mcs51_genXINIT` and `__mcs51_genXRAMCLEAR` with DPTR-only loops that zero only linker `XSEG` below `0x1F00`.
-- **Interrupt vectors (`HOME`-resident, [irq.c](../src/irq.c))**:
+- **`MOVX @Ri` forbidden (`l_PSEG == 0`)**: Paged XDATA opcodes (`0xE2`, `0xE3`, `0xF2`, `0xF3`) drive the upper address onto Port `P2` (`SFR 0xA0`), toggling SPI CS# (`P2.2`) and codec I2C (`P2.3`/`P2.4`). Both [crt_ms213x.asm](../firmware/src/crt/crt_ms213x.asm) and [crt_ms213xs.asm](../firmware/src/crt/crt_ms213xs.asm) override `__mcs51_genXINIT` and `__mcs51_genXRAMCLEAR` with DPTR-only loops that zero only linker `XSEG` below `0x1F00`.
+- **Interrupt vectors (`HOME`-resident, [irq.c](../firmware/src/irq.c))**:
 
   | Vector | Source | Handler | Constraints |
   |---|---|---|---|
@@ -159,20 +159,22 @@ Linker XDATA is capped at `--xram-loc 0x0000 --xram-size 0x1F00`:
 | `0x0000..0x1EFF` | `XSEG` / `XISEG` | Linker globals (7,936 B max) |
 | `0x1F00` | `XRAM_PATH_MODE` | V3 active video path mode bitmask (`0x01`/`0x02`/`0x04`/`0x08`/`0x10`/`0x20`/`0x40`) |
 | `0x1F20..0x1F3F` | `XRAM_TELEMETRY_BASE` | 32 B LE telemetry mirror (`+0x00..0x1A` `hdmi_rx_poll()`, `+0x1B` fps, `+0x1C..0x1F` VSYNC count) |
+| `0x1F40..0x1F5F` | `XRAM_TELEMETRY_EXT_BASE` | 32 B extended LE telemetry mirror (`"T2"`, TMDS/VSI/AVI/HDR/ACR/lock counters) |
 | `0x1FC0..0x1FC3` | `XRAM_FW_DATE_*` | Build date stamp (`0x22, YY, MM, DD`) |
 | `0x1FD0..0x1FFF` | `XRAM_BOOT_HDR_BASE` | 48 B flash header mirror copied by Mask ROM (never overwrite) |
 | `0x2000..0x20FF` | `XRAM_EDID_SHADOW` | Active upstream EDID mirror (`0xF900` is unreadable when `EDID_GATE[7] = 0`) |
 | `0x2100..0x21FF` | `XRAM_EDID_STAGE` | Host staging buffer for live EDID upload (`0xA0 0x05`) |
 | `0x7F02` (V2) / `0x3F02` (V3) | `XRAM_REENUM_FLAG` | Soft USB re-enumeration flag (preserved across reset) |
+| `0x7F04..0x7F09` (V2) / `0x3F04..0x3F09` (V3) | `XRAM_BOOT_GUARD` | 6 B warm-reset boot-loop guard (`"BGRD"`, strike count, `strikes ^ 0xA5`) |
 | `0x8000..0x8FFF` | `XRAM_SDRAM_WIN_BASE` | 4 KiB paged SDRAM word window when `0xF058[7] = 1` |
 | `0xD000..0xFFFF` | MMIO | Peripheral registers ([registers.md](registers.md)) |
 
 ## Indirect Bus Bridges
 
-1. **SFR Window A (`SFR 0xD1..0xD6`) -> DWC3 MMIO (`0xC110..0xC89F`)**: Non-incrementing 32-bit LE ([sfr_win.c](../src/sfr_win.c)). Write `REGA_ADDR_L/H` (`0xD5`/`0xD6`), then read/write ascending `REGA_D0..D3` (`0xD1..0xD4`, commits on `D3`). Bracket with `EA = 0`.
+1. **SFR Window A (`SFR 0xD1..0xD6`) -> DWC3 MMIO (`0xC110..0xC89F`)**: Non-incrementing 32-bit LE ([sfr_win.c](../firmware/src/sfr_win.c)). Write `REGA_ADDR_L/H` (`0xD5`/`0xD6`), then read/write ascending `REGA_D0..D3` (`0xD1..0xD4`, commits on `D3`). Bracket with `EA = 0`.
 2. **SFR Window B (`SFR 0xD9..0xDE`) -> USB DMA RAM (`0x0000..0xFFFF`)**: Auto-incrementing 32-bit LE into the DWC3 private 64 KiB DMA RAM. Write `REGB_ADDR_L/H` (`0xDD`/`0xDE`) once, then stream ascending `REGB_D0..D3` (`0xD9..0xDC`, commits and advances +4 on `D3`). Bracket with `EA = 0`.
 3. **Paged SDRAM Word Window (`0xF057`/`0xF058` -> XDATA `0x8000..0x8FFF`)**: Maps 1,024 x 32-bit SDRAM words per 4 KiB page. For 24-bit word index `w`, set `page = w >> 10`, `REG_WIN_PAGE_LO` (`0xF057`) `= page & 0xFF`, `REG_WIN_PAGE_HI` (`0xF058`) `= 0x80 | ((page >> 8) & 0x7F)`, byte offset `= (w & 0x3FF) << 2`, and close with `REG_WIN_PAGE_HI = 0x00`. **Silicon law**: ZERO XRAM accesses are allowed while `0xF058[7] == 1`. Stage page, address, and data bytes in `__data` registers and bracket the open-write-close sequence with `EA = 0` so no ISR can touch XRAM while the aperture is open.
-4. **32-bit HDMI RX MMIO (`0xE000..0xEFFF`)**: 32-bit LE words that latch reads and commit write side-effects on byte `+3`. Always access `+0..+3` in ascending order with `EA = 0` ([hdmi_rx.c](../src/hdmi_rx.c)) so HID `0xB5` inside `usb_isr` cannot split a transaction.
+4. **32-bit HDMI RX MMIO (`0xE000..0xEFFF`)**: 32-bit LE words that latch reads and commit write side-effects on byte `+3`. Always access `+0..+3` in ascending order with `EA = 0` ([hdmi_rx.c](../firmware/src/hdmi_rx.c)) so HID `0xB5` inside `usb_isr` cannot split a transaction.
 
 ## Clock Tree, PLLs, and Hardware Timers
 
@@ -195,7 +197,7 @@ V2 integer PLLs sit at `0xD100 + (slot << 4)` (slot 1 `0xD110` 250 MHz USB, slot
 
 ### Fractional-N PLL Formula (V2 Slot 4 and V3 Instances 0..5)
 
-V2 slot 4 (`0xD140..0xD156`) and V3 instances `n = 0..5` (`0xD100 + 0x40 * n`, where `n = 4` is unpopulated and reads `0x00`) share the same divider ([video_v2.c](../src/video_v2.c), [video_v3.c](../src/video_v3.c)):
+V2 slot 4 (`0xD140..0xD156`) and V3 instances `n = 0..5` (`0xD100 + 0x40 * n`, where `n = 4` is unpopulated and reads `0x00`) share the same divider ([video_v2.c](../firmware/src/video_v2.c), [video_v3.c](../firmware/src/video_v3.c)):
 
 ```text
 f_out = 24 MHz * (NINT + FRAC_EN * FRAC / 2^20) / 2^(SEL + 1)
@@ -211,7 +213,7 @@ In 10 kHz units (`REF = 2400`):
 
 ### Hardware Timers and Delay Scaling
 
-Both timers ([board.c](../src/board.c)) bypass standard `TL0`/`TH0`/`TL1`/`TH1`:
+Both timers ([board.c](../firmware/src/board.c)) bypass standard `TL0`/`TH0`/`TL1`/`TH1`:
 
 - **XDATA Timer 0 (`0xF051..0xF054`, vector `0x000B`)**: 5 ms tick, LE16 reload `(cpu_mhz * 5000) / 1024` (`0x0075` at 24 MHz, `0x00EA` at 48 MHz). Clear inside `timer0_isr` via `REG_TIMER0_PEND_CLR` (`0xF054`) `= 0x00`.
 - **32-bit SFR Timer 1 (`SFR 0xBC..0xBF`, vector `0x001B`)**: 1 s up-counter loaded with `0xFFFFFFFF - cpu_mhz * 1000000` (`0xFE91C9FF` at 24 MHz, `0xFD2393FF` at 48 MHz). Reads return the live counter, not the reload value.
@@ -230,15 +232,6 @@ Both timers ([board.c](../src/board.c)) bypass standard `TL0`/`TH0`/`TL1`/`TH1`:
 | MJPEG encoder | `0xF800..0xF82B` (1-slice) | `0xFE00..0xFE67` (8-slice) | Shifted `+0x600`, adds slice banks `0xFE30..0xFE67` |
 | SDRAM windows 2 & 3 | Unused | `0xF860..0xF89F`, `0xFE80..0xFEBF` | Direct MJPEG ring (win 2) and NV12 UV plane (win 3) |
 | Boot / reset / CPU clock | `0xFF10..0xFF13`, `0xFFFF` | `SFR 0xFD`, `0xFA`, `0xFE`, `0xFC` | `0xFF10..0xFF13` undecoded (`0xFF`) on V3 |
-| Window B DMA RAM | Video B `0x7800`, Aud `0xF000` | Video B `0x7400`, Aud `0xE800` | Separate 64 KiB DMA space, V3 EP0 IN at `0xF000` (2 KiB) |
+| Window B DMA RAM | Video B `0x7800`, Aud `0xF000` | Video B `0x7400`, Aud IN `0xE800` | Separate 64 KiB DMA space. V3 EP0 IN at `0xF000` (2 KiB), or `0xDC00` when `MS_UAC_OUT` uses `0xF000..0xF7FF` |
 
 Unchanged across V2 and V3: ASP (`0xD090..0xD0AC`), DWC3 Window A (`0xC110..0xC89F`), DWC HDMI RX (`0xE000..0xEFFF`), core system/timers (`0xF003..0xF024`, `0xF050..0xF065`, `0xF0B0..0xF0B8`), USB glue (`0xF209..0xF221`), RX front-end / SDRAM win 0 / read-capture delay tap (`0xF500..0xF5FF`), EDID RAM (`0xF900..0xFAFF`), HDMI TX shell (`0xFB02..0xFB70`), AUPLL (`0xFC00..0xFC3B`), TX misc / DDC / SERM (`0xFD00..0xFDEE`), `CHIP_ID` (`0xFF00..0xFF02`).
-
-## Subsystem Errata Index
-
-Subsystem-specific silicon errata and firmware workarounds live with their subsystems:
-
-- **USB DWC3, HID framing, SPI flash, and cold reset**: [usb-hid-flash.md](usb-hid-flash.md)
-- **HDMI RX, deep color, HDR10, HDMI TX loop-out, and EDID/DDC**: [edid-hdmi.md](edid-hdmi.md)
-- **Video scalers, CSC/VEHC, SDRAM FRC, MJPEG, and OSD/HUD**: [video-pipeline.md](video-pipeline.md)
-- **Audio ACR, AUPLL, 6ch crossbar, SPDIF, and CJC8988 codec**: [audio.md](audio.md)
