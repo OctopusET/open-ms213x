@@ -2,7 +2,7 @@
 
 [package]
 name = "libre213x-harness"
-version = "0.5.4"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-2.0-only"

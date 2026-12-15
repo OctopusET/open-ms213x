@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 project('libre213x',
-  version: '0.5.4',
+  version: '0.6.0',
   license: 'GPL-2.0-only',
   meson_version: '>= 1.1',
 )
