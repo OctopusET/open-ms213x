@@ -75,6 +75,7 @@ volatile __xdata uint8_t vs_dirty;
 __xdata uint8_t video_running;
 #if MS_IS_S_SERIES
 volatile __xdata uint8_t video_stop_pending;
+volatile __xdata uint8_t video_restarting;
 #endif
 __xdata uint8_t cur_format;
 __xdata uint8_t cur_frame;
@@ -508,6 +509,7 @@ void uvc_init(void) MS_NONBANKED
     video_running = 0U;
 #if MS_IS_S_SERIES
     video_stop_pending = 0U;
+    video_restarting = 0U;
 #endif
     vc_error = UVC_ERR_NO_ERROR;
     vs_error = UVC_ERR_NO_ERROR;
@@ -598,7 +600,12 @@ void uvc_stream_arm(void) MS_NONBANKED
     dma_write_trb(DMA_EP7_TRB1, (uint32_t)DMA_VIDEO_B, UVC_VIDEO_TRB_LEN,
                   DWC3_TRB_CTRL_NORMAL_NOIOC);
     dwc3_video_kick();
+#if MS_IS_S_SERIES
+    if (video_restarting == 0U && video_running != 0U && vs_dirty == 0U)
+        XBYTE[REG_ISO_CTL] = 0x89U;
+#else
     XBYTE[REG_ISO_CTL] = 0x89U;
+#endif
 }
 
 void uvc_stream_stop_ep7(void) MS_NONBANKED
@@ -635,6 +642,12 @@ void uvc_stream_stop_ep7(void) MS_NONBANKED
 }
 
 #if MS_IS_S_SERIES
+static void uvc_s_sdram_disarm(uint16_t base) MS_NONBANKED
+{
+    XBYTE[base + 0x01U] &= (uint8_t)~0x2BU;
+    XBYTE[base + 0x0BU] &= (uint8_t)~0xA0U;
+}
+
 /* Non-banked S-series capture park for usb_isr CLEAR_FEATURE(HALT). */
 static void uvc_s_video_park_isr(void) MS_NONBANKED
 {
@@ -651,9 +664,11 @@ static void uvc_s_video_park_isr(void) MS_NONBANKED
         XBYTE[REG_MJPEG_CTRL]      = 0x00U;
         mjpeg_enabled = 0U;
     }
-    /* Disarm 0xF860 direct-MJPEG SDRAM ring before gating clocks off. */
-    XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x01U] &= (uint8_t)~0x2BU;
-    XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x0BU] &= (uint8_t)~0xA0U;
+    /* Disarm all 3 SDRAM window blocks + NV12 dual-buffer handshake before gating clocks off. */
+    XBYTE[REG_RX_F5BF] = 0x00U;
+    uvc_s_sdram_disarm(REG_S_MJPEG_SDRAM_BASE);
+    uvc_s_sdram_disarm(0xF580U);
+    uvc_s_sdram_disarm(REG_S_NV12_UV_SDRAM);
     XBYTE[REG_CAP_HOLD_F050] |= 0x01U;
     XBYTE[REG_RX_SYS_F065]   &= (uint8_t)~0x01U;
     XBYTE[REG_S_PATH_F06C]    = (XBYTE[REG_S_PATH_F06C] & (uint8_t)~0x01U) | 0x06U;
@@ -673,6 +688,7 @@ static void uvc_s_video_park_isr(void) MS_NONBANKED
     XBYTE[REG_SYS_F004]      &= 0xA0U;
 #endif
     video_running = 0U;
+    video_restarting = 0U;
     video_stop_pending = 1U;
     vs_dirty = 1U;
 }
@@ -682,7 +698,7 @@ void uvc_on_ep7_clear_halt(void) MS_NONBANKED
 {
     if ((dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) != 0U) {
 #if MS_IS_S_SERIES
-        uint8_t park = (stream_live != 0U || video_running != 0U) ? 1U : 0U;
+        uint8_t park = (stream_live != 0U || video_running != 0U || video_restarting != 0U) ? 1U : 0U;
 #endif
         uvc_stream_stop_ep7();
 #if MS_IS_S_SERIES
@@ -1067,6 +1083,13 @@ void uvc_vs_out_complete(void) MS_NONBANKED
             uvc_qtab_req = vs_quality_to_qrow(qual);
         }
         vs_dirty = 1U;
+#if MS_IS_S_SERIES
+        if ((XBYTE[REG_ISO_CTL] & 0x09U) != 0U) {
+            XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
+            XBYTE[REG_ISO_CTL]        = 0x80U;
+            XBYTE[REG_ISO_PKT_SIZE16] = 0x00U;
+        }
+#endif
 
         if (uvc_want_stream() != 0U
             && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_ENABLED)

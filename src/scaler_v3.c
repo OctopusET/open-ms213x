@@ -7,13 +7,13 @@
 #include "cfg.h"
 #include "uvc.h"
 #include "video.h"
+#include "video_internal.h"
 #include "mjpeg.h"
 #include "scaler.h"
 #include "nosig_overlay.h"
 
 #define OTG_WIN_MAX_W           1920U
 #define OTG_WIN_MAX_H           1080U
-#define S_OTG_STROBE_POLLS      50U
 
 static const __code uint8_t uvc_frame_mode_idx[UVC_MAX_FRAMES] = {
     UVC_FRAME_MODE_IDX_INIT
@@ -118,19 +118,6 @@ static void s_apply_fmt_route(uint8_t id, uint8_t skip_f664) MS_SAMEBANK
         reg_write_le16(REG_S_SC_F664, (uint16_t)r->f664_lo);
 }
 
-static void s_otg_commit_strobe(void) MS_SAMEBANK
-{
-    uint8_t p;
-
-    XBYTE[REG_SCALER_STROBE] |= 0x01U;
-    XBYTE[REG_OTG_STROBE]    |= 0x01U;
-    for (p = 0U; p < S_OTG_STROBE_POLLS; p++) {
-        if ((XBYTE[REG_OTG_STROBE] & 0x01U) == 0U)
-            break;
-        delay_units(1U);
-    }
-}
-
 static void s_sdram_win_disable(uint16_t base) MS_SAMEBANK
 {
     XBYTE[base + 0x01U] &= (uint8_t)~0x2BU;
@@ -218,6 +205,10 @@ static void s_write_le32_x(uint16_t addr, uint32_t v) MS_SAMEBANK
 
 static uint8_t s_pick_vf_mode(uint8_t hi_mode, uint8_t lo_mode) MS_SAMEBANK
 {
+    /* Avoid single-buffer line-chase (0x02) on >65 Hz inputs when decimating frame rate. */
+    if (hi_mode == 0x02U && sc_in_vf > 6500U
+        && sc_in_vf > (uint16_t)(sc_out_vf + 90U))
+        return lo_mode;
     return ((uint16_t)(sc_in_vf + 90U) >= sc_out_vf) ? hi_mode : lo_mode;
 }
 
@@ -331,7 +322,8 @@ static void scaler_apply_state(void) MS_SAMEBANK
 #else
     if (signal_present != 0U
         && (sc_in_pclk >= 29800U
-            || (sc_in_pclk >= 29000U && rx_info.color_space == HDMI_YUV420))) {
+            || (sc_in_pclk >= 29000U
+                && (rx_info.color_space == HDMI_YUV420 || sc_in_vf > 6500U)))) {
         if (!(is_1to1 != 0U && cur_format != UVC_FMT_NV12 && s_vf_matched() != 0U))
             sc_half_in = 1U;
     }
@@ -575,7 +567,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
         XBYTE[REG_S_IN_OUT] = 0x00U;
     }
 
-    s_otg_commit_strobe();
+    s_otg_strobe_wait();
 #if MS_HAS_OVERLAY
     if (overlay_active() != 0U) {
         overlay_on_mode_change(sc_win_w, sc_win_h,
@@ -699,7 +691,7 @@ void scaler_demo_retarget(uint16_t w, uint16_t h)
 #endif
     XBYTE[REG_S_SC2_VMODE] = (h == sc_dst_h) ? 0x82U : 0x80U;
 
-    s_otg_commit_strobe();
+    s_otg_strobe_wait();
 }
 #endif
 
@@ -794,9 +786,11 @@ void frame_rate_apply(void)
         XBYTE[REG_SYS_F008] &= (uint8_t)~0x04U;
         mjpeg_encoder_disable();
         XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
+        EA = 0;
         XBYTE[REG_USB_RST_CTL]   |= 0x80U;
         XBYTE[REG_SYS_F004]      &= (uint8_t)~0x10U;
         XBYTE[REG_SYS_F00C]       = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x01U;
+        EA = 1;
         pixclk_set_s_10k((sc_den32 >= 30000UL) ? 16000U : (uint16_t)sc_den32);
         XBYTE[REG_RX_F510] &= (uint8_t)~0x08U;
         overlay_draw_now();
@@ -817,6 +811,7 @@ void frame_rate_apply(void)
 
     if (active != 0U) {
         XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
+        EA = 0;
         XBYTE[REG_USB_RST_CTL]   |= 0x80U;
         if ((pm & 0x0CU) != 0U) {
             XBYTE[REG_SYS_F004] |= 0x10U;
@@ -825,6 +820,7 @@ void frame_rate_apply(void)
             XBYTE[REG_SYS_F004] &= (uint8_t)~0x10U;
             XBYTE[REG_SYS_F00C]  = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x01U;
         }
+        EA = 1;
     }
 
     /* Path mux: bit 1 selects MJPEG encoder vs uncompressed; S bit 2 enables 0xF860 ring. */
@@ -848,6 +844,6 @@ void frame_rate_apply(void)
         XBYTE[REG_CAP_PATH_F04C] |= 0x01U;
         s_capture_ctl_apply();
         XBYTE[REG_CAP_WIN_F04D]  |= 0x60U;
-        s_otg_commit_strobe();
+        s_otg_strobe_wait();
     }
 }

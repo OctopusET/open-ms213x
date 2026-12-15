@@ -133,6 +133,7 @@ extern volatile __xdata uint8_t vs_dirty;
 extern __xdata uint8_t video_running;
 #if MS_IS_S_SERIES
 extern volatile __xdata uint8_t video_stop_pending;
+extern volatile __xdata uint8_t video_restarting;
 #endif
 extern __xdata uint8_t cur_format;
 extern __xdata uint8_t cur_frame;

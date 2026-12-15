@@ -14,6 +14,7 @@ void video_hw_post_rx_init(void) MS_SAMEBANK;
 void video_hw_idle_park(void) MS_SAMEBANK;
 
 #if MS_IS_S_SERIES
+void s_otg_strobe_wait(void) MS_SAMEBANK;
 uint8_t s_rgb24_bypass_active(void) MS_SAMEBANK;
 void s_rgb24_bypass_sync_pu(uint8_t b, uint8_t c, uint8_t h, uint8_t s) MS_SAMEBANK;
 #endif

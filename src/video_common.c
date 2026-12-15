@@ -399,6 +399,14 @@ void stream_state_sync(void)
     if (vrun == 0U && live != 0U && want != 0U) {
         if (stop_pend != 0U)
             video_path_stop();
+        EA = 0;
+        video_restarting = 1U;
+        if ((XBYTE[REG_ISO_CTL] & 0x09U) != 0U) {
+            XBYTE[REG_ISO_PKT_SIZE16] = 0x80U;
+            XBYTE[REG_ISO_CTL]        = 0x80U;
+            XBYTE[REG_ISO_PKT_SIZE16] = 0x00U;
+        }
+        EA = 1;
         overlay_prepare();
 #if MS_DEMO_HOOKS
         frame_rate_apply();
@@ -406,6 +414,21 @@ void stream_state_sync(void)
         if (OVERLAY_OR_ACTIVE(dirty != 0U || stop_pend != 0U))
             frame_rate_apply();
 #endif
+        saved_st = video_restart_begin(&settle_ms);
+        want = uvc_want_stream();
+        EA = 0;
+        video_restarting = 0U;
+        if (stream_live != 0U && want != 0U && vs_dirty == 0U && video_stop_pending == 0U) {
+            video_running = 1U;
+            XBYTE[REG_ISO_CTL] = 0x89U;
+            EA = 1;
+        } else {
+            video_running = 0U;
+            video_stop_pending = 0U;
+            EA = 1;
+            video_path_stop();
+            return;
+        }
 #else
     if (video_running != 0U && (live == 0U || want == 0U)) {
         video_running = 0U;
@@ -415,9 +438,9 @@ void stream_state_sync(void)
     if (video_running == 0U && live != 0U && want != 0U) {
         if (dirty != 0U)
             frame_rate_apply();
-#endif
         saved_st = video_restart_begin(&settle_ms);
         video_running = 1U;
+#endif
         /* Keep USB INT0 and timers responsive across the frame settle delay. */
         while (settle_ms != 0U) {
             if (stream_live == 0U || uvc_want_stream() == 0U || vs_dirty != 0U
