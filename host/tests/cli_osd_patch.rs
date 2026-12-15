@@ -181,15 +181,13 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
 
     let out_rgba = dir.join("out_rgba.bin");
     let res = Command::new(bin_path())
-        .arg("--json")
-        .arg("patch")
+        .args(["--json", "image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&out_rgba)
         .arg("--splash")
         .arg(&rgba_path)
         .output()
-        .expect("run patch-fw --osd-png rgba");
+        .expect("run image patch --splash rgba");
     assert!(
         res.status.success(),
         "rgba patch failed: stderr={}",
@@ -228,9 +226,8 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
 
     let out_gray_contain = dir.join("out_gray_contain.bin");
     let res_gc = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&out_gray_contain)
         .arg("--splash")
         .arg(&gray_path)
@@ -248,9 +245,8 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
 
     let out_gray_stretch_dither = dir.join("out_gray_stretch_dither.bin");
     let res_gsd = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&out_gray_stretch_dither)
         .arg("--splash")
         .arg(&gray_path)
@@ -283,9 +279,8 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
     );
     let out_indexed = dir.join("out_indexed.bin");
     let res_idx = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&out_indexed)
         .arg("--splash")
         .arg(&indexed_path)
@@ -310,10 +305,8 @@ fn cli_patch_fw_osd_png_formats_contain_stretch_dither_and_raw() {
     std::fs::write(&raw_path, raw_blob).unwrap();
     let out_raw = dir.join("out_raw.bin");
     let res_raw = Command::new(bin_path())
-        .arg("--json")
-        .arg("patch")
+        .args(["--json", "image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&out_raw)
         .arg("--splash-raw")
         .arg(&raw_path)
@@ -364,10 +357,8 @@ fn cli_patch_fw_standalone_osd_without_mscf_and_combined_mscf_edid_osd() {
     std::fs::write(&stock_in, &stock_v3b).unwrap();
 
     let res_stock = Command::new(bin_path())
-        .arg("--json")
-        .arg("patch")
+        .args(["--json", "image", "patch"])
         .arg(&stock_in)
-        .arg("-o")
         .arg(&stock_out)
         .arg("--splash")
         .arg(&ga16_path)
@@ -397,12 +388,10 @@ fn cli_patch_fw_standalone_osd_without_mscf_and_combined_mscf_edid_osd() {
     std::fs::write(&open_in, &open_v3b).unwrap();
 
     let res_comb = Command::new(bin_path())
-        .arg("--json")
-        .arg("patch")
+        .args(["--json", "image", "patch"])
         .arg(&open_in)
-        .arg("-o")
         .arg(&open_out)
-        .args(["--nosig", "hold_stream", "--video", "CustomOSD"])
+        .args(["-s", "nosig_mode=hold_stream", "--video", "CustomOSD"])
         .arg("--edid")
         .arg(&edid_path)
         .arg("--splash")
@@ -435,7 +424,7 @@ fn cli_patch_fw_standalone_osd_without_mscf_and_combined_mscf_edid_osd() {
     assert_eq!(comb_bytes[OSD_SLOT0_OFFSET + 130], 0x0F);
 
     let inspect = Command::new(bin_path())
-        .arg("inspect")
+        .args(["image", "inspect"])
         .arg(&open_out)
         .output()
         .unwrap();
@@ -482,9 +471,8 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
         let bad_out = dir.join(format!("should_not_exist_{label}.bin"));
         let _ = std::fs::remove_file(&bad_out);
         let res = Command::new(bin_path())
-            .arg("patch")
+            .args(["image", "patch"])
             .arg(in_fw)
-            .arg("-o")
             .arg(&bad_out)
             .arg("--splash")
             .arg(&png_path)
@@ -509,9 +497,8 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
 
     let conflict_out = dir.join("conflict.bin");
     let res_conflict = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&v3a_exact_path)
-        .arg("-o")
         .arg(&conflict_out)
         .arg("--splash")
         .arg(&png_path)
@@ -531,9 +518,8 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
 
     let bad_raw_out = dir.join("bad_raw.bin");
     let res_bad_raw = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&v3b_path)
-        .arg("-o")
         .arg(&bad_raw_out)
         .arg("--splash-raw")
         .arg(&raw_bad_path)
@@ -544,9 +530,8 @@ fn cli_patch_fw_osd_rejects_v2_v3a_conflicts_and_bad_inputs() {
 
     let bad_png_out = dir.join("bad_png.bin");
     let res_bad_png = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&v3b_path)
-        .arg("-o")
         .arg(&bad_png_out)
         .arg("--splash")
         .arg(&corrupt_png_path)

@@ -17,9 +17,6 @@ pub struct FlashCliArgs {
     pub image: Option<PathBuf>,
     pub dry_run: bool,
     pub verify_backup: Option<PathBuf>,
-    pub expect_sha256: Option<String>,
-    pub save_dump: Option<PathBuf>,
-    pub read_len: Option<u32>,
     pub force_skip_backup_check: bool,
     pub allow_target_mismatch: bool,
     pub already_hid_only: bool,
@@ -29,16 +26,6 @@ pub struct FlashCliArgs {
     pub write_mode: WriteMode,
     pub reenum_timeout: f64,
     pub yes: bool,
-}
-
-fn validate_sha256_hex(hex: &str) -> Result<String, CliError> {
-    let trimmed = hex.trim();
-    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(CliError::usage(format!(
-            "invalid --expect-sha256 '{hex}' (expected 64 hexadecimal characters)"
-        )));
-    }
-    Ok(trimmed.to_ascii_lowercase())
 }
 
 fn prompt_confirmation(plan: &FlashPlan) -> Result<bool, ChipError> {
@@ -164,14 +151,7 @@ where
                 "--wait-replug cannot be combined with --dry-run",
             ));
         }
-        if args.read_len == Some(0) {
-            return Err(CliError::usage("--read-len must be >= 1"));
-        }
 
-        let expect_sha256 = match args.expect_sha256 {
-            Some(ref s) => Some(validate_sha256_hex(s)?),
-            None => None,
-        };
         let (expect_backup_bytes, expect_backup_label) = match args.verify_backup {
             Some(ref path) => {
                 let bytes = std::fs::read(path).map_err(|e| {
@@ -192,8 +172,8 @@ where
             selector: selector.clone(),
             expect_backup_bytes,
             expect_backup_label,
-            expect_sha256,
-            read_len: args.read_len,
+            expect_sha256: None,
+            read_len: None,
             already_hid_only: args.already_hid_only,
             exit_hid_only: args.exit_hid_only,
             reenum_timeout_secs: args.reenum_timeout,
@@ -201,13 +181,6 @@ where
 
         let mut progress = StderrProgress::new();
         let report = run_dry_run(backend, &opts, &mut |ev| progress.handle(ev, json))?;
-
-        if let Some(ref dump_path) = args.save_dump {
-            std::fs::write(dump_path, &report.bytes)?;
-            if !json {
-                eprintln!("Saved dump to {}", dump_path.display());
-            }
-        }
 
         if json {
             output::print_json(&report)?;
@@ -223,11 +196,6 @@ where
             "IMAGE path is required unless --dry-run is specified",
         ));
     };
-    if args.save_dump.is_some() || args.read_len.is_some() || args.expect_sha256.is_some() {
-        return Err(CliError::usage(
-            "--save-dump, --read-len, and --expect-sha256 are only valid with --dry-run",
-        ));
-    }
     if args.verify_backup.is_none() && !args.force_skip_backup_check {
         return Err(CliError::operational(ChipError::BackupRequired.to_string()));
     }
@@ -305,9 +273,7 @@ mod tests {
     use super::*;
     use ms213xtool::hid::{MockBackend, MockTransport};
     use ms213xtool::proto::chip::ChipModel;
-    use ms213xtool::proto::image::{
-        HEADER_LEN, MagicClass, TRAILER_LEN, compute_header_sum, sha256_hex,
-    };
+    use ms213xtool::proto::image::{HEADER_LEN, MagicClass, TRAILER_LEN, compute_header_sum};
 
     fn synth_v2_image(code_len: usize, seed: u8) -> Vec<u8> {
         let mut img = vec![0xFFu8; HEADER_LEN + code_len + TRAILER_LEN];
@@ -382,7 +348,6 @@ mod tests {
         let new_img = synth_v2_image(0x2000, 0x44);
         let old_path = dir.join("old.bin");
         let new_path = dir.join("new.bin");
-        let dump_path = dir.join("dry_dump.bin");
         std::fs::write(&old_path, &old_img).unwrap();
         std::fs::write(&new_path, &new_img).unwrap();
 
@@ -401,9 +366,6 @@ mod tests {
                 image: None,
                 dry_run: true,
                 verify_backup: Some(old_path.clone()),
-                expect_sha256: Some(sha256_hex(&old_img)),
-                save_dump: Some(dump_path.clone()),
-                read_len: None,
                 force_skip_backup_check: false,
                 allow_target_mismatch: false,
                 already_hid_only: false,
@@ -420,7 +382,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rc, 0);
-        assert_eq!(std::fs::read(&dump_path).unwrap(), old_img);
 
         let err_tty = run_with_backend(
             &backend,
@@ -429,9 +390,6 @@ mod tests {
                 image: Some(new_path.clone()),
                 dry_run: false,
                 verify_backup: Some(old_path.clone()),
-                expect_sha256: None,
-                save_dump: None,
-                read_len: None,
                 force_skip_backup_check: false,
                 allow_target_mismatch: false,
                 already_hid_only: true,
@@ -456,9 +414,6 @@ mod tests {
                 image: Some(new_path),
                 dry_run: false,
                 verify_backup: Some(old_path),
-                expect_sha256: None,
-                save_dump: None,
-                read_len: None,
                 force_skip_backup_check: false,
                 allow_target_mismatch: false,
                 already_hid_only: true,
@@ -587,9 +542,6 @@ mod tests {
                 image: Some(new_path),
                 dry_run: false,
                 verify_backup: None,
-                expect_sha256: None,
-                save_dump: None,
-                read_len: None,
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: false,
@@ -635,9 +587,6 @@ mod tests {
                 image: Some(bad_path),
                 dry_run: false,
                 verify_backup: None,
-                expect_sha256: None,
-                save_dump: None,
-                read_len: None,
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: false,
@@ -675,9 +624,6 @@ mod tests {
                 image: Some(good_path),
                 dry_run: false,
                 verify_backup: None,
-                expect_sha256: None,
-                save_dump: None,
-                read_len: None,
                 force_skip_backup_check: true,
                 allow_target_mismatch: false,
                 already_hid_only: false,

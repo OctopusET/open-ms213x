@@ -5,7 +5,6 @@ pub mod doctor;
 pub mod dump;
 pub mod edid;
 pub mod flash;
-pub mod info;
 pub mod inspect;
 pub mod list;
 pub mod mixer;

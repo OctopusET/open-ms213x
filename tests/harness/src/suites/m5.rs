@@ -3143,7 +3143,7 @@ fn check11_osd_v3b_splash(
             EmuError::Assertion("ms213x CLI not found (set MS213X or pass --no-ms213x)".into())
         })?;
         let insp = Command::new(&ms213x)
-            .args(["--json", "inspect"])
+            .args(["--json", "image", "inspect"])
             .arg(v3bin_path)
             .output()?;
         ensure(
@@ -3174,15 +3174,14 @@ fn check11_osd_v3b_splash(
         ));
         let patch_res = (|| -> Result<(), EmuError> {
             let patch_proc = Command::new(&ms213x)
-                .args(["--json", "patch"])
+                .args(["--json", "image", "patch"])
                 .arg(v3bin_path)
-                .arg("-o")
                 .arg(&patched_path)
                 .args([
-                    "--nosig",
-                    "hold_stream",
-                    "--sharpness",
-                    "on",
+                    "-s",
+                    "nosig_mode=hold_stream",
+                    "-s",
+                    "sharpness=on",
                     "--serial",
                     "20261202",
                 ])
@@ -3205,7 +3204,7 @@ fn check11_osd_v3b_splash(
                 "ms213x patch-fw modified V3b tail 0x18034..0x1C7FF!",
             )?;
             let insp_p = Command::new(&ms213x)
-                .args(["--json", "inspect"])
+                .args(["--json", "image", "inspect"])
                 .arg(&patched_path)
                 .output()?;
             ensure(

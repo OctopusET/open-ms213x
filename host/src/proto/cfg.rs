@@ -1955,7 +1955,7 @@ mod opt_u16_hex_or_int {
     }
 }
 
-/// Declarative JSON/TOML configuration profile shared by `ms213xtool patch` and `config export/import`.
+/// Declarative JSON/TOML configuration profile shared by `ms213xtool image patch` and `config export/import`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MscfProfile {
@@ -2193,7 +2193,7 @@ impl MscfProfile {
         }
     }
 
-    /// Return the names of present fields that only take effect via offline `ms213xtool patch`
+    /// Return the names of present fields that only take effect via offline `ms213xtool image patch`
     /// (`3C C3` header or `serial_override`) and cannot be applied over volatile RAM `0xA0`.
     pub fn header_only_field_names(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
@@ -2278,7 +2278,7 @@ impl MscfProfile {
     }
 }
 
-/// Built-in declarative configuration preset (for `ms213xtool config preset` and `ms213xtool patch --preset`).
+/// Built-in declarative configuration preset (for `ms213xtool config preset` and `ms213xtool image patch --preset`).
 #[derive(Debug, Clone, Copy)]
 pub struct ConfigPreset {
     pub name: &'static str,

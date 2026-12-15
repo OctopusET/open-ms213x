@@ -228,10 +228,10 @@ fn format_readback_mismatch(
 ) -> String {
     let restore = match backup_hint {
         Some(b) => format!(
-            "Restore backup immediately before unplugging:\n  ms213xtool flash --no-backup-check --in-recovery --path {device_path} --yes {b}"
+            "Restore backup immediately before unplugging:\n  ms213xtool flash write --no-backup-check --in-recovery --path {device_path} --yes {b}"
         ),
         None => format!(
-            "Restore your known-good backup before unplugging:\n  ms213xtool flash --no-backup-check --in-recovery --path {device_path} --yes <backup.bin>"
+            "Restore your known-good backup before unplugging:\n  ms213xtool flash write --no-backup-check --in-recovery --path {device_path} --yes <backup.bin>"
         ),
     };
     format!(

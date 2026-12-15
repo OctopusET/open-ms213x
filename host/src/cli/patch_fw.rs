@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use ms213xtool::proto::cfg::{
-    AspectMode, DeinterlaceMode, EdidMode, MjpegQDefault, MjpegVehcMode, MscfProfile, NosigMode,
-    PatchChange, PatchOutput, PatchRequest, RgbLimitMode, config_preset_names_csv,
-    find_config_preset, patch_firmware_image,
+    AspectMode, CfgKey, DeinterlaceMode, EdidMode, MjpegQDefault, MjpegVehcMode, MscfBody,
+    MscfProfile, NosigMode, PatchChange, PatchOutput, PatchRequest, RgbLimitMode,
+    config_preset_names_csv, find_config_preset, patch_firmware_image,
 };
 use ms213xtool::proto::edid_presets::{find_preset, preset_names_csv};
 use ms213xtool::proto::image::{
@@ -14,6 +14,7 @@ use ms213xtool::proto::image::{
 };
 use serde::Serialize;
 
+use crate::cli::config::ResolvedSetOp;
 use crate::output::OsdPatchInfo;
 use crate::{CliError, output};
 
@@ -31,17 +32,7 @@ pub struct PatchFwOptions {
     pub video: Option<String>,
     pub audio: Option<String>,
     pub serial: Option<String>,
-    pub nosig: Option<NosigMode>,
-    pub raw_bypass: Option<u8>,
-    pub sharpness: Option<bool>,
-    pub mjpeg_q: Option<MjpegQDefault>,
-    pub mjpeg_vehc: Option<MjpegVehcMode>,
-    pub spdif_out: Option<bool>,
-    pub edid_mode: Option<EdidMode>,
-    pub pu_def: Option<[u8; 4]>,
-    pub aspect_mode: Option<AspectMode>,
-    pub deinterlace: Option<DeinterlaceMode>,
-    pub rgb_limit: Option<RgbLimitMode>,
+    pub sets: Vec<ResolvedSetOp>,
     pub osd_png: Option<PathBuf>,
     pub osd_fit: OsdFit,
     pub osd_dither: bool,
@@ -169,7 +160,7 @@ fn apply_osd_slot0_and_record(
 pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
     if !opts.force && is_same_file(&opts.input, &opts.out) {
         return Err(CliError::usage(format!(
-            "refusing to overwrite input file {} in place (use a distinct -o path or pass --force)",
+            "refusing to overwrite input file {} in place (use a distinct <OUT> path or pass --force)",
             opts.input.display()
         )));
     }
@@ -201,24 +192,66 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
         profile.merge_override(&file_prof);
     }
 
-    let cli_overrides = MscfProfile {
+    let mut cli_overrides = MscfProfile {
         vid: opts.vid,
         pid: opts.pid,
         video_name: opts.video,
         audio_name: opts.audio,
         serial: opts.serial,
-        nosig_mode: opts.nosig,
-        raw_bypass_mode: opts.raw_bypass,
-        sharpness: opts.sharpness,
-        mjpeg_q_default: opts.mjpeg_q,
-        mjpeg_vehc_mode: opts.mjpeg_vehc,
-        spdif_out_mode: opts.spdif_out,
-        edid_mode: opts.edid_mode,
-        pu_def: opts.pu_def,
-        aspect_mode: opts.aspect_mode,
-        deinterlace: opts.deinterlace,
-        rgb_limit: opts.rgb_limit,
+        ..Default::default()
     };
+    let mut pu_overrides: [Option<u8>; 4] = [None; 4];
+    for op in &opts.sets {
+        match *op {
+            ResolvedSetOp::PuDef(vals) => {
+                cli_overrides.pu_def = Some(vals);
+                pu_overrides = [None; 4];
+            }
+            ResolvedSetOp::Single(key, raw) => match key {
+                CfgKey::NosigMode => {
+                    cli_overrides.nosig_mode =
+                        Some(NosigMode::from_raw(raw).map_err(|e| CliError::usage(e.to_string()))?);
+                }
+                CfgKey::RawBypassMode => cli_overrides.raw_bypass_mode = Some(raw),
+                CfgKey::Sharpness => cli_overrides.sharpness = Some(raw != 0),
+                CfgKey::MjpegQDefault => {
+                    cli_overrides.mjpeg_q_default = Some(
+                        MjpegQDefault::from_raw(raw).map_err(|e| CliError::usage(e.to_string()))?,
+                    );
+                }
+                CfgKey::MjpegVehcMode => {
+                    cli_overrides.mjpeg_vehc_mode = Some(
+                        MjpegVehcMode::from_raw(raw).map_err(|e| CliError::usage(e.to_string()))?,
+                    );
+                }
+                CfgKey::SpdifOutMode => cli_overrides.spdif_out_mode = Some(raw != 0),
+                CfgKey::EdidMode => {
+                    cli_overrides.edid_mode =
+                        Some(EdidMode::from_raw(raw).map_err(|e| CliError::usage(e.to_string()))?);
+                }
+                CfgKey::PuBrightness => pu_overrides[0] = Some(raw),
+                CfgKey::PuContrast => pu_overrides[1] = Some(raw),
+                CfgKey::PuHue => pu_overrides[2] = Some(raw),
+                CfgKey::PuSaturation => pu_overrides[3] = Some(raw),
+                CfgKey::AspectMode => {
+                    cli_overrides.aspect_mode = Some(
+                        AspectMode::from_raw(raw).map_err(|e| CliError::usage(e.to_string()))?,
+                    );
+                }
+                CfgKey::Deinterlace => {
+                    cli_overrides.deinterlace = Some(
+                        DeinterlaceMode::from_raw(raw)
+                            .map_err(|e| CliError::usage(e.to_string()))?,
+                    );
+                }
+                CfgKey::RgbLimit => {
+                    cli_overrides.rgb_limit = Some(
+                        RgbLimitMode::from_raw(raw).map_err(|e| CliError::usage(e.to_string()))?,
+                    );
+                }
+            },
+        }
+    }
     profile.merge_override(&cli_overrides);
     profile
         .validate()
@@ -251,6 +284,24 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
             opts.input.display()
         ))
     })?;
+
+    if pu_overrides.iter().any(Option::is_some) {
+        let mut base = profile
+            .pu_def
+            .or_else(|| {
+                parse_image(&input_bytes)
+                    .ok()
+                    .and_then(|r| r.mscf)
+                    .map(|m| m.body.pu_def)
+            })
+            .unwrap_or(MscfBody::default().pu_def);
+        for (idx, val) in pu_overrides.into_iter().enumerate() {
+            if let Some(v) = val {
+                base[idx] = v;
+            }
+        }
+        profile.pu_def = Some(base);
+    }
 
     let has_mscf_or_edid =
         opts.preset.is_some() || opts.profile.is_some() || !profile.is_empty() || edid.is_some();

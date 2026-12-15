@@ -331,8 +331,11 @@ class Ms213xCli:
         return res if isinstance(res, list) else []
 
     def info(self) -> dict[str, Any]:
-        res = self._run_json(self._base_cmd("info"), timeout_s=10.0)
-        return res if isinstance(res, dict) else {}
+        res = self._run_json(self._base_cmd("status"), timeout_s=10.0)
+        if isinstance(res, dict):
+            nested = res.get("info")
+            return nested if isinstance(nested, dict) else res
+        return {}
 
     def status(self, full: bool = False) -> dict[str, Any]:
         extra = ["--full"] if full else []
@@ -342,7 +345,7 @@ class Ms213xCli:
     def edid_read(self, raw_out_path: str | None = None) -> dict[str, Any]:
         extra = ["read"]
         if raw_out_path:
-            extra.extend(["-o", raw_out_path])
+            extra.append(raw_out_path)
         res = self._run_json(self._base_cmd("edid", extra), timeout_s=10.0)
         return res if isinstance(res, dict) else {}
 
@@ -353,8 +356,8 @@ class Ms213xCli:
         length: int = 1,
     ) -> list[int]:
         validate_xdata_read(profile, addr, length)
-        extra = ["xdata", f"0x{addr:04x}", str(length)]
-        res = self._run_json(self._base_cmd("read", extra), timeout_s=10.0)
+        extra = ["read", "xdata", f"0x{addr:04x}", str(length)]
+        res = self._run_json(self._base_cmd("reg", extra), timeout_s=10.0)
         raw_bytes = res.get("bytes", []) if isinstance(res, dict) else []
         return [int(b) & 0xFF for b in raw_bytes]
 
@@ -366,14 +369,14 @@ class Ms213xCli:
         image_only: bool = False,
         timeout_s: float = 60.0,
     ) -> dict[str, Any]:
-        extra = ["-o", out_path]
+        extra = ["dump", out_path]
         if image_only:
             extra.append("--image-only")
         else:
             extra.extend(["--offset", f"0x{offset:x}"])
             if length is not None:
                 extra.extend(["--len", f"0x{length:x}"])
-        res = self._run_json(self._base_cmd("dump", extra), timeout_s=timeout_s)
+        res = self._run_json(self._base_cmd("flash", extra), timeout_s=timeout_s)
         return res if isinstance(res, dict) else {}
 
     def cold_reset_dry_run(
@@ -388,7 +391,7 @@ class Ms213xCli:
         and CAP2_COLD_RESET is advertised.
         """
         validate_cold_reset_allowed(profile, allow_cold_reset)
-        extra = ["--dry-run", "--reboot", "--read-len", "0x40", "--timeout", "10"]
+        extra = ["write", "--dry-run", "--reboot", "--timeout", "10"]
         res = self._run_json(self._base_cmd("flash", extra), timeout_s=timeout_s)
         return res if isinstance(res, dict) else {}
 

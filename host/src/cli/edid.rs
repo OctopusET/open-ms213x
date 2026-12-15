@@ -124,7 +124,7 @@ pub fn run_with_device<T: Transport>(
             }
             EdidReadResult::Unavailable { reason, .. } => {
                 return Err(CliError::operational(format!(
-                    "cannot write --raw {}: {reason}",
+                    "cannot write EDID output {}: {reason}",
                     path.display()
                 )));
             }

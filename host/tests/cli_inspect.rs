@@ -104,10 +104,10 @@ fn cli_inspect_v3_and_v3b_human_and_json() {
         std::fs::write(&path, &bytes).expect("write synthetic image");
 
         let human = Command::new(bin_path())
-            .arg("inspect")
+            .args(["image", "inspect"])
             .arg(&path)
             .output()
-            .expect("run ms213x inspect");
+            .expect("run ms213x image inspect");
         assert!(
             human.status.success(),
             "inspect failed on {name}: stderr={}",
@@ -118,11 +118,10 @@ fn cli_inspect_v3_and_v3b_human_and_json() {
         assert!(stdout.contains("Code Sum:") && stdout.contains("[OK]"));
 
         let json_out = Command::new(bin_path())
-            .arg("--json")
-            .arg("inspect")
+            .args(["--json", "image", "inspect"])
             .arg(&path)
             .output()
-            .expect("run ms213x --json inspect");
+            .expect("run ms213x --json image inspect");
         assert!(json_out.status.success());
         let val: serde_json::Value =
             serde_json::from_slice(&json_out.stdout).expect("valid JSON output");
@@ -152,11 +151,10 @@ fn cli_inspect_corrupt_image_returns_exit_code_1_with_json() {
     std::fs::write(&path, &img).expect("write corrupt synthetic image");
 
     let out = Command::new(bin_path())
-        .arg("--json")
-        .arg("inspect")
+        .args(["--json", "image", "inspect"])
         .arg(&path)
         .output()
-        .expect("run ms213x inspect on corrupt image");
+        .expect("run ms213x image inspect on corrupt image");
     assert_eq!(out.status.code(), Some(1));
     let val: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
     assert_eq!(val["header_checksum_ok"], true);
@@ -183,10 +181,10 @@ fn cli_inspect_v2_full_dump_displays_usb2_reversed_serial_and_clean_json() {
     std::fs::write(&path, &img).expect("write synthetic V2 full dump");
 
     let human = Command::new(bin_path())
-        .arg("inspect")
+        .args(["image", "inspect"])
         .arg(&path)
         .output()
-        .expect("run ms213x inspect on V2 full dump");
+        .expect("run ms213x image inspect on V2 full dump");
     assert!(
         human.status.success(),
         "inspect failed: stderr={}",
@@ -196,11 +194,10 @@ fn cli_inspect_v2_full_dump_displays_usb2_reversed_serial_and_clean_json() {
     assert!(stdout.contains("Flash Serial: 24681357 (USB2: 75318642) (offset 0x0FC40)"));
 
     let json_out = Command::new(bin_path())
-        .arg("--json")
-        .arg("inspect")
+        .args(["--json", "image", "inspect"])
         .arg(&path)
         .output()
-        .expect("run ms213x --json inspect on V2 full dump");
+        .expect("run ms213x --json image inspect on V2 full dump");
     assert!(json_out.status.success());
     let val: serde_json::Value =
         serde_json::from_slice(&json_out.stdout).expect("valid JSON output");

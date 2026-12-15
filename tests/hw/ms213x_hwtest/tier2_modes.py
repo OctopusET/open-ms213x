@@ -155,8 +155,9 @@ def _read_video_mute_bit(profile: DutProfile, cli: Ms213xCli) -> int | None:
             # 0xFCB9 lies inside 0xFB00..0xFDFF on V3; use ms213x status instead on non-TX.
             try:
                 st = cli.status()
-                if "av_muted" in st:
-                    return 1 if st["av_muted"] else 0
+                tm = st.get("telemetry") if isinstance(st.get("telemetry"), dict) else st
+                if "av_muted" in tm:
+                    return 1 if tm["av_muted"] else 0
             except Exception:
                 pass
             return None
@@ -184,13 +185,15 @@ def _wait_for_hdmi_lock(
 
     while time.monotonic() - t0 < timeout_s:
         try:
-            st = cli.status()
+            st = cli.status(full=(profile.fw_kind != "open"))
             last_st = st
-            sig = bool(st.get("signal_present", False))
-            in_w = int(st.get("in_hactive", 0))
-            in_h = int(st.get("in_vactive", 0))
-            if "hdmi_rx" in st and isinstance(st["hdmi_rx"], dict):
-                rx = st["hdmi_rx"]
+            tm = st.get("telemetry") if isinstance(st.get("telemetry"), dict) else st
+            live = st.get("live") if isinstance(st.get("live"), dict) else st
+            sig = bool(tm.get("signal_present", False))
+            in_w = int(tm.get("in_hactive", 0))
+            in_h = int(tm.get("in_vactive", 0))
+            if "hdmi_rx" in live and isinstance(live["hdmi_rx"], dict):
+                rx = live["hdmi_rx"]
                 sig = bool(rx.get("signal_present", rx.get("locked", sig)))
                 in_w = int(rx.get("h_active", rx.get("in_hactive", in_w)))
                 in_h = int(rx.get("v_active", rx.get("in_vactive", in_h)))

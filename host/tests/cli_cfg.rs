@@ -168,10 +168,8 @@ fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
     .unwrap();
 
     let patch_out = Command::new(bin_path())
-        .arg("--json")
-        .arg("patch")
+        .args(["--json", "image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&out_path)
         .arg("--profile")
         .arg(&toml_path)
@@ -180,7 +178,7 @@ fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
         .arg("--edid")
         .arg(&edid_path)
         .output()
-        .expect("run ms213x patch-fw");
+        .expect("run ms213x image patch");
     assert!(
         patch_out.status.success(),
         "patch-fw failed: stderr={}",
@@ -194,10 +192,10 @@ fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
     assert_eq!(patch_json["mscf"]["body"]["serial_override"], "20260105");
 
     let inspect_human = Command::new(bin_path())
-        .arg("inspect")
+        .args(["image", "inspect"])
         .arg(&out_path)
         .output()
-        .expect("run ms213x inspect");
+        .expect("run ms213x image inspect");
     assert!(inspect_human.status.success());
     let stdout = String::from_utf8(inspect_human.stdout).unwrap();
     assert!(stdout.contains("MSCF Config:  schema=v1 len=48 target=ms2131 (0x31) fw=0.3.1"));
@@ -212,14 +210,13 @@ fn cli_patch_fw_v2_with_toml_json_edid_and_inspect_roundtrip() {
     )
     .unwrap();
     let patch2 = Command::new(bin_path())
-        .args(["patch"])
+        .args(["image", "patch"])
         .arg(&out_path)
-        .args(["-o"])
         .arg(&out2_path)
         .args(["--profile"])
         .arg(&json_path)
         .output()
-        .expect("run ms213x patch-fw json");
+        .expect("run ms213x image patch json");
     assert!(patch2.status.success());
     let rep2 = parse_image(&std::fs::read(&out2_path).unwrap()).unwrap();
     let m2 = rep2.mscf.expect("MSCF present");
@@ -255,11 +252,10 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
     std::fs::write(&edid_bad, &bad_edid).unwrap();
 
     let no_force = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&in_path)
-        .args(["--nosig", "hold_stream"])
+        .args(["-s", "nosig_mode=hold_stream"])
         .output()
         .expect("run in-place without --force");
     assert_eq!(no_force.status.code(), Some(2));
@@ -267,9 +263,8 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
 
     let _ = std::fs::remove_file(&bad_out);
     let bad_edid_res = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&bad_out)
         .arg("--edid")
         .arg(&edid_bad)
@@ -279,24 +274,22 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
     assert!(!bad_out.exists(), "output must not be created on bad EDID");
 
     let offline_guard = Command::new(bin_path())
-        .args(["--path", "/dev/hidraw0", "patch"])
+        .args(["image", "patch", "--path", "/dev/hidraw0"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&out_path)
         .output()
-        .expect("run patch-fw with --path");
+        .expect("run image patch with --path");
     assert_eq!(offline_guard.status.code(), Some(2));
 
     let ok = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&out_path)
         .arg("--edid")
         .arg(&edid_ok)
-        .args(["--nosig", "hold_stream", "--pu-def", "45,55,50,60"])
+        .args(["-s", "nosig_mode=hold_stream", "-s", "pu_def=45,55,50,60"])
         .output()
-        .expect("run valid V3b patch-fw");
+        .expect("run valid V3b image patch");
     assert!(
         ok.status.success(),
         "V3b patch failed: stderr={}",
@@ -312,11 +305,10 @@ fn cli_patch_fw_v3b_syncs_mirror_preserves_osd_and_guards_overwrite_and_bad_edid
     assert_eq!(&patched[V3_TRAILER_END..], &orig_img[V3_TRAILER_END..]);
 
     let forced = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&out_path)
-        .arg("-o")
         .arg(&out_path)
-        .args(["--force", "--sharpness", "true"])
+        .args(["--force", "-s", "sharpness=true"])
         .output()
         .expect("run in-place with --force");
     assert!(forced.status.success());
@@ -338,8 +330,7 @@ fn cli_inspect_corrupt_mscf_crc_and_config_local_validation() {
     std::fs::write(&corrupt_path, &bad_mscf_img).unwrap();
 
     let out = Command::new(bin_path())
-        .arg("--json")
-        .arg("inspect")
+        .args(["--json", "image", "inspect"])
         .arg(&corrupt_path)
         .output()
         .expect("inspect bad MSCF");
@@ -426,10 +417,10 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
     std::fs::write(&edid_path, &new_edid).unwrap();
 
     let inspect_human = Command::new(bin_path())
-        .arg("inspect")
+        .args(["image", "inspect"])
         .arg(&in_path)
         .output()
-        .expect("run ms213x inspect on V3b+MSCF");
+        .expect("run ms213x image inspect on V3b+MSCF");
     assert!(
         inspect_human.status.success(),
         "inspect failed: stderr={}",
@@ -445,8 +436,7 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
     ));
 
     let inspect_json = Command::new(bin_path())
-        .arg("--json")
-        .arg("inspect")
+        .args(["--json", "image", "inspect"])
         .arg(&in_path)
         .output()
         .expect("run ms213x --json inspect on V3b+MSCF");
@@ -472,10 +462,8 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
     );
 
     let patch_json_out = Command::new(bin_path())
-        .arg("--json")
-        .arg("patch")
+        .args(["--json", "image", "patch"])
         .arg(&in_path)
-        .arg("-o")
         .arg(&out_path)
         .args([
             "--vid",
@@ -488,27 +476,27 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
             "Open2131S Aud",
             "--serial",
             "20260521",
-            "--nosig",
-            "hold_stream",
-            "--raw-bypass",
-            "3",
-            "--sharpness",
-            "true",
-            "--mjpeg-q",
-            "q75",
-            "--mjpeg-vehc",
-            "stock",
-            "--spdif-out",
-            "true",
-            "--edid-mode",
-            "fallback",
-            "--pu-def",
-            "48,52,50,56",
+            "-s",
+            "nosig_mode=hold_stream",
+            "-s",
+            "raw_bypass_mode=3",
+            "-s",
+            "sharpness=true",
+            "-s",
+            "mjpeg_q_default=q75",
+            "-s",
+            "mjpeg_vehc_mode=stock",
+            "-s",
+            "spdif_out_mode=true",
+            "-s",
+            "edid_mode=fallback",
+            "-s",
+            "pu_def=48,52,50,56",
         ])
         .arg("--edid")
         .arg(&edid_path)
         .output()
-        .expect("run ms213x --json patch-fw on V3b+MSCF");
+        .expect("run ms213x --json image patch on V3b+MSCF");
     assert!(
         patch_json_out.status.success(),
         "V3b+MSCF patch-fw failed: stderr={}",
@@ -543,11 +531,10 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
     );
 
     let inspect_after = Command::new(bin_path())
-        .arg("--json")
-        .arg("inspect")
+        .args(["--json", "image", "inspect"])
         .arg(&out_path)
         .output()
-        .expect("run ms213x --json inspect after patch");
+        .expect("run ms213x --json image inspect after patch");
     assert!(inspect_after.status.success());
     let after_val: serde_json::Value = serde_json::from_slice(&inspect_after.stdout).unwrap();
     assert_eq!(after_val["container_kind"], "v3b_banked_osd");
@@ -558,13 +545,12 @@ fn cli_v3b_116736_mscf_cap_osd_and_uvc_xu_inspect_and_patch_fw() {
     assert_eq!(after_val["osd_slots"], before_val["osd_slots"]);
 
     let patch_human = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&out_path)
-        .arg("-o")
         .arg(&out2_path)
-        .args(["--nosig", "colorbar"])
+        .args(["-s", "nosig_mode=colorbar"])
         .output()
-        .expect("run human ms213x patch-fw on V3b+MSCF");
+        .expect("run human ms213x image patch on V3b+MSCF");
     assert!(patch_human.status.success());
     let patch_stdout = String::from_utf8(patch_human.stdout).unwrap();
     assert!(patch_stdout.contains("(116736 bytes, V3b (banked SPI flash + OSD))"));
@@ -612,14 +598,12 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
     let _ = std::fs::remove_file(&v3_out);
 
     let patch_v2 = Command::new(bin_path())
-        .arg("--json")
-        .arg("patch")
+        .args(["--json", "image", "patch"])
         .arg(&v2_in)
-        .arg("-o")
         .arg(&v2_out)
-        .args(["--aspect-mode", "aspect"])
+        .args(["-s", "aspect_mode=aspect"])
         .output()
-        .expect("run ms213x patch-fw --aspect-mode aspect");
+        .expect("run ms213x image patch -s aspect_mode=aspect");
     assert!(
         patch_v2.status.success(),
         "patch-fw failed: stderr={}",
@@ -636,23 +620,22 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
     assert_eq!(rep.mscf.unwrap().body.aspect_mode, AspectMode::Aspect);
 
     let inspect_v2 = Command::new(bin_path())
-        .arg("inspect")
+        .args(["image", "inspect"])
         .arg(&v2_out)
         .output()
-        .expect("run ms213x inspect");
+        .expect("run ms213x image inspect");
     assert!(inspect_v2.status.success());
     let inspect_stdout = String::from_utf8(inspect_v2.stdout).unwrap();
     assert!(inspect_stdout.contains("  Caps:       0x83 (hdmi_tx, spdif_out, aspect_mode)"));
     assert!(inspect_stdout.contains("aspect_mode=aspect"));
 
     let reject_v3 = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&v3_in)
-        .arg("-o")
         .arg(&v3_out)
-        .args(["--aspect-mode", "aspect"])
+        .args(["-s", "aspect_mode=aspect"])
         .output()
-        .expect("run ms213x patch-fw --aspect-mode aspect on V3");
+        .expect("run ms213x image patch -s aspect_mode=aspect on V3");
     assert_eq!(reject_v3.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&reject_v3.stderr).contains("CAP_ASPECT_MODE"));
     assert!(
@@ -670,17 +653,15 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
     let v3_deint_out = dir.join("v3_deint_out.bin");
     for (in_path, out_path) in [(&v2_in, &v2_deint_out), (&v3_in, &v3_deint_out)] {
         let p = Command::new(bin_path())
-            .arg("--json")
-            .arg("patch")
+            .args(["--json", "image", "patch"])
             .arg(in_path)
-            .arg("-o")
             .arg(out_path)
-            .args(["--deinterlace", "bypass"])
+            .args(["-s", "deinterlace=bypass"])
             .output()
-            .expect("run ms213x patch-fw --deinterlace bypass");
+            .expect("run ms213x image patch -s deinterlace=bypass");
         assert!(
             p.status.success(),
-            "patch-fw --deinterlace failed: stderr={}",
+            "image patch -s deinterlace failed: stderr={}",
             String::from_utf8_lossy(&p.stderr)
         );
         let val: serde_json::Value = serde_json::from_slice(&p.stdout).unwrap();
@@ -696,10 +677,10 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
         );
 
         let insp = Command::new(bin_path())
-            .arg("inspect")
+            .args(["image", "inspect"])
             .arg(out_path)
             .output()
-            .expect("run ms213x inspect");
+            .expect("run ms213x image inspect");
         assert!(insp.status.success());
         assert!(
             String::from_utf8(insp.stdout)
@@ -730,17 +711,15 @@ fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
     let _ = std::fs::remove_file(&v3_out);
 
     let patch_v2 = Command::new(bin_path())
-        .arg("--json")
-        .arg("patch")
+        .args(["--json", "image", "patch"])
         .arg(&v2_in)
-        .arg("-o")
         .arg(&v2_out_off)
-        .args(["--rgb-limit", "off"])
+        .args(["-s", "rgb_limit=off"])
         .output()
-        .expect("run ms213x patch --rgb-limit off");
+        .expect("run ms213x image patch -s rgb_limit=off");
     assert!(
         patch_v2.status.success(),
-        "patch --rgb-limit off failed: stderr={}",
+        "image patch -s rgb_limit=off failed: stderr={}",
         String::from_utf8_lossy(&patch_v2.stderr)
     );
     let patch_val: serde_json::Value = serde_json::from_slice(&patch_v2.stdout).unwrap();
@@ -755,25 +734,24 @@ fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
     assert_eq!(rep_off.mscf.unwrap().body.rgb_limit, RgbLimitMode::Off);
 
     let inspect_v2 = Command::new(bin_path())
-        .arg("inspect")
+        .args(["image", "inspect"])
         .arg(&v2_out_off)
         .output()
-        .expect("run ms213x inspect");
+        .expect("run ms213x image inspect");
     assert!(inspect_v2.status.success());
     let inspect_stdout = String::from_utf8(inspect_v2.stdout).unwrap();
     assert!(inspect_stdout.contains("rgb_limit=off"));
 
     let patch_v2_on = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&v2_in)
-        .arg("-o")
         .arg(&v2_out_on)
-        .args(["--rgb-limit", "on"])
+        .args(["-s", "rgb_limit=on"])
         .output()
-        .expect("run ms213x patch --rgb-limit on");
+        .expect("run ms213x image patch -s rgb_limit=on");
     assert!(
         patch_v2_on.status.success(),
-        "patch --rgb-limit on failed: stderr={}",
+        "image patch -s rgb_limit=on failed: stderr={}",
         String::from_utf8_lossy(&patch_v2_on.stderr)
     );
     let rep_on = parse_image(&std::fs::read(&v2_out_on).unwrap()).unwrap();
@@ -781,13 +759,12 @@ fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
 
     for mode in ["off", "on"] {
         let reject_v3 = Command::new(bin_path())
-            .arg("patch")
+            .args(["image", "patch"])
             .arg(&v3_in)
-            .arg("-o")
             .arg(&v3_out)
-            .args(["--rgb-limit", mode])
+            .args(["-s", &format!("rgb_limit={mode}")])
             .output()
-            .expect("run ms213x patch --rgb-limit on V3");
+            .expect("run ms213x image patch -s rgb_limit on V3");
         assert_eq!(reject_v3.status.code(), Some(1));
         assert!(
             String::from_utf8_lossy(&reject_v3.stderr).contains("non-S (V2)"),
@@ -807,13 +784,12 @@ fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
     assert_eq!(bad_set.status.code(), Some(2));
 
     let bad_patch = Command::new(bin_path())
-        .arg("patch")
+        .args(["image", "patch"])
         .arg(&v2_in)
-        .arg("-o")
         .arg(&v3_out)
-        .args(["--rgb-limit", "bogus"])
+        .args(["-s", "rgb_limit=bogus"])
         .output()
-        .expect("run patch --rgb-limit bogus");
+        .expect("run image patch -s rgb_limit=bogus");
     assert_eq!(bad_patch.status.code(), Some(2));
 }
 
@@ -859,9 +835,9 @@ fn cli_edid_presets_patch_preset_and_status_watch_bounds() {
     assert_eq!(arr[4]["size_bytes"], 256);
 
     let bad_preset = Command::new(bin_path())
-        .args(["edid", "upload", "--preset", "bogus"])
+        .args(["edid", "write", "--preset", "bogus"])
         .output()
-        .expect("run ms213x edid upload --preset bogus");
+        .expect("run ms213x edid write --preset bogus");
     assert_eq!(bad_preset.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&bad_preset.stderr).contains("unknown EDID preset"),
@@ -877,13 +853,12 @@ fn cli_edid_presets_patch_preset_and_status_watch_bounds() {
     std::fs::write(&input, &img).unwrap();
 
     let patch_out = Command::new(bin_path())
-        .args(["patch"])
+        .args(["image", "patch"])
         .arg(&input)
-        .args(["-o"])
         .arg(&output_path)
         .args(["--edid-preset", "fosdem-1080p60", "--json"])
         .output()
-        .expect("run ms213x patch --edid-preset fosdem-1080p60");
+        .expect("run ms213x image patch --edid-preset fosdem-1080p60");
     assert_eq!(
         patch_out.status.code(),
         Some(0),
@@ -956,13 +931,12 @@ fn cli_config_preset_offline_and_patch_preset_hsdaoh() {
     std::fs::write(&input, build_v2_image(&orig_edid)).unwrap();
 
     let patch_ok = Command::new(bin_path())
-        .args(["--json", "patch"])
+        .args(["--json", "image", "patch"])
         .arg(&input)
-        .args(["-o"])
         .arg(&out_hsdaoh)
         .args(["--preset", "hsdaoh"])
         .output()
-        .expect("run ms213x patch --preset hsdaoh");
+        .expect("run ms213x image patch --preset hsdaoh");
     assert_eq!(
         patch_ok.status.code(),
         Some(0),
@@ -988,15 +962,14 @@ fn cli_config_preset_offline_and_patch_preset_hsdaoh() {
         ms213xtool::proto::cfg::DeinterlaceMode::Bypass
     );
 
-    // Explicit CLI flag overrides --preset base.
+    // Explicit -s flag overrides --preset base.
     let patch_ovr = Command::new(bin_path())
-        .args(["patch"])
+        .args(["image", "patch"])
         .arg(&input)
-        .args(["-o"])
         .arg(&out_override)
-        .args(["--preset", "hsdaoh", "--nosig", "colorbar"])
+        .args(["--preset", "hsdaoh", "-s", "nosig_mode=colorbar"])
         .output()
-        .expect("run ms213x patch --preset hsdaoh --nosig colorbar");
+        .expect("run ms213x image patch --preset hsdaoh -s nosig_mode=colorbar");
     assert_eq!(patch_ovr.status.code(), Some(0));
     let rep2 = parse_image(&std::fs::read(&out_override).unwrap()).unwrap();
     let mscf2 = rep2.mscf.expect("MSCF present");
@@ -1022,19 +995,11 @@ fn cli_config_and_mixer_nvs_grammar_rejects_invalid_flag_combinations_with_code_
     assert_eq!(conflict.status.code(), Some(2));
 
     for bad_args in [
-        &["config", "--reset-saved", "get"][..],
-        &["config", "--reset-saved", "diff"][..],
-        &["config", "--reset-saved", "reset"][..],
-        &["config", "--reset-saved", "set", "nosig_mode", "colorbar"][..],
-        &["config", "set", "nosig_mode", "colorbar", "--reset-saved"][..],
-        &["config", "get", "--save"][..],
-        &["config", "diff", "--save"][..],
-        &["config", "export", "--save"][..],
-        &["config", "reset", "--save"][..],
-        &["config", "preset", "--save"][..],
-        &["config", "preset", "hsdaoh", "--show", "--save"][..],
-        &["mixer", "get", "--save"][..],
-        &["mixer", "reset", "--save"][..],
+        &["config", "--save"][..],
+        &["config", "--reset-saved"][..],
+        &["config", "set", "nosig_mode", "colorbar", "--save"][..],
+        &["mixer", "--save"][..],
+        &["mixer", "set", "capture", "mix", "--save"][..],
     ] {
         let out = Command::new(bin_path())
             .args(bad_args)

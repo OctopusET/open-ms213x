@@ -147,7 +147,8 @@ def run_tier4_soak(
                     continue
                 with lock:
                     state["hid_polls_ok"] += 1
-                    vc = obj.get("vsync_cnt")
+                    tm = obj.get("telemetry") if isinstance(obj.get("telemetry"), dict) else obj
+                    vc = tm.get("vsync_cnt")
                     if isinstance(vc, int):
                         if last_vsync is not None and vc < last_vsync:
                             state["vsync_regressions"] += 1

@@ -104,7 +104,7 @@ fn make_v3_image(break_mirror: bool, bad_mscf_family: bool) -> Vec<u8> {
 #[test]
 fn cli_flash_and_dump_help_and_usage_validation() {
     let flash_help = Command::new(bin_path())
-        .args(["flash", "--help"])
+        .args(["flash", "write", "--help"])
         .output()
         .unwrap();
     assert!(flash_help.status.success());
@@ -112,9 +112,6 @@ fn cli_flash_and_dump_help_and_usage_validation() {
     for flag in [
         "--dry-run",
         "--backup",
-        "--expect-sha256",
-        "--save-dump",
-        "--read-len",
         "--no-backup-check",
         "--force-target",
         "--in-recovery",
@@ -125,11 +122,17 @@ fn cli_flash_and_dump_help_and_usage_validation() {
         "--yes",
         "--port",
     ] {
-        assert!(help_txt.contains(flag), "flash --help missing {flag}");
+        assert!(help_txt.contains(flag), "flash write --help missing {flag}");
+    }
+    for removed in ["--expect-sha256", "--save-dump", "--read-len"] {
+        assert!(
+            !help_txt.contains(removed),
+            "flash write --help must not contain removed flag {removed}"
+        );
     }
 
     let dump_help = Command::new(bin_path())
-        .args(["dump", "--help"])
+        .args(["flash", "dump", "--help"])
         .output()
         .unwrap();
     assert!(dump_help.status.success());
@@ -137,47 +140,38 @@ fn cli_flash_and_dump_help_and_usage_validation() {
     assert!(dump_txt.contains("--recovery"));
     assert!(dump_txt.contains("--stay-in-recovery"));
 
-    let no_img = Command::new(bin_path()).arg("flash").output().unwrap();
+    let no_img = Command::new(bin_path())
+        .args(["flash", "write"])
+        .output()
+        .unwrap();
     assert_eq!(no_img.status.code(), Some(2));
 
     let dry_img = Command::new(bin_path())
-        .args(["flash", "--dry-run", "fw.bin"])
+        .args(["flash", "write", "--dry-run", "fw.bin"])
         .output()
         .unwrap();
     assert_eq!(dry_img.status.code(), Some(2));
 
-    let zero_len = Command::new(bin_path())
-        .args(["flash", "--dry-run", "--read-len", "0"])
-        .output()
-        .unwrap();
-    assert_eq!(zero_len.status.code(), Some(2));
-
-    let bad_sha = Command::new(bin_path())
-        .args(["flash", "--dry-run", "--expect-sha256", "not-a-sha256"])
-        .output()
-        .unwrap();
-    assert_eq!(bad_sha.status.code(), Some(2));
-
     let bad_dump = Command::new(bin_path())
-        .args(["dump", "-o", "out.bin", "--stay-in-recovery"])
+        .args(["flash", "dump", "out.bin", "--stay-in-recovery"])
         .output()
         .unwrap();
     assert_eq!(bad_dump.status.code(), Some(2));
 
     let bad_patch = Command::new(bin_path())
-        .args(["patch", "--port", "1-2", "in.bin", "-o", "out.bin"])
+        .args(["image", "patch", "--port", "1-2", "in.bin", "out.bin"])
         .output()
         .unwrap();
     assert_eq!(bad_patch.status.code(), Some(2));
 
     let conflict_replug_rec = Command::new(bin_path())
-        .args(["flash", "--wait-replug", "--in-recovery", "fw.bin"])
+        .args(["flash", "write", "--wait-replug", "--in-recovery", "fw.bin"])
         .output()
         .unwrap();
     assert_eq!(conflict_replug_rec.status.code(), Some(2));
 
     let conflict_replug_dry = Command::new(bin_path())
-        .args(["flash", "--wait-replug", "--dry-run"])
+        .args(["flash", "write", "--wait-replug", "--dry-run"])
         .output()
         .unwrap();
     assert_eq!(conflict_replug_dry.status.code(), Some(2));
@@ -191,7 +185,7 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
     std::fs::write(&valid_path, &valid_v2).unwrap();
 
     let no_backup = Command::new(bin_path())
-        .args(["flash", "--yes"])
+        .args(["flash", "write", "--yes"])
         .arg(&valid_path)
         .output()
         .unwrap();
@@ -203,7 +197,7 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
     let bad_csum_path = dir.join("bad_csum.bin");
     std::fs::write(&bad_csum_path, &bad_csum).unwrap();
     let out_csum = Command::new(bin_path())
-        .args(["flash", "--no-backup-check", "--yes"])
+        .args(["flash", "write", "--no-backup-check", "--yes"])
         .arg(&bad_csum_path)
         .output()
         .unwrap();
@@ -214,7 +208,7 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
     let bad_mirror_path = dir.join("bad_mirror.bin");
     std::fs::write(&bad_mirror_path, &bad_mirror).unwrap();
     let out_mirror = Command::new(bin_path())
-        .args(["flash", "--no-backup-check", "--yes"])
+        .args(["flash", "write", "--no-backup-check", "--yes"])
         .arg(&bad_mirror_path)
         .output()
         .unwrap();
@@ -225,7 +219,7 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
     let bad_mscf_path = dir.join("bad_mscf.bin");
     std::fs::write(&bad_mscf_path, &bad_mscf).unwrap();
     let out_mscf = Command::new(bin_path())
-        .args(["flash", "--no-backup-check", "--yes"])
+        .args(["flash", "write", "--no-backup-check", "--yes"])
         .arg(&bad_mscf_path)
         .output()
         .unwrap();
@@ -233,7 +227,7 @@ fn cli_flash_offline_image_backup_and_non_tty_guards() {
     assert!(String::from_utf8_lossy(&out_mscf.stderr).contains("MSCF"));
 
     let no_yes = Command::new(bin_path())
-        .args(["flash", "--backup"])
+        .args(["flash", "write", "--backup"])
         .arg(&valid_path)
         .arg(&valid_path)
         .stdin(Stdio::null())
@@ -251,7 +245,7 @@ fn cli_inspect_json_includes_v3_mirror_ok() {
     std::fs::write(&good_path, &good_v3).unwrap();
 
     let out = Command::new(bin_path())
-        .args(["--json", "inspect"])
+        .args(["--json", "image", "inspect"])
         .arg(&good_path)
         .output()
         .unwrap();
@@ -261,41 +255,55 @@ fn cli_inspect_json_includes_v3_mirror_ok() {
 }
 
 #[test]
-fn cli_dump_patch_read_testgen_and_mixer_edge_validation() {
+fn cli_dump_patch_reg_pattern_and_mixer_edge_validation() {
     for bad_args in [
-        &["dump", "-o", "out.bin", "--image-only", "--offset", "16"][..],
-        &["dump", "-o", "out.bin", "--len", "0"][..],
-        &["dump", "-o", "out.bin", "--timeout", "0"][..],
-        &["patch", "in.bin", "-o", "out.bin", "--raw-bypass", "4"][..],
+        &["flash", "dump", "out.bin", "--image-only", "--offset", "16"][..],
+        &["flash", "dump", "out.bin", "--len", "0"][..],
+        &["flash", "dump", "out.bin", "--timeout", "0"][..],
         &[
+            "image",
             "patch",
             "in.bin",
-            "-o",
+            "out.bin",
+            "-s",
+            "raw_bypass_mode=4",
+        ][..],
+        &[
+            "image",
+            "patch",
+            "in.bin",
             "out.bin",
             "--video",
             "01234567890123456789012345678901",
         ][..],
         &[
+            "image",
             "patch",
             "in.bin",
-            "-o",
             "out.bin",
             "--serial",
             "01234567890123456",
         ][..],
-        &["patch", "in.bin", "-o", "out.bin", "--pu-def", "50,50,50"][..],
         &[
+            "image",
             "patch",
             "in.bin",
-            "-o",
             "out.bin",
-            "--pu-def",
-            "50,50,101,50",
+            "-s",
+            "pu_def=50,50,50",
         ][..],
         &[
+            "image",
             "patch",
             "in.bin",
-            "-o",
+            "out.bin",
+            "-s",
+            "pu_def=50,50,101,50",
+        ][..],
+        &[
+            "image",
+            "patch",
+            "in.bin",
             "out.bin",
             "--edid",
             "e.bin",
@@ -303,26 +311,26 @@ fn cli_dump_patch_read_testgen_and_mixer_edge_validation() {
             "1080p60-2ch",
         ][..],
         &[
+            "image",
             "patch",
             "in.bin",
-            "-o",
             "out.bin",
             "--splash",
             "s.png",
             "--splash-raw",
             "s.raw",
         ][..],
-        &["read", "xdata", "0x8000", "0"][..],
-        &["read", "idata", "0x0100"][..],
-        &["read", "sfr", "0x7F"][..],
-        &["read", "sfr", "0xFF"][..],
-        &["read", "sfr", "0x81", "2"][..],
-        &["write", "xdata", "0x0050", "0x11"][..],
-        &["write", "sfr", "0x007F", "0x11"][..],
-        &["write", "sfr", "0x00FF", "0x11"][..],
-        &["write", "sfr", "0x0100", "0x11"][..],
-        &["write", "xdata", "0xF01F", "0x01", "--mask", "0"][..],
-        &["testgen", "pattern", "invalid-pattern"][..],
+        &["reg", "read", "xdata", "0x8000", "0"][..],
+        &["reg", "read", "idata", "0x0100"][..],
+        &["reg", "read", "sfr", "0x7F"][..],
+        &["reg", "read", "sfr", "0xFF"][..],
+        &["reg", "read", "sfr", "0x81", "2"][..],
+        &["reg", "write", "xdata", "0x0050", "0x11"][..],
+        &["reg", "write", "sfr", "0x007F", "0x11"][..],
+        &["reg", "write", "sfr", "0x00FF", "0x11"][..],
+        &["reg", "write", "sfr", "0x0100", "0x11"][..],
+        &["reg", "write", "xdata", "0xF01F", "0x01", "--mask", "0"][..],
+        &["pattern", "invalid-pattern"][..],
         &["mixer", "set", "master_db", "999"][..],
     ] {
         let out = Command::new(bin_path()).args(bad_args).output().unwrap();
@@ -335,9 +343,9 @@ fn cli_dump_patch_read_testgen_and_mixer_edge_validation() {
         );
     }
 
-    // Same-file overwrite guard on patch without --force must exit 2 before reading.
+    // Same-file overwrite guard on image patch without --force must exit 2 before reading.
     let same = Command::new(bin_path())
-        .args(["patch", "same.bin", "-o", "same.bin"])
+        .args(["image", "patch", "same.bin", "same.bin"])
         .output()
         .unwrap();
     assert_eq!(same.status.code(), Some(2));

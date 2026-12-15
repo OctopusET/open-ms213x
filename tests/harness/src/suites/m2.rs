@@ -234,8 +234,7 @@ fn suite2_edid_extract_and_decode(
         let parent = v2_path.parent().unwrap_or_else(|| Path::new("."));
         let out_edid = parent.join(format!(".m2_suite2_edid_{}.bin", std::process::id()));
         let output = Command::new(&ms213x)
-            .arg("--json")
-            .arg("inspect")
+            .args(["--json", "image", "inspect"])
             .arg(v2_path)
             .arg("--extract-edid")
             .arg(&out_edid)
@@ -253,7 +252,11 @@ fn suite2_edid_extract_and_decode(
         if !out.status.success() {
             return Err(EmuError::Tool {
                 code: out.status.code().unwrap_or(-1),
-                cmd: format!("{} --json inspect {}", ms213x.display(), v2_path.display()),
+                cmd: format!(
+                    "{} --json image inspect {}",
+                    ms213x.display(),
+                    v2_path.display()
+                ),
             });
         }
         let rep: serde_json::Value = serde_json::from_slice(&out.stdout)?;

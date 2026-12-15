@@ -19,8 +19,6 @@ struct MixerSetOutput {
     raw_value: u8,
     value: String,
     volatile: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    nvs: Option<NvsStatus>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,15 +34,6 @@ struct MixerResetOutput {
     reset: bool,
     volatile: bool,
     state: MixerState,
-}
-
-pub fn validate_mixer_args(action: Option<&MixerCommand>, save: bool) -> Result<(), CliError> {
-    if save && matches!(action, Some(MixerCommand::Get | MixerCommand::Reset)) {
-        return Err(CliError::usage(
-            "--save can only be used standalone (`ms213xtool mixer --save`) or with `ms213xtool mixer set <KEY> <VALUE> --save`",
-        ));
-    }
-    Ok(())
 }
 
 pub fn parse_mixer_key_value(key: &str, value: &str) -> Result<(MixerParam, u8), CliError> {
@@ -159,47 +148,11 @@ pub fn format_mixer_state(st: &MixerState) -> String {
     )
 }
 
-#[allow(dead_code)]
 pub fn run_with_device<T: Transport>(
     dev: &mut Device<T>,
     action: MixerCommand,
     json: bool,
 ) -> Result<(), CliError> {
-    run_with_device_opts(dev, Some(action), false, json)
-}
-
-pub fn run_with_device_opts<T: Transport>(
-    dev: &mut Device<T>,
-    action: Option<MixerCommand>,
-    save: bool,
-    json: bool,
-) -> Result<(), CliError> {
-    validate_mixer_args(action.as_ref(), save)?;
-
-    let action = match action {
-        None if save => {
-            let st = dev.read_mixer()?;
-            let nvs = dev.save_cfg_nvs()?;
-            if json {
-                output::print_json(&MixerSaveOutput {
-                    saved: true,
-                    volatile: false,
-                    state: st,
-                    nvs,
-                })?;
-            } else {
-                print!("{}", format_mixer_state(&st));
-                println!(
-                    "Saved config and mixer settings to SPI flash NVS (sector={}, slot={}, seq_lo={}).",
-                    nvs.active_sector, nvs.active_slot, nvs.seq_lo
-                );
-            }
-            return Ok(());
-        }
-        None => MixerCommand::Get,
-        Some(act) => act,
-    };
-
     match action {
         MixerCommand::Get => {
             let st = dev.read_mixer()?;
@@ -213,29 +166,18 @@ pub fn run_with_device_opts<T: Transport>(
         MixerCommand::Set { key, value } => {
             let (param, raw_val) = parse_mixer_key_value(&key, &value)?;
             let applied = dev.set_mixer_param(param, raw_val)?;
-            let nvs = if save {
-                Some(dev.save_cfg_nvs()?)
-            } else {
-                None
-            };
             let out = MixerSetOutput {
                 key: param.name(),
                 param_id: param.id(),
                 raw_value: applied,
                 value: param.format_raw_value(applied),
-                volatile: nvs.is_none(),
-                nvs,
+                volatile: true,
             };
             if json {
                 output::print_json(&out)?;
-            } else if let Some(nvs) = out.nvs {
-                println!(
-                    "set {} = {} and saved to SPI flash NVS (sector={}, slot={})",
-                    out.key, out.value, nvs.active_sector, nvs.active_slot
-                );
             } else {
                 println!(
-                    "set {} = {} (volatile RAM; resets on unplug)",
+                    "set {} = {} (volatile RAM, resets on unplug)",
                     out.key, out.value
                 );
             }
@@ -257,23 +199,41 @@ pub fn run_with_device_opts<T: Transport>(
             }
             Ok(())
         }
+        MixerCommand::Save => {
+            let st = dev.read_mixer()?;
+            let nvs = dev.save_cfg_nvs()?;
+            if json {
+                output::print_json(&MixerSaveOutput {
+                    saved: true,
+                    volatile: false,
+                    state: st,
+                    nvs,
+                })?;
+            } else {
+                print!("{}", format_mixer_state(&st));
+                println!(
+                    "Saved config and mixer settings to SPI flash NVS (sector={}, slot={}, seq_lo={}).",
+                    nvs.active_sector, nvs.active_slot, nvs.seq_lo
+                );
+            }
+            Ok(())
+        }
     }
 }
 
 pub fn run(
     selector: &DeviceSelector,
     action: Option<MixerCommand>,
-    save: bool,
     json: bool,
 ) -> Result<(), CliError> {
-    validate_mixer_args(action.as_ref(), save)?;
-    if let Some(MixerCommand::Set { ref key, ref value }) = action {
+    let action = action.unwrap_or(MixerCommand::Get);
+    if let MixerCommand::Set { ref key, ref value } = action {
         let _ = parse_mixer_key_value(key, value)?;
     }
 
     let transport = HidTransport::open(selector)?;
     let mut dev = Device::probe(transport)?;
-    run_with_device_opts(&mut dev, action, save, json)
+    run_with_device(&mut dev, action, json)
 }
 
 #[cfg(test)]
@@ -482,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn mixer_nvs_save_and_validation_matrix() {
+    fn mixer_nvs_save_roundtrip() {
         let caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES;
         let cap2 = CAP2_COLD_RESET | CAP2_AUDIO_MIXER | CAP2_UAC_OUT;
         let cfg =
@@ -490,16 +450,16 @@ mod tests {
         let mut dev =
             Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg)).unwrap();
 
-        run_with_device_opts(
+        run_with_device(
             &mut dev,
-            Some(MixerCommand::Set {
+            MixerCommand::Set {
                 key: "capture".into(),
                 value: "mix".into(),
-            }),
-            true,
+            },
             true,
         )
         .unwrap();
+        run_with_device(&mut dev, MixerCommand::Save, true).unwrap();
         assert_eq!(
             dev.probe_open_cfg().unwrap().unwrap().cfg_source,
             MscfSource::FlashNvs
@@ -509,21 +469,8 @@ mod tests {
         assert!(nvs.mixer_saved);
         assert_eq!(nvs.seq_lo, 1);
 
-        run_with_device_opts(&mut dev, None, true, false).unwrap();
+        run_with_device(&mut dev, MixerCommand::Save, false).unwrap();
         let nvs2 = dev.read_nvs_status().unwrap();
         assert_eq!(nvs2.seq_lo, 2);
-
-        assert_eq!(
-            validate_mixer_args(Some(&MixerCommand::Get), true)
-                .unwrap_err()
-                .code,
-            2
-        );
-        assert_eq!(
-            validate_mixer_args(Some(&MixerCommand::Reset), true)
-                .unwrap_err()
-                .code,
-            2
-        );
     }
 }

@@ -139,7 +139,7 @@ impl<T: Transport> Device<T> {
                 "no in-RAM EDID found on {} and hardware EDID_GATE (0xF062=0x{edid_gate:02X}, bit 7) is closed in strict read-only mode",
                 self.info.model
             ),
-            suggestion: "use `ms213xtool inspect <firmware.bin>` on a firmware dump to inspect the embedded EDID".into(),
+            suggestion: "use `ms213xtool image inspect <firmware.bin>` on a firmware dump to inspect the embedded EDID".into(),
         })
     }
 
