@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open-ms213x patcher</title>
+<style>
+body { max-width: 640px; margin: 2em auto; padding: 0 1em; line-height: 1.5; }
+fieldset { margin: 1em 0; }
+pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; overflow: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>open-ms213x patcher</h1>
+<p><a href="index.html">Home</a> | <a href="flash.html">Flasher</a> | <a href="config.html">Config</a> | <b>Patcher</b> | <a href="https://github.com/OctopusET/open-ms213x/releases">Releases</a> | <a href="https://github.com/OctopusET/open-ms213x">GitHub</a></p>
+<hr>
+<p><input id="bin-input" type="file" accept=".bin"> <span id="bin-status">No image loaded</span></p>
+
+<fieldset id="sec-inspect" hidden>
+  <legend>Image Summary</legend>
+  <div id="inspect-summary"></div>
+</fieldset>
+
+<fieldset id="sec-header" hidden>
+  <legend>USB Header &amp; Serial</legend>
+  <p>
+    <label for="p-vid">VID (hex or blank):</label> <input id="p-vid" type="text" placeholder="default" size="8">
+    <label for="p-pid">PID (hex or blank):</label> <input id="p-pid" type="text" placeholder="default" size="8">
+  </p>
+  <p>
+    <label for="p-video-name">Video name (max 15 ASCII):</label> <input id="p-video-name" type="text" maxlength="15" size="16">
+  </p>
+  <p>
+    <label for="p-audio-name">Audio name (max 15 ASCII):</label> <input id="p-audio-name" type="text" maxlength="15" size="16">
+  </p>
+  <p>
+    <label for="p-serial">Serial override (8 digits or auto):</label> <input id="p-serial" type="text" value="auto" maxlength="8" size="10">
+  </p>
+</fieldset>
+
+<fieldset id="sec-mscf" hidden>
+  <legend>MSCF Boot Defaults</legend>
+  <p>
+    <label for="p-nosig_mode">No-signal:</label>
+    <select id="p-nosig_mode"><option value="0">colorbar</option><option value="1">hold_stream</option></select>
+    <label for="p-raw_bypass_mode">Raw bypass:</label>
+    <select id="p-raw_bypass_mode"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+  </p>
+  <p>
+    <label for="p-sharpness">Sharpness:</label>
+    <select id="p-sharpness"><option value="0">off</option><option value="1">on</option></select>
+    <label for="p-mjpeg_q_default">MJPEG Q:</label>
+    <select id="p-mjpeg_q_default"><option value="0">auto</option><option value="1">q75</option><option value="2">q55</option><option value="3">q35</option><option value="4">q25</option></select>
+    <label for="p-mjpeg_vehc_mode">VEHC:</label>
+    <select id="p-mjpeg_vehc_mode"><option value="0">neutral</option><option value="1">stock</option></select>
+  </p>
+  <p>
+    <label for="p-spdif_out_mode">SPDIF out:</label>
+    <select id="p-spdif_out_mode"><option value="0">off</option><option value="1">on</option></select>
+    <label for="p-edid_mode">EDID mode:</label>
+    <select id="p-edid_mode"><option value="0">auto</option><option value="1">fallback</option></select>
+    <label for="p-deinterlace">Deinterlace:</label>
+    <select id="p-deinterlace"><option value="0">auto</option><option value="1">bypass</option></select>
+  </p>
+  <p>
+    <label for="p-aspect_mode">Aspect:</label>
+    <select id="p-aspect_mode"><option value="0">stretch</option><option value="1">aspect</option></select>
+    <label for="p-rgb_limit">RGB limit (V2):</label>
+    <select id="p-rgb_limit"><option value="0">auto</option><option value="1">off</option><option value="2">on</option></select>
+  </p>
+  <p>
+    <label for="p-pu_brightness">Bright:</label> <input id="p-pu_brightness" type="number" min="0" max="100" value="50" size="3">
+    <label for="p-pu_contrast">Cont:</label> <input id="p-pu_contrast" type="number" min="0" max="100" value="50" size="3">
+    <label for="p-pu_hue">Hue:</label> <input id="p-pu_hue" type="number" min="0" max="100" value="50" size="3">
+    <label for="p-pu_saturation">Sat:</label> <input id="p-pu_saturation" type="number" min="0" max="100" value="50" size="3">
+  </p>
+</fieldset>
+
+<fieldset id="sec-edid-patch" hidden>
+  <legend>Replacement EDID (256 B)</legend>
+  <p>
+    <input id="p-edid-file" type="file" accept=".bin,.edid">
+    <button id="btn-edid-clear" type="button" disabled>Clear</button>
+    <span id="p-edid-status">Keep embedded EDID</span>
+  </p>
+</fieldset>
+
+<fieldset id="sec-osd-patch" hidden>
+  <legend>V3b Splash OSD Slot 0 (260x77 4bpp)</legend>
+  <p>
+    <input id="p-osd-file" type="file" accept=".png,.bin,image/*">
+    <label for="p-osd-fit">Fit:</label>
+    <select id="p-osd-fit"><option value="contain">contain</option><option value="stretch">stretch</option></select>
+    <label><input id="p-osd-dither" type="checkbox"> Dither</label>
+    <button id="btn-osd-clear" type="button" disabled>Clear</button>
+  </p>
+  <p id="p-osd-status">Keep existing splash</p>
+</fieldset>
+
+<p><button id="btn-patch" type="button" disabled>Patch &amp; Download .bin</button></p>
+<pre id="log"></pre>
+<script type="module" src="js/patch_app.js"></script>
+</body>
+</html>

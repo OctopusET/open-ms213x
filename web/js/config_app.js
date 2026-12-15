@@ -1,0 +1,660 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pure Web 1.0 WebHID live controller for open-ms213x (status, config, NVS,
+// MS2131S audio mixer, EDID/HPD, S-series testgen, live OSD, and raw XDATA/SFR).
+
+import {
+  CFG_KEYS,
+  ChipFamily,
+  MixerParam,
+  bytesToHex,
+  toHex,
+} from './proto.js';
+import {
+  OSD_LOGO_RAW_LEN,
+  encodeOsd4bppFromRgba,
+} from './image.js';
+import {
+  Ms213xDevice,
+  WEBHID_FILTERS,
+  isWebHidSupported,
+  requestMs213xDevice,
+} from './webhid.js';
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  device: null,
+  busy: false,
+  autoTimer: null,
+  liveCfg: null,
+  lastEdidRaw: null,
+  stagedEdidBytes: null,
+  stagedOsdFile: null,
+  lastDownloadUrl: null,
+};
+
+function logLine(msg) {
+  const el = $('log');
+  if (!el) return;
+  const ts = new Date().toISOString().slice(11, 23);
+  el.textContent += `[${ts}] ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+function parseHexOrDec(str, maxVal) {
+  const trimmed = String(str || '').trim();
+  if (!trimmed) throw new Error('Missing numeric value');
+  const val = /^0x[0-9a-f]+$/i.test(trimmed)
+    ? parseInt(trimmed.slice(2), 16)
+    : (/^[0-9]+$/.test(trimmed) ? parseInt(trimmed, 10) : parseInt(trimmed, 16));
+  if (!Number.isInteger(val) || val < 0 || val > maxVal) {
+    throw new Error(`Value out of range (0..0x${toHex(maxVal, 2)}): ${str}`);
+  }
+  return val;
+}
+
+function triggerDownload(bytes, filename) {
+  if (state.lastDownloadUrl) {
+    URL.revokeObjectURL(state.lastDownloadUrl);
+  }
+  const blob = new Blob([bytes], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  state.lastDownloadUrl = url;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function formatDeviceLine(dev) {
+  const info = dev.info;
+  const vidPid = `${toHex(info.vid, 4)}:${toHex(info.pid, 4)}`;
+  const mode = dev.isRecoveryMode() ? 'recovery' : 'normal';
+  const fw = info.openCfg
+    ? `open-ms213x v${info.openCfg.fwMajor}.${info.openCfg.fwMinor}${info.openCfg2 ? `.${info.openCfg2.fwPatch}` : ''} (${info.openCfg.cfgSource})`
+    : 'stock';
+  return `${info.model} (${vidPid}, ${mode}, ${fw})`;
+}
+
+function formatTelemetryLine(snap) {
+  const m = snap.mirror;
+  const ext = snap.ext;
+  const lock = m.signalPresent ? 'LOCK' : 'NO-SIGNAL';
+  const mode = m.hdmiFlag ? 'HDMI' : 'DVI';
+  const hz = (m.inVfreqX100 / 100).toFixed(2);
+  const scan = m.interlaced ? 'i' : 'p';
+  const timing = m.signalPresent ? `${m.inHactive}x${m.inVactive}${scan}@${hz}Hz` : 'none';
+  const color = `${m.colorSpaceName} ${m.colorDepthBpc}bpc ${m.quantizationName}`;
+  const hdr = m.hdrValid ? ` HDR:${m.hdrEotfName}` : '';
+  const hdrLum = m.hdrValid && ext && ext.hdrMaxCll ? `(${ext.hdrMaxCll}/${ext.hdrMaxFall}nit)` : '';
+  const audRate = ext && ext.measuredAcrRateHz
+    ? `${Math.round(ext.measuredAcrRateHz / 1000)}kHz`
+    : (m.iec958RateHz ? `${(m.iec958RateHz / 1000).toFixed(1)}kHz` : 'none');
+  const audCh = ext && ext.aifChannels ? `${ext.aifChannels}ch` : '';
+  const vsync = `vsync=${m.vsyncFpsLast}fps (#${m.vsyncCnt})`;
+  const cnts = ext
+    ? ` acq=${ext.lockAcqCnt} loss=${ext.lockLossCnt}/${ext.sigLossCnt}`
+    : '';
+  return `${lock} ${mode} ${timing} ${color}${hdr}${hdrLum} aud=${audRate}${audCh ? '/' + audCh : ''} ${vsync}${cnts}`;
+}
+
+function formatEdidSummary(summary) {
+  const parts = [
+    `${summary.manufacturer} 0x${toHex(summary.productCode, 4)}`,
+    `v${summary.version}`,
+    `${summary.sizeBytes}B`,
+  ];
+  if (summary.monitorName) parts.push(`"${summary.monitorName}"`);
+  if (summary.preferredTiming) {
+    const d = summary.preferredTiming;
+    parts.push(`${d.hActive}x${d.vActive}${d.interlaced ? 'i' : 'p'}@${d.refreshHz.toFixed(1)}Hz`);
+  }
+  if (summary.cta861 && summary.cta861.maxTmdsMhz) {
+    parts.push(`TMDS<=${summary.cta861.maxTmdsMhz}MHz`);
+  }
+  parts.push(summary.checksumsValid ? 'csum OK' : 'csum BAD');
+  return parts.join(', ');
+}
+
+function formatDb(val) {
+  if (val === null || val === undefined) return 'mute';
+  return `${val >= 0 ? '+' : ''}${val.toFixed(1)}dB`;
+}
+
+function updateUI() {
+  const dev = state.device;
+  const supported = isWebHidSupported();
+  $('btn-connect').disabled = !supported || state.busy;
+
+  if (!supported) {
+    $('device-status').textContent = 'WebHID not supported in this browser';
+  } else if (!dev) {
+    $('device-status').textContent = 'Not connected';
+  } else {
+    $('device-status').textContent = formatDeviceLine(dev);
+  }
+
+  const hasDev = Boolean(dev && dev.info.family !== ChipFamily.V1);
+  const openCfg = dev && dev.info.openCfg ? dev.info.openCfg : null;
+  const openCfg2 = dev && dev.info.openCfg2 ? dev.info.openCfg2 : null;
+  const writableOpen = Boolean(openCfg && !dev.isRecoveryMode() && openCfg.cfgSource !== 'recovery');
+
+  $('btn-refresh-status').disabled = !hasDev || !openCfg || state.busy;
+  $('auto-refresh').disabled = !hasDev || !openCfg;
+
+  // Config section
+  const secCfg = $('sec-config');
+  secCfg.disabled = !writableOpen || state.busy;
+  if (openCfg) {
+    $('cfg-spdif_out_mode').disabled = !openCfg.caps.spdifOut || !writableOpen || state.busy;
+    $('cfg-aspect_mode').disabled = !openCfg.caps.aspectMode || !writableOpen || state.busy;
+    $('cfg-rgb_limit').disabled = openCfg.caps.sSeries || !writableOpen || state.busy;
+    $('btn-nvs-save').disabled = !openCfg.caps.flashSave || !writableOpen || state.busy;
+    $('btn-nvs-reset').disabled = !openCfg.caps.flashSave || !writableOpen || state.busy;
+  }
+
+  // Mixer section
+  const hasMixer = Boolean(openCfg && openCfg2 && openCfg.caps.extCodec && openCfg2.caps2.audioMixer);
+  const secMixer = $('sec-mixer');
+  secMixer.hidden = !hasMixer;
+  secMixer.disabled = !hasMixer || !writableOpen || state.busy;
+  if (hasMixer) {
+    const monSel = $('mix-monitor');
+    const allowUac = Boolean(openCfg2.caps2.uacOut);
+    for (const opt of monSel.options) {
+      const v = Number(opt.value);
+      opt.disabled = v >= 2 && !allowUac;
+    }
+  }
+
+  // EDID section
+  const secEdid = $('sec-edid');
+  secEdid.hidden = !hasDev;
+  secEdid.disabled = !hasDev || state.busy;
+  $('btn-edid-download').disabled = !state.lastEdidRaw || state.busy;
+  $('btn-edid-upload').disabled = !writableOpen || !state.stagedEdidBytes || state.busy;
+  $('btn-edid-restore').disabled = !writableOpen || state.busy;
+  $('btn-edid-hpd').disabled = !writableOpen || state.busy;
+
+  // Testgen & Live OSD section
+  const hasTg = Boolean(openCfg2 && openCfg2.caps2.testgen);
+  const hasOsd = Boolean(openCfg2 && openCfg2.caps2.liveOsd);
+  const secTg = $('sec-testgen');
+  secTg.hidden = !hasTg && !hasOsd;
+  secTg.disabled = (!hasTg && !hasOsd) || !writableOpen || state.busy;
+  $('sub-testgen').hidden = !hasTg;
+  $('sub-osd').hidden = !hasOsd;
+  $('btn-osd-upload').disabled = !hasOsd || !writableOpen || !state.stagedOsdFile || state.busy;
+
+  // Raw XDATA/SFR
+  $('btn-xdata-read').disabled = !hasDev || state.busy;
+  $('btn-xdata-write').disabled = !hasDev || state.busy;
+  $('btn-sfr-read').disabled = !hasDev || state.busy;
+  $('btn-sfr-write').disabled = !hasDev || state.busy;
+}
+
+function populateCfgForm(body) {
+  state.liveCfg = body;
+  for (const key of CFG_KEYS) {
+    const el = $(`cfg-${key.name}`);
+    if (el) el.value = String(body[key.name]);
+  }
+}
+
+function populateMixerForm(mix) {
+  $('mix-capture').value = String(mix.capture);
+  $('mix-monitor').value = String(mix.monitor);
+  $('mix-balance').value = String(mix.balance);
+  $('mix-mic-gain').value = String(mix.micGain);
+  $('mix-mic-mute').checked = mix.micMute;
+  $('mix-adc-vol').value = String(mix.adcVol);
+  $('mix-hp-vol').value = String(mix.hpVol);
+  $('mix-hp-mute').checked = mix.hpMute;
+  const flags = [
+    mix.micPlugged ? 'mic_plugged' : 'mic_unplugged',
+    mix.codecInited ? 'codec_inited' : 'codec_off',
+    mix.uacOutActive ? 'uac_out_active' : 'uac_out_idle',
+  ].join(', ');
+  $('mixer-status').textContent =
+    `bal=${mix.balanceLabel}, mic=${mix.micGainDb.toFixed(2)}dB, adc=${formatDb(mix.adcVolDb)}, hp=${formatDb(mix.hpVolDb)} [${flags}]`;
+}
+
+async function refreshTelemetry(quiet = false) {
+  if (!state.device || !state.device.info.openCfg) return;
+  try {
+    const snap = await state.device.readTelemetry();
+    $('live-status').textContent = formatTelemetryLine(snap);
+  } catch (err) {
+    $('live-status').textContent = err.message;
+    if (!quiet) logLine(`Telemetry read failed: ${err.message}`);
+  }
+}
+
+async function refreshAllSections() {
+  const dev = state.device;
+  if (!dev) return;
+  const openCfg = dev.info.openCfg;
+  const openCfg2 = dev.info.openCfg2;
+
+  if (openCfg) {
+    await refreshTelemetry(true);
+    try {
+      const body = await dev.readLiveCfg();
+      populateCfgForm(body);
+    } catch (err) {
+      logLine(`Config read failed: ${err.message}`);
+    }
+    if (openCfg.caps.flashSave) {
+      try {
+        const nvs = await dev.readNvsStatus();
+        $('nvs-status').textContent = nvs.hasSaved
+          ? `NVS: saved (sec=${nvs.activeSector}, slot=${nvs.activeSlot}, seq=${nvs.seqLo})`
+          : `NVS: empty (flash_ok=${nvs.flashOk})`;
+      } catch (err) {
+        $('nvs-status').textContent = `NVS: ${err.message}`;
+      }
+    } else {
+      $('nvs-status').textContent = '';
+    }
+  } else {
+    $('live-status').textContent = 'stock firmware (0xA0 unavailable)';
+  }
+
+  if (openCfg && openCfg2 && openCfg.caps.extCodec && openCfg2.caps2.audioMixer) {
+    try {
+      const mix = await dev.readMixer();
+      populateMixerForm(mix);
+    } catch (err) {
+      logLine(`Mixer read failed: ${err.message}`);
+    }
+  }
+
+  if (openCfg2 && openCfg2.caps2.testgen) {
+    try {
+      const tg = await dev.getTestgen();
+      $('tg-mode').value = String(tg.mode);
+      $('tg-force').checked = tg.force;
+      $('tg-status').textContent = `active=${tg.active} mode=${tg.modeName}`;
+    } catch (err) {
+      logLine(`Testgen read failed: ${err.message}`);
+    }
+  }
+
+  if (openCfg2 && openCfg2.caps2.liveOsd) {
+    try {
+      const osd = await dev.getLiveOsdStatus();
+      $('osd-status').textContent = `valid=${osd.valid} force=${osd.force} sdram=${osd.sdramReady}`;
+    } catch (err) {
+      logLine(`OSD status read failed: ${err.message}`);
+    }
+  }
+}
+
+async function withBusy(fn) {
+  if (state.busy) return;
+  state.busy = true;
+  updateUI();
+  try {
+    await fn();
+  } finally {
+    state.busy = false;
+    updateUI();
+  }
+}
+
+function stopAutoRefresh() {
+  if (state.autoTimer !== null) {
+    clearInterval(state.autoTimer);
+    state.autoTimer = null;
+  }
+  const cb = $('auto-refresh');
+  if (cb) cb.checked = false;
+}
+
+async function handleConnect() {
+  await withBusy(async () => {
+    const hidDev = await requestMs213xDevice(WEBHID_FILTERS);
+    if (!hidDev) {
+      logLine('Device selection cancelled.');
+      return;
+    }
+    stopAutoRefresh();
+    if (state.device) {
+      await state.device.close().catch(() => {});
+      state.device = null;
+    }
+    logLine(`Opening ${toHex(hidDev.vendorId, 4)}:${toHex(hidDev.productId, 4)}...`);
+    const dev = await Ms213xDevice.openAndProbe(hidDev);
+    state.device = dev;
+    state.lastEdidRaw = null;
+    $('edid-summary').textContent = '-';
+    logLine(`Connected: ${formatDeviceLine(dev)} [framing=${dev.info.framing}]`);
+    await refreshAllSections();
+  });
+}
+
+async function handleCfgApply() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const openCfg = state.device.info.openCfg;
+    let changed = 0;
+    for (const key of CFG_KEYS) {
+      if (key.capRequired && !openCfg.caps[key.capRequired]) continue;
+      if (key.v2Only && openCfg.caps.sSeries) continue;
+      const el = $(`cfg-${key.name}`);
+      if (!el) continue;
+      const val = parseInt(el.value, 10);
+      if (state.liveCfg && state.liveCfg[key.name] === val) continue;
+      await state.device.setCfgKey(key.id, val);
+      changed++;
+    }
+    const fresh = await state.device.readLiveCfg();
+    populateCfgForm(fresh);
+    logLine(`Config applied (${changed} key(s) updated in RAM).`);
+  });
+}
+
+async function handleCfgResetRam() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    await state.device.resetRamCfg();
+    const fresh = await state.device.readLiveCfg();
+    populateCfgForm(fresh);
+    logLine('RAM config reset to compiled defaults.');
+  });
+}
+
+async function handleNvsSave() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const st = await state.device.saveCfgNvs();
+    $('nvs-status').textContent = `NVS: saved (sec=${st.activeSector}, slot=${st.activeSlot}, seq=${st.seqLo})`;
+    logLine(`Saved live config to SPI NVS (sector=${st.activeSector}, slot=${st.activeSlot}, seq=${st.seqLo}).`);
+  });
+}
+
+async function handleNvsReset() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const st = await state.device.resetSavedNvs();
+    const fresh = await state.device.readLiveCfg();
+    populateCfgForm(fresh);
+    $('nvs-status').textContent = `NVS: empty (flash_ok=${st.flashOk})`;
+    logLine('Erased SPI NVS and restored factory defaults.');
+  });
+}
+
+async function handleMixerApply() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const pairs = [
+      [MixerParam.CAPTURE, parseInt($('mix-capture').value, 10)],
+      [MixerParam.MONITOR, parseInt($('mix-monitor').value, 10)],
+      [MixerParam.BALANCE, parseInt($('mix-balance').value, 10)],
+      [MixerParam.MIC_GAIN, parseInt($('mix-mic-gain').value, 10)],
+      [MixerParam.MIC_MUTE, $('mix-mic-mute').checked ? 1 : 0],
+      [MixerParam.ADC_VOL, parseInt($('mix-adc-vol').value, 10)],
+      [MixerParam.HP_VOL, parseInt($('mix-hp-vol').value, 10)],
+      [MixerParam.HP_MUTE, $('mix-hp-mute').checked ? 1 : 0],
+    ];
+    for (const [paramId, val] of pairs) {
+      await state.device.setMixerParam(paramId, val);
+    }
+    const fresh = await state.device.readMixer();
+    populateMixerForm(fresh);
+    logLine('Audio mixer updated.');
+  });
+}
+
+async function handleMixerReset() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    await state.device.resetMixer();
+    const fresh = await state.device.readMixer();
+    populateMixerForm(fresh);
+    logLine('Audio mixer reset to defaults.');
+  });
+}
+
+async function handleEdidRead() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const res = await state.device.readActiveEdid();
+    if (!res.found) {
+      state.lastEdidRaw = null;
+      $('edid-summary').textContent = res.reason;
+      logLine(`EDID read unavailable: ${res.reason}`);
+      return;
+    }
+    state.lastEdidRaw = res.raw;
+    const text = formatEdidSummary(res.summary);
+    $('edid-summary').textContent = text;
+    logLine(`Active EDID (${res.source} @ 0x${toHex(res.xdataOffset, 4)}): ${text}`);
+  });
+}
+
+async function handleEdidUpload() {
+  if (!state.device || !state.stagedEdidBytes) return;
+  await withBusy(async () => {
+    const holdMs = parseInt($('edid-hold-ms').value, 10);
+    const res = await state.device.uploadRuntimeEdid(state.stagedEdidBytes, holdMs);
+    const text = formatEdidSummary(res.summary);
+    $('edid-summary').textContent = text;
+    logLine(`Committed runtime EDID (${res.bytesStaged} B, hold=${res.holdTicks * 10}ms): ${text}`);
+  });
+}
+
+async function handleEdidRestore() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const holdMs = parseInt($('edid-hold-ms').value, 10);
+    const res = await state.device.restoreRuntimeEdid(holdMs);
+    logLine(`Restored default EDID (HPD hold=${res.holdTicks * 10}ms).`);
+  });
+}
+
+async function handleEdidHpd() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const holdMs = parseInt($('edid-hold-ms').value, 10);
+    const res = await state.device.pulseHpd(holdMs);
+    logLine(`Pulsed HDMI RX HPD (hold=${res.holdTicks * 10}ms).`);
+  });
+}
+
+async function handleTestgenSet() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const mode = parseInt($('tg-mode').value, 10);
+    const force = $('tg-force').checked;
+    const res = await state.device.setTestgen(mode, force);
+    $('tg-status').textContent = `active=${res.active} mode=${res.modeName}`;
+    logLine(`Testgen set: mode=${res.modeName}, force=${res.force}, active=${res.active}`);
+  });
+}
+
+export async function decodeImageFileToOsd4bpp(file, { fit = 'contain', dither = false } = {}) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47;
+  if (!isPng && file.name.toLowerCase().endsWith('.bin')) {
+    if (bytes.length === 0 || bytes.length > OSD_LOGO_RAW_LEN) {
+      throw new Error(`Raw OSD file must be 1..=${OSD_LOGO_RAW_LEN} bytes (got ${bytes.length})`);
+    }
+    return { raw4bpp: bytes, desc: `raw 4bpp (${bytes.length} B)` };
+  }
+  const bmp = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bmp, 0, 0);
+    const imgData = ctx.getImageData(0, 0, bmp.width, bmp.height);
+    const raw4bpp = encodeOsd4bppFromRgba(bmp.width, bmp.height, imgData.data, { fit, dither });
+    return { raw4bpp, desc: `${bmp.width}x${bmp.height} -> 260x77 4bpp (fit=${fit}, dither=${dither})` };
+  } finally {
+    if (typeof bmp.close === 'function') bmp.close();
+  }
+}
+
+async function handleOsdUpload() {
+  if (!state.device || !state.stagedOsdFile) return;
+  await withBusy(async () => {
+    const fit = $('osd-fit').value;
+    const dither = $('osd-dither').checked;
+    const force = $('osd-force').checked;
+    const { raw4bpp, desc } = await decodeImageFileToOsd4bpp(state.stagedOsdFile, { fit, dither });
+    const res = await state.device.uploadLiveOsd(raw4bpp, { force });
+    $('osd-status').textContent = `valid=${res.valid} force=${res.force} (${res.method})`;
+    logLine(`Uploaded live OSD (${desc}, ${res.bytesUploaded} B via ${res.method}, force=${res.force}).`);
+  });
+}
+
+async function handleOsdClear() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const res = await state.device.clearLiveOsd();
+    $('osd-status').textContent = `valid=${res.valid} force=${res.force}`;
+    logLine('Cleared live OSD banner.');
+  });
+}
+
+async function handleRawXdataRead() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const addr = parseHexOrDec($('raw-xdata-addr').value, 0xFFFF);
+    const len = parseInt($('raw-xdata-len').value, 10);
+    if (!Number.isInteger(len) || len < 1 || len > 64) {
+      throw new Error('Length must be 1..64');
+    }
+    const data = addr < 0x0100
+      ? await state.device.readIdata(addr, len)
+      : await state.device.readData(addr, len);
+    logLine(`READ ${addr < 0x0100 ? 'IDATA' : 'XDATA'} 0x${toHex(addr, 4)}[${len}]: ${bytesToHex(data)}`);
+  });
+}
+
+async function handleRawXdataWrite() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const addr = parseHexOrDec($('raw-xdata-addr').value, 0xFFFF);
+    const val = parseHexOrDec($('raw-xdata-val').value, 0xFF);
+    await state.device.writeData(addr, val);
+    logLine(`WRITE XDATA 0x${toHex(addr, 4)} = 0x${toHex(val, 2)}`);
+  });
+}
+
+async function handleRawSfrRead() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const sfr = parseHexOrDec($('raw-sfr-addr').value, 0xFF);
+    const val = await state.device.readSfr(sfr);
+    logLine(`READ SFR 0x${toHex(sfr, 2)} = 0x${toHex(val, 2)}`);
+  });
+}
+
+async function handleRawSfrWrite() {
+  if (!state.device) return;
+  await withBusy(async () => {
+    const sfr = parseHexOrDec($('raw-sfr-addr').value, 0xFF);
+    const val = parseHexOrDec($('raw-sfr-val').value, 0xFF);
+    await state.device.writeSfr(sfr, val);
+    logLine(`WRITE SFR 0x${toHex(sfr, 2)} = 0x${toHex(val, 2)}`);
+  });
+}
+
+function safeBind(id, ev, fn) {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener(ev, async (e) => {
+    try {
+      await fn(e);
+    } catch (err) {
+      logLine(`Error: ${err.message}`);
+    }
+  });
+}
+
+function init() {
+  if (isWebHidSupported()) {
+    navigator.hid.addEventListener('disconnect', (ev) => {
+      if (state.device && ev.device === state.device.transport.device) {
+        stopAutoRefresh();
+        logLine(`Device disconnected (${toHex(ev.device.vendorId, 4)}:${toHex(ev.device.productId, 4)}).`);
+        state.device = null;
+        $('live-status').textContent = '-';
+        updateUI();
+      }
+    });
+  }
+
+  safeBind('btn-connect', 'click', handleConnect);
+  safeBind('btn-refresh-status', 'click', () => withBusy(() => refreshTelemetry(false)));
+  safeBind('auto-refresh', 'change', (ev) => {
+    if (ev.target.checked) {
+      if (state.autoTimer === null) {
+        state.autoTimer = setInterval(() => {
+          if (!state.busy && state.device && state.device.info.openCfg) {
+            refreshTelemetry(true);
+          }
+        }, 1000);
+      }
+    } else {
+      stopAutoRefresh();
+    }
+  });
+
+  safeBind('btn-cfg-apply', 'click', handleCfgApply);
+  safeBind('btn-cfg-reset-ram', 'click', handleCfgResetRam);
+  safeBind('btn-nvs-save', 'click', handleNvsSave);
+  safeBind('btn-nvs-reset', 'click', handleNvsReset);
+
+  safeBind('btn-mixer-apply', 'click', handleMixerApply);
+  safeBind('btn-mixer-refresh', 'click', () => withBusy(async () => {
+    if (!state.device) return;
+    populateMixerForm(await state.device.readMixer());
+    logLine('Refreshed audio mixer.');
+  }));
+  safeBind('btn-mixer-reset', 'click', handleMixerReset);
+
+  safeBind('btn-edid-read', 'click', handleEdidRead);
+  safeBind('btn-edid-download', 'click', () => {
+    if (state.lastEdidRaw) triggerDownload(state.lastEdidRaw, 'ms213x-active-edid.bin');
+  });
+  safeBind('edid-file', 'change', async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    state.stagedEdidBytes = file ? new Uint8Array(await file.arrayBuffer()) : null;
+    if (file) logLine(`Staged EDID file: ${file.name} (${state.stagedEdidBytes.length} B)`);
+    updateUI();
+  });
+  safeBind('btn-edid-upload', 'click', handleEdidUpload);
+  safeBind('btn-edid-restore', 'click', handleEdidRestore);
+  safeBind('btn-edid-hpd', 'click', handleEdidHpd);
+
+  safeBind('btn-tg-set', 'click', handleTestgenSet);
+  safeBind('osd-file', 'change', (ev) => {
+    state.stagedOsdFile = (ev.target.files && ev.target.files[0]) || null;
+    if (state.stagedOsdFile) logLine(`Selected OSD image: ${state.stagedOsdFile.name}`);
+    updateUI();
+  });
+  safeBind('btn-osd-upload', 'click', handleOsdUpload);
+  safeBind('btn-osd-clear', 'click', handleOsdClear);
+
+  safeBind('btn-xdata-read', 'click', handleRawXdataRead);
+  safeBind('btn-xdata-write', 'click', handleRawXdataWrite);
+  safeBind('btn-sfr-read', 'click', handleRawSfrRead);
+  safeBind('btn-sfr-write', 'click', handleRawSfrWrite);
+
+  updateUI();
+  if (isWebHidSupported()) logLine('Ready.');
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+}

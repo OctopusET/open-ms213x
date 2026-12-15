@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open-ms213x config</title>
+<style>
+body { max-width: 640px; margin: 2em auto; padding: 0 1em; line-height: 1.5; }
+fieldset { margin: 1em 0; }
+pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; overflow: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>open-ms213x config</h1>
+<p><a href="index.html">Home</a> | <a href="flash.html">Flasher</a> | <b>Config</b> | <a href="patch.html">Patcher</a> | <a href="https://github.com/OctopusET/open-ms213x/releases">Releases</a> | <a href="https://github.com/OctopusET/open-ms213x">GitHub</a></p>
+<hr>
+<p><button id="btn-connect" type="button">Connect</button> <span id="device-status">Not connected</span></p>
+<p>Status: <span id="live-status">-</span> <button id="btn-refresh-status" type="button" disabled>Refresh</button> <label><input id="auto-refresh" type="checkbox" disabled> Auto 1s</label></p>
+
+<fieldset id="sec-config" disabled>
+  <legend>Config</legend>
+  <p>
+    <label for="cfg-nosig_mode">No-signal:</label>
+    <select id="cfg-nosig_mode"><option value="0">colorbar</option><option value="1">hold_stream</option></select>
+    <label for="cfg-raw_bypass_mode">Raw bypass:</label>
+    <select id="cfg-raw_bypass_mode"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+  </p>
+  <p>
+    <label for="cfg-sharpness">Sharpness:</label>
+    <select id="cfg-sharpness"><option value="0">off</option><option value="1">on</option></select>
+    <label for="cfg-mjpeg_q_default">MJPEG Q:</label>
+    <select id="cfg-mjpeg_q_default"><option value="0">auto</option><option value="1">q75</option><option value="2">q55</option><option value="3">q35</option><option value="4">q25</option></select>
+    <label for="cfg-mjpeg_vehc_mode">VEHC:</label>
+    <select id="cfg-mjpeg_vehc_mode"><option value="0">neutral</option><option value="1">stock</option></select>
+  </p>
+  <p>
+    <label for="cfg-spdif_out_mode">SPDIF out:</label>
+    <select id="cfg-spdif_out_mode"><option value="0">off</option><option value="1">on</option></select>
+    <label for="cfg-edid_mode">EDID mode:</label>
+    <select id="cfg-edid_mode"><option value="0">auto</option><option value="1">fallback</option></select>
+    <label for="cfg-deinterlace">Deinterlace:</label>
+    <select id="cfg-deinterlace"><option value="0">auto</option><option value="1">bypass</option></select>
+  </p>
+  <p>
+    <label for="cfg-aspect_mode">Aspect:</label>
+    <select id="cfg-aspect_mode"><option value="0">stretch</option><option value="1">aspect</option></select>
+    <label for="cfg-rgb_limit">RGB limit (V2):</label>
+    <select id="cfg-rgb_limit"><option value="0">auto</option><option value="1">off</option><option value="2">on</option></select>
+  </p>
+  <p>
+    <label for="cfg-pu_brightness">Bright:</label> <input id="cfg-pu_brightness" type="number" min="0" max="100" value="50" size="3">
+    <label for="cfg-pu_contrast">Cont:</label> <input id="cfg-pu_contrast" type="number" min="0" max="100" value="50" size="3">
+    <label for="cfg-pu_hue">Hue:</label> <input id="cfg-pu_hue" type="number" min="0" max="100" value="50" size="3">
+    <label for="cfg-pu_saturation">Sat:</label> <input id="cfg-pu_saturation" type="number" min="0" max="100" value="50" size="3">
+  </p>
+  <p>
+    <button id="btn-cfg-apply" type="button">Apply</button>
+    <button id="btn-cfg-reset-ram" type="button">Reset RAM</button>
+    <button id="btn-nvs-save" type="button">Save NVS</button>
+    <button id="btn-nvs-reset" type="button">Reset NVS</button>
+    <span id="nvs-status"></span>
+  </p>
+</fieldset>
+
+<fieldset id="sec-mixer" hidden disabled>
+  <legend>Audio Mixer (MS2131S)</legend>
+  <p>
+    <label for="mix-capture">Capture:</label>
+    <select id="mix-capture"><option value="0">auto</option><option value="1">hdmi</option><option value="2">mic</option><option value="3">mix</option></select>
+    <label for="mix-monitor">Monitor:</label>
+    <select id="mix-monitor"><option value="0">hdmi</option><option value="1">mix</option><option value="2">usb_out</option><option value="3">mix_usb</option></select>
+  </p>
+  <p>
+    <label for="mix-balance">Balance (0..255):</label> <input id="mix-balance" type="number" min="0" max="255" value="128" size="3">
+    <label for="mix-mic-gain">Mic gain (0..63):</label> <input id="mix-mic-gain" type="number" min="0" max="63" value="35" size="3">
+    <label><input id="mix-mic-mute" type="checkbox"> Mic mute</label>
+  </p>
+  <p>
+    <label for="mix-adc-vol">ADC vol (0..255):</label> <input id="mix-adc-vol" type="number" min="0" max="255" value="195" size="3">
+    <label for="mix-hp-vol">HP vol (0..255):</label> <input id="mix-hp-vol" type="number" min="0" max="255" value="232" size="3">
+    <label><input id="mix-hp-mute" type="checkbox"> HP mute</label>
+  </p>
+  <p id="mixer-status">-</p>
+  <p>
+    <button id="btn-mixer-apply" type="button">Apply Mixer</button>
+    <button id="btn-mixer-refresh" type="button">Refresh</button>
+    <button id="btn-mixer-reset" type="button">Reset Mixer</button>
+  </p>
+</fieldset>
+
+<fieldset id="sec-edid" hidden disabled>
+  <legend>EDID &amp; HPD</legend>
+  <p>
+    <button id="btn-edid-read" type="button">Read Active EDID</button>
+    <button id="btn-edid-download" type="button" disabled>Download .bin</button>
+    <span id="edid-summary">-</span>
+  </p>
+  <p>
+    <input id="edid-file" type="file" accept=".bin,.edid">
+    <label for="edid-hold-ms">HPD hold (ms):</label> <input id="edid-hold-ms" type="number" min="100" max="1000" value="300" size="4">
+  </p>
+  <p>
+    <button id="btn-edid-upload" type="button" disabled>Upload &amp; Commit</button>
+    <button id="btn-edid-restore" type="button">Restore Default</button>
+    <button id="btn-edid-hpd" type="button">Pulse HPD</button>
+  </p>
+</fieldset>
+
+<fieldset id="sec-testgen" hidden disabled>
+  <legend>Testgen &amp; Live OSD (S-series)</legend>
+  <div id="sub-testgen">
+    <p>
+      <label for="tg-mode">Testgen:</label>
+      <select id="tg-mode"><option value="0">off</option><option value="1">smpte</option><option value="2">checker</option><option value="3">ramp</option><option value="4">avsync</option></select>
+      <label><input id="tg-force" type="checkbox"> Force</label>
+      <button id="btn-tg-set" type="button">Set Testgen</button>
+      <span id="tg-status"></span>
+    </p>
+  </div>
+  <div id="sub-osd">
+    <p>
+      <label for="osd-file">Live OSD (PNG or 10010 B raw):</label>
+      <input id="osd-file" type="file" accept=".png,.bin,image/*">
+    </p>
+    <p>
+      <label for="osd-fit">Fit:</label>
+      <select id="osd-fit"><option value="contain">contain</option><option value="stretch">stretch</option></select>
+      <label><input id="osd-dither" type="checkbox"> Dither</label>
+      <label><input id="osd-force" type="checkbox"> Force</label>
+      <button id="btn-osd-upload" type="button" disabled>Upload OSD</button>
+      <button id="btn-osd-clear" type="button">Clear OSD</button>
+      <span id="osd-status"></span>
+    </p>
+  </div>
+</fieldset>
+
+<details id="sec-raw">
+  <summary>Raw XDATA / SFR Read / Write</summary>
+  <p>
+    XDATA:
+    <label for="raw-xdata-addr">Addr:</label> <input id="raw-xdata-addr" type="text" value="0xFF00" size="6">
+    <label for="raw-xdata-len">Len:</label> <input id="raw-xdata-len" type="number" min="1" max="64" value="4" size="3">
+    <button id="btn-xdata-read" type="button" disabled>Read</button>
+    <label for="raw-xdata-val">Val:</label> <input id="raw-xdata-val" type="text" value="0x00" size="4">
+    <button id="btn-xdata-write" type="button" disabled>Write</button>
+  </p>
+  <p>
+    SFR:
+    <label for="raw-sfr-addr">Addr:</label> <input id="raw-sfr-addr" type="text" value="0xC7" size="4">
+    <button id="btn-sfr-read" type="button" disabled>Read</button>
+    <label for="raw-sfr-val">Val:</label> <input id="raw-sfr-val" type="text" value="0x00" size="4">
+    <button id="btn-sfr-write" type="button" disabled>Write</button>
+  </p>
+</details>
+
+<pre id="log"></pre>
+<script type="module" src="js/config_app.js"></script>
+</body>
+</html>

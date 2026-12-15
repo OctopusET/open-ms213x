@@ -1,0 +1,2219 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Automated unit and mock-device verification for the open-ms213x WebHID flasher.
+// Run with: node --test web/test_webhid.mjs
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import {
+  BULK_REPORT2_ID,
+  BULK_REPORT_ID,
+  CAP2_AUDIO_MIXER,
+  CAP2_COLD_RESET,
+  CAP2_LIVE_OSD,
+  CAP2_TESTGEN,
+  CAP2_UAC_OUT,
+  CAP_ASPECT_MODE,
+  CAP_EXT_CODEC,
+  CAP_FLASH_SAVE,
+  CAP_HDMI_TX,
+  CAP_OSD,
+  CAP_S_SERIES,
+  CAP_SPDIF_OUT,
+  CAP_UVC_XU,
+  ChipFamily,
+  COLD_RESET_MAGIC,
+  EDID_HEADER,
+  Framing,
+  MACROSILICON_VID,
+  MIXER_DEF_ADC_VOL,
+  MIXER_DEF_BALANCE,
+  MIXER_DEF_HP_VOL,
+  MIXER_DEF_MIC_GAIN,
+  MIXER_FLAG_CODEC_INITED,
+  MIXER_FLAG_HP_MUTE,
+  MIXER_FLAG_MIC_MUTE,
+  MIXER_FLAG_MIC_PLUGGED,
+  MIXER_FLAG_UAC_OUT_ACTIVE,
+  MSCF_BLOB_LEN,
+  MSCF_BODY_LEN,
+  MSCF_MAGIC,
+  MSCF_POLICY_OFFSET,
+  MSCF_SCHEMA_VER,
+  MixerParam,
+  OP_BULK_FLASH_ARM,
+  OP_ERASE_CHIP,
+  OP_ERASE_DEFER,
+  OP_ERASE_PENDING_GET,
+  OP_ERASE_SECTOR,
+  OP_FLASH_SIZE,
+  OP_HID_ONLY_SET,
+  OP_OPEN_CFG,
+  OP_READ_DATA,
+  OP_READ_FLASH_8,
+  OP_READ_FLASH_BURST,
+  OP_READ_SFR,
+  OP_WRITE_DATA,
+  OP_WRITE_FLASH_1,
+  OP_WRITE_FLASH_4,
+  OP_WRITE_SFR,
+  OPEN_CFG_ACK_MASK,
+  OPEN_CFG_SUB_EDID_CMD,
+  OPEN_CFG_SUB_GET_DEFAULT,
+  OPEN_CFG_SUB_GET_INFO,
+  OPEN_CFG_SUB_GET_INFO2,
+  OPEN_CFG_SUB_GET_LIVE,
+  OPEN_CFG_SUB_MIXER_GET,
+  OPEN_CFG_SUB_MIXER_SET,
+  OPEN_CFG_SUB_NVS_CMD,
+  OPEN_CFG_SUB_OSD_CMD,
+  OPEN_CFG_SUB_RESET_RAM,
+  OPEN_CFG_SUB_SET_KEY,
+  OPEN_CFG_SUB_TESTGEN,
+  REG_PIN_MUX,
+  SECTOR_SIZE,
+  SFR_P2,
+  SFR_P3,
+  SFR_SPIM_CFG,
+  SFR_SPIM_CMD,
+  SFR_SPIM_CTRL,
+  TARGET_MS2130,
+  TARGET_MS2130S,
+  TARGET_MS2131,
+  TARGET_MS2131S,
+  TestgenMode,
+  XRAM_EDID_SHADOW,
+  XRAM_EDID_STAGE,
+  XRAM_TELEMETRY_BASE,
+  XRAM_TELEMETRY_EXT_BASE,
+  crc16CcittFalse,
+  decodeFlashSizeCompat,
+  decodeMscfBody,
+  encodeBulkFlashArm,
+  encodeColdReset,
+  encodeEraseSector,
+  encodeMscfBody,
+  encodeReadData,
+  encodeWriteData,
+  encodeWriteFlash1,
+  encodeWriteFlash4,
+  encodeWriteSfr,
+  isSfrReadable,
+  isSfrWritable,
+  isStrictlyReadOnlyPayload,
+  parseEdid,
+  sha256Hex,
+  validateFlashReport,
+  validateReadOnlyReport,
+  validateXfer8Report,
+  xdataReadStride,
+} from './js/proto.js';
+
+import {
+  ContainerKind,
+  FLASH_SERIAL_OFFSET_V2,
+  FLASH_SERIAL_OFFSET_V3,
+  HEADER_LEN,
+  MagicClass,
+  OSD_LOGO_RAW_LEN,
+  OSD_SLOT0_OFFSET,
+  OSD_SLOT0_PADDED_END,
+  TRAILER_LEN,
+  V3_BANK0_MIRROR_DST,
+  V3_BANKED_CODE_LEN,
+  V3_COMMON_MIRROR_SRC,
+  V3_MIRROR_LEN,
+  V3_TRAILER_END,
+  checkTargetIdMatch,
+  computeHeaderSum,
+  encodeOsd4bppFromRgba,
+  parseImage,
+  patchFirmwareImage,
+  sum16,
+  validateFlashImage,
+} from './js/image.js';
+
+import {
+  Ms213xDevice,
+  WebHidTransport,
+  extractFeaturePayload,
+  inspectDeviceCollections,
+} from './js/webhid.js';
+
+import {
+  FlashReadMethod,
+  FlashWriteMethod,
+  WriteMode,
+  backupFlash,
+  downloadAndVerifyReleaseVariant,
+  enterRecovery,
+  flashImage,
+  loadLocalManifest,
+  rebootAfterFlash,
+  selectMatchingVariant,
+} from './js/flasher.js';
+
+// =========================================================================
+// Synthetic firmware image builder (exact match with tools/mkimage.py / image.rs)
+// =========================================================================
+
+function buildMscfBlob({
+  targetId,
+  capFlags,
+  fwVer = [0, 7, 0],
+  edidCodeAddr = 0x1000,
+  edidLen = 256,
+  body = {},
+}) {
+  const out = new Uint8Array(MSCF_BLOB_LEN);
+  out.set(MSCF_MAGIC, 0);
+  out[4] = MSCF_SCHEMA_VER;
+  out[5] = MSCF_BLOB_LEN;
+  out[6] = targetId;
+  out[7] = capFlags;
+  out[8] = fwVer[0];
+  out[9] = fwVer[1];
+  out[10] = fwVer[2];
+  out[11] = MSCF_POLICY_OFFSET;
+  out[12] = edidCodeAddr & 0xFF;
+  out[13] = (edidCodeAddr >> 8) & 0xFF;
+  out[14] = edidLen & 0xFF;
+  out[15] = (edidLen >> 8) & 0xFF;
+  out.set(encodeMscfBody(body), 22);
+  const crc = crc16CcittFalse(out.subarray(0, 46));
+  out[46] = crc & 0xFF;
+  out[47] = (crc >> 8) & 0xFF;
+  return out;
+}
+
+function buildSyntheticImage({
+  v3 = false,
+  withOsd = false,
+  codeLen = v3 ? V3_BANKED_CODE_LEN : 0x4000,
+  hdrReservedB = 0x00,
+  buildStamp = [0x14, 0x1A, 0x04, 0x0F],
+  mscf = null,
+}) {
+  const totalLen = withOsd ? OSD_SLOT0_PADDED_END : (HEADER_LEN + codeLen + TRAILER_LEN);
+  const img = new Uint8Array(totalLen);
+  img.fill(0xFF);
+
+  // Header (0x00..0x2F)
+  img[0] = 0x3C;
+  img[1] = 0xC3;
+  const lenField = v3 ? 0x8000 : codeLen;
+  img[2] = (lenField >> 8) & 0xFF;
+  img[3] = lenField & 0xFF;
+  img[4] = 0xFF; img[5] = 0xFF; // VID default
+  img[6] = 0xFF; img[7] = 0xFF; // PID default
+  img[8] = 0x80; // external SPI flash
+  img[9] = 0x00;
+  img[10] = 0x00;
+  img[11] = hdrReservedB; // byte 0x0B included in hsum16!
+  img.set(buildStamp, 0x0C); // 0x0C..0x0F excluded from hsum16
+
+  // Deterministic code body
+  const code = img.subarray(HEADER_LEN, HEADER_LEN + codeLen);
+  for (let i = 0; i < code.length; i++) {
+    code[i] = (i * 37 + 0x13) & 0xFF;
+  }
+
+  // Embed MSCF block inside HOME region
+  if (mscf) {
+    code.set(mscf, 0x0200);
+  }
+
+  // V3 mirror: B0:FFD0..FFFF == C:7FD0..7FFF
+  if (v3) {
+    code.set(
+      code.subarray(V3_COMMON_MIRROR_SRC, V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN),
+      V3_BANK0_MIRROR_DST
+    );
+  }
+
+  // Trailer checksums
+  const hsum = computeHeaderSum(MagicClass.SPI_FLASH_3CC3, img.subarray(0, HEADER_LEN));
+  const csum = sum16(code);
+  const trOfs = HEADER_LEN + codeLen;
+  img[trOfs] = (hsum >> 8) & 0xFF;
+  img[trOfs + 1] = hsum & 0xFF;
+  img[trOfs + 2] = (csum >> 8) & 0xFF;
+  img[trOfs + 3] = csum & 0xFF;
+
+  // Optional V3b OSD slot 0 (10,010 B at 0x1A000)
+  if (withOsd) {
+    for (let i = 0; i < OSD_LOGO_RAW_LEN; i++) {
+      img[OSD_SLOT0_OFFSET + i] = i % 2 === 0 ? 0x5A : 0x00;
+    }
+  }
+
+  return img;
+}
+
+// =========================================================================
+// Mock WebHID HIDDevice implementing exact MS213x firmware behavior
+// =========================================================================
+
+function makeCollections({ numbered = true, report3Len = 4095, splitReport3 = false } = {}) {
+  if (!numbered) {
+    return [
+      {
+        usagePage: 0xFF00,
+        usage: 0x0001,
+        featureReports: [
+          { reportId: 0, items: [{ reportSize: 8, reportCount: 8 }] },
+        ],
+      },
+    ];
+  }
+  const featureReports = [
+    { reportId: 1, items: [{ reportSize: 8, reportCount: 8 }] },
+    { reportId: 2, items: [{ reportSize: 8, reportCount: 63 }] },
+  ];
+  if (report3Len !== null) {
+    if (splitReport3) {
+      featureReports.push({
+        reportId: 3,
+        items: [
+          { reportSize: 8, reportCount: 2048 },
+          { reportSize: 8, reportCount: 2048 },
+        ],
+      });
+    } else {
+      featureReports.push({
+        reportId: 3,
+        items: [{ reportSize: 8, reportCount: report3Len }],
+      });
+    }
+  }
+  return [{ usagePage: 0xFF00, usage: 0x0001, featureReports }];
+}
+
+class MockHidDevice {
+  constructor({
+    vid = MACROSILICON_VID,
+    pid = 0x2133,
+    productName = 'Mock MS2131S',
+    family = ChipFamily.V3,
+    numbered = true,
+    report3Len = 4095,
+    prefixReceiveWithReportId = true,
+    unshiftedReport1 = false,
+    spiGated = false,
+    flashSize = 256 * 1024,
+    initialFlash = null,
+    openCfg = null,
+    openCfg2 = null,
+    failBulkRead = false,
+    failBulkWrite = false,
+    failWrite4 = false,
+    corruptReadbackOffset = null,
+    disconnectOnRecovery = true,
+    disconnectOnColdReset = true,
+    nvsBusyPolls = 1,
+    nvsFlashOk = true,
+    osdStreamBusy = false,
+    osdSdramPolls = 0,
+    failOsdReport3 = false,
+    defaultEdid = null,
+  } = {}) {
+    this.vendorId = vid;
+    this.productId = pid;
+    this.productName = productName;
+    this.family = family;
+    this.opened = false;
+    this.collections = makeCollections({ numbered, report3Len });
+    this.numbered = numbered;
+    this.report3Len = report3Len;
+    this.prefixReceiveWithReportId = prefixReceiveWithReportId;
+    this.unshiftedReport1 = unshiftedReport1;
+    this.failBulkRead = failBulkRead;
+    this.failBulkWrite = failBulkWrite;
+    this.failWrite4 = failWrite4;
+    this.corruptReadbackOffset = corruptReadbackOffset;
+    this.disconnectOnRecovery = disconnectOnRecovery;
+    this.disconnectOnColdReset = disconnectOnColdReset;
+
+    this.flash = new Uint8Array(flashSize);
+    this.flash.fill(0xFF);
+    if (initialFlash) {
+      this.flash.set(initialFlash.subarray(0, Math.min(initialFlash.length, flashSize)), 0);
+    }
+
+    this.xdata = new Uint8Array(0x10000);
+    // Chip ID at 0xFF00
+    this.xdata[0xFF00] = family === ChipFamily.V3 ? 0xC7 : 0xB7;
+    this.xdata[0xFF01] = 0x13;
+    this.xdata[0xFF02] = 0x0A;
+    // InfoBlock at 0x1FC0
+    this.xdata[0x1FC0] = 0x01;
+    this.xdata[0x1FC1] = 26;
+    this.xdata[0x1FC2] = 4;
+    this.xdata[0x1FC3] = 15;
+    // PIN_MUX
+    this.xdata[REG_PIN_MUX] = spiGated ? 0x00 : 0x10;
+
+    this.sfrs = new Uint8Array(256);
+    this.sfrs[SFR_P2] = 0x1C;
+    this.sfrs[SFR_P3] = spiGated ? 0x04 : 0x20;
+    this.sfrs[SFR_SPIM_CFG] = spiGated ? 0x10 : 0xD0;
+    this.sfrs[SFR_SPIM_CMD] = 0x80;
+    this.sfrs[SFR_SPIM_CTRL] = 0x00;
+
+    this.openCfg = openCfg
+      ? {
+          schemaVer: 1,
+          targetId: openCfg.targetId,
+          capFlags: openCfg.capFlags,
+          cfgSource: openCfg.cfgSource ?? 0,
+          fwMajor: openCfg.fwMajor ?? 0,
+          fwMinor: openCfg.fwMinor ?? 7,
+          defaultBody: encodeMscfBody(openCfg.defaultBody || {}),
+          liveBody: encodeMscfBody(openCfg.liveBody || openCfg.defaultBody || {}),
+        }
+      : null;
+    this.openCfg2 = openCfg2 ? { cap2Flags: openCfg2.cap2Flags, fwPatch: openCfg2.fwPatch ?? 0 } : null;
+
+    this.nvs = {
+      busyLeft: 0,
+      busyPollsCfg: nvsBusyPolls,
+      flashOk: nvsFlashOk,
+      hasSaved: false,
+      activeSector: 0,
+      activeSlot: 0xFF,
+      seqLo: 0,
+      lastErr: 0,
+      pendingAction: 0,
+    };
+
+    this.mixer = {
+      capture: 0,
+      monitor: 0,
+      balance: MIXER_DEF_BALANCE,
+      micGain: MIXER_DEF_MIC_GAIN,
+      adcVol: MIXER_DEF_ADC_VOL,
+      hpVol: MIXER_DEF_HP_VOL,
+      micMute: false,
+      hpMute: false,
+      micPlugged: true,
+      codecInited: true,
+      uacOutActive: true,
+    };
+
+    this.defaultEdid = defaultEdid ? new Uint8Array(defaultEdid) : null;
+    if (this.defaultEdid) {
+      this.xdata.set(this.defaultEdid.subarray(0, 256), XRAM_EDID_SHADOW);
+    }
+    this.edidCmdLog = [];
+
+    this.testgen = {
+      mode: 0,
+      force: false,
+      active: false,
+      curFormat: 1,
+    };
+
+    this.osd = {
+      valid: false,
+      armed: false,
+      force: false,
+      streamBusy: osdStreamBusy,
+      sdramPollsLeft: osdSdramPolls,
+      sdramPollsCfg: osdSdramPolls,
+      failReport3: failOsdReport3,
+      expectedLen: 0,
+      remaining: 0,
+      buf: [],
+      reportsSeen: [],
+    };
+
+    this.lastReply = new Uint8Array(8);
+    this.burstBuf = new Uint8Array(4096);
+    this.bulkArm = null;
+    this.txLog = [];
+    this.spiOpcodesSeen = [];
+    this.coldResetCount = 0;
+    this.recoveryEnterCount = 0;
+    this.erasedSectors = [];
+  }
+
+  async open() {
+    this.opened = true;
+  }
+
+  async close() {
+    this.opened = false;
+  }
+
+  _wrapReceive(reportId, payload) {
+    if (this.prefixReceiveWithReportId && reportId !== 0) {
+      const buf = new Uint8Array(payload.length + 1);
+      buf[0] = reportId;
+      buf.set(payload, 1);
+      return new DataView(buf.buffer);
+    }
+    return new DataView(payload.slice().buffer);
+  }
+
+  _spiIsGated() {
+    return (this.sfrs[SFR_SPIM_CFG] & 0xD0) !== 0xD0 || (this.xdata[REG_PIN_MUX] & 0x10) === 0;
+  }
+
+  async sendFeatureReport(reportId, data) {
+    const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+    this.txLog.push({ reportId, data: bytes });
+
+    if (reportId === BULK_REPORT2_ID || reportId === BULK_REPORT_ID) {
+      if (this.osd.armed && this.osd.remaining > 0) {
+        if (reportId === BULK_REPORT_ID && this.osd.failReport3) {
+          throw new Error('Mock OSD Report 3 STALL');
+        }
+        const take = Math.min(bytes.length, this.osd.remaining);
+        for (let i = 0; i < take; i++) this.osd.buf.push(bytes[i]);
+        this.osd.remaining -= take;
+        this.osd.reportsSeen.push({ reportId, len: take });
+        if (this.osd.remaining === 0) this.osd.armed = false;
+        return;
+      }
+    }
+
+    if (reportId === BULK_REPORT_ID) {
+      if (this.failBulkWrite) {
+        throw new Error('Mock bulk write failure');
+      }
+      if (!this.bulkArm) {
+        throw new Error('Report 3 write without 0xE7 arm');
+      }
+      const { offset, len } = this.bulkArm;
+      this.bulkArm = null;
+      for (let i = 0; i < len; i++) {
+        this.flash[offset + i] &= bytes[i];
+      }
+      return;
+    }
+
+    const op = bytes[0];
+    const reply = new Uint8Array(8);
+
+    if (
+      op === OP_FLASH_SIZE ||
+      op === OP_READ_FLASH_8 ||
+      op === OP_READ_FLASH_BURST ||
+      op === OP_BULK_FLASH_ARM
+    ) {
+      this.spiOpcodesSeen.push(op);
+      if (this._spiIsGated()) {
+        throw new Error(`Simulated MS2130S EP0 hang on SPI opcode 0x${op.toString(16)}`);
+      }
+    }
+
+    switch (op) {
+      case OP_READ_DATA: {
+        const addr = (bytes[1] << 8) | bytes[2];
+        reply[0] = OP_READ_DATA;
+        reply[1] = bytes[1];
+        reply[2] = bytes[2];
+        for (let i = 0; i < 4; i++) {
+          reply[3 + i] = this.xdata[(addr + i) & 0xFFFF];
+        }
+        break;
+      }
+      case OP_WRITE_DATA: {
+        const addr = (bytes[1] << 8) | bytes[2];
+        if (addr === 0xDDFF && bytes[3] === 0x5A) {
+          return;
+        }
+        this.xdata[addr] = bytes[3];
+        return;
+      }
+      case OP_READ_SFR: {
+        reply[0] = OP_READ_SFR;
+        reply[1] = bytes[1];
+        reply[2] = this.sfrs[bytes[1]];
+        break;
+      }
+      case OP_WRITE_SFR: {
+        this.sfrs[bytes[1]] = bytes[2];
+        return;
+      }
+      case OP_FLASH_SIZE: {
+        const sz = this.flash.length;
+        if (this.family === ChipFamily.V3) {
+          reply[0] = OP_FLASH_SIZE;
+          reply[1] = (sz >>> 24) & 0xFF;
+          reply[2] = (sz >>> 16) & 0xFF;
+          reply[3] = (sz >>> 8) & 0xFF;
+          reply[4] = sz & 0xFF;
+        } else {
+          reply[0] = OP_FLASH_SIZE;
+          reply[1] = OP_FLASH_SIZE;
+          reply[2] = (sz >>> 24) & 0xFF;
+          reply[3] = (sz >>> 16) & 0xFF;
+          reply[4] = (sz >>> 8) & 0xFF;
+          reply[5] = sz & 0xFF;
+        }
+        break;
+      }
+      case OP_READ_FLASH_8: {
+        const ofs = (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
+        for (let i = 0; i < 8; i++) {
+          let val = this.flash[ofs + i] ?? 0xFF;
+          if (this.corruptReadbackOffset !== null && ofs + i === this.corruptReadbackOffset) {
+            val ^= 0xFF;
+          }
+          reply[i] = val;
+        }
+        break;
+      }
+      case OP_READ_FLASH_BURST: {
+        if (bytes[1] === 0x01) {
+          const ofs = (bytes[2] << 16) | (bytes[3] << 8) | bytes[4];
+          const len = (bytes[5] << 8) | bytes[6];
+          for (let i = 0; i < len; i++) {
+            let val = this.flash[ofs + i] ?? 0xFF;
+            if (this.corruptReadbackOffset !== null && ofs + i === this.corruptReadbackOffset) {
+              val ^= 0xFF;
+            }
+            this.burstBuf[i] = val;
+          }
+          reply.set(bytes);
+        } else {
+          const drainOfs = (bytes[5] << 8) | bytes[6];
+          reply.set(this.burstBuf.subarray(drainOfs, drainOfs + 8));
+        }
+        break;
+      }
+      case OP_BULK_FLASH_ARM: {
+        const ofs = ((bytes[1] << 24) | (bytes[2] << 16) | (bytes[3] << 8) | bytes[4]) >>> 0;
+        const len = (bytes[5] << 8) | bytes[6];
+        this.bulkArm = { offset: ofs, len };
+        return;
+      }
+      case OP_ERASE_PENDING_GET: {
+        this.bulkArm = null;
+        reply[0] = OP_ERASE_PENDING_GET;
+        reply[1] = OP_ERASE_PENDING_GET;
+        reply[2] = 0;
+        break;
+      }
+      case OP_ERASE_SECTOR: {
+        const ofs = ((bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) & ~0xFFF;
+        this.erasedSectors.push(ofs);
+        this.flash.fill(0xFF, ofs, Math.min(ofs + SECTOR_SIZE, this.flash.length));
+        return;
+      }
+      case OP_WRITE_FLASH_4: {
+        if (this.failWrite4) {
+          // Simulate silent failure leaving flash unchanged (or partial)
+          return;
+        }
+        const ofs = (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
+        for (let i = 0; i < 4; i++) {
+          this.flash[ofs + i] &= bytes[4 + i];
+        }
+        return;
+      }
+      case OP_WRITE_FLASH_1: {
+        const ofs = (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
+        this.flash[ofs] &= bytes[4];
+        return;
+      }
+      case OP_HID_ONLY_SET: {
+        const isCold =
+          bytes[0] === COLD_RESET_MAGIC[0] &&
+          bytes[1] === COLD_RESET_MAGIC[1] &&
+          bytes[2] === COLD_RESET_MAGIC[2] &&
+          bytes[3] === COLD_RESET_MAGIC[3];
+        if (isCold) {
+          this.coldResetCount++;
+          if (this.disconnectOnColdReset) {
+            throw new Error('USB device disconnected during cold reset');
+          }
+          return;
+        }
+        if (bytes[1] === 0x01) {
+          this.recoveryEnterCount++;
+          if (this.disconnectOnRecovery) {
+            throw new Error('USB device disconnected for recovery re-enumeration');
+          }
+        }
+        return;
+      }
+      case OP_OPEN_CFG: {
+        this._handleOpenCfg(bytes, reply);
+        break;
+      }
+      default:
+        reply.set(bytes);
+    }
+
+    this.lastReply = reply;
+  }
+
+  _handleOpenCfg(req, reply) {
+    if (!this.openCfg) {
+      // Stock firmware echoes command unchanged
+      reply.set(req);
+      return;
+    }
+    const sub = req[1];
+    reply[0] = OP_OPEN_CFG;
+    reply[1] = sub | OPEN_CFG_ACK_MASK;
+
+    switch (sub) {
+      case OPEN_CFG_SUB_GET_INFO:
+        reply[2] = this.openCfg.schemaVer;
+        reply[3] = this.openCfg.targetId;
+        reply[4] = this.openCfg.capFlags;
+        reply[5] = this.openCfg.cfgSource;
+        reply[6] = this.openCfg.fwMajor;
+        reply[7] = this.openCfg.fwMinor;
+        break;
+      case OPEN_CFG_SUB_GET_INFO2:
+        if (!this.openCfg2) {
+          reply[7] = 1; // CFG_ERR_BAD_KEY
+        } else {
+          reply[2] = this.openCfg2.cap2Flags;
+          reply[3] = this.openCfg2.fwPatch;
+          reply[7] = 0;
+        }
+        break;
+      case OPEN_CFG_SUB_GET_LIVE:
+      case OPEN_CFG_SUB_GET_DEFAULT: {
+        const ofs = req[2];
+        const src = sub === OPEN_CFG_SUB_GET_LIVE ? this.openCfg.liveBody : this.openCfg.defaultBody;
+        reply[2] = ofs;
+        reply.set(src.subarray(ofs, ofs + 4), 3);
+        reply[7] = 0;
+        break;
+      }
+      case OPEN_CFG_SUB_SET_KEY: {
+        const keyId = req[2];
+        const val = req[3];
+        reply[2] = keyId;
+        if (this.openCfg.cfgSource === 3) {
+          reply[7] = 4; // recovery
+          return;
+        }
+        this.openCfg.liveBody[keyId] = val;
+        this.openCfg.cfgSource = 1; // ram_override
+        reply[3] = val;
+        reply[7] = 0;
+        break;
+      }
+      case OPEN_CFG_SUB_RESET_RAM:
+        if (this.openCfg.cfgSource === 3) {
+          reply[7] = 4;
+          return;
+        }
+        this.openCfg.liveBody.set(this.openCfg.defaultBody);
+        this.openCfg.cfgSource = 0;
+        reply[7] = 0;
+        break;
+      case OPEN_CFG_SUB_EDID_CMD: {
+        const act = req[2];
+        const ticks = req[3];
+        reply[2] = act;
+        reply[3] = ticks;
+        if (this.openCfg.cfgSource === 3) {
+          reply[7] = 4;
+          return;
+        }
+        this.edidCmdLog.push({ action: act, ticks });
+        if (act === 1) {
+          this.xdata.set(this.xdata.subarray(XRAM_EDID_STAGE, XRAM_EDID_STAGE + 256), XRAM_EDID_SHADOW);
+        } else if (act === 0 && this.defaultEdid) {
+          this.xdata.set(this.defaultEdid.subarray(0, 256), XRAM_EDID_SHADOW);
+        }
+        reply[7] = 0;
+        break;
+      }
+      case OPEN_CFG_SUB_MIXER_GET: {
+        const page = req[2];
+        reply[2] = page;
+        if (page === 0) {
+          reply[3] = this.mixer.capture;
+          reply[4] = this.mixer.monitor;
+          reply[5] = this.mixer.balance;
+          reply[6] =
+            (this.mixer.micMute ? MIXER_FLAG_MIC_MUTE : 0) |
+            (this.mixer.hpMute ? MIXER_FLAG_HP_MUTE : 0) |
+            (this.mixer.micPlugged ? MIXER_FLAG_MIC_PLUGGED : 0) |
+            (this.mixer.codecInited ? MIXER_FLAG_CODEC_INITED : 0) |
+            (this.mixer.uacOutActive ? MIXER_FLAG_UAC_OUT_ACTIVE : 0);
+        } else {
+          reply[3] = this.mixer.micGain;
+          reply[4] = this.mixer.adcVol;
+          reply[5] = this.mixer.hpVol;
+          reply[6] = 0;
+        }
+        reply[7] = 0;
+        break;
+      }
+      case OPEN_CFG_SUB_MIXER_SET: {
+        const paramId = req[2];
+        const val = req[3];
+        reply[2] = paramId;
+        reply[3] = val;
+        if (this.openCfg.cfgSource === 3) {
+          reply[7] = 4;
+          return;
+        }
+        switch (paramId) {
+          case MixerParam.CAPTURE: this.mixer.capture = val; break;
+          case MixerParam.MONITOR: this.mixer.monitor = val; break;
+          case MixerParam.BALANCE: this.mixer.balance = val; break;
+          case MixerParam.MIC_GAIN: this.mixer.micGain = val; break;
+          case MixerParam.MIC_MUTE: this.mixer.micMute = val !== 0; break;
+          case MixerParam.ADC_VOL: this.mixer.adcVol = val; break;
+          case MixerParam.HP_VOL: this.mixer.hpVol = val; break;
+          case MixerParam.HP_MUTE: this.mixer.hpMute = val !== 0; break;
+          case MixerParam.RESET:
+            this.mixer.capture = 0;
+            this.mixer.monitor = 0;
+            this.mixer.balance = MIXER_DEF_BALANCE;
+            this.mixer.micGain = MIXER_DEF_MIC_GAIN;
+            this.mixer.adcVol = MIXER_DEF_ADC_VOL;
+            this.mixer.hpVol = MIXER_DEF_HP_VOL;
+            this.mixer.micMute = false;
+            this.mixer.hpMute = false;
+            break;
+          default:
+            reply[7] = 1;
+            return;
+        }
+        reply[7] = 0;
+        break;
+      }
+      case OPEN_CFG_SUB_TESTGEN: {
+        const act = req[2];
+        if (act === 1) {
+          if (this.openCfg.cfgSource === 3) {
+            reply[7] = 4;
+            return;
+          }
+          this.testgen.mode = req[3];
+          this.testgen.force = (req[4] & 0x01) !== 0 && req[3] !== 0;
+          this.testgen.active = req[3] !== 0;
+        }
+        reply[2] = this.testgen.mode;
+        reply[3] = this.testgen.force ? 0x01 : 0x00;
+        reply[4] = this.testgen.active ? 1 : 0;
+        reply[5] = this.testgen.curFormat;
+        reply[7] = 0;
+        break;
+      }
+      case OPEN_CFG_SUB_OSD_CMD: {
+        const act = req[2];
+        if (act === 1) {
+          this.osd.expectedLen = (req[3] << 8) | req[4];
+          this.osd.remaining = this.osd.expectedLen;
+          this.osd.armed = true;
+          this.osd.buf = [];
+          this.osd.reportsSeen = [];
+          this.osd.sdramPollsLeft = this.osd.sdramPollsCfg;
+        } else if (act === 2) {
+          this.osd.armed = false;
+          this.osd.valid = true;
+          this.osd.force = (req[3] & 0x01) !== 0;
+        } else if (act === 3) {
+          this.osd.armed = false;
+          this.osd.valid = false;
+          this.osd.force = false;
+          this.osd.remaining = 0;
+          this.osd.buf = [];
+        } else if (act === 0 && this.osd.sdramPollsLeft > 0) {
+          this.osd.sdramPollsLeft--;
+        }
+        const sdramReady = this.osd.sdramPollsLeft === 0;
+        reply[2] =
+          (this.osd.valid ? 0x01 : 0) |
+          (this.osd.armed ? 0x02 : 0) |
+          (this.osd.force ? 0x04 : 0) |
+          (this.osd.streamBusy ? 0x08 : 0) |
+          (sdramReady ? 0x10 : 0);
+        reply[3] = (this.osd.remaining >> 8) & 0xFF;
+        reply[4] = this.osd.remaining & 0xFF;
+        reply[7] = 0;
+        break;
+      }
+      case OPEN_CFG_SUB_NVS_CMD: {
+        const act = req[2];
+        if (act === 0) {
+          if (this.nvs.busyLeft > 0) {
+            this.nvs.busyLeft--;
+            if (this.nvs.busyLeft === 0) {
+              if (this.nvs.pendingAction === 1) {
+                this.nvs.hasSaved = true;
+                this.nvs.activeSlot = this.nvs.activeSlot === 0xFF ? 0 : (this.nvs.activeSlot + 1) & 0x7F;
+                this.nvs.seqLo = (this.nvs.seqLo + 1) & 0xFF;
+                this.openCfg.cfgSource = 4;
+              } else if (this.nvs.pendingAction === 2) {
+                this.nvs.hasSaved = false;
+                this.nvs.activeSlot = 0xFF;
+                this.openCfg.liveBody.set(this.openCfg.defaultBody);
+                this.openCfg.cfgSource = 0;
+              }
+              this.nvs.pendingAction = 0;
+            }
+          }
+          reply[2] = this.nvs.busyLeft > 0 ? 2 : 0;
+          reply[3] = this.nvs.lastErr;
+          reply[4] =
+            (this.nvs.hasSaved ? 1 : 0) |
+            (this.nvs.flashOk ? 2 : 0) |
+            (this.nvs.activeSector ? 4 : 0);
+          reply[5] = this.nvs.activeSlot;
+          reply[6] = this.nvs.seqLo;
+          reply[7] = 0;
+        } else {
+          if (!this.nvs.flashOk) {
+            reply[2] = 0;
+            reply[3] = 2; // flash_size
+            reply[7] = 3; // unsupported
+            return;
+          }
+          this.nvs.pendingAction = act;
+          this.nvs.busyLeft = this.nvs.busyPollsCfg;
+          this.nvs.lastErr = 0;
+          reply[2] = 1; // pending
+          reply[3] = 0;
+          reply[4] = (this.nvs.hasSaved ? 1 : 0) | (this.nvs.flashOk ? 2 : 0);
+          reply[5] = this.nvs.activeSlot;
+          reply[6] = this.nvs.seqLo;
+          reply[7] = 0;
+        }
+        break;
+      }
+      default:
+        reply[7] = 1;
+    }
+  }
+
+  async receiveFeatureReport(reportId) {
+    if (reportId === BULK_REPORT_ID) {
+      if (this.failBulkRead) {
+        throw new Error('Mock bulk read failure');
+      }
+      if (!this.bulkArm) {
+        throw new Error('Report 3 read without 0xE7 arm');
+      }
+      const { offset, len } = this.bulkArm;
+      this.bulkArm = null;
+      const out = new Uint8Array(this.report3Len);
+      out.fill(0xFF);
+      for (let i = 0; i < len; i++) {
+        let val = this.flash[offset + i] ?? 0xFF;
+        if (this.corruptReadbackOffset !== null && offset + i === this.corruptReadbackOffset) {
+          val ^= 0xFF;
+        }
+        out[i] = val;
+      }
+      return this._wrapReceive(BULK_REPORT_ID, out);
+    }
+
+    // Atomic 0xE7 (len=8) + GET_REPORT(1) for unshifted V2 recovery
+    if (this.unshiftedReport1 && this.bulkArm && this.bulkArm.len === 8) {
+      const { offset } = this.bulkArm;
+      this.bulkArm = null;
+      const out = new Uint8Array(8);
+      for (let i = 0; i < 8; i++) {
+        out[i] = this.flash[offset + i] ?? 0xFF;
+      }
+      return this._wrapReceive(reportId, out);
+    }
+
+    if (this.unshiftedReport1 && reportId === 1) {
+      // Stock non-S V2 recovery overwrites cmd_buf[0] with 0x01 without shifting:
+      // logical payload[1..7] sit at wire[1..7] (so after stripping reportId 0x01, rx[0..6] = reply[1..7])
+      const unshifted = new Uint8Array(8);
+      unshifted.set(this.lastReply.subarray(1, 8), 0);
+      unshifted[7] = 0xAA;
+      return this._wrapReceive(1, unshifted);
+    }
+
+    return this._wrapReceive(reportId, this.lastReply);
+  }
+}
+
+// =========================================================================
+// 1. Protocol & Safety Guard Tests (proto.js)
+// =========================================================================
+
+test('proto: Report 0 refused on S-series and recovery PIDs, banned opcodes rejected', () => {
+  const rd = encodeReadData(0xFF00);
+  for (const pid of [0x2132, 0x2133, 0x0001]) {
+    assert.throws(
+      () => validateReadOnlyReport(0x00, rd, MACROSILICON_VID, pid, Framing.UNNUMBERED_REPORT0),
+      /Refusing Report ID 0/
+    );
+  }
+
+  // Banned chip-erase opcodes 0xFE and 0xFF must always be rejected
+  for (const banned of [OP_ERASE_CHIP, OP_ERASE_DEFER]) {
+    const pkt = new Uint8Array([banned, 0, 0, 0, 0, 0, 0, 0]);
+    assert.throws(
+      () => validateFlashReport(0x01, pkt, MACROSILICON_VID, 0x0001, Framing.NUMBERED_REPORT1, ChipFamily.V3),
+      /Permanently banned chip-erase/
+    );
+    assert.throws(
+      () => validateReadOnlyReport(0x01, pkt, MACROSILICON_VID, 0x2133, Framing.NUMBERED_REPORT1),
+      /Forbidden read-only opcode/
+    );
+  }
+
+  // writeFlash4 uses exact opcode 0x34 (NOT 0xFF!)
+  const wf4 = encodeWriteFlash4(0x001234, new Uint8Array([0xDE, 0xAD, 0xBE, 0xEF]));
+  assert.deepEqual(Array.from(wf4), [0x34, 0x00, 0x12, 0x34, 0xDE, 0xAD, 0xBE, 0xEF]);
+  validateFlashReport(0x01, wf4, MACROSILICON_VID, 0x0001, Framing.NUMBERED_REPORT1, ChipFamily.V3);
+
+  // writeFlash1 uses 0xF6, eraseSector aligns to 4 KiB and uses 0xFB
+  const wf1 = encodeWriteFlash1(0x000055, 0x42);
+  assert.deepEqual(Array.from(wf1), [0xF6, 0x00, 0x00, 0x55, 0x42, 0, 0, 0]);
+  const er = encodeEraseSector(0x001234);
+  assert.deepEqual(Array.from(er), [0xFB, 0x00, 0x10, 0x00, 0, 0, 0, 0]);
+
+  // IDATA write (< 0x0100) forbidden
+  assert.throws(() => encodeWriteData(0x0033, 1), /IDATA/);
+  assert.throws(
+    () => validateFlashReport(0x01, new Uint8Array([OP_WRITE_DATA, 0x00, 0x33, 1, 0, 0, 0, 0]), MACROSILICON_VID, 0x0001, Framing.NUMBERED_REPORT1),
+    /Forbidden IDATA write/
+  );
+
+  // SFR whitelists: 0xFD is readable on V3 only, NEVER writable; 0xFF NEVER readable/writable
+  assert.equal(isSfrReadable(ChipFamily.V3, 0xFD), true);
+  assert.equal(isSfrReadable(ChipFamily.V2, 0xFD), false);
+  assert.equal(isSfrWritable(ChipFamily.V3, 0xFD), false);
+  assert.equal(isSfrReadable(ChipFamily.V3, 0xFF), false);
+  assert.equal(isSfrWritable(ChipFamily.V3, 0xFF), false);
+  assert.throws(() => encodeWriteSfr(0xFD, 0, ChipFamily.V3), /Unwritable SFR/);
+  assert.throws(() => encodeWriteSfr(0xFA, 0, ChipFamily.V2), /Unwritable SFR/);
+
+  // 0xE7 mem_sel != 0 rejected, and 0xE7 rejected in xfer8
+  const badSdram = new Uint8Array([OP_BULK_FLASH_ARM, 0, 0, 0, 0, 0x00, 0x10, 0x01]);
+  assert.throws(
+    () => validateReadOnlyReport(0x01, badSdram, MACROSILICON_VID, 0x2133, Framing.NUMBERED_REPORT1),
+    /Forbidden 0xE7 mem_sel/
+  );
+  const armOk = encodeBulkFlashArm(0, 4095);
+  assert.throws(
+    () => validateXfer8Report(0x01, armOk, MACROSILICON_VID, 0x2133, Framing.NUMBERED_REPORT1),
+    /0xE7 bulk arm is disallowed in xfer8/
+  );
+
+  // Cold reset forbidden on Report 0
+  assert.throws(
+    () => validateFlashReport(0x00, encodeColdReset(), MACROSILICON_VID, 0x2130, Framing.UNNUMBERED_REPORT0, ChipFamily.V2),
+    /Forbidden atomic cold reset/
+  );
+});
+
+test('proto: CRC-16/CCITT-FALSE, xdataReadStride, decodeFlashSizeCompat, MSCF body', () => {
+  // Standard CRC-16/CCITT-FALSE check value for "123456789" is 0x29B1
+  const vec = new TextEncoder().encode('123456789');
+  assert.equal(crc16CcittFalse(vec), 0x29B1);
+
+  assert.equal(xdataReadStride(ChipFamily.V2, 0xF300), 1);
+  assert.equal(xdataReadStride(ChipFamily.V2, 0xF810), 1);
+  assert.equal(xdataReadStride(ChipFamily.V3, 0xF810), 4);
+  assert.equal(xdataReadStride(ChipFamily.V3, 0xFE10), 1);
+  assert.equal(xdataReadStride(ChipFamily.V2, 0xE09C), 4);
+  assert.equal(xdataReadStride(ChipFamily.V2, 0xE09D), 1);
+
+  // V3 0xF4 reply: [0xF4, sz3, sz2, sz1, sz0, ...]
+  assert.equal(
+    decodeFlashSizeCompat(ChipFamily.V3, false, new Uint8Array([0xF4, 0x00, 0x04, 0x00, 0x00, 0, 0, 0])),
+    256 * 1024
+  );
+  // V2 0xF4 reply: [0xF4, 0xF4, sz3, sz2, sz1, sz0, ...]
+  assert.equal(
+    decodeFlashSizeCompat(ChipFamily.V2, false, new Uint8Array([0x00, 0xF4, 0x00, 0x02, 0x00, 0x00, 0, 0])),
+    128 * 1024
+  );
+
+  // MSCF body roundtrip with serial override
+  const bodyBytes = encodeMscfBody({
+    nosig_mode: 1,
+    raw_bypass_mode: 2,
+    sharpness: 1,
+    mjpeg_q_default: 3,
+    mjpeg_vehc_mode: 1,
+    spdif_out_mode: 1,
+    edid_mode: 1,
+    pu_brightness: 45,
+    pu_contrast: 55,
+    pu_hue: 50,
+    pu_saturation: 60,
+    serial_override: '20260415',
+    aspect_mode: 1,
+    deinterlace: 1,
+  });
+  const decoded = decodeMscfBody(bodyBytes);
+  assert.equal(decoded.nosig_mode, 1);
+  assert.equal(decoded.raw_bypass_mode, 2);
+  assert.equal(decoded.serial_override, '20260415');
+  assert.equal(decoded.aspect_mode, 1);
+  assert.equal(decoded.deinterlace, 1);
+});
+
+// =========================================================================
+// 2. Container & MSCF Image Validation Tests (image.js)
+// =========================================================================
+
+test('image: validates V2, V3a, V3b+OSD, byte 0x0B hsum16, V3 mirror, MSCF CRC, and target match', async () => {
+  // V2 image with non-zero byte 0x0B to verify 0x0B is included in hsum16!
+  const v2Mscf = buildMscfBlob({
+    targetId: TARGET_MS2130,
+    capFlags: CAP_UVC_XU | CAP_FLASH_SAVE | CAP_ASPECT_MODE,
+  });
+  const v2Img = buildSyntheticImage({ v3: false, codeLen: 0x3800, hdrReservedB: 0x5A, mscf: v2Mscf });
+  const v2Info = await validateFlashImage(v2Img);
+  assert.equal(v2Info.family, ChipFamily.V2);
+  assert.equal(v2Info.containerKind, ContainerKind.V2_FLAT);
+  assert.equal(v2Info.mscf.targetId, TARGET_MS2130);
+  assert.equal(v2Info.mscf.crcOk, true);
+
+  // Flipping byte 0x0B MUST break hsum16!
+  const v2BadB = v2Img.slice();
+  v2BadB[0x0B] ^= 0x01;
+  await assert.rejects(() => validateFlashImage(v2BadB), /Corrupt firmware checksum/);
+
+  // Changing build stamp 0x0C..0x0F MUST NOT break hsum16!
+  const v2NewStamp = v2Img.slice();
+  v2NewStamp[0x0C] = 0x20;
+  v2NewStamp[0x0D] = 0x26;
+  const v2StampInfo = await validateFlashImage(v2NewStamp);
+  assert.equal(v2StampInfo.headerSum, v2Info.headerSum);
+
+  // V3a (98,356 B) and V3b+OSD (116,736 B)
+  const v3Mscf = buildMscfBlob({
+    targetId: TARGET_MS2131S,
+    capFlags: CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_UVC_XU | CAP_FLASH_SAVE | CAP_S_SERIES | CAP_OSD,
+  });
+  const v3aImg = buildSyntheticImage({ v3: true, withOsd: false, mscf: v3Mscf });
+  assert.equal(v3aImg.length, V3_TRAILER_END);
+  const v3aInfo = await validateFlashImage(v3aImg);
+  assert.equal(v3aInfo.containerKind, ContainerKind.V3_BANKED);
+  assert.equal(v3aInfo.hasOsd, false);
+
+  const v3bImg = buildSyntheticImage({ v3: true, withOsd: true, mscf: v3Mscf });
+  assert.equal(v3bImg.length, OSD_SLOT0_PADDED_END);
+  const v3bInfo = await validateFlashImage(v3bImg);
+  assert.equal(v3bInfo.containerKind, ContainerKind.V3B_BANKED_OSD);
+  assert.equal(v3bInfo.hasOsd, true);
+
+  // Break V3 mirror (recomputing csum16 so mirror check specifically catches it)
+  const v3BadMirror = v3aImg.slice();
+  v3BadMirror[HEADER_LEN + V3_BANK0_MIRROR_DST + 5] ^= 0xFF;
+  const newCsum = sum16(v3BadMirror, HEADER_LEN, HEADER_LEN + V3_BANKED_CODE_LEN);
+  v3BadMirror[HEADER_LEN + V3_BANKED_CODE_LEN + 2] = (newCsum >> 8) & 0xFF;
+  v3BadMirror[HEADER_LEN + V3_BANKED_CODE_LEN + 3] = newCsum & 0xFF;
+  await assert.rejects(() => validateFlashImage(v3BadMirror), /V3 banked mirror mismatch/);
+
+  // Corrupt MSCF CRC (recomputing container csum16)
+  const v3BadCrc = v3aImg.slice();
+  v3BadCrc[HEADER_LEN + 0x0200 + 47] ^= 0x01;
+  const newCsum2 = sum16(v3BadCrc, HEADER_LEN, HEADER_LEN + V3_BANKED_CODE_LEN);
+  v3BadCrc[HEADER_LEN + V3_BANKED_CODE_LEN + 2] = (newCsum2 >> 8) & 0xFF;
+  v3BadCrc[HEADER_LEN + V3_BANKED_CODE_LEN + 3] = newCsum2 & 0xFF;
+  await assert.rejects(() => validateFlashImage(v3BadCrc), /MSCF CRC-16 mismatch/);
+
+  // Strict chip-match guard: family mismatch is unoverridable; target mismatch refused
+  const chipV2 = { vid: 0x345F, pid: 0x2130, family: ChipFamily.V2, chipId: { primaryHex: 'B7 13 0A' }, openCfg: null };
+  const chipV3_30s = { vid: 0x345F, pid: 0x2132, family: ChipFamily.V3, chipId: { primaryHex: 'C7 13 0A' }, openCfg: { targetId: TARGET_MS2130S } };
+  const chipV3_31s = { vid: 0x345F, pid: 0x2133, family: ChipFamily.V3, chipId: { primaryHex: 'C7 13 0A' }, openCfg: { targetId: TARGET_MS2131S } };
+
+  assert.throws(() => checkTargetIdMatch(v3bInfo, chipV2, true), /Silicon family mismatch/);
+  assert.throws(() => checkTargetIdMatch(v3bInfo, chipV3_30s, false), /Target chip mismatch/);
+  assert.equal(checkTargetIdMatch(v3bInfo, chipV3_31s, false).ok, true);
+
+  // Full flash dump serial extraction (V2 0x0FC40, V3 0x18040)
+  const v2Dump = new Uint8Array(128 * 1024);
+  v2Dump.fill(0xFF);
+  v2Dump.set(v2Img, 0);
+  v2Dump.set([2, 0, 2, 1, 0, 6, 2, 3], FLASH_SERIAL_OFFSET_V2);
+  const v2Rep = await parseImage(v2Dump);
+  assert.equal(v2Rep.flashSerial.serial, '20210623');
+  assert.equal(v2Rep.flashSerial.offset, FLASH_SERIAL_OFFSET_V2);
+
+  const v3Dump = new Uint8Array(256 * 1024);
+  v3Dump.fill(0xFF);
+  v3Dump.set(v3bImg, 0);
+  v3Dump.set([9, 8, 7, 6, 5, 4, 3, 2], FLASH_SERIAL_OFFSET_V3);
+  const v3Rep = await parseImage(v3Dump);
+  assert.equal(v3Rep.flashSerial.serial, '98765432');
+  assert.equal(v3Rep.osdSlots.length, 1);
+});
+
+test('image: cross-checks real built build/artifacts/*.bin if present', async () => {
+  const artDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../build/artifacts');
+  if (!fs.existsSync(artDir)) return;
+  const bins = fs.readdirSync(artDir).filter((f) => f.endsWith('.bin'));
+  for (const name of bins) {
+    const bytes = fs.readFileSync(path.join(artDir, name));
+    const info = await validateFlashImage(bytes);
+    assert.ok(info.mscf, `${name} should contain valid MSCF`);
+    assert.equal(info.mscf.crcOk, true, `${name} MSCF CRC should pass`);
+  }
+});
+
+// =========================================================================
+// 3. WebHID Framing, DataView Quirks, & SPI Wedge Guard Tests (webhid.js)
+// =========================================================================
+
+test('webhid: collection framing detection and Report 0 S-series refusal', () => {
+  const v2Alt = {
+    vendorId: 0x345F,
+    productId: 0x2130,
+    collections: makeCollections({ numbered: false }),
+  };
+  const d0 = inspectDeviceCollections(v2Alt);
+  assert.equal(d0.framing, Framing.UNNUMBERED_REPORT0);
+  assert.equal(d0.hasBulkReport3, false);
+
+  // Report 0 on S-series / 345f:0001 MUST throw
+  for (const pid of [0x2132, 0x2133, 0x0001]) {
+    assert.throws(
+      () => inspectDeviceCollections({ vendorId: 0x345F, productId: pid, collections: makeCollections({ numbered: false }) }),
+      /Refusing unnumbered Report 0/
+    );
+  }
+
+  // Numbered Report 1 + 4095 B Report 3
+  const v3_4095 = inspectDeviceCollections({
+    vendorId: 0x345F,
+    productId: 0x2133,
+    collections: makeCollections({ numbered: true, report3Len: 4095 }),
+  });
+  assert.equal(v3_4095.framing, Framing.NUMBERED_REPORT1);
+  assert.equal(v3_4095.hasReport2, true);
+  assert.equal(v3_4095.hasBulkReport3, true);
+  assert.equal(v3_4095.report3PayloadLen, 4095);
+
+  // Split 2048 + 2048 = 4096 B Report 3 (Windows vendor S-series descriptor)
+  const v3_4096 = inspectDeviceCollections({
+    vendorId: 0x345F,
+    productId: 0x2132,
+    collections: makeCollections({ numbered: true, report3Len: 4096, splitReport3: true }),
+  });
+  assert.equal(v3_4096.hasBulkReport3, true);
+  assert.equal(v3_4096.report3PayloadLen, 4096);
+});
+
+test('webhid: cross-OS receiveFeatureReport DataView length quirk normalization', () => {
+  // Prefixed (9 B with leading reportId=1) -> strip byte 0
+  const prefixed = new DataView(new Uint8Array([0x01, 0xB5, 0xFF, 0x00, 0xC7, 0x13, 0x0A, 0x00, 0x00]).buffer);
+  assert.deepEqual(
+    Array.from(extractFeaturePayload(prefixed, 1, 8)),
+    [0xB5, 0xFF, 0x00, 0xC7, 0x13, 0x0A, 0x00, 0x00]
+  );
+
+  // Unprefixed (8 B where byte 0 ALSO happens to be 0x01!) -> MUST NOT strip!
+  const unprefixedStartsWith1 = new DataView(new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]).buffer);
+  assert.deepEqual(
+    Array.from(extractFeaturePayload(unprefixedStartsWith1, 1, 8)),
+    [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+  );
+
+  // Unnumbered Report 0 (8 B)
+  const rep0 = new DataView(new Uint8Array([0x00, 0xF4, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00]).buffer);
+  assert.deepEqual(
+    Array.from(extractFeaturePayload(rep0, 0, 8)),
+    [0x00, 0xF4, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00]
+  );
+
+  // Short transfer rejected
+  const shortDv = new DataView(new Uint8Array([0x01, 0xB5, 0xFF]).buffer);
+  assert.throws(() => extractFeaturePayload(shortDv, 1, 8), /Short or misaligned/);
+});
+
+test('webhid: stock MS2130S SPI wedge preflight guard blocks SPI opcodes before transmit', async () => {
+  const gatedMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2132,
+    family: ChipFamily.V3,
+    spiGated: true, // PIN_MUX=0x00, SPIM_CFG=0x10
+  });
+  const dev = await Ms213xDevice.openAndProbe(gatedMock);
+  assert.equal(dev.info.family, ChipFamily.V3);
+  assert.equal(dev.info.pinMux, 0x00);
+  assert.equal(dev.info.spimCfg, 0x10);
+
+  await assert.rejects(() => dev.flashSize(), /SPI flash gated/);
+  await assert.rejects(() => dev.readFlash8(0), /SPI flash gated/);
+  await assert.rejects(() => backupFlash(dev), /SPI flash gated/);
+
+  // Zero SPI opcodes may ever reach the device when gated!
+  assert.equal(gatedMock.spiOpcodesSeen.length, 0);
+});
+
+test('webhid: stock non-S V2 345f:0001 unshifted Report 1 uses 0xE7+Report1 (never 0xF5/0xF7)', async () => {
+  const v2Img = buildSyntheticImage({ v3: false, codeLen: 0x0200 });
+  const mock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x0001,
+    family: ChipFamily.V2,
+    numbered: true,
+    report3Len: null,
+    unshiftedReport1: true,
+    flashSize: 16 * 1024,
+    initialFlash: v2Img,
+  });
+  const dev = await Ms213xDevice.openAndProbe(mock);
+  assert.equal(dev.info.unshiftedReport1, true);
+  assert.equal(dev.info.family, ChipFamily.V2);
+
+  const bkp = await backupFlash(dev, { scope: 'image' });
+  assert.equal(bkp.method, FlashReadMethod.UNSHIFTED_E7_REPORT1);
+  assert.equal(bkp.sha256, await sha256Hex(v2Img));
+  assert.equal(mock.spiOpcodesSeen.includes(OP_READ_FLASH_8), false);
+  assert.equal(mock.spiOpcodesSeen.includes(OP_READ_FLASH_BURST), false);
+});
+
+// =========================================================================
+// 4. End-to-End Mock Device Backup + Recovery + Flash + Verify + Config Flows
+// =========================================================================
+
+test('flasher: full V3b MS2131S backup -> recovery -> flash -> SHA-256 verify -> cold reset', async () => {
+  const v3Caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_UVC_XU | CAP_FLASH_SAVE | CAP_S_SERIES | CAP_OSD;
+  const oldImg = buildSyntheticImage({
+    v3: true,
+    withOsd: false,
+    mscf: buildMscfBlob({ targetId: TARGET_MS2131S, capFlags: v3Caps, fwVer: [0, 6, 0] }),
+  });
+  const newImg = buildSyntheticImage({
+    v3: true,
+    withOsd: true,
+    mscf: buildMscfBlob({ targetId: TARGET_MS2131S, capFlags: v3Caps, fwVer: [0, 7, 0] }),
+  });
+
+  // Step 1: Normal mode device (345f:2133) -> Backup
+  const normalMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    numbered: true,
+    report3Len: 4095,
+    flashSize: 256 * 1024,
+    initialFlash: oldImg,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, fwMajor: 0, fwMinor: 6 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET, fwPatch: 0 },
+  });
+  const normalDev = await Ms213xDevice.openAndProbe(normalMock);
+  const backup = await backupFlash(normalDev, { scope: 'full' });
+  assert.equal(backup.length, 256 * 1024);
+  assert.equal(backup.method, FlashReadMethod.BULK_REPORT3);
+  assert.equal(backup.image.containerKind, ContainerKind.V3_BANKED);
+  assert.ok(backup.filename.startsWith('ms213x-backup-ms2131s-'));
+
+  // Step 2: Enter recovery (0xFC 01)
+  const recStep = await enterRecovery(normalDev);
+  assert.equal(recStep.alreadyInRecovery, false);
+  assert.equal(normalMock.recoveryEnterCount, 1);
+
+  // Step 3: Reconnect recovery device (345f:0001) sharing the same SPI flash
+  const recMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x0001,
+    family: ChipFamily.V3,
+    numbered: true,
+    report3Len: 4095,
+    flashSize: 256 * 1024,
+    initialFlash: normalMock.flash,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, cfgSource: 3, fwMajor: 0, fwMinor: 6 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET, fwPatch: 0 },
+  });
+  const recDev = await Ms213xDevice.openAndProbe(recMock);
+  assert.equal(recDev.isRecoveryMode(), true);
+  assert.equal(recDev.supportsColdReset(), true);
+
+  // Backup gate enforced when neither completed nor confirmed
+  await assert.rejects(
+    () => flashImage(recDev, newImg, { backupCompleted: false, backupConfirmed: false }),
+    /backup is required/i
+  );
+
+  // Step 4: Flash & Verify 100% SHA-256
+  const report = await flashImage(recDev, newImg, {
+    imageName: 'ms2131s.bin',
+    backupCompleted: true,
+  });
+  assert.equal(report.writeMethod, FlashWriteMethod.BULK_REPORT3);
+  assert.equal(report.readbackMethod, FlashReadMethod.BULK_REPORT3);
+  assert.equal(report.imageSha256, await sha256Hex(newImg));
+  assert.equal(report.readbackSha256, report.imageSha256);
+  assert.equal(report.sectorsErased, Math.ceil(newImg.length / SECTOR_SIZE));
+  assert.equal(report.supportsColdReset, true);
+
+  // Verify zero chip-erase opcodes (0xFE / 0xFF) were ever transmitted
+  assert.equal(
+    recMock.txLog.some((t) => t.reportId === 1 && (t.data[0] === OP_ERASE_CHIP || t.data[0] === OP_ERASE_DEFER)),
+    false
+  );
+
+  // Step 5: Atomic cold reset (0xFC 5A A5 3C)
+  const reboot = await rebootAfterFlash(recDev);
+  assert.equal(reboot.coldReset, true);
+  assert.equal(reboot.replugRequired, false);
+  assert.equal(recMock.coldResetCount, 1);
+});
+
+test('flasher: V2 MS2130 Report 0 backup + recovery 0x34 4B flash preserves 0x00FC40 serial', async () => {
+  const v2Caps = CAP_UVC_XU | CAP_FLASH_SAVE | CAP_ASPECT_MODE;
+  const newV2 = buildSyntheticImage({
+    v3: false,
+    codeLen: 0x2000, // 8 KiB -> erases only 3 sectors (0x0000..0x2FFF), preserving 0x00FC40!
+    mscf: buildMscfBlob({ targetId: TARGET_MS2130, capFlags: v2Caps }),
+  });
+
+  // Normal mode V2 (unnumbered Report 0) with per-unit serial at 0x00FC40
+  const normalMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2130,
+    family: ChipFamily.V2,
+    numbered: false,
+    report3Len: null,
+    flashSize: 128 * 1024,
+  });
+  normalMock.flash.set([2, 0, 2, 1, 0, 6, 2, 3], FLASH_SERIAL_OFFSET_V2);
+
+  const normalDev = await Ms213xDevice.openAndProbe(normalMock);
+  assert.equal(normalDev.info.framing, Framing.UNNUMBERED_REPORT0);
+  const bkp = await backupFlash(normalDev, { scope: 'full' });
+  assert.equal(bkp.method, FlashReadMethod.BURST_4K_F7);
+
+  // Recovery mode V2 (numbered Report 1, no Report 3 -> uses 0x34 4-byte write)
+  const recMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x0001,
+    family: ChipFamily.V2,
+    numbered: true,
+    report3Len: null,
+    flashSize: 128 * 1024,
+    initialFlash: normalMock.flash,
+    openCfg: { targetId: TARGET_MS2130, capFlags: v2Caps, cfgSource: 3 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET },
+  });
+  const recDev = await Ms213xDevice.openAndProbe(recMock);
+  const report = await flashImage(recDev, newV2, {
+    imageName: 'ms2130.bin',
+    backupConfirmed: true,
+  });
+  assert.equal(report.writeMethod, FlashWriteMethod.WRITE_4B);
+  assert.equal(report.sectorsErased, 3);
+  assert.equal(report.readbackSha256, await sha256Hex(newV2));
+
+  // Verify per-unit serial at 0x00FC40 is completely untouched!
+  assert.deepEqual(
+    Array.from(recMock.flash.subarray(FLASH_SERIAL_OFFSET_V2, FLASH_SERIAL_OFFSET_V2 + 8)),
+    [2, 0, 2, 1, 0, 6, 2, 3]
+  );
+});
+
+test('flasher: automatic write fallback (Report 3 fail -> 0x34 fail -> 0xF6 1B) and mismatch parks in recovery', async () => {
+  const v2Caps = CAP_UVC_XU | CAP_FLASH_SAVE;
+  const img = buildSyntheticImage({
+    v3: false,
+    codeLen: 0x0400,
+    mscf: buildMscfBlob({ targetId: TARGET_MS2131, capFlags: v2Caps }),
+  });
+
+  // Fallback to 0xF6 1B when both Report 3 and 0x34 fail
+  const fbMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x0001,
+    family: ChipFamily.V2,
+    numbered: true,
+    report3Len: 4095,
+    flashSize: 64 * 1024,
+    failBulkWrite: true,
+    failWrite4: true,
+    openCfg: { targetId: TARGET_MS2131, capFlags: v2Caps, cfgSource: 3 },
+  });
+  const fbDev = await Ms213xDevice.openAndProbe(fbMock);
+  const rep = await flashImage(fbDev, img, {
+    imageName: 'ms2131.bin',
+    backupConfirmed: true,
+    writeMode: WriteMode.AUTO,
+  });
+  assert.equal(rep.writeMethod, FlashWriteMethod.WRITE_1B);
+  assert.equal(rep.readbackSha256, await sha256Hex(img));
+
+  // Readback SHA-256 mismatch leaves device parked in recovery (zero cold reset)
+  const badMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x0001,
+    family: ChipFamily.V2,
+    numbered: true,
+    report3Len: 4095,
+    flashSize: 64 * 1024,
+    corruptReadbackOffset: 0x0100,
+    openCfg: { targetId: TARGET_MS2131, capFlags: v2Caps, cfgSource: 3 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET },
+  });
+  const badDev = await Ms213xDevice.openAndProbe(badMock);
+  await assert.rejects(
+    () => flashImage(badDev, img, { backupConfirmed: true }),
+    (err) => err.code === 'READBACK_MISMATCH' && err.firstDiffOffset === 0x0100
+  );
+  assert.equal(badMock.coldResetCount, 0);
+});
+
+test('openCfg (0xA0): live config read/set/NVS save/reset and stock/recovery write refusal', async () => {
+  const v3Caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_UVC_XU | CAP_FLASH_SAVE | CAP_S_SERIES;
+  const openMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, fwMajor: 0, fwMinor: 7 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET, fwPatch: 2 },
+    nvsBusyPolls: 2,
+  });
+  const dev = await Ms213xDevice.openAndProbe(openMock);
+  assert.equal(dev.info.openCfg.targetName, 'ms2131s');
+  assert.equal(dev.info.openCfg.cfgSource, 'code_default');
+
+  const live0 = await dev.readLiveCfg();
+  const def0 = await dev.readDefaultCfg();
+  assert.equal(live0.nosig_mode, 0);
+  assert.equal(def0.deinterlace, 0);
+
+  // Set runtime keys
+  assert.equal(await dev.setCfgKey(0, 1), 1); // nosig_mode = hold_stream
+  assert.equal(await dev.setCfgKey(1, 2), 2); // raw_bypass_mode = 2
+  assert.equal(await dev.setCfgKey(2, 1), 1); // sharpness = on
+  assert.equal(await dev.setCfgKey(3, 2), 2); // mjpeg_q_default = q55
+  assert.equal(await dev.setCfgKey(4, 1), 1); // mjpeg_vehc_mode = stock
+  assert.equal(await dev.setCfgKey(5, 1), 1); // spdif_out_mode = on
+  assert.equal(await dev.setCfgKey(6, 1), 1); // edid_mode = fallback
+  assert.equal(await dev.setCfgKey(20, 1), 1); // deinterlace = bypass
+
+  // aspect_mode=1 refused on V3 lacking CAP_ASPECT_MODE
+  await assert.rejects(() => dev.setCfgKey(19, 1), /requires firmware capability aspectMode/);
+
+  // Save to NVS (polls busy -> idle)
+  const saved = await dev.saveCfgNvs({ pollDelayMs: 0 });
+  assert.equal(saved.state, 'idle');
+  assert.equal(saved.hasSaved, true);
+  assert.equal(saved.activeSlot, 0);
+  assert.equal(saved.seqLo, 1);
+  assert.equal(dev.info.openCfg.cfgSource, 'flash_nvs');
+
+  // Reset RAM
+  await dev.resetRamCfg();
+  const liveAfterReset = await dev.readLiveCfg();
+  assert.equal(liveAfterReset.nosig_mode, 0);
+  assert.equal(liveAfterReset.deinterlace, 0);
+
+  // Erase NVS & reset
+  const nvsCleared = await dev.resetSavedNvs({ pollDelayMs: 0 });
+  assert.equal(nvsCleared.hasSaved, false);
+  assert.equal(nvsCleared.activeSlot, 0xFF);
+
+  // Stock firmware refuses all mutating 0xA0 calls with zero mutating commands sent
+  const stockMock = new MockHidDevice({ vid: 0x345F, pid: 0x2133, family: ChipFamily.V3, openCfg: null });
+  const stockDev = await Ms213xDevice.openAndProbe(stockMock);
+  await assert.rejects(() => stockDev.setCfgKey(0, 1), /not running open-ms213x/);
+  await assert.rejects(() => stockDev.saveCfgNvs({ pollDelayMs: 0 }), /not running open-ms213x/);
+  assert.ok(stockMock.txLog.every((t) => isStrictlyReadOnlyPayload(t.data)));
+
+  // Recovery mode refuses all mutating 0xA0 calls with zero mutating commands sent
+  const recMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x0001,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, cfgSource: 3 },
+  });
+  const recDev = await Ms213xDevice.openAndProbe(recMock);
+  await assert.rejects(() => recDev.setCfgKey(0, 1), /refused in recovery mode/i);
+  await assert.rejects(() => recDev.saveCfgNvs({ pollDelayMs: 0 }), /refused in recovery mode/i);
+  assert.ok(recMock.txLog.every((t) => isStrictlyReadOnlyPayload(t.data)));
+});
+
+test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across all 4 pages', async () => {
+  await import('./js/app.js');
+  await import('./js/config_app.js');
+  await import('./js/patch_app.js');
+
+  const webDir = path.dirname(new URL(import.meta.url).pathname);
+  const indexHtml = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
+  const flashHtml = fs.readFileSync(path.join(webDir, 'flash.html'), 'utf8');
+  const configHtml = fs.readFileSync(path.join(webDir, 'config.html'), 'utf8');
+  const patchHtml = fs.readFileSync(path.join(webDir, 'patch.html'), 'utf8');
+
+  assert.equal(fs.existsSync(path.join(webDir, 'style.css')), false);
+  assert.equal(fs.existsSync(path.join(webDir, 'color_comparison_ms2131s.png')), false);
+  assert.ok(indexHtml.trimEnd().split('\n').length <= 35, 'index.html too long');
+  assert.ok(flashHtml.trimEnd().split('\n').length <= 30, 'flash.html too long');
+
+  // Index links and Bellard-style features order
+  for (const href of ['flash.html', 'config.html', 'patch.html']) {
+    assert.ok(indexHtml.includes(`href="${href}"`), `index.html missing ${href} link`);
+  }
+  const featuresIdx = indexHtml.indexOf('<h2>Features</h2>');
+  const fossIdx = indexHtml.indexOf('<li>Free and Open source Software!</li>');
+  assert.ok(featuresIdx > 0 && fossIdx > featuresIdx, 'index.html must put Free and Open source Software! first under Features');
+  for (const chip of ['MS2130', 'MS2131', 'MS2130S', 'MS2131S']) {
+    assert.ok(indexHtml.includes(chip), `index.html missing ${chip}`);
+  }
+
+  // Per-page style, no dark theme, no browser brand nagging, no external CDNs, no GPL footer in body
+  for (const [name, html] of [
+    ['index.html', indexHtml],
+    ['flash.html', flashHtml],
+    ['config.html', configHtml],
+    ['patch.html', patchHtml],
+  ]) {
+    assert.equal(/style\.css/i.test(html), false, `${name} must not link style.css`);
+    assert.equal(/chrome|edge/i.test(html), false, `${name} must not mention browser brands`);
+    assert.equal(/prefers-color-scheme:\s*dark|background(?:-color)?:\s*#[0-3]/i.test(html), false, `${name} must not use dark theme`);
+    assert.equal(/box-shadow|linear-gradient|radial-gradient/i.test(html), false, `${name} must not use gradients/shadows`);
+    assert.equal(/cdn\.|unpkg\.com|jsdelivr|googleapis\.com/i.test(html), false, `${name} must not reference external CDNs`);
+    const body = html.slice(html.indexOf('<body>'));
+    assert.equal(/GPL|General Public License/i.test(body), false, `${name} must not have GPL footer in body`);
+    const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/);
+    assert.ok(styleMatch, `${name} missing inline <style>`);
+    const styleLines = styleMatch[1].trim().split('\n').filter((l) => l.trim().length > 0);
+    assert.ok(styleLines.length <= 5, `${name} inline <style> exceeds 5 lines (${styleLines.length})`);
+  }
+
+  // flash.html DOM checks (release-select placed above file-input)
+  assert.ok(flashHtml.includes('href="index.html"'), 'flash.html missing back link to index.html');
+  assert.ok(flashHtml.includes('src="js/app.js"'), 'flash.html missing js/app.js');
+  assert.ok(
+    flashHtml.indexOf('id="release-select"') > 0 &&
+    flashHtml.indexOf('id="release-select"') < flashHtml.indexOf('id="file-input"'),
+    'flash.html must place #release-select right above #file-input'
+  );
+  for (const id of [
+    'btn-connect',
+    'device-status',
+    'release-select',
+    'file-input',
+    'image-status',
+    'btn-flash',
+    'btn-backup',
+    'progress',
+    'log',
+  ]) {
+    assert.ok(flashHtml.includes(`id="${id}"`), `flash.html missing id="${id}"`);
+  }
+
+  // config.html DOM checks
+  assert.ok(configHtml.includes('src="js/config_app.js"'), 'config.html missing js/config_app.js');
+  for (const id of [
+    'btn-connect',
+    'live-status',
+    'auto-refresh',
+    'sec-config',
+    'cfg-rgb_limit',
+    'btn-nvs-save',
+    'sec-mixer',
+    'sec-edid',
+    'sec-testgen',
+    'sec-raw',
+    'log',
+  ]) {
+    assert.ok(configHtml.includes(`id="${id}"`), `config.html missing id="${id}"`);
+  }
+
+  // patch.html DOM checks
+  assert.ok(patchHtml.includes('src="js/patch_app.js"'), 'patch.html missing js/patch_app.js');
+  for (const id of [
+    'bin-input',
+    'sec-inspect',
+    'sec-header',
+    'sec-mscf',
+    'p-rgb_limit',
+    'sec-edid-patch',
+    'sec-osd-patch',
+    'btn-patch',
+    'log',
+  ]) {
+    assert.ok(patchHtml.includes(`id="${id}"`), `patch.html missing id="${id}"`);
+  }
+
+  // Strict 7-bit ASCII check across all web files
+  for (const rel of [
+    'index.html',
+    'flash.html',
+    'config.html',
+    'patch.html',
+    'js/proto.js',
+    'js/image.js',
+    'js/webhid.js',
+    'js/flasher.js',
+    'js/app.js',
+    'js/config_app.js',
+    'js/patch_app.js',
+  ]) {
+    const buf = fs.readFileSync(path.join(webDir, rel));
+    for (let i = 0; i < buf.length; i++) {
+      assert.ok(buf[i] <= 0x7f, `${rel} contains non-ASCII byte 0x${buf[i].toString(16)} at offset ${i}`);
+    }
+  }
+});
+
+// =========================================================================
+// 5. Release Manifest, Telemetry, Mixer, EDID, Testgen, Live OSD, & Patcher
+// =========================================================================
+
+function buildValidEdid256({ mfg0 = 0x3D, mfg1 = 0xB3, productCode = 0x2131, name = 'MS2131 Test' } = {}) {
+  const edid = new Uint8Array(256);
+  edid.set(EDID_HEADER, 0);
+  edid[8] = mfg0;
+  edid[9] = mfg1;
+  edid[10] = productCode & 0xFF;
+  edid[11] = (productCode >> 8) & 0xFF;
+  edid[18] = 1;
+  edid[19] = 3;
+  // Preferred DTD: 1920x1080@60Hz (148.50 MHz -> 14850)
+  edid[54] = 0x02;
+  edid[55] = 0x3A;
+  edid[56] = 0x80;
+  edid[57] = 0x18;
+  edid[58] = 0x71;
+  edid[59] = 0x38;
+  edid[60] = 0x2D;
+  edid[61] = 0x40;
+  // Monitor name descriptor at slot 1 (offset 72)
+  edid[72] = 0x00;
+  edid[73] = 0x00;
+  edid[74] = 0x00;
+  edid[75] = 0xFC;
+  edid[76] = 0x00;
+  const padded = (name + '\n').padEnd(13, ' ').slice(0, 13);
+  for (let i = 0; i < 13; i++) edid[77 + i] = padded.charCodeAt(i);
+  edid[126] = 1; // 1 CTA-861 extension
+  let sum0 = 0;
+  for (let i = 0; i < 127; i++) sum0 = (sum0 + edid[i]) & 0xFF;
+  edid[127] = (256 - sum0) & 0xFF;
+
+  // Block 1: CTA-861 Rev 3 with basic audio + VIC 16
+  edid[128] = 0x02;
+  edid[129] = 0x03;
+  edid[130] = 0x06;
+  edid[131] = 0x40; // basic audio
+  edid[132] = 0x41; // video data block len 1
+  edid[133] = 0x10; // VIC 16
+  let sum1 = 0;
+  for (let i = 128; i < 255; i++) sum1 = (sum1 + edid[i]) & 0xFF;
+  edid[255] = (256 - sum1) & 0xFF;
+  return edid;
+}
+
+function buildValidEdid128({ mfg0 = 0x3D, mfg1 = 0xB3, productCode = 0x2130 } = {}) {
+  const edid = new Uint8Array(128);
+  edid.set(EDID_HEADER, 0);
+  edid[8] = mfg0;
+  edid[9] = mfg1;
+  edid[10] = productCode & 0xFF;
+  edid[11] = (productCode >> 8) & 0xFF;
+  edid[18] = 1;
+  edid[19] = 3;
+  edid[126] = 0;
+  let sum0 = 0;
+  for (let i = 0; i < 127; i++) sum0 = (sum0 + edid[i]) & 0xFF;
+  edid[127] = (256 - sum0) & 0xFF;
+  return edid;
+}
+
+test('flasher: release manifest auto-select, SHA-256 verification, and mismatch rejection', async () => {
+  // Missing manifest (404) returns null cleanly
+  const missing = await loadLocalManifest({
+    fetchImpl: async () => ({ ok: false, status: 404 }),
+  });
+  assert.equal(missing, null);
+
+  const v2Caps = CAP_UVC_XU | CAP_FLASH_SAVE;
+  const v3Caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_UVC_XU | CAP_FLASH_SAVE | CAP_S_SERIES | CAP_OSD;
+  const img2130 = buildSyntheticImage({
+    v3: false,
+    codeLen: 0x2000,
+    mscf: buildMscfBlob({ targetId: TARGET_MS2130, capFlags: v2Caps }),
+  });
+  const img2131s = buildSyntheticImage({
+    v3: true,
+    withOsd: true,
+    mscf: buildMscfBlob({ targetId: TARGET_MS2131S, capFlags: v3Caps }),
+  });
+  const sha2130 = await sha256Hex(img2130);
+  const sha2131s = await sha256Hex(img2131s);
+
+  const manifestObj = {
+    project: 'open-ms213x',
+    tag: 'v0.7.0',
+    commit: 'deadbeef',
+    variants: [
+      { variant: 'ms2130', file: 'ms2130.bin', size: img2130.length, sha256: sha2130 },
+      { variant: 'ms2131', file: 'ms2131.bin', size: img2130.length, sha256: sha2130 },
+      { variant: 'ms2130s', file: 'ms2130s.bin', size: img2131s.length, sha256: sha2131s },
+      { variant: 'ms2131s', file: 'ms2131s.bin', size: img2131s.length, sha256: sha2131s },
+      { variant: 'ms2131s-6ch', file: 'ms2131s-6ch.bin', size: img2131s.length, sha256: sha2131s },
+    ],
+  };
+
+  const mockFetch = async (url) => {
+    if (url.endsWith('MANIFEST.json')) {
+      return { ok: true, status: 200, json: async () => manifestObj };
+    }
+    if (url.endsWith('ms2130.bin')) {
+      return { ok: true, status: 200, arrayBuffer: async () => img2130.buffer.slice(0) };
+    }
+    if (url.endsWith('ms2131s.bin')) {
+      return { ok: true, status: 200, arrayBuffer: async () => img2131s.buffer.slice(0) };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  const manifest = await loadLocalManifest({ fetchImpl: mockFetch });
+  assert.equal(manifest.tag, 'v0.7.0');
+  assert.equal(manifest.variants.length, 5);
+
+  assert.equal(
+    selectMatchingVariant(manifest, { vid: 0x345F, pid: 0x2130, model: 'MS2130', openCfg: null }).file,
+    'ms2130.bin'
+  );
+  assert.equal(
+    selectMatchingVariant(manifest, { vid: 0x345F, pid: 0x2131, model: 'MS2131', openCfg: null }).file,
+    'ms2131.bin'
+  );
+  assert.equal(
+    selectMatchingVariant(manifest, { vid: 0x345F, pid: 0x2132, model: 'MS2130S', openCfg: null }).file,
+    'ms2130s.bin'
+  );
+  assert.equal(
+    selectMatchingVariant(manifest, { vid: 0x345F, pid: 0x0001, model: 'MS213xS ROM (V3)', openCfg: { targetName: 'ms2131s' } }).file,
+    'ms2131s.bin'
+  );
+
+  // Verified download succeeds
+  const matched = selectMatchingVariant(manifest, { vid: 0x345F, pid: 0x2133, model: 'MS2131S' });
+  const dl = await downloadAndVerifyReleaseVariant(matched, { fetchImpl: mockFetch });
+  assert.equal(dl.sha256, sha2131s);
+  assert.equal(dl.info.mscf.targetId, TARGET_MS2131S);
+
+  // Corrupted download MUST be rejected on SHA-256 mismatch
+  const badBytes = img2131s.slice();
+  badBytes[100] ^= 0xFF;
+  await assert.rejects(
+    () => downloadAndVerifyReleaseVariant(matched, {
+      fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => badBytes.buffer.slice(0) }),
+    }),
+    (err) => err.code === 'MANIFEST_SHA256_MISMATCH' && /SHA-256 mismatch/.test(err.message)
+  );
+});
+
+test('telemetry: decodes 0x1F20 TM + 0x1F40 T2 XRAM mirrors and rejects stock firmware', async () => {
+  const v3Caps = CAP_HDMI_TX | CAP_S_SERIES;
+  const mock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps },
+  });
+
+  // Populate "TM" mirror (0x1F20..0x1F3F) matching regs.rs unit test
+  const tm = mock.xdata.subarray(XRAM_TELEMETRY_BASE, XRAM_TELEMETRY_BASE + 32);
+  tm[0] = 0x54; tm[1] = 0x4D; tm[2] = 1; tm[3] = 42;
+  tm[4] = 0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80; // signal|hdmi|running|hsync|vsync|hdr
+  tm[5] = 4;
+  tm[6] = 1920 & 0xFF; tm[7] = 1920 >> 8;
+  tm[8] = 1080 & 0xFF; tm[9] = 1080 >> 8;
+  tm[10] = 5994 & 0xFF; tm[11] = 5994 >> 8;
+  tm[12] = 14850 & 0xFF; tm[13] = 14850 >> 8;
+  tm[14] = 2 | (1 << 2) | (1 << 4); // YCbCr 4:4:4, 10bpc, rep=1
+  tm[15] = 6; // opYCC601
+  tm[16] = 16; // VIC 16
+  tm[17] = 0x21;
+  tm[18] = 1280 & 0xFF; tm[19] = 1280 >> 8;
+  tm[20] = 720 & 0xFF; tm[21] = 720 >> 8;
+  tm[22] = 60;
+  tm[23] = 1;
+  tm[24] = 2; // pq_hdr10
+  tm[25] = 0x80 | 3; // edid_override=true, fsm=3
+  tm[26] = 0x02; // 48 kHz
+  tm[27] = 60; // vsync_fps_last
+  tm[28] = 0x04; tm[29] = 0x03; tm[30] = 0x02; tm[31] = 0x01;
+
+  // Populate "T2" extended mirror (0x1F40..0x1F5F)
+  const t2 = mock.xdata.subarray(XRAM_TELEMETRY_EXT_BASE, XRAM_TELEMETRY_EXT_BASE + 32);
+  t2[0] = 0x54; t2[1] = 0x32; t2[2] = 1;
+  t2[3] = 3 | (1 << 2);
+  t2[4] = 1;
+  t2[5] = 2 | (2 << 2) | (4 << 4) | 0x80;
+  t2[6] = 14850 & 0xFF; t2[7] = 14850 >> 8;
+  t2[8] = 5; t2[10] = 2; t2[12] = 1;
+  t2[14] = 1000 & 0xFF; t2[15] = 1000 >> 8;
+  t2[16] = 50;
+  t2[18] = 1000 & 0xFF; t2[19] = 1000 >> 8;
+  t2[20] = 400 & 0xFF; t2[21] = 400 >> 8;
+  t2[22] = 0x80 | (5 << 4); // acr_active, 6ch
+  t2[23] = 0x01 | 0x04 | 0x08;
+  const acrN = 6144;
+  const acrCts = 148500;
+  t2[24] = acrN & 0xFF; t2[25] = (acrN >> 8) & 0xFF; t2[26] = (acrN >> 16) & 0xFF;
+  t2[27] = acrCts & 0xFF; t2[28] = (acrCts >> 8) & 0xFF; t2[29] = (acrCts >> 16) & 0xFF;
+  t2[30] = 3;
+
+  const dev = await Ms213xDevice.openAndProbe(mock);
+  const snap = await dev.readTelemetry();
+  assert.equal(snap.mirror.signalPresent, true);
+  assert.equal(snap.mirror.inHactive, 1920);
+  assert.equal(snap.mirror.inVactive, 1080);
+  assert.equal(snap.mirror.inVfreqX100, 5994);
+  assert.equal(snap.mirror.colorSpaceName, 'YCbCr 4:4:4');
+  assert.equal(snap.mirror.colorDepthBpc, 10);
+  assert.equal(snap.mirror.hdrEotfName, 'pq_hdr10');
+  assert.equal(snap.mirror.iec958RateHz, 48000);
+  assert.equal(snap.mirror.vsyncFpsLast, 60);
+  assert.equal(snap.mirror.vsyncCnt, 0x01020304);
+  assert.equal(snap.ext.aifChannels, 6);
+  assert.equal(snap.ext.measuredAcrRateHz, 48000);
+  assert.equal(snap.ext.hdrMaxCll, 1000);
+  assert.equal(snap.ext.hdrMaxFall, 400);
+  assert.equal(snap.ext.lockAcqCnt, 5);
+  assert.equal(snap.ext.lockLossCnt, 2);
+  assert.equal(snap.ext.sigLossCnt, 1);
+  assert.equal(snap.ext.clkChgCnt, 3);
+
+  // Stock firmware (zeroed 0x1F20) throws clean error
+  const stockMock = new MockHidDevice({ vid: 0x345F, pid: 0x2133, family: ChipFamily.V3, openCfg: null });
+  const stockDev = await Ms213xDevice.openAndProbe(stockMock);
+  await assert.rejects(() => stockDev.readTelemetry(), /telemetry mirror not present/);
+});
+
+test('mixer (0xA0 0x07/0x08): get, set, UAC OUT cap guard, reset, and refusal on unsupported chips', async () => {
+  const v3Caps = CAP_HDMI_TX | CAP_EXT_CODEC | CAP_S_SERIES;
+  const mock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps },
+    openCfg2: { cap2Flags: CAP2_AUDIO_MIXER | CAP2_UAC_OUT, fwPatch: 0 },
+  });
+  const dev = await Ms213xDevice.openAndProbe(mock);
+
+  const m0 = await dev.readMixer();
+  assert.equal(m0.captureName, 'auto');
+  assert.equal(m0.monitorName, 'hdmi');
+  assert.equal(m0.balance, 128);
+  assert.equal(m0.micGain, 35);
+  assert.equal(m0.micPlugged, true);
+  assert.equal(m0.codecInited, true);
+  assert.equal(m0.uacOutActive, true);
+
+  await dev.setMixerParam(MixerParam.CAPTURE, 3);
+  await dev.setMixerParam(MixerParam.MONITOR, 2); // usb_out
+  await dev.setMixerParam(MixerParam.BALANCE, 200);
+  await dev.setMixerParam(MixerParam.MIC_GAIN, 50);
+  await dev.setMixerParam(MixerParam.MIC_MUTE, 1);
+  await dev.setMixerParam(MixerParam.ADC_VOL, 180);
+  await dev.setMixerParam(MixerParam.HP_VOL, 220);
+  await dev.setMixerParam(MixerParam.HP_MUTE, 1);
+
+  const m1 = await dev.readMixer();
+  assert.equal(m1.captureName, 'mix');
+  assert.equal(m1.monitorName, 'usb_out');
+  assert.equal(m1.balance, 200);
+  assert.equal(m1.micGain, 50);
+  assert.equal(m1.micMute, true);
+  assert.equal(m1.adcVol, 180);
+  assert.equal(m1.hpVol, 220);
+  assert.equal(m1.hpMute, true);
+
+  await dev.resetMixer();
+  const m2 = await dev.readMixer();
+  assert.equal(m2.captureName, 'auto');
+  assert.equal(m2.monitorName, 'hdmi');
+  assert.equal(m2.balance, 128);
+  assert.equal(m2.micMute, false);
+  assert.equal(m2.hpMute, false);
+
+  // Without CAP2_UAC_OUT, monitor=usb_out/mix_usb is refused
+  const noUacMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps },
+    openCfg2: { cap2Flags: CAP2_AUDIO_MIXER, fwPatch: 0 },
+  });
+  const noUacDev = await Ms213xDevice.openAndProbe(noUacMock);
+  await assert.rejects(() => noUacDev.setMixerParam(MixerParam.MONITOR, 2), /CAP2_UAC_OUT/);
+});
+
+test('edid (0xB5/0xB6 + 0xA0 0x05): read active shadow, stage/commit 256B & 128B, restore, HPD pulse', async () => {
+  const edidDef = buildValidEdid256({ productCode: 0x2131, name: 'Default EDID' });
+  const edidNew = buildValidEdid256({ productCode: 0x9999, name: 'Custom EDID' });
+  const edid128 = buildValidEdid128({ productCode: 0x1234 });
+
+  const mock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: CAP_HDMI_TX | CAP_S_SERIES },
+    defaultEdid: edidDef,
+  });
+  const dev = await Ms213xDevice.openAndProbe(mock);
+
+  const active0 = await dev.readActiveEdid();
+  assert.equal(active0.found, true);
+  assert.equal(active0.source, 'xram_shadow');
+  assert.equal(active0.summary.manufacturer, 'OMS');
+  assert.equal(active0.summary.productCode, 0x2131);
+  assert.equal(active0.summary.monitorName, 'Default EDID');
+  assert.equal(active0.summary.checksumsValid, true);
+
+  // Stage and commit 256 B EDID
+  const up = await dev.uploadRuntimeEdid(edidNew, 400);
+  assert.equal(up.holdTicks, 40);
+  assert.equal(up.bytesStaged, 256);
+  const active1 = await dev.readActiveEdid();
+  assert.equal(active1.summary.productCode, 0x9999);
+  assert.equal(active1.summary.monitorName, 'Custom EDID');
+
+  // Stage and commit 128 B base-only EDID
+  await dev.uploadRuntimeEdid(edid128, 300);
+  const active2 = await dev.readActiveEdid();
+  assert.equal(active2.summary.productCode, 0x1234);
+  assert.equal(active2.summary.sizeBytes, 128);
+
+  // Corrupt EDID checksum rejected before any writes
+  const badEdid = edidNew.slice();
+  badEdid[127] ^= 0xFF;
+  await assert.rejects(() => dev.uploadRuntimeEdid(badEdid, 300), /checksum invalid/);
+
+  // Restore & HPD pulse
+  const rest = await dev.restoreRuntimeEdid(300);
+  assert.equal(rest.holdTicks, 30);
+  const active3 = await dev.readActiveEdid();
+  assert.equal(active3.summary.productCode, 0x2131);
+
+  const hpd = await dev.pulseHpd(500);
+  assert.equal(hpd.holdTicks, 50);
+  assert.equal(mock.edidCmdLog.at(-1).action, 2);
+});
+
+test('testgen (0xA0 0x09) and live OSD (0xA0 0x0A + RGBA->4bpp + Report 3/2 fallback)', async () => {
+  const v3Caps = CAP_HDMI_TX | CAP_S_SERIES | CAP_OSD;
+  const mock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps },
+    openCfg2: { cap2Flags: CAP2_TESTGEN | CAP2_LIVE_OSD, fwPatch: 0 },
+    osdSdramPolls: 2,
+  });
+  const dev = await Ms213xDevice.openAndProbe(mock);
+
+  // Testgen get/set
+  const tg0 = await dev.getTestgen();
+  assert.equal(tg0.mode, TestgenMode.OFF);
+  assert.equal(tg0.active, false);
+
+  const tg1 = await dev.setTestgen(TestgenMode.SMPTE, true);
+  assert.equal(tg1.modeName, 'smpte');
+  assert.equal(tg1.force, true);
+  assert.equal(tg1.active, true);
+
+  const tg2 = await dev.setTestgen(TestgenMode.AVSYNC, false);
+  assert.equal(tg2.modeName, 'avsync');
+  assert.equal(tg2.force, false);
+
+  await dev.setTestgen(TestgenMode.OFF, false);
+  assert.equal((await dev.getTestgen()).active, false);
+
+  // Pure JS 260x77 4bpp RGBA -> grayscale encoder (synthetic 16x8 solid white + gradient)
+  const rgbaWhite = new Uint8Array(16 * 8 * 4).fill(255);
+  const encStretch = encodeOsd4bppFromRgba(16, 8, rgbaWhite, { fit: 'stretch', dither: false });
+  assert.equal(encStretch.length, OSD_LOGO_RAW_LEN);
+  assert.ok(encStretch.every((b) => b === 0xFF));
+
+  const encContain = encodeOsd4bppFromRgba(16, 8, rgbaWhite, { fit: 'contain', dither: true });
+  assert.equal(encContain.length, OSD_LOGO_RAW_LEN);
+  assert.ok(encContain.some((b) => b === 0x00), 'contain fit should letterbox/pillarbox black');
+  assert.ok(encContain.some((b) => b === 0xFF), 'contain fit should preserve white interior');
+
+  // Upload idle via Report 3 (4095 + 4095 + 1820 = 3 chunks)
+  const up3 = await dev.uploadLiveOsd(encContain, { force: true, pollDelayMs: 0 });
+  assert.equal(up3.valid, true);
+  assert.equal(up3.force, true);
+  assert.equal(up3.method, 'report3');
+  assert.equal(up3.bytesUploaded, OSD_LOGO_RAW_LEN);
+  assert.deepEqual(new Uint8Array(mock.osd.buf), encContain);
+  assert.equal(mock.osd.reportsSeen.length, 3);
+  assert.ok(mock.osd.reportsSeen.every((r) => r.reportId === BULK_REPORT_ID));
+
+  const clr = await dev.clearLiveOsd();
+  assert.equal(clr.valid, false);
+  assert.equal(clr.force, false);
+
+  // Report 3 failure automatically falls back to Report 2 (63 B chunks)
+  const fbMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps },
+    openCfg2: { cap2Flags: CAP2_LIVE_OSD, fwPatch: 0 },
+    failOsdReport3: true,
+  });
+  const fbDev = await Ms213xDevice.openAndProbe(fbMock);
+  const smallPayload = new Uint8Array(500).map((_, i) => (i * 13) & 0xFF);
+  const up2 = await fbDev.uploadLiveOsd(smallPayload, { force: false, pollDelayMs: 0 });
+  assert.equal(up2.method, 'report2');
+  assert.equal(up2.valid, true);
+  assert.deepEqual(new Uint8Array(fbMock.osd.buf), smallPayload);
+  assert.ok(fbMock.osd.reportsSeen.every((r) => r.reportId === BULK_REPORT2_ID));
+
+  // V2 device without CAP2_TESTGEN / CAP2_LIVE_OSD refuses both
+  const v2Mock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2130,
+    family: ChipFamily.V2,
+    numbered: false,
+    openCfg: { targetId: TARGET_MS2130, capFlags: CAP_UVC_XU },
+    openCfg2: { cap2Flags: 0 },
+  });
+  const v2Dev = await Ms213xDevice.openAndProbe(v2Mock);
+  await assert.rejects(() => v2Dev.getTestgen(), /CAP2_TESTGEN/);
+  await assert.rejects(() => v2Dev.uploadLiveOsd(smallPayload, { pollDelayMs: 0 }), /CAP2_LIVE_OSD/);
+});
+
+test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + S-series guard, EDID, OSD, and checksums', async () => {
+  const edidOrig = buildValidEdid256({ productCode: 0x2130, name: 'Orig EDID' });
+  const edidRepl = buildValidEdid256({ productCode: 0x7777, name: 'Patched EDID' });
+
+  // 1. V2 image with non-zero byte 0x0B + embedded EDID at code offset 0x1000
+  const v2Caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_UVC_XU | CAP_FLASH_SAVE | CAP_ASPECT_MODE;
+  const v2Mscf = buildMscfBlob({
+    targetId: TARGET_MS2131,
+    capFlags: v2Caps,
+    edidCodeAddr: 0x1000,
+    edidLen: 256,
+  });
+  const v2Img = buildSyntheticImage({
+    v3: false,
+    codeLen: 0x3800,
+    hdrReservedB: 0x3A,
+    mscf: v2Mscf,
+  });
+  v2Img.set(edidOrig, HEADER_LEN + 0x1000);
+  // Recompute csum16 after placing edidOrig
+  const csum0 = sum16(v2Img, HEADER_LEN, HEADER_LEN + 0x3800);
+  v2Img[HEADER_LEN + 0x3800 + 2] = (csum0 >> 8) & 0xFF;
+  v2Img[HEADER_LEN + 0x3800 + 3] = csum0 & 0xFF;
+
+  const patchedV2 = await patchFirmwareImage(v2Img, {
+    vid: 0x1234,
+    pid: 0x5678,
+    video_name: 'My Capture',
+    audio_name: 'My Audio',
+    serial: '20261215',
+    nosig_mode: 1,
+    raw_bypass_mode: 3,
+    sharpness: 1,
+    mjpeg_q_default: 2,
+    mjpeg_vehc_mode: 1,
+    spdif_out_mode: 1,
+    edid_mode: 1,
+    pu_brightness: 44,
+    pu_contrast: 56,
+    pu_hue: 48,
+    pu_saturation: 62,
+    aspect_mode: 1,
+    deinterlace: 1,
+    rgb_limit: 2, // V2-only key 21 = on
+    edid: edidRepl,
+  });
+
+  assert.equal(patchedV2.edidPatched, true);
+  assert.equal(patchedV2.v3MirrorSynced, false);
+  assert.equal(patchedV2.report.headerChecksumOk, true);
+  assert.equal(patchedV2.report.codeChecksumOk, true);
+  assert.equal(patchedV2.report.header.vid, 0x1234);
+  assert.equal(patchedV2.report.header.pid, 0x5678);
+  assert.equal(patchedV2.report.header.videoSlot.value, 'My Capture');
+  assert.equal(patchedV2.report.header.audioSlot.value, 'My Audio');
+  assert.equal(patchedV2.report.header.reserved[2], 0x3A);
+  assert.equal(patchedV2.report.mscf.crcOk, true);
+  assert.equal(patchedV2.report.mscf.body.serial_override, '20261215');
+  assert.equal(patchedV2.report.mscf.body.rgb_limit, 2);
+  assert.equal(patchedV2.report.mscf.body.aspect_mode, 1);
+  assert.equal(patchedV2.report.mscf.body.deinterlace, 1);
+  const parsedEdid = parseEdid(patchedV2.bytes.subarray(HEADER_LEN + 0x1000, HEADER_LEN + 0x1100));
+  assert.equal(parsedEdid.productCode, 0x7777);
+  assert.equal(parsedEdid.monitorName, 'Patched EDID');
+
+  // 2. V3b image: patch header + MSCF + EDID + OSD slot 0; verify V3 mirror & S-series rgb_limit refusal
+  const v3Caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_UVC_XU | CAP_FLASH_SAVE | CAP_S_SERIES | CAP_OSD;
+  const v3Mscf = buildMscfBlob({
+    targetId: TARGET_MS2131S,
+    capFlags: v3Caps,
+    edidCodeAddr: 0x1000,
+    edidLen: 256,
+  });
+  const v3bImg = buildSyntheticImage({ v3: true, withOsd: true, mscf: v3Mscf });
+  // Refuse rgb_limit != 0 on S-series V3
+  await assert.rejects(
+    () => patchFirmwareImage(v3bImg, { rgb_limit: 1 }),
+    /only supported on non-S \(V2\) firmware/
+  );
+
+  // Also verify live setCfgKey(21, 1) succeeds on V2 and fails on V3 S-series
+  const v2OpenMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2130,
+    family: ChipFamily.V2,
+    numbered: false,
+    openCfg: { targetId: TARGET_MS2130, capFlags: v2Caps },
+  });
+  const v2OpenDev = await Ms213xDevice.openAndProbe(v2OpenMock);
+  assert.equal(await v2OpenDev.setCfgKey(21, 1), 1);
+  assert.equal((await v2OpenDev.readLiveCfg()).rgb_limit, 1);
+
+  const v3OpenMock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps },
+  });
+  const v3OpenDev = await Ms213xDevice.openAndProbe(v3OpenMock);
+  await assert.rejects(() => v3OpenDev.setCfgKey(21, 2), /only supported on non-S \(V2\) firmware/);
+
+  const newOsd = new Uint8Array(OSD_LOGO_RAW_LEN).fill(0xA5);
+  const patchedV3b = await patchFirmwareImage(v3bImg, {
+    video_name: 'MS2131S Custom',
+    nosig_mode: 1,
+    deinterlace: 1,
+    rgb_limit: 0,
+    edid: edidRepl,
+    osdSlot0: newOsd,
+  });
+  assert.equal(patchedV3b.v3MirrorSynced, true);
+  assert.equal(patchedV3b.edidPatched, true);
+  assert.equal(patchedV3b.osdPatched, true);
+  assert.equal(patchedV3b.report.v3MirrorOk, true);
+  assert.equal(patchedV3b.report.mscf.crcOk, true);
+  assert.deepEqual(
+    patchedV3b.bytes.subarray(OSD_SLOT0_OFFSET, OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN),
+    newOsd
+  );
+
+  // Cross-check offline patching on real build/artifacts/*.bin if present
+  const artDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../build/artifacts');
+  if (fs.existsSync(artDir)) {
+    const bins = fs.readdirSync(artDir).filter((f) => f.endsWith('.bin'));
+    for (const name of bins) {
+      const bytes = fs.readFileSync(path.join(artDir, name));
+      const patched = await patchFirmwareImage(bytes, {
+        nosig_mode: 1,
+        deinterlace: 1,
+      });
+      assert.equal(patched.report.headerChecksumOk, true, `${name} patched hsum`);
+      assert.equal(patched.report.codeChecksumOk, true, `${name} patched csum`);
+      assert.equal(patched.report.mscf.crcOk, true, `${name} patched MSCF CRC`);
+    }
+  }
+});
