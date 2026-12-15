@@ -1087,14 +1087,18 @@ void uvc_vs_out_complete(void) MS_NONBANKED
         if (uvc_want_stream() != 0U
             && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_ENABLED) != 0U) {
 #if MS_IS_S_SERIES
-            if ((dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) != 0U) {
-                uint8_t was_live = stream_live;
+            if (stream_live != 0U
+                && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) != 0U) {
                 uvc_stream_stop_ep7();
                 uvc_stream_start(0U);
-                if (was_live != 0U)
-                    stream_live = 1U;
-            } else {
+                stream_live = 1U;
+            } else if (!(dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED)) {
                 uvc_stream_start(0U);
+            } else {
+                /* EP7 already primed by uvc_on_ep7_clear_halt() (stream_live == 0):
+                 * refresh TRB buffers to active header without another ENDTRANSFER. */
+                dma_write32(DMA_VIDEO_A, UVC_HDR_ACTIVE);
+                dma_write32(DMA_VIDEO_B, UVC_HDR_ACTIVE);
             }
 #else
             if (!(dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED))

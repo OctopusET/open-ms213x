@@ -188,6 +188,7 @@ struct dwc3_state {
     uint8_t test_mode_nr;
 #if MS_IS_S_SERIES
     uint8_t ep0_had_data_stage;
+    uint8_t aud_xnr_pending;
 #endif
     uint8_t aud_reconfig_pending;
 #if MS_IS_S_SERIES && MS_UAC_OUT

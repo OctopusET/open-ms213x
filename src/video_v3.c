@@ -374,17 +374,23 @@ void s_otg_strobe_wait(void) MS_SAMEBANK
 
 static void s_mjpeg_setup_atomic(uint8_t clear_f04c, uint8_t post_or) MS_SAMEBANK
 {
-    uint8_t saved_ea;
-
     if (clear_f04c != 0U)
         XBYTE[REG_CAP_PATH_F04C] &= 0xF8U;
-    saved_ea = EA ? 1U : 0U;
-    EA = 0;
     mjpeg_encoder_setup(out_timing.hactive, out_timing.vactive, uvc_qtab_req);
+#if !MS_DEMO_HOOKS
+    EA = 0;
+    if (stream_live == 0U || vs_dirty != 0U || video_stop_pending != 0U) {
+        EA = 1;
+        mjpeg_encoder_disable();
+        return;
+    }
     if (post_or != 0U)
         XBYTE[REG_CAP_PATH_F04C] |= post_or;
-    if (saved_ea != 0U)
-        EA = 1;
+    EA = 1;
+#else
+    if (post_or != 0U)
+        XBYTE[REG_CAP_PATH_F04C] |= post_or;
+#endif
 }
 
 void pixclk_set_s_10k(uint16_t clk_10k)

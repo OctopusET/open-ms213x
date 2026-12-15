@@ -226,10 +226,11 @@ fn probe_1080p120_resolution_format_matrix() -> Result<(), EmuError> {
     // MJPEG (fmt 2): 1=1080p, 2=720p, 3=480p, 7=3840x2160
     // NV12 (fmt 3): 1=1080p, 2=720p, 3=480p, 7=3840x2160
     // BGR3 (fmt 4): 1=1080p, 2=720p, 3=480p
-    let cases: [(&str, u8, u8, u32); 13] = [
+    let cases: [(&str, u8, u8, u32); 14] = [
         ("yuyv_4k", 1, 7, 333_333),
         ("nv12_4k", 3, 7, 333_333),
         ("mjpg_4k", 2, 7, 166_666),
+        ("mjpg_1440_144", 2, 6, 69_444),
         ("yuyv_720", 1, 2, 166_666),
         ("nv12_720", 3, 2, 166_666),
         ("mjpg_720", 2, 2, 166_666),
@@ -286,11 +287,18 @@ fn probe_1080p120_resolution_format_matrix() -> Result<(), EmuError> {
         let sc2_out = r16(x, 0xF624);
         let sc2_inh = r16(x, 0xF626);
         let sc2_outh = r16(x, 0xF628);
-        // Never select single-buffer 0x02 or 0x08 under 1080p120 -> 30/60 Hz FRC
-        // (1080p120 -> 4K60 MJPG uses dual-buffer 0x44 instead of 0x48).
+        // Never select single-buffer 0x02 or 0x08 under 1080p120 -> 30/60 Hz FRC.
+        // 1080p120 -> 4K60 MJPG uses dual-buffer SDRAM FRC (0x01 / 0xF581..0xF58B),
+        // while 1080p120 -> 1440p144 MJPG keeps 0x44 dual-buffer direct MJPEG.
         assert_ne!(pm & 0x02, 0x02, "{tag}: leaked single-buf pm=0x{pm:02X}");
         assert_ne!(pm & 0x08, 0x08, "{tag}: leaked single-buf 0x08 pm=0x{pm:02X}");
         if tag == "mjpg_4k" {
+            assert_eq!(pm, 0x01, "{tag}: expected dual-buf FRC 0x01, got 0x{pm:02X}");
+            assert_eq!(x[0xF581] & 0x2B, 0x2B, "{tag}: F581=0x{:02X}", x[0xF581]);
+            assert_eq!(x[0xF58B] & 0xA0, 0xA0, "{tag}: F58B=0x{:02X}", x[0xF58B]);
+            assert_eq!(x[0xF5BF], 0x00, "{tag}: F5BF=0x{:02X}", x[0xF5BF]);
+        }
+        if tag == "mjpg_1440_144" {
             assert_eq!(pm, 0x44, "{tag}: expected dual-buf 0x44, got 0x{pm:02X}");
         }
         assert_eq!(sc1_out, sc2_in, "{tag}: sc1_out != sc2_in");
@@ -503,5 +511,114 @@ fn probe_edid_filter_edge_cases_ms2131() -> Result<(), EmuError> {
     }
     assert_eq!(caps["dtd2_reject"], edid_ref);
     println!("PROBE4 ms2131 edid_filter edge cases: ALL PASS (eddc_512, y420_ovf, zero_blocks, dtd2_reject)");
+    Ok(())
+}
+
+#[test]
+fn probe_4k60_mjpg_paths_aud_xnr_pending_and_cold_recommit() -> Result<(), EmuError> {
+    use ms213x_emu::runner::run_profile_with_hook;
+
+    for target in ["ms2131s", "ms2130s"] {
+        let (code, flash, syms, _) = load_target(target, true);
+        let sig_addr = sym(&syms, "_signal_present");
+        let rx_st_addr = sym(&syms, "_rx_state");
+        let vrun_addr = sym(&syms, "_video_running");
+        let vs_dirty_addr = sym(&syms, "_vs_dirty");
+        let aud_cfg_dirty_addr = sym(&syms, "_aud_cfg_dirty");
+        let dwc_addr = sym(&syms, "_dwc");
+        let ep5_flags_addr = dwc_addr + 5 * 8 + 4;
+        let aud_xnr_addr = dwc_addr + 96;
+        let dma_b_ofs: usize = 0x7400;
+        let ep83_clr_halt: [u8; 8] = [0x02, 0x01, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00];
+
+        let is_locked = WaitCond::new(move |c, _| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4);
+        let is_restarted = WaitCond::new(move |c, _| {
+            c.x[vrun_addr] == 1 && c.x[vs_dirty_addr] == 0 && (c.x[0xFCB9] & 1) == 0
+        });
+
+        let script = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::ep7_in(400_000),
+            HostStep::hdmi_mode("4k60_y420", false),
+            HostStep::hdmi_wait_cond("lock_4k", is_locked, 3_000_000),
+            // 1) 4K60 -> 2560x1440@30 MJPG must use dual-buffer 0x44 (not 0x48)
+            step_uvc_set("c_1440p30", 2, 0, 1, &make_vs_probe_q(2, 6, 333_333, 0)),
+            HostStep::hdmi_wait_cond("w_1440p30", is_restarted.clone(), 2_500_000),
+            HostStep::snapshot("mj_1440p30"),
+            // 2) Hot switch to 4K60 -> 4K30 MJPG stays 0x28 and issues ENDTRANSFER
+            step_uvc_set("c_4k30", 2, 0, 1, &make_vs_probe_q(2, 7, 333_333, 0)),
+            HostStep::hdmi_wait_cond("w_4k30", is_restarted.clone(), 2_500_000),
+            HostStep::snapshot("mj_4k30"),
+            // 3) CLEAR_HALT primes EP7 with stream_live=0; subsequent cold VS_COMMIT skips ENDTRANSFER
+            HostStep::control_in("clr_halt", ep83_clr_halt),
+            HostStep::wait(150_000),
+            HostStep::snapshot("parked"),
+            step_uvc_set("c_cold_yuy2", 2, 0, 1, &make_vs_probe_q(1, 1, 166_666, 0)),
+            HostStep::ep7_in(400_000),
+            HostStep::hdmi_wait_cond("w_cold_yuy2", is_restarted, 2_500_000),
+            HostStep::snapshot("cold_yuy2"),
+            // 4) aud_xnr_pending: XferNotReady(EP5) while aud_cfg_dirty == 1 starts EP5 after s_sync_audio_alt()
+            HostStep::control_in("alt1_xnr", set_if_req(3, 1)),
+            HostStep::poke_xram(aud_cfg_dirty_addr as u16, 1),
+            HostStep::snapshot("xnr_pre"),
+            HostStep::ep5_nrdy(0x1000, 0),
+            HostStep::wait(100_000),
+            HostStep::snapshot("xnr_done"),
+        ];
+
+        let mut opts = ProfileOptions::v3(4);
+        opts.max_insns = Some(30_000_000);
+        let mut saw_xnr_pending = false;
+        let res = run_profile_with_hook(&code, &flash, script, opts, |c, _| {
+            if c.x[aud_xnr_addr] != 0 {
+                saw_xnr_pending = true;
+            }
+        })?;
+        let m = &res.model;
+
+        let x14 = &res.snapshot("mj_1440p30")?.x[..];
+        let x4k = &res.snapshot("mj_4k30")?.x[..];
+        assert_eq!(x14[0x1F00], 0x44, "{target}: 4K60->1440p30 MJPG pm");
+        assert_eq!(x4k[0x1F00], 0x28, "{target}: 4K60->4K30 MJPG pm");
+
+        let ic_14 = res.snapshot("mj_1440p30")?.ic;
+        let ic_4k = res.snapshot("mj_4k30")?.ic;
+        let ic_pk = res.snapshot("parked")?.ic;
+        let ic_cold = res.snapshot("cold_yuy2")?.ic;
+        let hot_end = m
+            .ep7_cmds
+            .iter()
+            .filter(|c| c.op == 8 && ic_14 < c.ic && c.ic <= ic_4k)
+            .count();
+        let cold_end = m
+            .ep7_cmds
+            .iter()
+            .filter(|c| c.op == 8 && ic_pk < c.ic && c.ic <= ic_cold)
+            .count();
+        assert!(hot_end >= 1, "{target}: hot switch missed EP7 ENDTRANSFER");
+        assert_eq!(cold_end, 0, "{target}: cold VS_COMMIT issued extra EP7 ENDTRANSFER");
+        assert_eq!(&m.bm[0..4], &[0x0C, 0x8C, 0x00, 0x00]);
+        assert_eq!(&m.bm[dma_b_ofs..dma_b_ofs + 4], &[0x0C, 0x8C, 0x00, 0x00]);
+
+        let xnr_pre_ic = res.snapshot("xnr_pre")?.ic;
+        let xnr_done = res.snapshot("xnr_done")?;
+        let ep5_starts = m
+            .ep5_cmds
+            .iter()
+            .filter(|c| c.op == 6 && c.status == 0 && xnr_pre_ic < c.ic && c.ic <= xnr_done.ic)
+            .count();
+        assert!(saw_xnr_pending, "{target}: aud_xnr_pending was never set");
+        assert_eq!(xnr_done.x[aud_cfg_dirty_addr], 0);
+        assert_eq!(xnr_done.x[aud_xnr_addr], 0);
+        assert_eq!(xnr_done.x[0xF700], 0x05);
+        assert_eq!(xnr_done.x[ep5_flags_addr] & 0x04, 0x04);
+        assert!(ep5_starts >= 1, "{target}: deferred EP5 STARTTRANSFER did not fire");
+
+        println!(
+            "PROBE5 {target}: 4K60->1440p30=0x44 4K60->4K30=0x28 hot_end={hot_end} cold_end={cold_end} aud_xnr_pending->EP5=OK"
+        );
+    }
     Ok(())
 }

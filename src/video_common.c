@@ -265,6 +265,28 @@ uint8_t video_capture_pause(void)
 }
 
 /* Main-loop stream/PU/UAC sync (placed in BANK0 to preserve HOME headroom). */
+#if MS_IS_S_SERIES
+/* Apply pending UAC alt setup outside EA=0, then start EP5 if XferNotReady arrived early. */
+static void s_sync_audio_alt(void)
+{
+    uint8_t applied_alt;
+
+    EA = 0;
+    applied_alt = alt_aud;
+    EA = 1;
+    audio_s_apply_alt();
+    EA = 0;
+    if (alt_aud == applied_alt) {
+        aud_cfg_dirty = 0U;
+        if (dwc.aud_xnr_pending != 0U) {
+            dwc.aud_xnr_pending = 0U;
+            dwc3_audio_in_start(dwc3_soffn());
+        }
+    }
+    EA = 1;
+}
+#endif
+
 void stream_state_sync(void)
 {
     uint8_t want;
@@ -308,19 +330,8 @@ void stream_state_sync(void)
     }
 
 #if MS_IS_S_SERIES
-    /* Apply S-series UAC alt rate/channel/bitwidth updates outside EA=0, keeping
-     * aud_cfg_dirty set until hardware setup completes so ISO IN never starts early. */
-    if (aud_cfg_dirty != 0U) {
-        uint8_t applied_alt;
-        EA = 0;
-        applied_alt = alt_aud;
-        EA = 1;
-        audio_s_apply_alt();
-        EA = 0;
-        if (alt_aud == applied_alt)
-            aud_cfg_dirty = 0U;
-        EA = 1;
-    }
+    if (aud_cfg_dirty != 0U)
+        s_sync_audio_alt();
 #if MS_UAC_OUT
     if (aud_out_cfg_dirty != 0U) {
         uint8_t applied_out;
@@ -442,6 +453,10 @@ void stream_state_sync(void)
 #endif
                 )
                 break;
+#if MS_IS_S_SERIES
+            if (aud_cfg_dirty != 0U)
+                s_sync_audio_alt();
+#endif
             spin2(1U);
             settle_ms--;
         }

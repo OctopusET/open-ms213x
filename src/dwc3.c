@@ -396,6 +396,9 @@ void dwc3_audio_in_stop(void) MS_NONBANKED
         return;
     dwc.aud_exp_strikes = 0U;
     dwc.aud_reconfig_pending = 0U;
+#if MS_IS_S_SERIES
+    dwc.aud_xnr_pending = 0U;
+#endif
     dwc3_audio_ep_stop(DWC3_EP_AUDIO_IN, REG_AUD_SBLK_CTL);
 }
 
@@ -417,8 +420,10 @@ void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED
     if (recovery_mode || alt_aud == 0U || usb_disconnecting() != 0U)
         return;
 #if MS_IS_S_SERIES && !(MS_DEMO_HOOKS && MS_DEMO_UAC_48K_ONLY)
-    if (aud_cfg_dirty != 0U)
+    if (aud_cfg_dirty != 0U) {
+        dwc.aud_xnr_pending = 1U;
         return;
+    }
 #endif
     if (!(dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_ENABLED))
         return;
@@ -467,6 +472,9 @@ void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED
     i = dwc3_audio_ep_kick(DWC3_EP_AUDIO_IN, DMA_EP5_TRB, cur_uframe);
     if (dwc.eps[DWC3_EP_AUDIO_IN].flags & DWC3_EP_TRANSFER_STARTED) {
         dwc.aud_exp_strikes = 0U;
+#if MS_IS_S_SERIES
+        dwc.aud_xnr_pending = 0U;
+#endif
     } else {
         XBYTE[REG_AUD_SBLK_CTL] = 0x00U;
         /* Self-recover via USB re-enumeration if 4 consecutive XferNotReady bursts wedge. */

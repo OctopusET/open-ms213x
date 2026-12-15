@@ -205,8 +205,8 @@ static void s_write_le32_x(uint16_t addr, uint32_t v) MS_SAMEBANK
 
 static uint8_t s_pick_vf_mode(uint8_t hi_mode, uint8_t lo_mode) MS_SAMEBANK
 {
-    /* Avoid single-buffer line-chase (0x02/0x28/0x48) on >65 Hz inputs when decimating frame rate. */
-    if ((hi_mode & 0x0AU) != 0U && sc_in_vf > 6500U
+    /* Avoid single-buffer line-chase on >65 Hz inputs or 0x48 MJPEG decimation. */
+    if ((hi_mode == 0x48U || (hi_mode == 0x02U && sc_in_vf > 6500U))
         && sc_in_vf > (uint16_t)(sc_out_vf + 90U))
         return lo_mode;
     return ((uint16_t)(sc_in_vf + 90U) >= sc_out_vf) ? hi_mode : lo_mode;
@@ -291,7 +291,8 @@ static void scaler_apply_state(void) MS_SAMEBANK
     } else if (cur_format == UVC_FMT_MJPEG
                && !((sc_dst_h <= 1080U && sc_out_vf <= 6000U)
                     || (in_timing.polarity & 1U) == 0U
-                    || sc_src_h <= 600U)) {
+                    || sc_src_h <= 600U
+                    || (sc_in_vf > 6500U && sc_in_vf > (uint16_t)(sc_out_vf + 90U)))) {
         if (is_1to1 != 0U)
             sc_path_mode = s_pick_vf_mode(0x28U, 0x24U);
         else
@@ -827,13 +828,8 @@ void frame_rate_apply(void)
     if (cur_format == UVC_FMT_MJPEG) {
         XBYTE[REG_CAP_PATH_F04C] = (XBYTE[REG_CAP_PATH_F04C] & (uint8_t)~0x06U)
                                  | (((pm & 0x0CU) != 0U) ? 0x06U : 0x02U);
-        if (active != 0U) {
-            uint8_t saved_ea = EA ? 1U : 0U;
-            EA = 0;
+        if (active != 0U)
             mjpeg_encoder_setup(out_timing.hactive, out_timing.vactive, uvc_qtab_req);
-            if (saved_ea != 0U)
-                EA = 1;
-        }
     } else {
         XBYTE[REG_CAP_PATH_F04C] &= (uint8_t)~0x06U;
         mjpeg_encoder_disable();
