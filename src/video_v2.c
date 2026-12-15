@@ -393,10 +393,15 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
     XBYTE[REG_IN_COLOUR_CTRL] = cctl;
 
     if (cs == HDMI_RGB) {
-        uint8_t q = info->avi_q_yq & 0x03U;
-        if (q == 2U || info->hdmi_flag == 0U
-            || (q == 0U && (info->vic == 0U || info->vic == 1U)))
+        uint8_t lim = cfg_live.rgb_limit;
+        if (lim == 2U) {
             format_b |= IN_FMT_B_FULL_RGB;
+        } else if (lim == 0U) {
+            uint8_t q = info->avi_q_yq & 0x03U;
+            if (q == 2U || info->hdmi_flag == 0U
+                || (q == 0U && (info->vic == 0U || info->vic == 1U)))
+                format_b |= IN_FMT_B_FULL_RGB;
+        }
     }
 
     /* Restore bit 4 (0x10) when leaving transparent raw 4:2:2 mode. */

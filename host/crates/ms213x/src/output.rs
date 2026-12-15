@@ -1217,7 +1217,7 @@ fn format_image_report(path: &str, r: &ImageReport) -> String {
         let b = &mscf.body;
         let _ = writeln!(
             out,
-            "  Policy:     nosig={} raw_bypass={} sharpness={} mjpeg_q={} mjpeg_vehc={} spdif_out={} edid_mode={} aspect_mode={} deinterlace={}",
+            "  Policy:     nosig={} raw_bypass={} sharpness={} mjpeg_q={} mjpeg_vehc={} spdif_out={} edid_mode={} aspect_mode={} deinterlace={} rgb_limit={}",
             b.nosig_mode,
             b.raw_bypass_mode,
             b.sharpness,
@@ -1226,7 +1226,8 @@ fn format_image_report(path: &str, r: &ImageReport) -> String {
             b.spdif_out_mode,
             b.edid_mode,
             b.aspect_mode,
-            b.deinterlace
+            b.deinterlace,
+            b.rgb_limit
         );
         let _ = writeln!(
             out,

@@ -15,7 +15,14 @@
 #define NVS_SLOT_SIZE           32U
 #define NVS_SLOTS_PER_SEC       128U
 #define NVS_CRC_LEN             30U
+#if !MS_IS_S_SERIES
+#if MS_AUDIO_MIXER_CAPABLE
+#error "V2 NVS byte 21 (rgb_limit) conflicts with mixer_state"
+#endif
+#define NVS_POLICY_COUNT        14U
+#else
 #define NVS_POLICY_COUNT        13U
+#endif
 #define NVS_CODEC_WAIT_TICKS    100U
 
 #define NVS_SEC_AHI             0x01U
@@ -180,6 +187,11 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
     nvs_xcopy((__xdata uint8_t *)&cfg_live, &nvs_tmp_buf[8], 11U);
     cfg_live.aspect_mode = nvs_tmp_buf[19];
     cfg_live.deinterlace = nvs_tmp_buf[20];
+#if !MS_IS_S_SERIES
+    cfg_live.rgb_limit = nvs_tmp_buf[21];
+#else
+    cfg_live.rgb_limit = 0U;
+#endif
 #if !MS_SPDIF_CAPABLE
     cfg_live.spdif_out_mode = 0U;
 #endif
@@ -195,7 +207,7 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
     cfg_source = MS_CFG_SRC_FLASH_NVS;
     cfg_pu_dirty = 0x0FU;
     cfg_dirty = 0xFFU;
-    cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT;
+    cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT;
 
 #if MS_AUDIO_MIXER_CAPABLE
     if ((nvs_tmp_buf[3] & NVS_F_MIXER) != 0U) {
@@ -296,6 +308,10 @@ static void nvs_encode_record(void) MS_SAMEBANK
     nvs_buf[20] = cfg_live.deinterlace;
 #if MS_AUDIO_MIXER_CAPABLE
     nvs_xcopy(&nvs_buf[21], (const __xdata uint8_t *)&mixer_state, MIXER_STATE_LEN);
+#elif !MS_IS_S_SERIES
+    nvs_buf[21] = cfg_live.rgb_limit;
+    for (i = 22U; i < 30U; i++)
+        nvs_buf[i] = 0U;
 #else
     for (i = 21U; i < 30U; i++)
         nvs_buf[i] = 0U;

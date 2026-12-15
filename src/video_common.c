@@ -540,6 +540,11 @@ void cfg_apply_claimed(void)
         raw_bypass_mode = cfg_live.raw_bypass_mode;
         hdmi_rx_reapply_raw_bypass();
     }
+#if !MS_IS_S_SERIES
+    else if (dirty2 & CFG_DIRTY2_RGB_LIMIT) {
+        hdmi_rx_reapply_input_colour();
+    }
+#endif
 
     if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
         uint8_t apply_mask = (dirty & CFG_DIRTY_MJPEG_VEHC) ? 0x0FU : pu_mask;

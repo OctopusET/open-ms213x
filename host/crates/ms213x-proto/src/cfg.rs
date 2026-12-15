@@ -27,7 +27,7 @@ pub const MSCF_POLICY_OFFSET: u8 = 22;
 pub const MSCF_BODY_LEN: usize = 24;
 pub const MSCF_META_RESERVED_LEN: usize = 6;
 pub const MSCF_SERIAL_LEN: usize = 8;
-pub const MSCF_BODY_RESERVED_LEN: usize = 3;
+pub const MSCF_BODY_RESERVED_LEN: usize = 2;
 pub const MSCF_EDID_LEN: u16 = 256;
 
 // Runtime EDID HPD low hold limits (ms and 10 ms firmware ticks).
@@ -37,8 +37,8 @@ pub const EDID_HPD_HOLD_MAX_MS: u16 = 1000;
 pub const EDID_HPD_HOLD_DEFAULT_TICKS: u8 = 30;
 pub const EDID_HPD_HOLD_MIN_TICKS: u8 = 10;
 pub const EDID_HPD_HOLD_MAX_TICKS: u8 = 100;
-/// Highest runtime-writable `SET_KEY` ID (non-contiguous: `0..=10`, `19`, and `20`; validate with `CfgKey::from_id`).
-pub const MSCF_MAX_SET_KEY: u8 = 20;
+/// Highest runtime-writable `SET_KEY` ID (non-contiguous: `0..=10` and `19..=21`; validate with `CfgKey::from_id`).
+pub const MSCF_MAX_SET_KEY: u8 = 21;
 
 // V3 banked container HOME boundary and mirror region (C:7FD0..7FFF -> B0:FFD0..FFFF).
 pub const V3_HOME_END: usize = 0x8000;
@@ -982,7 +982,65 @@ impl fmt::Display for DeinterlaceMode {
     }
 }
 
-/// Runtime-mutable policy key (`key_id` `0..=10`, `19`, or `20`, matching `body` byte offsets).
+/// V2 full-to-limited RGB range conversion policy (`body[21]`, `REG_IN_FORMAT_B` `0xF039[4]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RgbLimitMode {
+    #[default]
+    Auto = 0,
+    Off = 1,
+    On = 2,
+}
+
+impl RgbLimitMode {
+    pub const fn from_raw(raw: u8) -> Result<Self, ProtoError> {
+        match raw {
+            0 => Ok(Self::Auto),
+            1 => Ok(Self::Off),
+            2 => Ok(Self::On),
+            value => Err(ProtoError::InvalidOpenCfgValue {
+                key: "rgb_limit",
+                value,
+                expected: "0 (auto), 1 (off), or 2 (on)",
+            }),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Off => 1,
+            Self::On => 2,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, ProtoError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "auto" => Ok(Self::Auto),
+            "1" | "off" | "full" | "false" => Ok(Self::Off),
+            "2" | "on" | "limited" | "true" => Ok(Self::On),
+            _ => Err(ProtoError::InvalidMscf(format!(
+                "invalid rgb_limit '{s}' (expected auto, off, or on)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for RgbLimitMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Runtime-mutable policy key (`key_id` `0..=10` or `19..=21`, matching `body` byte offsets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CfgKey {
@@ -999,10 +1057,11 @@ pub enum CfgKey {
     PuSaturation = 10,
     AspectMode = 19,
     Deinterlace = 20,
+    RgbLimit = 21,
 }
 
 impl CfgKey {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::NosigMode,
         Self::RawBypassMode,
         Self::Sharpness,
@@ -1016,6 +1075,7 @@ impl CfgKey {
         Self::PuSaturation,
         Self::AspectMode,
         Self::Deinterlace,
+        Self::RgbLimit,
     ];
 
     pub const fn id(self) -> u8 {
@@ -1037,6 +1097,7 @@ impl CfgKey {
             10 => Some(Self::PuSaturation),
             19 => Some(Self::AspectMode),
             20 => Some(Self::Deinterlace),
+            21 => Some(Self::RgbLimit),
             _ => None,
         }
     }
@@ -1056,6 +1117,7 @@ impl CfgKey {
             Self::PuSaturation => "pu_saturation",
             Self::AspectMode => "aspect_mode",
             Self::Deinterlace => "deinterlace",
+            Self::RgbLimit => "rgb_limit",
         }
     }
 
@@ -1084,6 +1146,7 @@ impl CfgKey {
             "deinterlace" | "deinterlace_mode" | "deinterlace-mode" | "deint" => {
                 Some(Self::Deinterlace)
             }
+            "rgb_limit" | "rgb-limit" => Some(Self::RgbLimit),
             _ => None,
         }
     }
@@ -1158,6 +1221,10 @@ impl CfgKey {
                 let _ = DeinterlaceMode::from_raw(value)?;
                 Ok(())
             }
+            Self::RgbLimit => {
+                let _ = RgbLimitMode::from_raw(value)?;
+                Ok(())
+            }
         }
     }
 
@@ -1190,6 +1257,7 @@ impl CfgKey {
             }
             Self::AspectMode => Ok(AspectMode::parse_str(s)?.to_raw()),
             Self::Deinterlace => Ok(DeinterlaceMode::parse_str(s)?.to_raw()),
+            Self::RgbLimit => Ok(RgbLimitMode::parse_str(s)?.to_raw()),
         }
     }
 
@@ -1222,6 +1290,9 @@ impl CfgKey {
             Self::Deinterlace => DeinterlaceMode::from_raw(raw)
                 .map(|v| v.as_str().to_string())
                 .unwrap_or_else(|_| format!("invalid({raw})")),
+            Self::RgbLimit => RgbLimitMode::from_raw(raw)
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| format!("invalid({raw})")),
         }
     }
 
@@ -1240,6 +1311,7 @@ impl CfgKey {
             Self::PuSaturation => body.pu_def[3],
             Self::AspectMode => body.aspect_mode.to_raw(),
             Self::Deinterlace => body.deinterlace.to_raw(),
+            Self::RgbLimit => body.rgb_limit.to_raw(),
         }
     }
 
@@ -1259,6 +1331,7 @@ impl CfgKey {
             Self::PuSaturation => body.pu_def[3] = raw,
             Self::AspectMode => body.aspect_mode = AspectMode::from_raw(raw)?,
             Self::Deinterlace => body.deinterlace = DeinterlaceMode::from_raw(raw)?,
+            Self::RgbLimit => body.rgb_limit = RgbLimitMode::from_raw(raw)?,
         }
         Ok(())
     }
@@ -1303,6 +1376,8 @@ pub struct MscfBody {
     pub aspect_mode: AspectMode,
     #[serde(default)]
     pub deinterlace: DeinterlaceMode,
+    #[serde(default)]
+    pub rgb_limit: RgbLimitMode,
     pub reserved: [u8; MSCF_BODY_RESERVED_LEN],
 }
 
@@ -1320,6 +1395,7 @@ impl Default for MscfBody {
             serial_override: None,
             aspect_mode: AspectMode::Stretch,
             deinterlace: DeinterlaceMode::Auto,
+            rgb_limit: RgbLimitMode::Auto,
             reserved: [0u8; MSCF_BODY_RESERVED_LEN],
         }
     }
@@ -1369,9 +1445,10 @@ impl MscfBody {
 
         let aspect_mode = AspectMode::from_raw(raw[19])?;
         let deinterlace = DeinterlaceMode::from_raw(raw[20])?;
+        let rgb_limit = RgbLimitMode::from_raw(raw[21])?;
 
         let mut reserved = [0u8; MSCF_BODY_RESERVED_LEN];
-        reserved.copy_from_slice(&raw[21..24]);
+        reserved.copy_from_slice(&raw[22..24]);
 
         Ok(Self {
             nosig_mode,
@@ -1385,6 +1462,7 @@ impl MscfBody {
             serial_override,
             aspect_mode,
             deinterlace,
+            rgb_limit,
             reserved,
         })
     }
@@ -1419,7 +1497,8 @@ impl MscfBody {
         }
         out[19] = self.aspect_mode.to_raw();
         out[20] = self.deinterlace.to_raw();
-        out[21..24].copy_from_slice(&self.reserved);
+        out[21] = self.rgb_limit.to_raw();
+        out[22..24].copy_from_slice(&self.reserved);
         Ok(out)
     }
 
@@ -1444,6 +1523,7 @@ impl MscfBody {
             pu_def: Some(self.pu_def),
             aspect_mode: Some(self.aspect_mode),
             deinterlace: Some(self.deinterlace),
+            rgb_limit: Some(self.rgb_limit),
         }
     }
 
@@ -1477,6 +1557,7 @@ impl MscfBody {
             pu_def: (self.pu_def != default.pu_def).then_some(self.pu_def),
             aspect_mode: (self.aspect_mode != default.aspect_mode).then_some(self.aspect_mode),
             deinterlace: (self.deinterlace != default.deinterlace).then_some(self.deinterlace),
+            rgb_limit: (self.rgb_limit != default.rgb_limit).then_some(self.rgb_limit),
         }
     }
 
@@ -1930,6 +2011,8 @@ pub struct MscfProfile {
     pub aspect_mode: Option<AspectMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deinterlace: Option<DeinterlaceMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rgb_limit: Option<RgbLimitMode>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2105,6 +2188,9 @@ impl MscfProfile {
         if overrides.deinterlace.is_some() {
             self.deinterlace = overrides.deinterlace;
         }
+        if overrides.rgb_limit.is_some() {
+            self.rgb_limit = overrides.rgb_limit;
+        }
     }
 
     /// Return the names of present fields that only take effect via offline `ms213x patch`
@@ -2166,6 +2252,9 @@ impl MscfProfile {
         if let Some(v) = self.deinterlace {
             pairs.push((CfgKey::Deinterlace, v.to_raw()));
         }
+        if let Some(v) = self.rgb_limit {
+            pairs.push((CfgKey::RgbLimit, v.to_raw()));
+        }
         Ok(pairs)
     }
 
@@ -2185,6 +2274,7 @@ impl MscfProfile {
             && self.pu_def.is_none()
             && self.aspect_mode.is_none()
             && self.deinterlace.is_none()
+            && self.rgb_limit.is_none()
     }
 }
 
@@ -2436,6 +2526,15 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
                 .into(),
         ));
     }
+    if matches!(
+        req.profile.rgb_limit,
+        Some(RgbLimitMode::Off | RgbLimitMode::On)
+    ) && mscf.caps.s_series
+    {
+        return Err(ProtoError::InvalidMscf(
+            "rgb_limit is only supported on non-S (V2) firmware".into(),
+        ));
+    }
 
     let is_v3 = before_report.code_len == V3_BANKED_CODE_LEN;
 
@@ -2637,6 +2736,16 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
             });
         }
         mscf.body.deinterlace = v;
+    }
+    if let Some(v) = req.profile.rgb_limit {
+        if before_body.rgb_limit != v {
+            changes.push(PatchChange {
+                field: "rgb_limit".into(),
+                before: before_body.rgb_limit.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.rgb_limit = v;
     }
 
     let mscf_bytes = mscf.to_bytes()?;
@@ -2865,7 +2974,8 @@ mod tests {
         blob.body.serial_override = Some("20260105".into());
         blob.body.aspect_mode = AspectMode::Aspect;
         blob.body.deinterlace = DeinterlaceMode::Bypass;
-        blob.body.reserved = [3, 4, 5];
+        blob.body.rgb_limit = RgbLimitMode::Off;
+        blob.body.reserved = [4, 5];
 
         let raw = blob.to_bytes().unwrap();
         assert_eq!(&raw[0..4], b"MSCF");
@@ -2888,7 +2998,8 @@ mod tests {
         assert_eq!(&raw[33..41], b"20260105");
         assert_eq!(raw[41], 1);
         assert_eq!(raw[42], 1);
-        assert_eq!(&raw[43..46], &[3, 4, 5]);
+        assert_eq!(raw[43], 1);
+        assert_eq!(&raw[44..46], &[4, 5]);
 
         let parsed = MscfBlob::from_bytes(&raw).unwrap();
         assert!(parsed.crc_ok);
@@ -2934,6 +3045,7 @@ mod tests {
             pu_def: Some([48, 52, 50, 55]),
             aspect_mode: Some(AspectMode::Aspect),
             deinterlace: Some(DeinterlaceMode::Bypass),
+            rgb_limit: Some(RgbLimitMode::Off),
         };
 
         let json = profile.to_json_pretty().unwrap();
@@ -2991,6 +3103,7 @@ mod tests {
                 pu_def: Some([45, 55, 50, 60]),
                 aspect_mode: Some(AspectMode::Aspect),
                 deinterlace: Some(DeinterlaceMode::Bypass),
+                rgb_limit: Some(RgbLimitMode::Off),
             },
             edid: Some(new_edid.clone()),
         };
@@ -3433,6 +3546,7 @@ mod tests {
                 pu_def: Some([48, 52, 50, 56]),
                 aspect_mode: None,
                 deinterlace: Some(DeinterlaceMode::Bypass),
+                rgb_limit: None,
             },
             edid: Some(new_edid.clone()),
         };
@@ -3543,7 +3657,9 @@ mod tests {
         assert_eq!(CfgKey::from_id(19), Some(CfgKey::AspectMode));
         assert_eq!(CfgKey::Deinterlace.id(), 20);
         assert_eq!(CfgKey::from_id(20), Some(CfgKey::Deinterlace));
-        for bad_id in (11u8..=18).chain([21u8, 24, 255]) {
+        assert_eq!(CfgKey::RgbLimit.id(), 21);
+        assert_eq!(CfgKey::from_id(21), Some(CfgKey::RgbLimit));
+        for bad_id in (11u8..=18).chain([22u8, 24, 255]) {
             assert_eq!(CfgKey::from_id(bad_id), None);
         }
         assert_eq!(CfgKey::parse_name("aspect_mode"), Some(CfgKey::AspectMode));

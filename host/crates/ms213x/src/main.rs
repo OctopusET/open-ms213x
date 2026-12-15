@@ -16,8 +16,8 @@ use ms213x_chip::{ChipError, WriteMode};
 use ms213x_hid::{DeviceSelector, TransportError};
 use ms213x_proto::cfg::{
     AspectMode, CfgKey, DeinterlaceMode, EDID_HPD_HOLD_DEFAULT_MS, EDID_HPD_HOLD_MAX_MS,
-    EDID_HPD_HOLD_MIN_MS, EdidMode, MjpegQDefault, MjpegVehcMode, NosigMode, TestgenMode,
-    parse_bool_str,
+    EDID_HPD_HOLD_MIN_MS, EdidMode, MjpegQDefault, MjpegVehcMode, NosigMode, RgbLimitMode,
+    TestgenMode, parse_bool_str,
 };
 use ms213x_proto::image::OsdFit;
 
@@ -101,6 +101,8 @@ Valid keys and values:
                      Scaling mode: stretch to fill or preserve ratio (non-S chips only)
   deinterlace      auto | bypass
                      Interlaced HDMI handling: hardware deinterlacer or raw pass-through
+  rgb_limit        auto | off | on
+                     V2 full-to-limited RGB range conversion (0xF039[4]; non-S chips only)
 
 Note: 'serial' is read-only at runtime; change it offline with 'ms213x patch --serial'.
 
@@ -751,6 +753,10 @@ pub struct PatchArgs {
     #[arg(long, value_name = "MODE", value_parser = parse_deinterlace_arg)]
     pub deinterlace: Option<DeinterlaceMode>,
 
+    /// Default V2 full-to-limited RGB conversion: auto, off (full-range YUV), or on (non-S only).
+    #[arg(long, value_name = "MODE", value_parser = parse_rgb_limit_arg)]
+    pub rgb_limit: Option<RgbLimitMode>,
+
     /// Replace S-series no-signal splash logo from a PNG (encoded to 260x77 4bpp grayscale; requires -osd image).
     #[arg(long, value_name = "PNG", conflicts_with = "splash_raw")]
     pub splash: Option<PathBuf>,
@@ -978,6 +984,10 @@ fn parse_aspect_mode_arg(s: &str) -> Result<AspectMode, String> {
 
 fn parse_deinterlace_arg(s: &str) -> Result<DeinterlaceMode, String> {
     DeinterlaceMode::parse_str(s).map_err(|e| e.to_string())
+}
+
+fn parse_rgb_limit_arg(s: &str) -> Result<RgbLimitMode, String> {
+    RgbLimitMode::parse_str(s).map_err(|e| e.to_string())
 }
 
 fn parse_watch_ms_arg(s: &str) -> Result<u64, String> {
@@ -1366,6 +1376,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 pu_def,
                 aspect_mode,
                 deinterlace,
+                rgb_limit,
                 splash,
                 splash_fit,
                 splash_dither,
@@ -1394,6 +1405,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
                 pu_def,
                 aspect_mode,
                 deinterlace,
+                rgb_limit,
                 osd_png: splash,
                 osd_fit: splash_fit.into(),
                 osd_dither: splash_dither,

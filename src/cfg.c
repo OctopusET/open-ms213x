@@ -41,8 +41,13 @@ enum cfg_key_flag {
 #else
 #define CFG_ASPECT_FLAGS        (CFG_KF_DIRTY2 | CFG_KF_UNSUP)
 #endif
+#if !MS_IS_S_SERIES
+#define CFG_RGB_LIMIT_FLAGS     CFG_KF_DIRTY2
+#else
+#define CFG_RGB_LIMIT_FLAGS     (CFG_KF_DIRTY2 | CFG_KF_UNSUP)
+#endif
 
-const __code uint8_t cfg_policy_max[13] = {
+const __code uint8_t cfg_policy_max[MS_CFG_POLICY_COUNT] = {
     1U,   /* 0x08: nosig_mode */
     3U,   /* 0x09: raw_bypass_mode */
     1U,   /* 0x0A: sharpness */
@@ -56,9 +61,10 @@ const __code uint8_t cfg_policy_max[13] = {
     100U, /* 0x12: pu_def[3] */
     1U,   /* 0x13: aspect_mode */
     1U,   /* 0x14: deinterlace */
+    2U,   /* 0x15: rgb_limit (V2 only) */
 };
 
-static const __code uint8_t cfg_policy_dirty[13] = {
+static const __code uint8_t cfg_policy_dirty[MS_CFG_POLICY_COUNT] = {
     CFG_DIRTY_NOSIG,
     CFG_DIRTY_RAW_BYPASS,
     CFG_DIRTY_SHARPNESS,
@@ -72,9 +78,10 @@ static const __code uint8_t cfg_policy_dirty[13] = {
     CFG_DIRTY_PU,
     CFG_DIRTY2_ASPECT,
     CFG_DIRTY2_DEINT,
+    CFG_DIRTY2_RGB_LIMIT,
 };
 
-static const __code uint8_t cfg_policy_flags[13] = {
+static const __code uint8_t cfg_policy_flags[MS_CFG_POLICY_COUNT] = {
     0U,
     0U,
     0U,
@@ -88,13 +95,14 @@ static const __code uint8_t cfg_policy_flags[13] = {
     CFG_KF_PU,
     CFG_ASPECT_FLAGS,
     CFG_KF_DIRTY2,
+    CFG_RGB_LIMIT_FLAGS,
 };
 
 static uint8_t cfg_key_idx(uint8_t key) MS_NONBANKED
 {
     if (key <= 10U)
         return key;
-    if (key == CFG_KEY_ASPECT_MODE || key == CFG_KEY_DEINTERLACE)
+    if (key >= CFG_KEY_ASPECT_MODE && key <= CFG_KEY_RGB_LIMIT)
         return (uint8_t)(key - 8U);
     return 0xFFU;
 }
@@ -127,7 +135,7 @@ static void cfg_sanitize_live(void) MS_NONBANKED
 {
     uint8_t i;
 
-    for (i = 0U; i < 13U; i++) {
+    for (i = 0U; i < MS_CFG_POLICY_COUNT; i++) {
         uint8_t k = (i < 11U) ? i : (uint8_t)(i + 8U);
         uint8_t f = cfg_policy_flags[i];
         if ((f & CFG_KF_UNSUP) != 0U)
@@ -147,7 +155,6 @@ static void cfg_sanitize_live(void) MS_NONBANKED
 
     cfg_live.reserved[0] = 0U;
     cfg_live.reserved[1] = 0U;
-    cfg_live.reserved[2] = 0U;
 }
 
 static void cfg_reload_defaults(void) MS_NONBANKED
@@ -246,9 +253,10 @@ void cfg_reset_ram_live(void) MS_NONBANKED
         edid_runtime_override = 0U;
         edid_cmd_req = 0U;
         edid_cmd_hold = 0U;
-        cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_EDID_CMD;
+        cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT
+                   | CFG_DIRTY2_EDID_CMD;
     } else {
-        cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT;
+        cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT;
     }
 #if MS_IS_S_SERIES && !MS_DEMO_HOOKS
     if (testgen_mode != TESTGEN_OFF) {

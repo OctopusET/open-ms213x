@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use ms213x_proto::cfg::{
     AspectMode, DeinterlaceMode, EdidMode, MjpegQDefault, MjpegVehcMode, MscfProfile, NosigMode,
-    PatchChange, PatchOutput, PatchRequest, config_preset_names_csv, find_config_preset,
-    patch_firmware_image,
+    PatchChange, PatchOutput, PatchRequest, RgbLimitMode, config_preset_names_csv,
+    find_config_preset, patch_firmware_image,
 };
 use ms213x_proto::edid_presets::{find_preset, preset_names_csv};
 use ms213x_proto::image::{
@@ -41,6 +41,7 @@ pub struct PatchFwOptions {
     pub pu_def: Option<[u8; 4]>,
     pub aspect_mode: Option<AspectMode>,
     pub deinterlace: Option<DeinterlaceMode>,
+    pub rgb_limit: Option<RgbLimitMode>,
     pub osd_png: Option<PathBuf>,
     pub osd_fit: OsdFit,
     pub osd_dither: bool,
@@ -216,6 +217,7 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
         pu_def: opts.pu_def,
         aspect_mode: opts.aspect_mode,
         deinterlace: opts.deinterlace,
+        rgb_limit: opts.rgb_limit,
     };
     profile.merge_override(&cli_overrides);
     profile

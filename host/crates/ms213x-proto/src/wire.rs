@@ -2022,7 +2022,24 @@ mod tests {
                 expected: "0 (auto) or 1 (bypass)",
             })
         );
-        for bad_key in (11u8..=18).chain([21u8, 22, 255]) {
+        for v in 0u8..=2 {
+            let rgblim_req = cfg_set_key_req(Framing::UnnumberedReport0, 21, v).unwrap();
+            assert_eq!(
+                rgblim_req,
+                [0x00, OP_OPEN_CFG, OPEN_CFG_SUB_SET_KEY, 21, v, 0, 0, 0, 0]
+            );
+            assert!(!is_strictly_readonly_report(&rgblim_req));
+            validate_xfer8_report(&rgblim_req, 0x345F, 0x2131, Framing::UnnumberedReport0).unwrap();
+        }
+        assert_eq!(
+            cfg_set_key_req(Framing::UnnumberedReport0, 21, 3),
+            Err(ProtoError::InvalidOpenCfgValue {
+                key: "rgb_limit",
+                value: 3,
+                expected: "0 (auto), 1 (off), or 2 (on)",
+            })
+        );
+        for bad_key in (11u8..=18).chain([22u8, 23, 255]) {
             assert_eq!(
                 cfg_set_key_req(Framing::NumberedReport1, bad_key, 0),
                 Err(ProtoError::InvalidOpenCfgKey(bad_key))

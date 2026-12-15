@@ -49,7 +49,7 @@ S-Series (MS2130S / MS2131S, V3):
 
 - **Fixed 2:1 UHD pre-decimator**: On `vactive == 2160` or YCbCr 4:2:0, V2 sets `in_predec_4k = 1` (`pixclk >>= 2`, H/V timings `>>= 1`, polarity forced +H/+V). If active width deviates > 10 px from 3840 or `hoffset` > 3 px from 384, `0xF031[7]` loads a custom crop box in `0xF032..0xF037`. Outside 4K pre-decimation, `scaler_apply_state()` clears `0xF031[7]` to prevent stale clipping.
 - **Pixel repetition (`0xF03A`)**: `0xF03A[7:4]` does not decimate pixels before Stage A (`REG_SCALER_IN_W` `0xF604`). Keep `0xF604` at full TMDS link width (e.g., 1440 for 2x-repeated 720x480i/576i) and divide only logical display width by `clk_rpt + 1` in `scaler_compute_aspect()`.
-- **V2 RGB quantization (`0xF039`)**: Stock V2 writes `0xA4` unconditionally. Open firmware sets bit 4 (`0xF039 = 0xB4`, scaling 0..255 -> 16..234 BT.709 Limited) for Full RGB (`avi_q == 2`), DVI (`hdmi_flag == 0`), or IT/VGA default (`avi_q == 0` with `vic <= 1`); Limited RGB (`avi_q == 1`, or `avi_q == 0` with CEA `vic >= 2`) keeps `0xA4`.
+- **V2 RGB quantization (`0xF039`)**: Stock V2 writes `0xA4` unconditionally. In `rgb_limit=auto` (default), open firmware sets bit 4 (`0xF039 = 0xB4`, scaling 0..255 -> 16..234 BT.709 Limited) for Full RGB (`avi_q == 2`), DVI (`hdmi_flag == 0`), or IT/VGA default (`avi_q == 0` with `vic <= 1`), and keeps `0xA4` for Limited RGB (`avi_q == 1`, or `avi_q == 0` with CEA `vic >= 2`). Setting `rgb_limit=off` (`MSCF` key 21 = `1`) keeps bit 4 clear (`0xA4`) for full-range YUV capture, and `rgb_limit=on` (`2`) forces bit 4 set (`0xB4`) on RGB input.
 - **Color space output contract**: V2 YUY2 is BT.709 Limited; V3 RGB-to-YUV CSC is fixed unity-gain BT.709 Full.
 
 ### S-Series (V3) Input Staging (`0xF130..0xF136`)

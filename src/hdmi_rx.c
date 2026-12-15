@@ -200,6 +200,9 @@ void hdmi_rx_clear_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK { (void)addr
 void hdmi_rx_modify_bool32(uint16_t addr, uint32_t mask, uint8_t on) MS_SAMEBANK { (void)addr; (void)mask; (void)on; }
 void hdmirx_init(uint32_t clk_hz) { (void)clk_hz; av_muted = 0U; rx_state = RX_ST_NO_SIGNAL; }
 void hdmi_rx_reapply_raw_bypass(void) { }
+#if !MS_IS_S_SERIES
+void hdmi_rx_reapply_input_colour(void) { }
+#endif
 void hdmi_rx_poll(void) { }
 #else
 static __xdata struct video_timing meas_timing;
@@ -1468,6 +1471,14 @@ static void rx_step_locked(void) MS_SAMEBANK
         }
     }
 }
+
+#if !MS_IS_S_SERIES
+void hdmi_rx_reapply_input_colour(void)
+{
+    if (rx_state == RX_ST_LOCKED)
+        input_colour_format_apply(&rx_info, &meas_timing);
+}
+#endif
 
 void hdmi_rx_reapply_raw_bypass(void)
 {

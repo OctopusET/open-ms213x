@@ -18,8 +18,8 @@ use ms213x_proto::ProtoError;
 use ms213x_proto::audio::{MixerMonitorSource, MixerParam, MixerState};
 use ms213x_proto::cfg::{
     AspectMode, CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile,
-    MscfSource, NvsAction, NvsErr, NvsState, OsdLiveAction, TestgenMode, XRAM_EDID_STAGE_LEN,
-    edid_hold_ms_to_ticks, prepare_runtime_edid, validate_cfg_key_value,
+    MscfSource, NvsAction, NvsErr, NvsState, OsdLiveAction, RgbLimitMode, TestgenMode,
+    XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks, prepare_runtime_edid, validate_cfg_key_value,
 };
 use ms213x_proto::chip::ChipFamily;
 use ms213x_proto::edid::EdidSummary;
@@ -292,6 +292,11 @@ impl<T: Transport> Device<T> {
                 "aspect_mode=aspect requires CAP_ASPECT_MODE in firmware build",
             ));
         }
+        if key == CfgKey::RgbLimit && val != 0 && info.caps.s_series {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "rgb_limit is only supported on non-S (V2) firmware",
+            ));
+        }
         self.send_set_key_unchecked(key_id, val)
     }
 
@@ -336,6 +341,15 @@ impl<T: Transport> Device<T> {
         if profile.aspect_mode == Some(AspectMode::Aspect) && !info.caps.aspect_mode {
             return Err(ChipError::OpenCfgUnsupportedFeature(
                 "aspect_mode=aspect requires CAP_ASPECT_MODE in firmware build",
+            ));
+        }
+        if matches!(
+            profile.rgb_limit,
+            Some(RgbLimitMode::Off | RgbLimitMode::On)
+        ) && info.caps.s_series
+        {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "rgb_limit is only supported on non-S (V2) firmware",
             ));
         }
 
@@ -1013,7 +1027,7 @@ mod tests {
         prof.raw_bypass_mode = Some(3);
         let before_apply = dev.transport().tx_log().len();
         let rep = dev.apply_cfg_profile(&prof).unwrap();
-        assert_eq!(rep.applied.len(), 13);
+        assert_eq!(rep.applied.len(), 14);
         let sent_set_keys: Vec<u8> = dev.transport().tx_log()[before_apply..]
             .iter()
             .filter(|r| r[1] == OP_OPEN_CFG && r[2] == OPEN_CFG_SUB_SET_KEY)
@@ -1030,7 +1044,7 @@ mod tests {
         let def_prof = dev.read_live_cfg().unwrap().to_full_profile();
         let before_same = dev.transport().tx_log().len();
         let rep_same = dev.apply_cfg_profile(&def_prof).unwrap();
-        assert_eq!(rep_same.applied.len(), 13);
+        assert_eq!(rep_same.applied.len(), 14);
         let sent_same = dev.transport().tx_log()[before_same..]
             .iter()
             .filter(|r| r[1] == OP_OPEN_CFG && r[2] == OPEN_CFG_SUB_SET_KEY)

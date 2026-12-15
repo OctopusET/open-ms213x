@@ -113,7 +113,7 @@ Live CLI register access (`ms213x read`/`write`) is covered in [development.md](
 | `0x0C` | 2 B | `edid_code_addr` | LE16 CODE address of `fallback_edid` |
 | `0x0E` | 2 B | `edid_len` | LE16 `256` |
 | `0x10` | 6 B | `meta_reserved` | `0x00` |
-| `0x16` | 24 B | `body` | Mutable `cfg_live`: `[0]` `nosig_mode`, `[1]` `raw_bypass_mode`, `[2]` `sharpness`, `[3]` `mjpeg_q_default`, `[4]` `mjpeg_vehc_mode`, `[5]` `spdif_out_mode`, `[6]` `edid_mode`, `[7..10]` `pu_def[4]` (B/C/H/S), `[11..18]` `serial_override[8]` (ASCII digits or `0xFF`x8), `[19]` `aspect_mode`, `[20]` `deinterlace`, `[21..23]` `reserved` |
+| `0x16` | 24 B | `body` | Mutable `cfg_live`: `[0]` `nosig_mode`, `[1]` `raw_bypass_mode`, `[2]` `sharpness`, `[3]` `mjpeg_q_default`, `[4]` `mjpeg_vehc_mode`, `[5]` `spdif_out_mode`, `[6]` `edid_mode`, `[7..10]` `pu_def[4]` (B/C/H/S), `[11..18]` `serial_override[8]` (ASCII digits or `0xFF`x8), `[19]` `aspect_mode`, `[20]` `deinterlace`, `[21]` `rgb_limit` (V2 only: `0` auto, `1` off, `2` on), `[22..23]` `reserved` |
 | `0x2E` | 2 B | `crc16` | LE16 CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`) over `[0..45]` |
 
 ### `0xA0` Subcommands (`0x00..0x0B`)

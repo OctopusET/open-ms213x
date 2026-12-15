@@ -8,8 +8,8 @@ use std::process::Command;
 use ms213x_proto::cfg::{
     AspectMode, CAP_ASPECT_MODE, CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES, CAP_SPDIF_OUT, CAP_UVC_XU,
     DeinterlaceMode, MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, MscfBlob,
-    MscfBody, MscfCaps, MscfTarget, TARGET_MS2131, TARGET_MS2131S, V3_BANK0_MIRROR_DST,
-    V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN,
+    MscfBody, MscfCaps, MscfTarget, RgbLimitMode, TARGET_MS2131, TARGET_MS2131S,
+    V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN,
 };
 use ms213x_proto::edid::EDID_HEADER;
 use ms213x_proto::image::{
@@ -712,6 +712,108 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
         .output()
         .expect("run config set deinterlace bogus");
     assert_eq!(bad_deint.status.code(), Some(2));
+}
+
+#[test]
+fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
+    let dir = tmp_dir("rgb_limit");
+    let edid = make_edid_256(0x21, 0x57, 0x7002);
+
+    let v2_in = dir.join("v2_rgblim_in.bin");
+    let v2_out_off = dir.join("v2_rgblim_off.bin");
+    let v2_out_on = dir.join("v2_rgblim_on.bin");
+    let v3_in = dir.join("v3_rgblim_in.bin");
+    let v3_out = dir.join("v3_rgblim_out.bin");
+    std::fs::write(&v2_in, build_v2_image(&edid)).unwrap();
+    std::fs::write(&v3_in, build_v3b_image(&edid)).unwrap();
+    let _ = std::fs::remove_file(&v3_out);
+
+    let patch_v2 = Command::new(bin_path())
+        .arg("--json")
+        .arg("patch")
+        .arg(&v2_in)
+        .arg("-o")
+        .arg(&v2_out_off)
+        .args(["--rgb-limit", "off"])
+        .output()
+        .expect("run ms213x patch --rgb-limit off");
+    assert!(
+        patch_v2.status.success(),
+        "patch --rgb-limit off failed: stderr={}",
+        String::from_utf8_lossy(&patch_v2.stderr)
+    );
+    let patch_val: serde_json::Value = serde_json::from_slice(&patch_v2.stdout).unwrap();
+    assert_eq!(patch_val["mscf"]["body"]["rgb_limit"], "off");
+    assert_eq!(patch_val["changes"][0]["field"], "rgb_limit");
+    assert_eq!(patch_val["changes"][0]["before"], "auto");
+    assert_eq!(patch_val["changes"][0]["after"], "off");
+
+    let rep_off = parse_image(&std::fs::read(&v2_out_off).unwrap()).unwrap();
+    assert!(rep_off.header_checksum_ok);
+    assert!(rep_off.code_checksum_ok);
+    assert_eq!(rep_off.mscf.unwrap().body.rgb_limit, RgbLimitMode::Off);
+
+    let inspect_v2 = Command::new(bin_path())
+        .arg("inspect")
+        .arg(&v2_out_off)
+        .output()
+        .expect("run ms213x inspect");
+    assert!(inspect_v2.status.success());
+    let inspect_stdout = String::from_utf8(inspect_v2.stdout).unwrap();
+    assert!(inspect_stdout.contains("rgb_limit=off"));
+
+    let patch_v2_on = Command::new(bin_path())
+        .arg("patch")
+        .arg(&v2_in)
+        .arg("-o")
+        .arg(&v2_out_on)
+        .args(["--rgb-limit", "on"])
+        .output()
+        .expect("run ms213x patch --rgb-limit on");
+    assert!(
+        patch_v2_on.status.success(),
+        "patch --rgb-limit on failed: stderr={}",
+        String::from_utf8_lossy(&patch_v2_on.stderr)
+    );
+    let rep_on = parse_image(&std::fs::read(&v2_out_on).unwrap()).unwrap();
+    assert_eq!(rep_on.mscf.unwrap().body.rgb_limit, RgbLimitMode::On);
+
+    for mode in ["off", "on"] {
+        let reject_v3 = Command::new(bin_path())
+            .arg("patch")
+            .arg(&v3_in)
+            .arg("-o")
+            .arg(&v3_out)
+            .args(["--rgb-limit", mode])
+            .output()
+            .expect("run ms213x patch --rgb-limit on V3");
+        assert_eq!(reject_v3.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&reject_v3.stderr).contains("non-S (V2)"),
+            "stderr={}",
+            String::from_utf8_lossy(&reject_v3.stderr)
+        );
+        assert!(
+            !v3_out.exists(),
+            "output must not be created when patching rgb_limit={mode} on V3"
+        );
+    }
+
+    let bad_set = Command::new(bin_path())
+        .args(["config", "set", "rgb_limit", "bogus"])
+        .output()
+        .expect("run config set rgb_limit bogus");
+    assert_eq!(bad_set.status.code(), Some(2));
+
+    let bad_patch = Command::new(bin_path())
+        .arg("patch")
+        .arg(&v2_in)
+        .arg("-o")
+        .arg(&v3_out)
+        .args(["--rgb-limit", "bogus"])
+        .output()
+        .expect("run patch --rgb-limit bogus");
+    assert_eq!(bad_patch.status.code(), Some(2));
 }
 
 #[test]

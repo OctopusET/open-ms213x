@@ -78,6 +78,9 @@ void hdmirx_init(uint32_t clk_hz);
 uint8_t source_scan(void);
 void hdmi_rx_poll(void);
 void hdmi_rx_reapply_raw_bypass(void);
+#if !MS_IS_S_SERIES
+void hdmi_rx_reapply_input_colour(void);
+#endif
 
 extern const __code uint8_t fallback_edid[256];
 extern __xdata uint8_t edid_runtime_override;
