@@ -28,8 +28,6 @@ MS2131, MS2130S, and MS2131S HDMI capture devices.
 | libre213x RGB24 60 fps | 0.00 | 0.0 | 100.0% | 0.0% | Zero-framebuffer bypass |
 | libre213x YUY2/NV12 60 fps | 0.34 | 1.9 | - | 0.0% | Neutral color |
 
-![MS2131S color comparison](docs/color_comparison_ms2131s.png)
-
 ## Build
 
 ### Host CLI
