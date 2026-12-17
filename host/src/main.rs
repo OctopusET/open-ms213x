@@ -42,6 +42,16 @@ Examples:
   ms213xtool status --changes --json   Stream one NDJSON line per state change
   ms213xtool status --full             Full low-level register dump (when not capturing)";
 
+const WATCH_AFTER_HELP: &str = "\
+Polls open-firmware zero-MMIO telemetry (0x1F20/0x1F40) and emits edge-triggered events:
+snapshot, signal_lock, signal_loss, mode_change, color_change, hdr_change, audio_rate.
+
+Examples:
+  ms213xtool watch                              Human-readable event stream
+  ms213xtool watch --json                       Single-line NDJSON stream on stdout
+  ms213xtool watch --count 1 --json             Emit initial snapshot and exit 0
+  ms213xtool watch --exec ./on_hdmi_event.sh    Run hook with MS213X_* env vars on each event";
+
 const FLASH_AFTER_HELP: &str = "\
 Examples:
   ms213xtool flash dump backup.bin --recovery
@@ -363,6 +373,30 @@ pub enum Command {
         /// Allow --full register reads while video capture is active (may drop frames on non-S chips).
         #[arg(short = 'f', long, requires = "full")]
         force: bool,
+    },
+
+    /// Watch HDMI/UVC/UAC state changes and optionally trigger an external hook command.
+    #[command(after_help = WATCH_AFTER_HELP)]
+    Watch {
+        #[command(flatten)]
+        device: DeviceArgs,
+
+        /// Polling interval in milliseconds (default: 100, range: 20..=60000).
+        #[arg(
+            long,
+            value_name = "MS",
+            default_value_t = cli::status::WATCH_DEFAULT_MS,
+            value_parser = parse_watch_interval_arg
+        )]
+        interval: u64,
+
+        /// Execute command via shell whenever an event is emitted (receives MS213X_* env vars).
+        #[arg(long, value_name = "CMD")]
+        exec: Option<String>,
+
+        /// Stop cleanly after emitting N events (must be >= 1).
+        #[arg(long, value_name = "N", value_parser = parse_watch_count_arg)]
+        count: Option<u64>,
     },
 
     /// Run full read-only diagnostics (USB speed, permissions, firmware, HDMI, V4L2/ALSA).
@@ -939,6 +973,28 @@ fn parse_watch_ms_arg(s: &str) -> Result<u64, String> {
     Ok(ms)
 }
 
+fn parse_watch_interval_arg(s: &str) -> Result<u64, String> {
+    let ms = s
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| cli::watch::watch_interval_error_message())?;
+    if !(cli::status::WATCH_MIN_MS..=cli::status::WATCH_MAX_MS).contains(&ms) {
+        return Err(cli::watch::watch_interval_error_message());
+    }
+    Ok(ms)
+}
+
+fn parse_watch_count_arg(s: &str) -> Result<u64, String> {
+    let count = s
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| cli::watch::watch_count_error_message())?;
+    if count < 1 {
+        return Err(cli::watch::watch_count_error_message());
+    }
+    Ok(count)
+}
+
 fn parse_hold_ms_arg(s: &str) -> Result<u16, String> {
     let ms = s.trim().parse::<u16>().map_err(|_| {
         format!(
@@ -1070,6 +1126,21 @@ fn run(cli: Cli) -> Result<u8, CliError> {
             force,
         } => cli::status::run(&device.to_selector(), watch, changes, full, force, cli.json)
             .map(|()| 0),
+        Command::Watch {
+            device,
+            interval,
+            exec,
+            count,
+        } => cli::watch::run(
+            &device.to_selector(),
+            cli::watch::WatchOptions {
+                interval_ms: interval,
+                exec,
+                count,
+                json: cli.json,
+            },
+        )
+        .map(|()| 0),
         Command::Doctor { device } => cli::doctor::run(&device.to_selector(), cli.json),
         Command::Flash { device, action } => match action {
             FlashCommand::Dump {
@@ -1336,7 +1407,7 @@ mod tests {
     use ms213xtool::proto::cfg::CfgKey;
 
     #[test]
-    fn clap_command_tree_has_no_conflicts_and_exact_11_top_commands() {
+    fn clap_command_tree_has_no_conflicts_and_exact_12_top_commands() {
         let cmd = Cli::command();
         cmd.clone().debug_assert();
 
@@ -1344,8 +1415,8 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "list", "status", "doctor", "flash", "image", "config", "edid", "mixer", "osd",
-                "pattern", "reg",
+                "list", "status", "watch", "doctor", "flash", "image", "config", "edid", "mixer",
+                "osd", "pattern", "reg",
             ]
         );
 
@@ -1864,6 +1935,56 @@ mod tests {
         }
 
         assert!(Cli::try_parse_from(["ms213xtool", "status", "--force"]).is_err());
+    }
+
+    #[test]
+    fn clap_parses_watch_flags_and_validates_bounds() {
+        let def = Cli::try_parse_from(["ms213xtool", "watch"]).unwrap();
+        assert!(!def.json);
+        assert!(matches!(
+            def.command,
+            Command::Watch {
+                interval: 100,
+                exec: None,
+                count: None,
+                ..
+            }
+        ));
+
+        let custom = Cli::try_parse_from([
+            "ms213xtool",
+            "--json",
+            "watch",
+            "--port",
+            "8-1.3",
+            "--interval",
+            "250",
+            "--exec",
+            "echo $MS213X_EVENT",
+            "--count",
+            "3",
+        ])
+        .unwrap();
+        assert!(custom.json);
+        match custom.command {
+            Command::Watch {
+                device,
+                interval,
+                exec,
+                count,
+            } => {
+                assert_eq!(device.port.as_deref(), Some("8-1.3"));
+                assert_eq!(interval, 250);
+                assert_eq!(exec.as_deref(), Some("echo $MS213X_EVENT"));
+                assert_eq!(count, Some(3));
+            }
+            other => panic!("expected Watch, got {other:?}"),
+        }
+
+        for bad in ["0", "19", "60001"] {
+            assert!(Cli::try_parse_from(["ms213xtool", "watch", "--interval", bad]).is_err());
+        }
+        assert!(Cli::try_parse_from(["ms213xtool", "watch", "--count", "0"]).is_err());
     }
 
     #[test]

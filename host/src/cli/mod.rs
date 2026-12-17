@@ -14,4 +14,5 @@ pub mod patch_fw;
 pub mod read;
 pub mod status;
 pub mod testgen;
+pub mod watch;
 pub mod write;
