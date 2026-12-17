@@ -543,7 +543,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'video_v3':      ['hdmi_tx', 'osd', 'hud', 'xu'],
     'testgen':       ['osd', 'hud', 'xu'],
     'testgen_isr':   ['xu', 'uac_6ch', 'uac_6ch_24bit'],
-    'hdmi_tx':       ['hdmi_tx', 'cpu_mhz'],
+    'hdmi_tx':       ['hdmi_tx', 'ext_codec', 'cpu_mhz'],
     'dwc3':          ['xu', 'uac_out'],
     'dwc3_init':     ['hdmi_tx', 'pid', 'xu', 'osd', 'hud', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
     'codec_v2':      ['hdmi_tx', 'ext_codec'],

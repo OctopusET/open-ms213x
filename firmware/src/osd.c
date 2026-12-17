@@ -21,13 +21,10 @@
 #define OSD_DEBOUNCE_TICKS       4U
 #define OSD_UHD_VACTIVE          2160U
 
-#define OSD_YUY2_FILL_WORDS      0x00100000UL
-#define OSD_NV12_Y_FILL_WORDS    0x000A0000UL
-#define OSD_NV12_UV_FILL_WORDS   0x00040000UL
-
-#define OSD_FILL_YUY2_BLACK      0x80008000UL
-#define OSD_FILL_NV12_BLACK_Y    0x00000000UL
-#define OSD_FILL_NV12_NEUTRAL_UV 0x80808080UL
+#define OSD_YUY2_FILL_HI         0x10U
+#define OSD_NV12_Y_FILL_HI       0x0AU
+#define OSD_NV12_UV_FILL_HI      0x04U
+#define OSD_NV12_UV_BASE_HI      0x0AU
 
 #define OSD_FLASH_UNPROBED       0U
 #define OSD_FLASH_PRESENT        1U
@@ -92,19 +89,19 @@ static const __code uint8_t smpte_pal[][3] = {
     {   0U, 128U, 128U }, /* 25: OSD plate interior (matches osd_luma_lut[0]) */
 };
 
-static const __code uint8_t smpte_band0_pal[9] = {
-    SMPTE_GRAY40, SMPTE_W75, SMPTE_YEL75, SMPTE_CYN75, SMPTE_GRN75,
-    SMPTE_MAG75, SMPTE_RED75, SMPTE_BLU75, SMPTE_GRAY40
-};
-
-static const __code uint8_t smpte_band1_pal[9] = {
-    SMPTE_CYN100, SMPTE_BLU75, SMPTE_BLK0, SMPTE_MAG75, SMPTE_BLK0,
-    SMPTE_CYN75, SMPTE_BLK0, SMPTE_W75, SMPTE_BLU100
-};
-
-static const __code uint8_t smpte_band2_pal[9] = {
-    SMPTE_YEL100, SMPTE_BLK0, SMPTE_STEP1, SMPTE_STEP2, SMPTE_STEP3,
-    SMPTE_STEP4, SMPTE_STEP5, SMPTE_W100, SMPTE_RED100
+static const __code uint8_t smpte_band_pal[3][9] = {
+    {
+        SMPTE_GRAY40, SMPTE_W75, SMPTE_YEL75, SMPTE_CYN75, SMPTE_GRN75,
+        SMPTE_MAG75, SMPTE_RED75, SMPTE_BLU75, SMPTE_GRAY40
+    },
+    {
+        SMPTE_CYN100, SMPTE_BLU75, SMPTE_BLK0, SMPTE_MAG75, SMPTE_BLK0,
+        SMPTE_CYN75, SMPTE_BLK0, SMPTE_W75, SMPTE_BLU100
+    },
+    {
+        SMPTE_YEL100, SMPTE_BLK0, SMPTE_STEP1, SMPTE_STEP2, SMPTE_STEP3,
+        SMPTE_STEP4, SMPTE_STEP5, SMPTE_W100, SMPTE_RED100
+    },
 };
 
 static const __code uint8_t smpte_band3_pal[10] = {
@@ -265,6 +262,14 @@ static void osd_win_write_wb(uint32_t word_addr) MS_SAMEBANK
         EA = 1;
 }
 
+static void osd_set_wb_pair(uint8_t a, uint8_t b) MS_SAMEBANK
+{
+    osd_wb[0] = a;
+    osd_wb[1] = b;
+    osd_wb[2] = a;
+    osd_wb[3] = b;
+}
+
 static void osd_draw_nv12_row(void) MS_SAMEBANK
 {
     uint8_t idx;
@@ -288,10 +293,7 @@ static void osd_draw_nv12_row(void) MS_SAMEBANK
             osd_wb[3] = osd_luma_lut[p1 & 0x0FU];
             osd_win_write_wb(osd_y_addr);
             if (osd_blit_even != 0U) {
-                osd_wb[0] = 0x80U;
-                osd_wb[1] = 0x80U;
-                osd_wb[2] = 0x80U;
-                osd_wb[3] = 0x80U;
+                osd_set_wb_pair(0x80U, 0x80U);
                 osd_win_write_wb(osd_uv_addr);
             }
         }
@@ -320,28 +322,23 @@ static void osd_draw_yuy2_row(void) MS_SAMEBANK
     }
 }
 
-uint8_t osd_sdram_fill(uint32_t base_addr, uint32_t count, uint32_t fill_word)
+static void osd_sdram_fill_hi(uint8_t base_hi, uint8_t cnt_hi,
+                              uint8_t b0, uint8_t b1) MS_SAMEBANK
 {
     uint8_t polls;
-    uint8_t c0 = (uint8_t)count;
-    uint8_t c1 = (uint8_t)(count >> 8);
-    uint8_t c2 = (uint8_t)(count >> 16);
 
-    if ((uint8_t)(c0 | c1 | c2) == 0U)
-        return 1U;
+    XBYTE[REG_SDRAM_FILL_DATA_0] = b0;
+    XBYTE[REG_SDRAM_FILL_DATA_1] = b1;
+    XBYTE[REG_SDRAM_FILL_DATA_2] = b0;
+    XBYTE[REG_SDRAM_FILL_DATA_3] = b1;
 
-    XBYTE[REG_SDRAM_FILL_DATA_0] = (uint8_t)fill_word;
-    XBYTE[REG_SDRAM_FILL_DATA_1] = (uint8_t)(fill_word >> 8);
-    XBYTE[REG_SDRAM_FILL_DATA_2] = (uint8_t)(fill_word >> 16);
-    XBYTE[REG_SDRAM_FILL_DATA_3] = (uint8_t)(fill_word >> 24);
+    XBYTE[REG_SDRAM_FILL_CNT_0]  = 0U;
+    XBYTE[REG_SDRAM_FILL_CNT_1]  = 0U;
+    XBYTE[REG_SDRAM_FILL_CNT_2]  = cnt_hi;
 
-    XBYTE[REG_SDRAM_FILL_CNT_0]  = c0;
-    XBYTE[REG_SDRAM_FILL_CNT_1]  = c1;
-    XBYTE[REG_SDRAM_FILL_CNT_2]  = c2;
-
-    XBYTE[REG_SDRAM_FILL_ADDR_0] = (uint8_t)base_addr;
-    XBYTE[REG_SDRAM_FILL_ADDR_1] = (uint8_t)(base_addr >> 8);
-    XBYTE[REG_SDRAM_FILL_ADDR_2] = (uint8_t)(base_addr >> 16);
+    XBYTE[REG_SDRAM_FILL_ADDR_0] = 0U;
+    XBYTE[REG_SDRAM_FILL_ADDR_1] = 0U;
+    XBYTE[REG_SDRAM_FILL_ADDR_2] = base_hi;
 
     XBYTE[REG_SDRAM_FILL_CTRL]   = 0x03U;
     for (polls = 0U; polls < OSD_FILL_POLL_LIMIT; polls++) {
@@ -350,7 +347,6 @@ uint8_t osd_sdram_fill(uint32_t base_addr, uint32_t count, uint32_t fill_word)
         spin2(1U);
     }
     XBYTE[REG_SDRAM_FILL_CTRL]   = 0x00U;
-    return (polls >= OSD_FILL_POLL_LIMIT) ? 2U : 0U;
 }
 
 /* Fast register-resident row-strided DMA fill chunk (<=255 lines, 0 DSEG slocs). */
@@ -438,6 +434,9 @@ static void osd_load_rect_addr(uint8_t is_uv, uint16_t col_words) MS_SAMEBANK
 
 static void osd_fill_rect(void) MS_SAMEBANK
 {
+    uint8_t nv12 = (cur_format == UVC_FMT_NV12) ? 1U : 0U;
+    uint16_t col;
+
     osd_rx0 &= (uint16_t)~3U;
     osd_rw  &= (uint16_t)~3U;
     if (osd_rw == 0U || osd_rh == 0U)
@@ -445,50 +444,46 @@ static void osd_fill_rect(void) MS_SAMEBANK
 
     osd_tb0 = smpte_pal[osd_rpal][0];
     osd_tb1 = smpte_pal[osd_rpal][1];
-    osd_rstride = (cur_format == UVC_FMT_NV12) ? (osd_area_w >> 2) : (osd_area_w >> 1);
+    osd_rstride = osd_area_w >> 1;
+    osd_rcnt = osd_rw >> 1;
+    col = osd_rx0 >> 1;
+    if (nv12 != 0U) {
+        osd_rstride >>= 1;
+        osd_rcnt >>= 1;
+        col >>= 1;
+    }
+    if (osd_rcnt == 0U)
+        return;
 
-    if (cur_format == UVC_FMT_NV12) {
-        osd_rcnt = osd_rw >> 2;
-        if (osd_rcnt == 0U)
-            return;
-        osd_wb[0] = osd_tb0;
-        osd_wb[1] = osd_tb0;
-        osd_wb[2] = osd_tb0;
-        osd_wb[3] = osd_tb0;
-        osd_load_rect_addr(0U, osd_rx0 >> 2);
-        osd_t3 = osd_rh;
-        osd_fill_plane_lines();
-
-        osd_t3 = osd_rh >> 1;
-        if (osd_t3 > 0U) {
-            osd_tb0   = smpte_pal[osd_rpal][2];
-            osd_wb[0] = osd_tb1;
-            osd_wb[1] = osd_tb0;
-            osd_wb[2] = osd_tb1;
-            osd_wb[3] = osd_tb0;
-            osd_load_rect_addr(1U, osd_rx0 >> 2);
-            osd_fill_plane_lines();
-        }
+    if (nv12 != 0U) {
+        osd_set_wb_pair(osd_tb0, osd_tb0);
     } else {
-        osd_rcnt = osd_rw >> 1;
-        if (osd_rcnt == 0U)
-            return;
         osd_wb[0] = osd_tb0;
         osd_wb[1] = osd_tb1;
         osd_wb[2] = osd_tb0;
         osd_wb[3] = smpte_pal[osd_rpal][2];
-        osd_load_rect_addr(0U, osd_rx0 >> 1);
-        osd_t3 = osd_rh;
-        osd_fill_plane_lines();
+    }
+    osd_load_rect_addr(0U, col);
+    osd_t3 = osd_rh;
+    osd_fill_plane_lines();
+
+    if (nv12 != 0U) {
+        osd_t3 = osd_rh >> 1;
+        if (osd_t3 > 0U) {
+            osd_set_wb_pair(osd_tb1, smpte_pal[osd_rpal][2]);
+            osd_load_rect_addr(1U, col);
+            osd_fill_plane_lines();
+        }
     }
 }
 
 static void osd_smpte_setup_geom(void) MS_SAMEBANK
 {
     osd_by[0] = 0U;
-    osd_by[1] = (uint16_t)(((uint16_t)(osd_area_h * 7U)) / 12U) & (uint16_t)~1U;
-    osd_by[2] = (uint16_t)(((uint16_t)(osd_area_h * 8U)) / 12U) & (uint16_t)~1U;
-    osd_by[3] = (uint16_t)(((uint16_t)(osd_area_h * 9U)) / 12U) & (uint16_t)~1U;
+    for (osd_tb0 = 1U; osd_tb0 <= 3U; osd_tb0++) {
+        osd_by[osd_tb0] = (uint16_t)(((uint16_t)(osd_area_h * (uint16_t)(osd_tb0 + 6U))) / 12U)
+                        & (uint16_t)~1U;
+    }
     osd_by[4] = osd_area_h & (uint16_t)~1U;
 
     osd_t0    = (osd_area_w >> 3) & (uint16_t)~3U;
@@ -523,6 +518,13 @@ static void osd_smpte_setup_geom(void) MS_SAMEBANK
 static const __code uint8_t smpte_b3_num[10] = {
     0U, 0U, 9U, 18U, 27U, 30U, 32U, 34U, 36U, 42U
 };
+
+static uint16_t osd_b3_x(uint8_t idx) MS_SAMEBANK
+{
+    uint16_t off = (uint16_t)(((uint16_t)(osd_t1 * (uint16_t)smpte_b3_num[idx])) / 42U);
+
+    return (uint16_t)(osd_t0 + off) & (uint16_t)~3U;
+}
 
 static void osd_smpte_draw_plate(void) MS_SAMEBANK
 {
@@ -578,12 +580,7 @@ static void osd_smpte_draw_step(void) MS_SAMEBANK
         osd_ry0 = osd_by[osd_tb1];
         osd_t1  = osd_by[osd_tb1 + 1U];
         osd_rh  = (osd_t1 > osd_ry0) ? (uint16_t)(osd_t1 - osd_ry0) : 0U;
-        if (osd_tb1 == 0U)
-            osd_rpal = smpte_band0_pal[osd_tb2];
-        else if (osd_tb1 == 1U)
-            osd_rpal = smpte_band1_pal[osd_tb2];
-        else
-            osd_rpal = smpte_band2_pal[osd_tb2];
+        osd_rpal = smpte_band_pal[osd_tb1][osd_tb2];
         osd_tb2 = osd_tb1;
         osd_fill_rect();
         return;
@@ -600,16 +597,8 @@ static void osd_smpte_draw_step(void) MS_SAMEBANK
             osd_rx0 = osd_bx[8];
             osd_t2  = osd_bx[9];
         } else {
-            osd_t2  = (uint16_t)(osd_t1 * (uint16_t)smpte_b3_num[osd_tb1]);
-            osd_t2 /= 42U;
-            osd_rx0 = (uint16_t)(osd_t0 + osd_t2) & (uint16_t)~3U;
-            if (osd_tb1 == 8U) {
-                osd_t2 = osd_bx[8];
-            } else {
-                osd_t2  = (uint16_t)(osd_t1 * (uint16_t)smpte_b3_num[osd_tb1 + 1U]);
-                osd_t2 /= 42U;
-                osd_t2  = (uint16_t)(osd_t0 + osd_t2) & (uint16_t)~3U;
-            }
+            osd_rx0 = osd_b3_x(osd_tb1);
+            osd_t2  = (osd_tb1 == 8U) ? osd_bx[8] : osd_b3_x((uint8_t)(osd_tb1 + 1U));
         }
         osd_rw   = (osd_t2 > osd_rx0) ? (uint16_t)(osd_t2 - osd_rx0) : 0U;
         osd_ry0  = osd_by[3];
@@ -671,14 +660,17 @@ static void osd_activate_regs(void) MS_SAMEBANK
     XBYTE[REG_AUD_CTRL]       |= 0x04U;
 }
 
+static uint8_t osd_flash_ok(void) MS_SAMEBANK
+{
+    if (osd_flash_state == OSD_FLASH_UNPROBED)
+        osd_probe_flash();
+    return (osd_flash_state == OSD_FLASH_PRESENT) ? 1U : 0U;
+}
+
 void osd_stream_prepare(void)
 {
     if (osd_nosig_ready == 0U || signal_present != 0U
-        || nosig_mode != MS_NOSIG_COLORBAR)
-        return;
-    if (osd_flash_state == OSD_FLASH_UNPROBED)
-        osd_probe_flash();
-    if (osd_flash_state != OSD_FLASH_PRESENT)
+        || nosig_mode != MS_NOSIG_COLORBAR || osd_flash_ok() == 0U)
         return;
     osd_activate_regs();
 }
@@ -700,8 +692,10 @@ void osd_logo_exit(void)
     osd_logo_active = 0U;
     osd_row_idx = 0U;
     XBYTE[REG_WIN_PAGE_HI]     = 0x00U;
-    XBYTE[REG_RX_F582]        &= (uint8_t)~0x08U;
-    XBYTE[REG_S_NV12_UV_FE82] &= (uint8_t)~0x08U;
+    if (capture_freeze_en == 0U) {
+        XBYTE[REG_RX_F582]        &= (uint8_t)~0x08U;
+        XBYTE[REG_S_NV12_UV_FE82] &= (uint8_t)~0x08U;
+    }
     XBYTE[REG_RX_F510]        |= 0x08U;
     audio_mute_update();
 }
@@ -720,10 +714,10 @@ static void osd_logo_draw_step(void) MS_SAMEBANK
             XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
             video_mute_set(1U);
             if (cur_format == UVC_FMT_NV12) {
-                (void)osd_sdram_fill(0x000000UL, OSD_NV12_Y_FILL_WORDS, OSD_FILL_NV12_BLACK_Y);
-                (void)osd_sdram_fill(OSD_NV12_UV_WORD_BASE, OSD_NV12_UV_FILL_WORDS, OSD_FILL_NV12_NEUTRAL_UV);
+                osd_sdram_fill_hi(0x00U, OSD_NV12_Y_FILL_HI, 0x00U, 0x00U);
+                osd_sdram_fill_hi(OSD_NV12_UV_BASE_HI, OSD_NV12_UV_FILL_HI, 0x80U, 0x80U);
             } else {
-                (void)osd_sdram_fill(0x000000UL, OSD_YUY2_FILL_WORDS, OSD_FILL_YUY2_BLACK);
+                osd_sdram_fill_hi(0x00U, OSD_YUY2_FILL_HI, 0x00U, 0x80U);
             }
             /* Boost SPI clock (div=2, mode=0) while keeping PIN_MUX[4]=1 and SPIM_CFG[7:4]=0xD0. */
             osd_spi_ex0 = EX0 ? 1U : 0U;
@@ -831,20 +825,13 @@ void osd_logo_task(uint16_t now_tick)
     }
 
     if (osd_logo_active == 0U) {
-        if (osd_flash_state == OSD_FLASH_UNPROBED)
-            osd_probe_flash();
-        if (osd_flash_state != OSD_FLASH_PRESENT)
-            return;
-        osd_logo_enter();
+        if (osd_flash_ok() != 0U)
+            osd_logo_enter();
         return;
     }
 
     if (cur_format != osd_last_fmt || cur_frame != osd_last_frm) {
-        osd_last_fmt = cur_format;
-        osd_last_frm = cur_frame;
-        osd_row_idx = 0U;
-        osd_bg_step = 0U;
-        video_mute_set(1U);
+        osd_reset_overlay_state();
         frame_rate_apply();
         return;
     }

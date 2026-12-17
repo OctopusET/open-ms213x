@@ -20,10 +20,6 @@
 #define SC_SHRINK_MAX_W         2048U
 #define IN_WIN_CUSTOM           0x80U
 
-static const __code uint8_t uvc_frame_mode_idx[UVC_MAX_FRAMES] = {
-    UVC_FRAME_MODE_IDX_INIT
-};
-
 static __xdata uint16_t sc_src_w;
 static __xdata uint16_t sc_src_h;
 static __xdata uint16_t sc_dst_w;
@@ -118,10 +114,12 @@ static void scaler_compute_win(void) MS_SAMEBANK
     uint16_t max_h;
     uint16_t wr_lim;
     uint32_t budget;
+    uint8_t hi;
 
     if (sc_fps == 0U) sc_fps = 30U;
 
-    if (video_is_hi_res() != 0U) {
+    hi = video_is_hi_res();
+    if (hi != 0U) {
         max_w = OTG_WIN_HI_MAX_W;
         max_h = OTG_WIN_HI_MAX_H;
         wr_lim = 25000U;
@@ -139,7 +137,7 @@ static void scaler_compute_win(void) MS_SAMEBANK
     sc_win_h = (sc_src_h < sc_disp_h) ? sc_src_h : sc_disp_h;
     if (sc_win_h > max_h)
         sc_win_h = max_h;
-    if (video_is_hi_res() == 0U
+    if (hi == 0U
         && ((uint16_t)(uint8_t)(sc_win_w >> 3) * (uint8_t)(sc_win_h >> 3)) > 32768U)
         sc_win_h = OTG_WIN_MAX_H;
 
@@ -158,15 +156,16 @@ static void scaler_compute_win(void) MS_SAMEBANK
             sc_win_w = 1280U;
         } else {
             uint8_t wr_over = 0U;
+            uint8_t bw_over;
 
-            if (sc_predec == 0U && sc_src_w != 0U) {
-                if ((((uint32_t)sc_in_pclk * (uint32_t)sc_win_w) / (uint32_t)sc_src_w)
-                    > (uint32_t)wr_lim)
-                    wr_over = 1U;
-            }
-            budget /= ((uint32_t)sc_win_h * (uint32_t)tot_fps);
-            if (budget < (uint32_t)sc_win_w || wr_over != 0U) {
-                if (budget >= (uint32_t)sc_win_w && sc_src_w >= 2560U
+            if (sc_predec == 0U && sc_src_w != 0U
+                && ((uint32_t)sc_in_pclk * (uint32_t)sc_win_w)
+                   >= ((uint32_t)(wr_lim + 1U) * (uint32_t)sc_src_w))
+                wr_over = 1U;
+            bw_over = ((budget / ((uint32_t)sc_win_h * (uint32_t)tot_fps))
+                       < (uint32_t)sc_win_w) ? 1U : 0U;
+            if (bw_over != 0U || wr_over != 0U) {
+                if (bw_over == 0U && sc_src_w >= 2560U
                     && sc_disp_w == 1920U && sc_win_w > 1280U)
                     sc_win_w = 1280U;
                 else
@@ -294,10 +293,10 @@ void frame_rate_apply(void)
         video_capture_pause_hw();
 
     idx = (cur_frame >= 1U && cur_frame <= UVC_MAX_FRAMES)
-        ? uvc_frame_mode_idx[cur_frame - 1U]
+        ? (uint8_t)(cur_frame - 1U)
         : VIDEO_MODE_1080P_IDX;
     copy_timing_code(&out_timing, &video_modes[idx]);
-    vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
+    vehc_apply_pu(0x0FU, pu_val);
     vehc_range_apply();
 
     if (stream_fps == 0U)

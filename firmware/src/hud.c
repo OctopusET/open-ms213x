@@ -589,8 +589,10 @@ void hud_exit(void)
     hud_active = 0U;
     hud_drawn = 0U;
     XBYTE[REG_WIN_PAGE_HI]     = 0x00U;
-    XBYTE[REG_RX_F582]        &= (uint8_t)~0x08U;
-    XBYTE[REG_S_NV12_UV_FE82] &= (uint8_t)~0x08U;
+    if (capture_freeze_en == 0U) {
+        XBYTE[REG_RX_F582]        &= (uint8_t)~0x08U;
+        XBYTE[REG_S_NV12_UV_FE82] &= (uint8_t)~0x08U;
+    }
     XBYTE[REG_RX_F510]        |= 0x08U;
     audio_mute_update();
 }

@@ -25,7 +25,6 @@ extern __xdata uint16_t osd_area_h;
 extern __xdata uint8_t  osd_decim_x2;
 
 void osd_init(void);
-uint8_t osd_sdram_fill(uint32_t base_addr, uint32_t count, uint32_t fill_word);
 void osd_stream_prepare(void);
 void osd_draw_frame_now(void);
 void osd_logo_enter(void);

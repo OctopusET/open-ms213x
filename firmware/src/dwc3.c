@@ -55,9 +55,11 @@ static void dwc3_gusb2phycfg_set(uint16_t bits, uint8_t on) MS_NONBANKED
     dwc3_write32(DWC3_GUSB2PHYCFG0, reg);
 }
 
-uint8_t dwc3_send_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t par0, uint32_t par1, uint32_t par2) MS_NONBANKED
+uint8_t dwc3_send_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t par0, uint32_t par1) MS_NONBANKED
 {
     uint16_t base = DWC3_DEP_BASE(ep);
+    __xdata struct dwc3_ep *dep = &dwc.eps[ep];
+    uint8_t op = (uint8_t)cmd & 0x0FU;
     uint16_t phy_saved = 0U;
     uint32_t reg;
     uint16_t timeout;
@@ -72,14 +74,14 @@ uint8_t dwc3_send_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t par0, uint32_t par1,
 
     dwc3_write32(base + DWC3_DEPCMDPAR0, par0);
 #if MS_IS_S_SERIES && !MS_DEMO_HOOKS
-    if (ep == DWC3_EP_AUDIO_IN && (uint8_t)cmd == (uint8_t)DWC3_DEPCMD_SETEPCONFIG
+    if (ep == DWC3_EP_AUDIO_IN && op == (uint8_t)DWC3_DEPCMD_SETEPCONFIG
         && testgen_audio_active != 0U)
         par1 |= 0x00000200UL;
 #endif
     dwc3_write32(base + DWC3_DEPCMDPAR1, par1);
-    dwc3_write32(base + DWC3_DEPCMDPAR2, par2);
+    dwc3_write32(base + DWC3_DEPCMDPAR2, 0UL);
 
-    if ((cmd & 0x0FUL) == DWC3_DEPCMD_UPDATETRANSFER && dwc.eps[ep].type != 1U)
+    if (op == (uint8_t)DWC3_DEPCMD_UPDATETRANSFER && dep->type != 1U)
         cmd &= ~(DWC3_DEPCMD_CMDIOC | DWC3_DEPCMD_CMDACT);
     else
         cmd |= DWC3_DEPCMD_CMDACT;
@@ -94,9 +96,9 @@ uint8_t dwc3_send_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t par0, uint32_t par1,
         }
     }
 
-    if (status == 0U && (cmd & 0x0FUL) == DWC3_DEPCMD_STARTTRANSFER) {
-        dwc.eps[ep].flags |= DWC3_EP_TRANSFER_STARTED;
-        dwc.eps[ep].resource_index = (uint8_t)((reg >> 16) & 0x7FUL);
+    if (status == 0U && op == (uint8_t)DWC3_DEPCMD_STARTTRANSFER) {
+        dep->flags |= DWC3_EP_TRANSFER_STARTED;
+        dep->resource_index = (uint8_t)((reg >> 16) & 0x7FUL);
     }
 
     if (phy_saved != 0U)
@@ -132,14 +134,19 @@ void dwc3_trb(uint16_t trb, uint16_t buf, uint16_t len, uint16_t ctrl) MS_NONBAN
         EA = 1;
 }
 
+void dwc3_link_trb(uint16_t trb, uint16_t target) MS_NONBANKED
+{
+    dwc3_trb(trb, target, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
+}
+
 static void dwc3_ep_cmd0(uint8_t ep, uint32_t cmd) MS_NONBANKED
 {
-    (void)dwc3_send_ep_cmd(ep, cmd, 0UL, 0UL, 0UL);
+    (void)dwc3_send_ep_cmd(ep, cmd, 0UL, 0UL);
 }
 
 static void dwc3_ep_start_trb(uint8_t ep, uint16_t trb) MS_NONBANKED
 {
-    (void)dwc3_send_ep_cmd(ep, DWC3_DEPCMD_STARTTRANSFER, 0UL, (uint32_t)trb, 0UL);
+    (void)dwc3_send_ep_cmd(ep, DWC3_DEPCMD_STARTTRANSFER, 0UL, (uint32_t)trb);
 }
 
 static void dwc3_ep_update(uint8_t ep) MS_NONBANKED
@@ -174,7 +181,7 @@ void dwc3_ep0_set_config(uint8_t ep, uint32_t action) MS_NONBANKED
     uint32_t par0 = (uint32_t)(uint16_t)(dwc.eps[ep].maxpacket << 3) | action;
     uint32_t par1 = (ep != 0U) ? 0x02000500UL : 0x00000500UL;
 
-    (void)dwc3_send_ep_cmd(ep, DWC3_DEPCMD_SETEPCONFIG, par0, par1, 0UL);
+    (void)dwc3_send_ep_cmd(ep, DWC3_DEPCMD_SETEPCONFIG, par0, par1);
     dwc.eps[ep].flags |= DWC3_EP_ENABLED;
 }
 
@@ -233,7 +240,7 @@ void dwc3_video_in_enable(void) MS_NONBANKED
         uvc_stream_stop_ep7();
         dwc3_ep_set_halt(DWC3_EP_VIDEO_IN, 0U);
         if (uvc_want_stream() != 0U) {
-            dwc3_trb(DMA_EP7_LINK_TRB, DMA_EP7_TRB, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
+            dwc3_link_trb(DMA_EP7_LINK_TRB, DMA_EP7_TRB);
             dwc3_trb(DMA_EP7_TRB, 0U, 0U, 0U);
             dwc3_ep_start_trb(DWC3_EP_VIDEO_IN, DMA_EP7_TRB);
         }
@@ -252,14 +259,14 @@ void dwc3_video_in_enable(void) MS_NONBANKED
         par0 = 0x00060204UL;
     }
 
-    (void)dwc3_send_ep_cmd(DWC3_EP_VIDEO_IN, DWC3_DEPCMD_SETEPCONFIG, par0, 0x0E000200UL, 0UL);
+    (void)dwc3_send_ep_cmd(DWC3_EP_VIDEO_IN, DWC3_DEPCMD_SETEPCONFIG, par0, 0x0E000200UL);
     dwc.eps[DWC3_EP_VIDEO_IN].maxpacket = mps;
     dwc.eps[DWC3_EP_VIDEO_IN].trb_dma = DMA_EP7_TRB;
     dwc.eps[DWC3_EP_VIDEO_IN].type = 2U;
     dwc.eps[DWC3_EP_VIDEO_IN].flags = DWC3_EP_ENABLED;
 
     dwc3_dalepena_mask(1U << DWC3_EP_VIDEO_IN, 1U);
-    dwc3_trb(DMA_EP7_LINK_TRB, DMA_EP7_TRB, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
+    dwc3_link_trb(DMA_EP7_LINK_TRB, DMA_EP7_TRB);
     if (uvc_want_stream() != 0U) {
         /* Issue initial zero-TRB0 (HWO=0) STARTTRANSFER to acquire resource_index. */
         dwc3_trb(DMA_EP7_TRB, 0U, 0U, 0U);
@@ -336,10 +343,10 @@ void dwc3_audio_in_enable(void) MS_NONBANKED
     par0 = (1UL << 1) | ((uint32_t)mps << 3) | (2UL << 17) | DWC3_DEPCFG_ACTION_INIT;
 #if MS_DEMO_HOOKS && MS_DEMO_AUDIO_ISR
     (void)dwc3_send_ep_cmd(DWC3_EP_AUDIO_IN, DWC3_DEPCMD_SETEPCONFIG,
-                           par0, 0x0A030600UL, 0UL);
+                           par0, 0x0A030600UL);
 #else
     (void)dwc3_send_ep_cmd(DWC3_EP_AUDIO_IN, DWC3_DEPCMD_SETEPCONFIG,
-                           par0, 0x0A030400UL, 0UL);
+                           par0, 0x0A030400UL);
 #endif
     dwc.eps[DWC3_EP_AUDIO_IN].maxpacket = mps;
 #if MS_IS_S_SERIES
@@ -355,7 +362,7 @@ void dwc3_audio_in_enable(void) MS_NONBANKED
     dwc.eps[DWC3_EP_AUDIO_IN].binterval = 4U;
     dwc.eps[DWC3_EP_AUDIO_IN].flags = DWC3_EP_ENABLED;
 
-    dwc3_trb(DMA_EP5_LINK_TRB, DMA_EP5_TRB, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
+    dwc3_link_trb(DMA_EP5_LINK_TRB, DMA_EP5_TRB);
     dwc3_dalepena_mask(1U << DWC3_EP_AUDIO_IN, 1U);
     dwc3_audio_zero_bufs(DMA_AUD_IN_A, DMA_AUD_IN_B, mps);
 }
@@ -386,7 +393,7 @@ static uint8_t dwc3_audio_ep_kick(uint8_t ep, uint16_t trb_dma, uint16_t cur_ufr
         frame = (uint16_t)((frame + ((uint16_t)(i + 1U) << 3)) & 0xFFF8U);
         st = dwc3_send_ep_cmd(ep,
                               DWC3_DEPCMD_STARTTRANSFER | DWC3_DEPCMD_PARAM(frame),
-                              0UL, (uint32_t)trb_dma, 0UL);
+                              0UL, (uint32_t)trb_dma);
         if (st != 2U) /* 2 = DEPCMD_STATUS_BUS_EXPIRY */
             break;
     }
@@ -448,7 +455,7 @@ void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED
     demo_audio_reset();
     demo_audio_fill_buf(DMA_AUD_IN_A, pkt_len);
     demo_audio_fill_buf(DMA_AUD_IN_B, pkt_len);
-    dwc3_trb(DMA_EP5_LINK_TRB, DMA_EP5_TRB, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
+    dwc3_link_trb(DMA_EP5_LINK_TRB, DMA_EP5_TRB);
     dwc3_trb(DMA_EP5_TRB, DMA_AUD_IN_A, pkt_len, 0x0C61U);
     dwc3_trb(DMA_EP5_TRB1, DMA_AUD_IN_B, pkt_len, 0x0C61U);
 #else
@@ -471,7 +478,7 @@ void dwc3_audio_in_start(uint16_t cur_uframe) MS_NONBANKED
         XBYTE[REG_AUD_SBLK_TRB + 1U] = (uint8_t)(DMA_EP5_TRB >> 8);
         XBYTE[REG_AUD_SBLK_CTL]      = 0x05U;
 
-        dwc3_trb(DMA_EP5_LINK_TRB, DMA_EP5_TRB, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
+        dwc3_link_trb(DMA_EP5_LINK_TRB, DMA_EP5_TRB);
         dwc3_trb(DMA_EP5_TRB, DMA_AUD_IN_A, pkt_len, (uint16_t)DWC3_TRB_CTRL_ISOC_FIRST);
         dwc3_trb(DMA_EP5_TRB1, DMA_AUD_IN_B, pkt_len, (uint16_t)DWC3_TRB_CTRL_ISOC_FIRST);
     }
@@ -517,7 +524,7 @@ void dwc3_audio_out_enable(void) MS_NONBANKED
      * par1: XFER_IN_PROGRESS_EN(1<<9) | XFER_NOT_READY_EN(1<<10) | BINTERVAL_M1(3<<16) | EP_NUM(4<<25) = 0x08030600. */
     par0 = (1UL << 1) | ((uint32_t)DMA_AUD_OUT_PKT_LEN << 3) | DWC3_DEPCFG_ACTION_INIT;
     (void)dwc3_send_ep_cmd(DWC3_EP_AUDIO_OUT, DWC3_DEPCMD_SETEPCONFIG,
-                           par0, 0x08030600UL, 0UL);
+                           par0, 0x08030600UL);
     dwc.eps[DWC3_EP_AUDIO_OUT].maxpacket = DMA_AUD_OUT_PKT_LEN;
     if (dwc.eps[DWC3_EP_AUDIO_OUT].flags & DWC3_EP_ENABLED)
         return;
@@ -527,7 +534,7 @@ void dwc3_audio_out_enable(void) MS_NONBANKED
     dwc.eps[DWC3_EP_AUDIO_OUT].binterval = 4U;
     dwc.eps[DWC3_EP_AUDIO_OUT].flags = DWC3_EP_ENABLED;
 
-    dwc3_trb(DMA_EP4_LINK_TRB, DMA_EP4_TRB, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
+    dwc3_link_trb(DMA_EP4_LINK_TRB, DMA_EP4_TRB);
     dwc3_dalepena_mask(1U << DWC3_EP_AUDIO_OUT, 1U);
     dwc3_audio_zero_bufs(DMA_AUD_OUT_A, DMA_AUD_OUT_B, DMA_AUD_OUT_PKT_LEN);
 }
@@ -578,7 +585,7 @@ void dwc3_audio_out_start(uint16_t cur_uframe) MS_NONBANKED
     XBYTE[REG_AUD_OUT_SBLK_CTL]       = 0x0DU;
     XBYTE[REG_AUD_OUT_SBLK_AUX]       = 0x8AU;
 
-    dwc3_trb(DMA_EP4_LINK_TRB, DMA_EP4_TRB, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
+    dwc3_link_trb(DMA_EP4_LINK_TRB, DMA_EP4_TRB);
     dwc3_trb(DMA_EP4_TRB, DMA_AUD_OUT_A, DMA_AUD_OUT_PKT_LEN, (uint16_t)DWC3_TRB_CTRL_ISOC_OUT_FIRST);
     dwc3_trb(DMA_EP4_TRB1, DMA_AUD_OUT_B, DMA_AUD_OUT_PKT_LEN, (uint16_t)DWC3_TRB_CTRL_ISOC_OUT_FIRST);
 
@@ -605,7 +612,7 @@ void dwc3_hid_in_enable(void) MS_NONBANKED
     par0 = (3UL << 1) | (64UL << 3) | (4UL << 17) | DWC3_DEPCFG_ACTION_INIT;
     par1 = (1UL << 9) | ((uint32_t)(dwc.eps[DWC3_EP_HID_IN].binterval - 1U) << 16)
          | ((uint32_t)DWC3_EP_HID_IN << 25);
-    (void)dwc3_send_ep_cmd(DWC3_EP_HID_IN, DWC3_DEPCMD_SETEPCONFIG, par0, par1, 0UL);
+    (void)dwc3_send_ep_cmd(DWC3_EP_HID_IN, DWC3_DEPCMD_SETEPCONFIG, par0, par1);
     dwc.eps[DWC3_EP_HID_IN].flags = DWC3_EP_ENABLED;
 
     dwc3_dalepena_mask(1U << DWC3_EP_HID_IN, 1U);
@@ -614,7 +621,7 @@ void dwc3_hid_in_enable(void) MS_NONBANKED
     for (i = 0U; i < 64U; i += 4U)
         dma_write32((uint16_t)(DMA_HID_IN_BUF + i), 0UL);
 
-    dwc3_trb(DMA_EP9_LINK_TRB, DMA_EP9_TRB, 0U, (uint16_t)DWC3_TRB_CTRL_LINK);
+    dwc3_link_trb(DMA_EP9_LINK_TRB, DMA_EP9_TRB);
     dwc3_trb(DMA_EP9_TRB, DMA_HID_IN_BUF, 64U, (uint16_t)DWC3_TRB_CTRL_NORMAL);
     dwc3_ep_start_trb(DWC3_EP_HID_IN, DMA_EP9_TRB);
 }
@@ -634,7 +641,7 @@ void dwc3_hid_in_disable(void) MS_NONBANKED
         (uint8_t)~(DWC3_EP_ENABLED | DWC3_EP_STALL | DWC3_EP_TRANSFER_STARTED);
 }
 
-static void dwc3_disable_all_eps(void) MS_NONBANKED
+void dwc3_disable_all_eps(void) MS_NONBANKED
 {
 #if MS_IS_S_SERIES && MS_UAC_OUT
     dwc3_audio_out_disable();
@@ -924,7 +931,7 @@ static void dwc3_handle_depevt(uint32_t evt) MS_NONBANKED
                     if (dwc3_send_ep_cmd(DWC3_EP_AUDIO_IN,
                                          DWC3_DEPCMD_UPDATETRANSFER
                                          | DWC3_DEPCMD_PARAM(dwc.eps[DWC3_EP_AUDIO_IN].resource_index),
-                                         0UL, 0UL, 0UL) != 0U)
+                                         0UL, 0UL) != 0U)
                         dwc3_audio_in_stop();
                 }
             }
@@ -1004,10 +1011,20 @@ void dwc3_poll_events(void) MS_NONBANKED
     }
 }
 
+#if !MS_BANKED
+static void dwc3_ack_evts_v2(void) MS_NONBANKED
+{
+    uint16_t pending = (uint16_t)dwc3_read32(DWC3_GEVNTCOUNT0);
+
+    if (pending != 0U) {
+        dwc3_write32(DWC3_GEVNTCOUNT0, 0x80000000UL | (uint32_t)pending);
+        dwc.evt_ofs = (uint8_t)((dwc.evt_ofs + pending) & 0xFCU);
+    }
+}
+
 static void dwc3_wait_halt(uint8_t want_halted) MS_NONBANKED
 {
     uint16_t retries;
-    uint16_t pending;
     uint8_t halted;
 
     for (retries = 500U; retries > 0U; retries--) {
@@ -1016,19 +1033,14 @@ static void dwc3_wait_halt(uint8_t want_halted) MS_NONBANKED
             break;
         if (want_halted != 0U) {
             /* Ack any late events so GEVNTCOUNT0 > 0 never blocks DEVCTRLHLT. */
-            pending = (uint16_t)dwc3_read32(DWC3_GEVNTCOUNT0);
-            if (pending != 0U) {
-                dwc3_write32(DWC3_GEVNTCOUNT0, 0x80000000UL | (uint32_t)pending);
-                dwc.evt_ofs = (uint8_t)((dwc.evt_ofs + pending) & 0xFCU);
-            }
+            dwc3_ack_evts_v2();
         }
         delay_units(1U);
     }
 }
 
-void dwc3_disconnect(void) MS_NONBANKED
+void dwc3_disconnect(void)
 {
-    uint16_t pending;
     uint8_t need_settle;
 
     need_settle = ((dwc.eps[DWC3_EP_AUDIO_IN].flags
@@ -1040,71 +1052,27 @@ void dwc3_disconnect(void) MS_NONBANKED
     dwc3_disable_all_eps();
     if (need_settle != 0U)
         delay_units(200U);
-    pending = (uint16_t)dwc3_read32(DWC3_GEVNTCOUNT0);
-    if (pending != 0U) {
-        dwc3_write32(DWC3_GEVNTCOUNT0, 0x80000000UL | (uint32_t)pending);
-        dwc.evt_ofs = (uint8_t)((dwc.evt_ofs + pending) & 0xFCU);
-    }
+    dwc3_ack_evts_v2();
     dwc3_dctl_clr(DWC3_DCTL_RUN_STOP | DWC3_DCTL_KEEP_CONNECT);
     dwc3_wait_halt(1U);
 }
 
-#if !MS_BANKED
-struct dwc3_reg_op {
+struct dwc3_w16_op {
     uint16_t addr;
-    uint32_t clr;
-    uint32_t set;
+    uint16_t val;
 };
 
-static const __code struct dwc3_reg_op dwc3_v2_pre_rst_ops[] = {
-    { DWC3_GUSB3PIPECTL0, DWC3_GUSB3PIPECTL_SUSPHY, 0UL },
-    { DWC3_GUSB2PHYCFG0,  DWC3_GUSB2PHYCFG_SUSPHY,  0UL },
-    { DWC3_DCTL,          0UL,                      DWC3_DCTL_CSFTRST },
+static const __code struct dwc3_w16_op dwc3_v2_w16_ops[] = {
+    { DWC3_GEVNTADRLO0,  DMA_EVENT_BUF },
+    { DWC3_GEVNTADRHI0,  0U },
+    { DWC3_GEVNTSIZ0,    DMA_EVENT_BUF_LEN },
+    { DWC3_GEVNTCOUNT0,  0U },
+    { DWC3_GUSB2PHYCFG0, 0x140FU },
 };
 
-static const __code struct dwc3_reg_op dwc3_v2_init_ops[] = {
-    { DWC3_GEVNTADRLO0,  0xFFFFFFFFUL, (uint32_t)DMA_EVENT_BUF },
-    { DWC3_GEVNTADRHI0,  0xFFFFFFFFUL, 0UL },
-    { DWC3_GEVNTSIZ0,    0xFFFFFFFFUL, (uint32_t)DMA_EVENT_BUF_LEN },
-    { DWC3_GEVNTCOUNT0,  0xFFFFFFFFUL, 0UL },
-    { DWC3_GUCTL2,       0UL,          0x00004000UL },
-    { DWC3_GUSB2PHYCFG0, 0xFFFFFFFFUL, 0x0000140FUL },
-    { DWC3_GUCTL1,       0x00000002UL, 0UL },
-    { DWC3_GCTL,         3UL << 12,    2UL << 12 },
-    { DWC3_DCFG,         7UL,          4UL },
-};
-
-static const __code struct dwc3_reg_op dwc3_v2_run_op = {
-    DWC3_DCTL, DWC3_DCTL_KEEP_CONNECT, DWC3_DCTL_RUN_STOP
-};
-
-static const __code struct dwc3_reg_op dwc3_v2_post_ep_ops[] = {
-    { DWC3_DALEPENA,      0xFFFFFFFFUL, DWC3_DALEPENA_ALL },
-    { DWC3_DEVTEN,        0xFFFFFFFFUL, DWC3_DEVTEN_MASK },
-#if MS_IS_S_SERIES
-    { DWC3_GUSB3PIPECTL0, 0UL,          0x01000000UL },
-#else
-    { DWC3_GUSB3PIPECTL0, 0UL,          0x01020000UL },
-#endif
-};
-
-static __xdata struct dwc3_reg_op dwc3_op_cur;
-
-static void dwc3_v2_apply_seq(const __code struct dwc3_reg_op *op, uint8_t n)
+static void dwc3_rmw32(uint16_t addr, uint32_t clr, uint32_t set) MS_NONBANKED
 {
-    uint32_t v;
-
-    while (n-- != 0U) {
-        xcopy_code((volatile __xdata uint8_t *)&dwc3_op_cur,
-                   (const __code uint8_t *)op, (uint8_t)sizeof(dwc3_op_cur));
-        if (dwc3_op_cur.clr == 0xFFFFFFFFUL) {
-            v = dwc3_op_cur.set;
-        } else {
-            v = (dwc3_read32(dwc3_op_cur.addr) & ~dwc3_op_cur.clr) | dwc3_op_cur.set;
-        }
-        dwc3_write32(dwc3_op_cur.addr, v);
-        op++;
-    }
+    dwc3_write32(addr, (dwc3_read32(addr) & ~clr) | set);
 }
 
 static const __code struct reg8_op dwc3_v2_glue_seq[] = {
@@ -1145,8 +1113,9 @@ uint8_t dwc3_init(void)
         dwc.num_eps = DWC3_MAX_EPS;
 
     /* Clear PHY suspend bits before core soft reset (Linux drivers/usb/dwc3/core.c). */
-    dwc3_v2_apply_seq(dwc3_v2_pre_rst_ops,
-                      (uint8_t)(sizeof(dwc3_v2_pre_rst_ops) / sizeof(dwc3_v2_pre_rst_ops[0])));
+    dwc3_rmw32(DWC3_GUSB3PIPECTL0, DWC3_GUSB3PIPECTL_SUSPHY, 0UL);
+    dwc3_gusb2phycfg_set((uint16_t)DWC3_GUSB2PHYCFG_SUSPHY, 0U);
+    dwc3_rmw32(DWC3_DCTL, 0UL, DWC3_DCTL_CSFTRST);
     for (retries = 1000U; retries > 0U; retries--) {
         if ((dwc3_read32(DWC3_DCTL) & DWC3_DCTL_CSFTRST) == 0UL)
             break;
@@ -1155,8 +1124,12 @@ uint8_t dwc3_init(void)
     if (retries == 0U)
         return 1U;
 
-    dwc3_v2_apply_seq(dwc3_v2_init_ops,
-                      (uint8_t)(sizeof(dwc3_v2_init_ops) / sizeof(dwc3_v2_init_ops[0])));
+    for (i = 0U; i < (uint8_t)(sizeof(dwc3_v2_w16_ops) / sizeof(dwc3_v2_w16_ops[0])); i++)
+        dwc3_write32(dwc3_v2_w16_ops[i].addr, (uint32_t)dwc3_v2_w16_ops[i].val);
+    dwc3_rmw32(DWC3_GUCTL2, 0UL, 0x00004000UL);
+    dwc3_rmw32(DWC3_GUCTL1, 0x00000002UL, 0UL);
+    dwc3_rmw32(DWC3_GCTL, 3UL << 12, 2UL << 12);
+    dwc3_rmw32(DWC3_DCFG, 7UL, 4UL);
 
     dwc.eps[0].trb_dma = DMA_EP0_TRB;
     dwc.eps[0].maxpacket = 64U;
@@ -1168,12 +1141,12 @@ uint8_t dwc3_init(void)
     dwc.eps[DWC3_EP_HID_IN].binterval = 10U;
 
     dwc.speed = USB_SPEED_HIGH;
-    dwc3_v2_apply_seq(&dwc3_v2_run_op, 1U);
+    dwc3_rmw32(DWC3_DCTL, DWC3_DCTL_KEEP_CONNECT, DWC3_DCTL_RUN_STOP);
     dwc3_wait_halt(0U);
 
     dwc3_ep_cmd0(0U, DWC3_DEPCMD_DEPSTARTCFG);
     for (i = 0U; i < dwc.num_eps; i++)
-        (void)dwc3_send_ep_cmd(i, DWC3_DEPCMD_SETTRANSFRESOURCE, 1UL, 0UL, 0UL);
+        (void)dwc3_send_ep_cmd(i, DWC3_DEPCMD_SETTRANSFRESOURCE, 1UL, 0UL);
 
     dwc3_ep0_set_config(0U, DWC3_DEPCFG_ACTION_INIT);
     dwc3_dalepena_mask(1U, 1U);
@@ -1181,8 +1154,13 @@ uint8_t dwc3_init(void)
     dwc3_dalepena_mask(2U, 1U);
 
     dwc3_ep0_out_start();
-    dwc3_v2_apply_seq(dwc3_v2_post_ep_ops,
-                      (uint8_t)(sizeof(dwc3_v2_post_ep_ops) / sizeof(dwc3_v2_post_ep_ops[0])));
+    dwc3_write32(DWC3_DALEPENA, DWC3_DALEPENA_ALL);
+    dwc3_write32(DWC3_DEVTEN, DWC3_DEVTEN_MASK);
+#if MS_IS_S_SERIES
+    dwc3_rmw32(DWC3_GUSB3PIPECTL0, 0UL, 0x01000000UL);
+#else
+    dwc3_rmw32(DWC3_GUSB3PIPECTL0, 0UL, 0x01020000UL);
+#endif
 
     reg_apply_seq(dwc3_v2_tail_seq, REG_SEQ_LEN(dwc3_v2_tail_seq));
 

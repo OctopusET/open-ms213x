@@ -51,6 +51,12 @@ enum ms_target_id {
 /* Compile-time S-series UAC 1.0 Audio OUT (EP 0x02) capability gate. */
 #define MS_UAC_OUT_CAPABLE      (MS_IS_S_SERIES && MS_HAS_EXT_CODEC && MS_UAC_OUT)
 
+/* Compile-time TX loop-out & privacy blanking control gate (pure HW, 0% CPU). */
+#define MS_TX_CTRL_CAPABLE      (!MS_DEMO_HOOKS)
+
+/* Compile-time S-series HDMI TX audio source replacement gate. */
+#define MS_TX_AUD_SRC_CAPABLE   (MS_IS_S_SERIES && MS_HAS_HDMI_TX)
+
 enum ms_cap_flag {
     MS_CAP_HDMI_TX     = 0x01,
     MS_CAP_SPDIF_OUT   = 0x02,
@@ -80,6 +86,7 @@ enum ms_cap2_flag {
     MS_CAP2_UAC_OUT     = 0x04,
     MS_CAP2_TESTGEN     = 0x08,
     MS_CAP2_LIVE_OSD    = 0x10,
+    MS_CAP2_TX_CTRL     = 0x20,
 };
 
 #if MS_DEMO_HOOKS
@@ -91,6 +98,7 @@ enum ms_cap2_flag {
 #else
 #define MS_CAP2_FLAGS_VAL ( \
     MS_CAP2_COLD_RESET | \
+    MS_CAP2_TX_CTRL | \
     (MS_IS_S_SERIES         ? (MS_CAP2_TESTGEN | MS_CAP2_LIVE_OSD) : 0U) | \
     (MS_AUDIO_MIXER_CAPABLE ? MS_CAP2_AUDIO_MIXER : 0U) | \
     (MS_UAC_OUT_CAPABLE     ? MS_CAP2_UAC_OUT     : 0U)   \
@@ -118,6 +126,7 @@ enum cfg_subcmd {
     CFG_SUB_TESTGEN     = 0x09,
     CFG_SUB_OSD_CMD     = 0x0A,
     CFG_SUB_NVS_CMD     = 0x0B,
+    CFG_SUB_TX_CTRL     = 0x0C,
 };
 
 enum nvs_action {
@@ -146,6 +155,7 @@ enum nvs_status_flag {
     NVS_STAT_FLASH_OK    = 0x02,
     NVS_STAT_ACTIVE_SEC  = 0x04,
     NVS_STAT_MIXER_SAVED = 0x08,
+    NVS_STAT_TX_SAVED    = 0x10,
 };
 
 enum cfg_err {
@@ -261,7 +271,115 @@ extern __xdata uint8_t nvs_flash_ok;
 extern __xdata uint8_t nvs_active_sec;
 extern __xdata uint8_t nvs_active_slot;
 extern __xdata uint8_t nvs_mixer_saved;
+extern __xdata uint8_t nvs_tx_saved;
 extern __xdata uint8_t nvs_cur_seq[4];
+
+#if MS_TX_CTRL_CAPABLE
+enum tx_ctrl_action {
+    TX_ACT_GET       = 0x00,
+    TX_ACT_SET_PARAM = 0x01,
+    TX_ACT_SET_BLANK = 0x02,
+};
+
+enum tx_ctrl_param {
+    TX_PARAM_BLANK_EN    = 0,
+    TX_PARAM_BLANK_OPTS  = 1,
+    TX_PARAM_AVMUTE      = 2,
+    TX_PARAM_OUT_MODE    = 3,
+    TX_PARAM_HDR_MODE    = 4,
+    TX_PARAM_VSIF_MODE   = 5,
+    TX_PARAM_AUD_SRC     = 6,
+    TX_PARAM_AUD_VOL     = 7,
+    TX_PARAM_AUD_FLAGS   = 8,
+    TX_PARAM_AUTO_AVMUTE = 9,
+    TX_PARAM_CAP_PATTERN = 10,
+    TX_PARAM_CAP_BLANK   = 11,
+    TX_PARAM_RESET       = 0xFF,
+};
+
+enum tx_blank_opt_bit {
+    TX_BLANK_OPT_MUTE_AUD   = 0x01,
+    TX_BLANK_OPT_GCP_AVMUTE = 0x02,
+    TX_BLANK_OPT_P21_BTN    = 0x04,
+};
+
+enum tx_mode_flag_bit {
+    TX_MODE_OUT_MASK     = 0x03,
+    TX_MODE_HDR_STRIP    = 0x04,
+    TX_MODE_VSIF_MASK    = 0x18,
+    TX_MODE_VSIF_SHIFT   = 3,
+    TX_MODE_AUTO_AVMUTE  = 0x20,
+};
+
+enum tx_out_mode_val {
+    TX_OUT_AUTO          = 0,
+    TX_OUT_FORCE_RGB     = 1,
+    TX_OUT_FORCE_DVI     = 2,
+    TX_OUT_FORCE_HDMI_RGB = 3,
+};
+
+enum tx_vsif_mode_val {
+    TX_VSIF_AUTO         = 0,
+    TX_VSIF_PASSTHROUGH  = 1,
+    TX_VSIF_STRIP        = 2,
+};
+
+enum tx_aud_src_val {
+    TX_AUD_SRC_HDMI      = 0,
+    TX_AUD_SRC_MIC       = 1,
+    TX_AUD_SRC_LINE      = 2,
+    TX_AUD_SRC_I2S2      = 3,
+};
+
+enum tx_aud_flag_bit {
+    TX_AUD_F_MUTE        = 0x01,
+    TX_AUD_F_LR_SWAP     = 0x02,
+};
+
+enum tx_ctrl_dirty_bit {
+    TX_DIRTY_BLANK       = 0x01,
+    TX_DIRTY_CAP         = 0x02,
+    TX_DIRTY_MODE        = 0x04,
+    TX_DIRTY_DRM         = 0x08,
+    TX_DIRTY_AUD_VOL     = 0x10,
+    TX_DIRTY_AUD_SRC     = 0x20,
+};
+
+enum tx_rt_flag_bit {
+    TX_RT_HPD            = 0x01,
+    TX_RT_IS_DVI         = 0x02,
+};
+
+#define TX_CTRL_NVS_LEN         9U
+#define TX_CTRL_TOTAL_LEN       12U
+#define TX_CAP_PAT_MAX          0x11U
+#define TX_CAP_PAT_BLACK_HW     0x11U
+
+struct tx_ctrl_state {
+    uint8_t blank_opts;         /* b0=mute_aud, b1=gcp_avmute, b2=p21_btn_en */
+    uint8_t blank_r;            /* 0..255 */
+    uint8_t blank_g;            /* 0..255 */
+    uint8_t blank_b;            /* 0..255 */
+    uint8_t mode_flags;         /* [1:0]=out_mode, [2]=hdr_strip, [4:3]=vsif_mode, [5]=auto_avmute */
+    uint8_t aud_src;            /* 0=hdmi, 1=mic, 2=line, 3=i2s2 (S-series TX only) */
+    uint8_t aud_vol;            /* 0=bypass 0 dB, 1..255=atten */
+    uint8_t aud_flags;          /* b0=tx_aud_mute, b1=lr_swap */
+    uint8_t cap_pattern;        /* 0..17 zero-default encoded: 0->HW 0x11 black, 17->HW 0x00 */
+    uint8_t tx_blank_en;        /* volatile: HDMI loop-out blank */
+    uint8_t cap_blank_en;       /* volatile: USB capture privacy blank */
+    uint8_t avmute_en;          /* volatile: manual GCP AVMUTE */
+};
+
+extern __xdata struct tx_ctrl_state tx_ctrl;
+extern volatile __xdata uint8_t tx_ctrl_dirty;
+extern volatile __xdata uint8_t tx_rt_flags;
+
+void cfg_tx_ctrl_load_defaults(void) MS_NONBANKED;
+uint8_t tx_cap_pat_xlat(uint8_t v) MS_NONBANKED;
+#endif /* MS_TX_CTRL_CAPABLE */
+
+extern volatile __xdata uint8_t capture_freeze_en;
+extern volatile __xdata uint8_t capture_freeze_dirty;
 
 void cfg_init(void);
 void cfg_reload_defaults(void) MS_NONBANKED;

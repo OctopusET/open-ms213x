@@ -36,7 +36,7 @@ enum uvc_vc_entity {
 };
 
 #if MS_ENABLE_UVC_XU
-/* Optional Extension Unit control selectors (1:1 with 1-byte MSCF keys). */
+/* Optional Extension Unit control selectors (CS 1..16, bControlSize = 2). */
 enum uvc_xu_cs {
     UVC_XU_CS_NOSIG_MODE      = 1,
     UVC_XU_CS_RAW_BYPASS_MODE = 2,
@@ -46,7 +46,16 @@ enum uvc_xu_cs {
     UVC_XU_CS_EDID_MODE       = 6,
     UVC_XU_CS_ASPECT_MODE     = 7,
     UVC_XU_CS_DEINTERLACE     = 8,
-    UVC_XU_NUM_CONTROLS       = 8,
+    UVC_XU_CS_MJPEG_VEHC      = 9,
+    UVC_XU_CS_RGB_LIMIT       = 10,
+    UVC_XU_CS_LOW_LATENCY     = 11,
+    UVC_XU_CS_TX_PRIVACY      = 12,
+    UVC_XU_CS_TX_AUDIO_SRC    = 13,
+    UVC_XU_CS_FREEZE_FRAME    = 14,
+    UVC_XU_CS_RX_TELEMETRY    = 15,
+    UVC_XU_CS_NVS_CMD         = 16,
+    UVC_XU_CFG_CONTROLS       = 11,
+    UVC_XU_NUM_CONTROLS       = 16,
 };
 #endif
 
@@ -84,6 +93,7 @@ enum uvc_vs_cs {
 /* UVC 1.0 request error codes (Table 4-4) */
 enum uvc_err_code {
     UVC_ERR_NO_ERROR        = 0x00,
+    UVC_ERR_NOT_READY       = 0x01,
     UVC_ERR_OUT_OF_RANGE    = 0x04,
     UVC_ERR_INVALID_UNIT    = 0x05,
     UVC_ERR_INVALID_CONTROL = 0x06,

@@ -152,35 +152,39 @@ static uint8_t vehc_scale_pu(uint8_t v, uint8_t bias) MS_SAMEBANK
     return (uint8_t)((uint8_t)(num / 50U) + bias);
 }
 
-void vehc_apply_pu(uint8_t dirty_mask, uint8_t brt, uint8_t con, uint8_t hue, uint8_t sat)
+static const __code uint8_t vehc_pu_reg_ofs[4] = { 0U, 1U, 3U, 2U };
+static const __code uint8_t vehc_pu_stock[4]   = { 245U, 148U, 0U, 180U };
+static const __code uint8_t vehc_pu_bias[4]    = { 0x80U, 0x00U, 0x80U, 0x00U };
+
+void vehc_apply_pu(uint8_t dirty_mask, const __xdata uint8_t *v)
 {
-    if (cfg_live.mjpeg_vehc_mode != 0U
-        && cur_format == UVC_FMT_MJPEG
-        && brt == 50U && con == 50U && hue == 50U && sat == 50U) {
-        if (dirty_mask & 0x01U) XBYTE[REG_BRIGHTNESS] = (uint8_t)(256U - 11U);
-        if (dirty_mask & 0x02U) XBYTE[REG_CONTRAST]   = 148U;
-        if (dirty_mask & 0x04U) XBYTE[REG_HUE]        = 0U;
-        if (dirty_mask & 0x08U) XBYTE[REG_SATURATION] = 180U;
-        return;
-    }
+    uint8_t stock = (cfg_live.mjpeg_vehc_mode != 0U
+                     && cur_format == UVC_FMT_MJPEG
+                     && v[0] == 50U && v[1] == 50U && v[2] == 50U && v[3] == 50U) ? 1U : 0U;
+    uint8_t i;
+    uint8_t m = 1U;
+
     /* Neutral calibration gains: brightness=0, contrast=128, saturation=128, hue=0. */
-    if (dirty_mask & 0x01U) XBYTE[REG_BRIGHTNESS] = vehc_scale_pu(brt, 0x80U);
-    if (dirty_mask & 0x02U) XBYTE[REG_CONTRAST]   = vehc_scale_pu(con, 0x00U);
-    if (dirty_mask & 0x04U) XBYTE[REG_HUE]        = vehc_scale_pu(hue, 0x80U);
-    if (dirty_mask & 0x08U) XBYTE[REG_SATURATION] = vehc_scale_pu(sat, 0x00U);
+    for (i = 0U; i < 4U; i++, m <<= 1) {
+        if ((dirty_mask & m) != 0U) {
+            XBYTE[REG_BRIGHTNESS + vehc_pu_reg_ofs[i]] = (stock != 0U)
+                ? vehc_pu_stock[i]
+                : vehc_scale_pu(v[i], vehc_pu_bias[i]);
+        }
+    }
 }
 
 void video_init(void)
 {
     video_hw_pre_rx_init();
-    hdmirx_init((uint32_t)MS_CPU_MHZ * 1000000UL);
+    hdmirx_init();
     video_hw_post_rx_init();
 
     XBYTE[REG_PIC_F6B5]   &= (uint8_t)~0x02U;
     XBYTE[REG_PIC_F6B4]    = 0x7AU;
     xcopy(pu_val, cfg_live.pu_def, 4U);
     XBYTE[REG_SHARPNESS]   = 0x00U;
-    vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
+    vehc_apply_pu(0x0FU, pu_val);
     vehc_range_apply();
     XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
     XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
@@ -212,17 +216,19 @@ void video_init(void)
     EX1 = 1;
 }
 
-void video_restart_finish(uint8_t saved_st)
+static void video_mute_sync(void) MS_SAMEBANK
 {
-    (void)saved_st;
-#if MS_DEMO_HOOKS
-    XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
-    video_mute_set(0U);
-#else
+#if MS_TX_CTRL_CAPABLE
+    if (tx_ctrl.cap_blank_en != 0U) {
+        video_mute_set(1U);
+        return;
+    }
+#endif
 #if MS_HAS_OVERLAY
     if (overlay_ready() != 0U) {
         video_mute_set(0U);
-    } else
+        return;
+    }
 #endif
     if (signal_present == 0U || av_muted != 0U) {
         XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
@@ -230,6 +236,57 @@ void video_restart_finish(uint8_t saved_st)
     } else {
         video_mute_set(0U);
     }
+}
+
+void video_capture_privacy_apply(void)
+{
+#if MS_TX_CTRL_CAPABLE
+    if (tx_ctrl.cap_blank_en == 0U)
+        XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+    video_mute_sync();
+    audio_mute_update();
+#endif
+}
+
+/* Apply UVC XU CS 14 capture freeze (V2+V3 0xF582[3] + V3 NV12 UV 0xFE82[3]).
+ * Note: V3 zero-SDRAM RGB24 bypass (PATH_MODE==0x20) has no SDRAM framebuffer to freeze. */
+void video_freeze_sync(void)
+{
+    uint8_t en;
+
+    EA = 0;
+    en = capture_freeze_en;
+    capture_freeze_dirty = 0U;
+    EA = 1;
+
+    if (en != 0U) {
+        XBYTE[REG_RX_F582] |= 0x08U;
+#if MS_IS_S_SERIES
+        if ((XBYTE[XRAM_PATH_MODE] & 0x10U) != 0U)
+            XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
+#endif
+    } else {
+#if MS_HAS_OVERLAY
+        if (overlay_active() != 0U)
+            return;
+#endif
+        XBYTE[REG_RX_F582] &= (uint8_t)~0x08U;
+#if MS_IS_S_SERIES
+        XBYTE[REG_S_NV12_UV_FE82] &= (uint8_t)~0x08U;
+#endif
+    }
+}
+
+void video_restart_finish(uint8_t saved_st)
+{
+    (void)saved_st;
+#if MS_DEMO_HOOKS
+    XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+    video_mute_set(0U);
+#else
+    video_mute_sync();
+    if (capture_freeze_en != 0U)
+        video_freeze_sync();
 #endif
 
     EA = 0;
@@ -269,6 +326,15 @@ static void s_sync_audio_alt(void)
 }
 #endif
 
+static __xdata uint8_t pu_snap[4];
+
+static void pu_snap_read(void) MS_SAMEBANK
+{
+    EA = 0;
+    xcopy(pu_snap, pu_val, 4U);
+    EA = 1;
+}
+
 void stream_state_sync(void)
 {
     uint8_t want;
@@ -278,7 +344,6 @@ void stream_state_sync(void)
     uint8_t vrun;
     uint8_t stop_pend;
 #endif
-    uint8_t b, c, h, s;
     uint8_t saved_st;
     uint8_t asleep;
     __xdata uint8_t settle_ms;
@@ -341,15 +406,12 @@ void stream_state_sync(void)
         EA = 0;
         dirty = pu_dirty;
         pu_dirty = 0U;
-        b = pu_val[0];
-        c = pu_val[1];
-        h = pu_val[2];
-        s = pu_val[3];
+        xcopy(pu_snap, pu_val, 4U);
         EA = 1;
-        vehc_apply_pu(dirty, b, c, h, s);
+        vehc_apply_pu(dirty, pu_snap);
         vehc_range_apply();
 #if MS_IS_S_SERIES
-        s_rgb24_bypass_sync_pu(b, c, h, s);
+        s_rgb24_bypass_sync_pu(pu_snap[0], pu_snap[1], pu_snap[2], pu_snap[3]);
 #endif
     }
 
@@ -481,7 +543,6 @@ void cfg_apply_claimed(void)
     uint8_t dirty = cfg_claim.dirty;
     uint8_t dirty2 = cfg_claim.dirty2;
     uint8_t pu_mask = cfg_claim.pu_mask;
-    uint8_t b, c, h, s;
     uint8_t q_def;
     uint8_t row;
 
@@ -492,31 +553,20 @@ void cfg_apply_claimed(void)
     }
 
     if (dirty & CFG_DIRTY_PU) {
-        b = cfg_live.pu_def[0];
-        c = cfg_live.pu_def[1];
-        h = cfg_live.pu_def[2];
-        s = cfg_live.pu_def[3];
-        EA = 0;
-        if (pu_mask & 0x01U) pu_val[0] = b;
-        if (pu_mask & 0x02U) pu_val[1] = c;
-        if (pu_mask & 0x04U) pu_val[2] = h;
-        if (pu_mask & 0x08U) pu_val[3] = s;
-        EA = 1;
+        uint8_t i;
+        uint8_t m = 1U;
+        for (i = 0U; i < 4U; i++, m <<= 1) {
+            if ((pu_mask & m) != 0U) {
+                uint8_t v = cfg_live.pu_def[i];
+                EA = 0;
+                pu_val[i] = v;
+                EA = 1;
+            }
+        }
     }
 
-    if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC | CFG_DIRTY_SHARPNESS)) {
-        EA = 0;
-        b = pu_val[0];
-        c = pu_val[1];
-        h = pu_val[2];
-        s = pu_val[3];
-        EA = 1;
-    } else {
-        b = 50U;
-        c = 50U;
-        h = 50U;
-        s = 50U;
-    }
+    if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC))
+        pu_snap_read();
 
     if (dirty & CFG_DIRTY_RAW_BYPASS) {
         raw_bypass_mode = cfg_live.raw_bypass_mode;
@@ -528,14 +578,14 @@ void cfg_apply_claimed(void)
     if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
         uint8_t apply_mask = (dirty & CFG_DIRTY_MJPEG_VEHC) ? 0x0FU : pu_mask;
         if (apply_mask != 0U)
-            vehc_apply_pu(apply_mask, b, c, h, s);
+            vehc_apply_pu(apply_mask, pu_snap);
     }
 
     if (dirty & (CFG_DIRTY_SHARPNESS | CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
         vehc_range_apply();
 #if MS_IS_S_SERIES
         if ((dirty & CFG_DIRTY_PU) != 0U)
-            s_rgb24_bypass_sync_pu(b, c, h, s);
+            s_rgb24_bypass_sync_pu(pu_snap[0], pu_snap[1], pu_snap[2], pu_snap[3]);
 #endif
     }
 

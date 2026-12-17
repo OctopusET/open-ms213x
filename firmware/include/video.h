@@ -38,6 +38,8 @@ extern __xdata uint8_t in_predec_4k;
 void video_init(void);
 void f5ed_f5cf_enable(uint8_t on);
 void video_mute_set(uint8_t on);
+void video_capture_privacy_apply(void);
+void video_freeze_sync(void);
 void rx_interlace_set(uint8_t interlaced);
 void input_colour_format_apply(const __xdata struct hdmi_info *info,
                                const __xdata struct video_timing *meas);
@@ -64,7 +66,7 @@ uint8_t video_capture_pause(void);
 void video_capture_resume(void);
 void sharpness_apply(void);
 void vehc_range_apply(void);
-void vehc_apply_pu(uint8_t dirty_mask, uint8_t brt, uint8_t con, uint8_t hue, uint8_t sat);
+void vehc_apply_pu(uint8_t dirty_mask, const __xdata uint8_t *v);
 
 #if MS_IS_S_SERIES && MS_DEMO_HOOKS
 #if MS_DEMO_SDRAM_PERSIST

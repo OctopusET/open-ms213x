@@ -99,62 +99,21 @@ void dma_write32(uint16_t dma_addr, uint32_t val) MS_NONBANKED
         EA = 1;
 }
 
-void dma_write_trb(uint16_t trb_dma, uint32_t bpl, uint32_t size, uint32_t ctrl) MS_NONBANKED
-{
-    __bit saved_ea = EA;
-
-    EA = 0;
-    REGB_ADDR_L = (uint8_t)trb_dma;
-    REGB_ADDR_H = (uint8_t)(trb_dma >> 8);
-    REGB_D0 = (uint8_t)bpl;
-    REGB_D1 = (uint8_t)(bpl >> 8);
-    REGB_D2 = (uint8_t)(bpl >> 16);
-    REGB_D3 = (uint8_t)(bpl >> 24);
-    REGB_D0 = 0U;
-    REGB_D1 = 0U;
-    REGB_D2 = 0U;
-    REGB_D3 = 0U;
-    REGB_D0 = (uint8_t)size;
-    REGB_D1 = (uint8_t)(size >> 8);
-    REGB_D2 = (uint8_t)(size >> 16);
-    REGB_D3 = (uint8_t)(size >> 24);
-    REGB_D0 = (uint8_t)ctrl;
-    REGB_D1 = (uint8_t)(ctrl >> 8);
-    REGB_D2 = (uint8_t)(ctrl >> 16);
-    REGB_D3 = (uint8_t)(ctrl >> 24);
-    EA = saved_ea;
-}
-
 void dma_write_xdata(uint16_t dma_addr, const __xdata uint8_t *src, uint16_t len) MS_NONBANKED
 {
     __bit saved_ea = EA;
-    uint16_t i;
+    uint8_t n;
 
     EA = 0;
     REGB_ADDR_L = (uint8_t)dma_addr;
     REGB_ADDR_H = (uint8_t)(dma_addr >> 8);
-    for (i = 0U; i < len; i += 4U) {
-        REGB_D0 = src[i];
-        REGB_D1 = (i + 1U < len) ? src[i + 1U] : 0U;
-        REGB_D2 = (i + 2U < len) ? src[i + 2U] : 0U;
-        REGB_D3 = (i + 3U < len) ? src[i + 3U] : 0U;
-    }
-    EA = saved_ea;
-}
-
-void dma_write_code(uint16_t dma_addr, const __code uint8_t *src, uint16_t len) MS_NONBANKED
-{
-    __bit saved_ea = EA;
-    uint16_t i;
-
-    EA = 0;
-    REGB_ADDR_L = (uint8_t)dma_addr;
-    REGB_ADDR_H = (uint8_t)(dma_addr >> 8);
-    for (i = 0U; i < len; i += 4U) {
-        REGB_D0 = src[i];
-        REGB_D1 = (i + 1U < len) ? src[i + 1U] : 0U;
-        REGB_D2 = (i + 2U < len) ? src[i + 2U] : 0U;
-        REGB_D3 = (i + 3U < len) ? src[i + 3U] : 0U;
+    while (len != 0U) {
+        n = (len >= 4U) ? 4U : (uint8_t)len;
+        len -= n;
+        REGB_D0 = *src++;
+        REGB_D1 = (n > 1U) ? *src++ : 0U;
+        REGB_D2 = (n > 2U) ? *src++ : 0U;
+        REGB_D3 = (n > 3U) ? *src++ : 0U;
     }
     EA = saved_ea;
 }
@@ -162,24 +121,23 @@ void dma_write_code(uint16_t dma_addr, const __code uint8_t *src, uint16_t len) 
 void dma_read_xdata(uint16_t dma_addr, __xdata uint8_t *dst, uint16_t len) MS_NONBANKED
 {
     __bit saved_ea = EA;
-    uint16_t i;
     uint8_t d0, d1, d2, d3;
+    uint8_t n;
 
     EA = 0;
     REGB_ADDR_L = (uint8_t)dma_addr;
     REGB_ADDR_H = (uint8_t)(dma_addr >> 8);
-    for (i = 0U; i < len; i += 4U) {
+    while (len != 0U) {
+        n = (len >= 4U) ? 4U : (uint8_t)len;
+        len -= n;
         d0 = REGB_D0;
         d1 = REGB_D1;
         d2 = REGB_D2;
         d3 = REGB_D3;
-        dst[i] = d0;
-        if (i + 1U < len)
-            dst[i + 1U] = d1;
-        if (i + 2U < len)
-            dst[i + 2U] = d2;
-        if (i + 3U < len)
-            dst[i + 3U] = d3;
+        *dst++ = d0;
+        if (n > 1U) *dst++ = d1;
+        if (n > 2U) *dst++ = d2;
+        if (n > 3U) *dst++ = d3;
     }
     EA = saved_ea;
 }

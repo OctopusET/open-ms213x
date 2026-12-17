@@ -51,7 +51,42 @@ __xdata uint8_t str_serial_ss[USB_SERIAL_DESC_CAP];
 __xdata uint8_t str_serial_hs[USB_SERIAL_DESC_CAP];
 __xdata uint8_t str_audio_ss[38];
 __xdata uint8_t str_audio_hs[38];
-static __xdata uint8_t ep0_scratch[32];
+static __xdata uint8_t ep0_scratch[4];
+
+static __xdata uint16_t lz_si;
+static __xdata uint16_t lz_di;
+static __xdata uint16_t lz_ref;
+
+static uint8_t lz_get(void) MS_NONBANKED
+{
+    return CFG_DESC_LZ[lz_si++];
+}
+
+void usb_desc_unpack(void) MS_NONBANKED
+{
+    uint8_t tok;
+    uint8_t n;
+
+    lz_si = 0U;
+    lz_di = 0U;
+    while (lz_di < CFG_DESC_BUF_LEN) {
+        tok = lz_get();
+        if ((tok & 0x80U) == 0U) {
+            n = (uint8_t)(tok + 1U);
+            do {
+                cfg_desc_buf[lz_di++] = lz_get();
+            } while (--n != 0U);
+        } else {
+            n = (uint8_t)((tok >> 4) & 0x07U);
+            lz_ref = ((uint16_t)(tok & 0x0FU) << 8) | (uint16_t)lz_get();
+            n = (n == 7U) ? (uint8_t)(10U + lz_get()) : (uint8_t)(n + 3U);
+            do {
+                cfg_desc_buf[lz_di++] = cfg_desc_buf[lz_ref++];
+            } while (--n != 0U);
+        }
+    }
+}
+
 #if !MS_BANKED
 #if MS_ENABLE_SPI_UID
 static __xdata uint8_t serial_tmp[32];
@@ -93,13 +128,6 @@ static uint8_t usb_ep_to_slot(uint8_t ep_addr) MS_NONBANKED
     uint8_t dir = (ep_addr & 0x80U) ? 1U : 0U;
 
     return (uint8_t)((num << 1) | dir);
-}
-
-static void ep0_send_code(const __code uint8_t *src, uint16_t max_len) MS_NONBANKED
-{
-    if (setup.wLength > max_len)
-        setup.wLength = max_len;
-    dma_write_code(DMA_EP0_IN_BUF, src, setup.wLength);
 }
 
 static void ep0_send_xdata(const __xdata uint8_t *src, uint16_t max_len) MS_NONBANKED
@@ -195,13 +223,18 @@ void usb_descriptors_init(void)
 #endif
     uint8_t i;
 
+    usb_desc_unpack();
+
     if (recovery_mode) {
         /* Recovery mode ignores flash header VID/PID/product and uses fixed strings. */
-        xcopy_code(dev_desc_ss, DEV_DESC_REC_SS, 18U);
-        xcopy_code(dev_desc_hs, DEV_DESC_REC_HS, 18U);
-        xcopy_code(str_product, STR_PROD_RECOVERY, STR_PROD_RECOVERY_LEN);
-        xcopy_code(str_serial_ss, STR_SERIAL_RECOVERY, 18U);
-        xcopy_code(str_serial_hs, STR_SERIAL_RECOVERY, 18U);
+        xcopy(dev_desc_ss, DEV_DESC_REC_SS, 18U);
+        xcopy(dev_desc_hs, DEV_DESC_REC_HS, 18U);
+        xcopy(str_product, STR_PROD_RECOVERY, STR_PROD_RECOVERY_LEN);
+#if MS_HAS_HDMI_TX || (MS_IS_S_SERIES && MS_DEMO_HOOKS && (MS_CPU_MHZ >= 48U))
+        str_product[12] = '1';
+#endif
+        xcopy(str_serial_ss, STR_SERIAL_RECOVERY, 18U);
+        xcopy(str_serial_hs, STR_SERIAL_RECOVERY, 18U);
         return;
     }
 
@@ -213,21 +246,23 @@ void usb_descriptors_init(void)
     patch_vid_pid(XRAM_BOOT_HDR_PID, 10U);
 
     /* Product string from X:0x1FE0 (length byte includes itself, 2..16). */
-    if (load_boot_str(XRAM_BOOT_HDR_VIDEO_STR, str_product) == 0U)
-        xcopy_code(str_product, STR_PROD_DEFAULT, (uint8_t)sizeof(STR_PROD_DEFAULT));
+    if (load_boot_str(XRAM_BOOT_HDR_VIDEO_STR, str_product) == 0U) {
+        xcopy(str_product, STR_PROD_DEFAULT, STR_PROD_DEFAULT_LEN);
+#if MS_HAS_HDMI_TX || (MS_IS_S_SERIES && MS_DEMO_HOOKS && (MS_CPU_MHZ >= 48U))
+        str_product[12] = '1';
+#endif
+    }
 
     /* Audio function string from X:0x1FF0, fallback USB3/USB2 Digital Audio. */
     if (load_boot_str(XRAM_BOOT_HDR_AUDIO_STR, str_audio_ss) != 0U) {
-        for (i = 0U; i < str_audio_ss[0]; i++)
-            str_audio_hs[i] = str_audio_ss[i];
+        xcopy(str_audio_hs, str_audio_ss, str_audio_ss[0]);
     } else {
-        xcopy_code(str_audio_ss, STR_AUDIO_SS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_SS_DEFAULT));
-        xcopy_code(str_audio_hs, STR_AUDIO_HS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_HS_DEFAULT));
+        xcopy(str_audio_ss, STR_AUDIO_SS_DEFAULT, STR_AUDIO_SS_DEFAULT_LEN);
+        xcopy(str_audio_hs, STR_AUDIO_HS_DEFAULT, STR_AUDIO_HS_DEFAULT_LEN);
     }
 
     if (cfg_has_serial_override() != 0U) {
-        for (i = 0U; i < 8U; i++)
-            serial_tmp[i] = cfg_live.serial_override[i];
+        xcopy(serial_tmp, cfg_live.serial_override, 8U);
 #if MS_IS_S_SERIES
         fill_utf16_serial(8U, 0U);
 #else
@@ -274,7 +309,7 @@ void usb_descriptors_init(void)
         fill_utf16_serial(nchars, 0U);
 #endif
     } else {
-        xcopy_code(serial_tmp, STR_SERIAL_FALLBACK, 8U);
+        xcopy(serial_tmp, STR_SERIAL_FALLBACK, 8U);
 #if MS_UAC_6CH
         {
             uint8_t d = (uint8_t)(serial_tmp[7] + (MS_UAC_6CH_24BIT ? 2U : 1U));
@@ -304,7 +339,7 @@ void usb_descriptors_init(void)
         fill_utf16_serial(nchars, 0U);
 #endif
     } else {
-        xcopy_code(serial_tmp, STR_SERIAL_FALLBACK, 8U);
+        xcopy(serial_tmp, STR_SERIAL_FALLBACK, 8U);
         fill_utf16_serial(8U, 1U);
     }
 #endif
@@ -429,7 +464,6 @@ static void handle_set_address(void) MS_NONBANKED
 
 static void handle_get_descriptor(void) MS_NONBANKED
 {
-    const __code uint8_t *src;
     const __xdata uint8_t *xstr;
     uint16_t len;
 
@@ -438,8 +472,9 @@ static void handle_get_descriptor(void) MS_NONBANKED
             goto stall;
         switch (setup.wValue_hi) {
         case USB_DT_DEVICE:
-            ep0_send_xdata((dwc.speed == USB_SPEED_SUPER) ? dev_desc_ss : dev_desc_hs, 18U);
-            return;
+            xstr = (dwc.speed == USB_SPEED_SUPER) ? dev_desc_ss : dev_desc_hs;
+            len = 18U;
+            goto send_xdata;
 
         case USB_DT_OTHER_SPEED_CONFIG:
             if (dwc.speed == USB_SPEED_SUPER)
@@ -447,49 +482,35 @@ static void handle_get_descriptor(void) MS_NONBANKED
             /* fallthrough */
         case USB_DT_CONFIG:
             if (recovery_mode) {
-                src = CFG_DESC_RECOVERY;
+                xstr = CFG_DESC_RECOVERY;
                 len = CFG_DESC_RECOVERY_LEN;
-#if MS_IS_S_SERIES
             } else if (dwc.speed == USB_SPEED_SUPER) {
-                src = CFG_DESC_M5_SS;
-                len = CFG_DESC_M5_SS_LEN;
+                xstr = cfg_desc_buf;
+                len = CFG_DESC_SS_LEN;
             } else {
-                src = CFG_DESC_M5_HS;
-                len = CFG_DESC_M5_HS_LEN;
+                xstr = &cfg_desc_buf[CFG_DESC_SS_LEN];
+                len = CFG_DESC_HS_LEN;
             }
-#else
-            } else if (dwc.speed == USB_SPEED_SUPER) {
-                src = CFG_DESC_M3_SS;
-                len = CFG_DESC_M3_SS_LEN;
-            } else {
-                src = CFG_DESC_M3_HS;
-                len = CFG_DESC_M3_HS_LEN;
-            }
-#endif
-            ep0_send_code(src, len);
+            ep0_send_xdata(xstr, len);
             if (setup.wValue_hi == USB_DT_OTHER_SPEED_CONFIG && setup.wLength >= 2U) {
-                ep0_scratch[0] = src[0];
+                ep0_scratch[0] = xstr[0];
                 ep0_scratch[1] = USB_DT_OTHER_SPEED_CONFIG;
-                ep0_scratch[2] = src[2];
-                ep0_scratch[3] = src[3];
+                ep0_scratch[2] = xstr[2];
+                ep0_scratch[3] = xstr[3];
                 dma_write_xdata(DMA_EP0_IN_BUF, ep0_scratch, 4U);
             }
             return;
 
         case USB_DT_STRING:
             if (setup.wValue_lo == 0U) {
-                src = STR_LANGID;
-                len = sizeof(STR_LANGID);
-                goto send_code;
+                xstr = STR_LANGID;
+                goto send_str;
             }
             if (setup.wIndex == 0U)
                 goto stall;
             if (setup.wValue_lo == 1U) {
-                src = STR_MFG;
-                len = sizeof(STR_MFG);
-                goto send_code;
-            }
-            if (setup.wValue_lo == 2U || setup.wValue_lo == 5U) {
+                xstr = STR_MFG;
+            } else if (setup.wValue_lo == 2U || setup.wValue_lo == 5U) {
                 xstr = str_product;
             } else if (setup.wValue_lo == 3U || setup.wValue_lo == 7U) {
                 xstr = (dwc.speed == USB_SPEED_SUPER) ? str_serial_ss : str_serial_hs;
@@ -498,27 +519,23 @@ static void handle_get_descriptor(void) MS_NONBANKED
             } else {
                 goto stall;
             }
+        send_str:
             ep0_send_xdata_str(xstr);
             return;
 
         case USB_DT_DEVICE_QUALIFIER:
             if (dwc.speed == USB_SPEED_SUPER)
                 goto stall;
-            if (recovery_mode) {
-                src = DEV_QUAL_DESC_REC;
-                len = sizeof(DEV_QUAL_DESC_REC);
-            } else {
-                src = DEV_QUAL_DESC;
-                len = sizeof(DEV_QUAL_DESC);
-            }
-            goto send_code;
+            xstr = recovery_mode ? DEV_QUAL_DESC_REC : DEV_QUAL_DESC;
+            len = DEV_QUAL_DESC_LEN;
+            goto send_xdata;
 
         case USB_DT_BOS:
             if (dwc.speed != USB_SPEED_SUPER)
                 goto stall;
-            src = BOS_DESC;
-            len = sizeof(BOS_DESC);
-            goto send_code;
+            xstr = BOS_DESC;
+            len = BOS_DESC_LEN;
+            goto send_xdata;
 
         default:
             goto stall;
@@ -530,34 +547,26 @@ static void handle_get_descriptor(void) MS_NONBANKED
             || setup.wValue_lo != 0U)
             goto stall;
         if (setup.wValue_hi == HID_DT_HID) {
+            xstr = recovery_mode ? &CFG_DESC_RECOVERY[18] : &cfg_desc_buf[CFG_DESC_SS_HID_OFS];
             len = 9U;
-            if (recovery_mode)
-                src = &CFG_DESC_RECOVERY[18];
-#if MS_IS_S_SERIES
-            else
-                src = &CFG_DESC_M5_SS[CFG_DESC_M5_SS_HID_OFS];
-#else
-            else
-                src = &CFG_DESC_M3_SS[CFG_DESC_M3_SS_HID_OFS];
-#endif
-            goto send_code;
+            goto send_xdata;
         }
         if (setup.wValue_hi == HID_DT_REPORT) {
 #if MS_IS_S_SERIES
             /* Unified 54 B numbered Report ID 1 across SS, HS, FS, and recovery. */
-            src = HID_REPORT_VS;
+            xstr = HID_REPORT_VS;
             len = HID_REPORT_VS_LEN;
 #else
             if (recovery_mode) {
-                src = HID_REPORT_VS;
+                xstr = HID_REPORT_VS;
                 len = HID_REPORT_VS_LEN;
             } else {
-                src = HID_REPORT_ALT;
+                xstr = HID_REPORT_ALT;
                 len = HID_REPORT_ALT_LEN;
             }
 #endif
-        send_code:
-            ep0_send_code(src, len);
+        send_xdata:
+            ep0_send_xdata(xstr, len);
             return;
         }
     }
@@ -578,12 +587,7 @@ static void handle_set_configuration(void) MS_NONBANKED
     dwc.lpm_u2 = 0U;
 
     if (setup.wValue == 0U) {
-#if MS_IS_S_SERIES && MS_UAC_OUT
-        dwc3_audio_out_disable();
-#endif
-        dwc3_audio_in_disable();
-        dwc3_video_in_disable();
-        dwc3_hid_in_disable();
+        dwc3_disable_all_eps();
         hid_reset_xfer();
         if (!recovery_mode) {
             uac_on_set_config(0U);

@@ -8,6 +8,7 @@
 #include "reg_sys.h"
 #include "reg_video.h"
 #include "reg_audio.h"
+#include "reg_ops.h"
 #include "config.h"
 
 #if MS_IS_S_SERIES
@@ -153,14 +154,24 @@ __xdata uint8_t  tg_sd[9];
 __xdata uint8_t  tg_rb[4];
 static __xdata uint16_t tg_w;
 static __xdata uint16_t tg_h;
-static __xdata uint8_t  tg_decim_x2;
-static __xdata uint8_t  tg_last_fmt;
-static __xdata uint8_t  tg_last_frm;
-static __xdata uint8_t  tg_cur_kind;
-static __xdata uint16_t tg_av_frame;
-static __xdata uint8_t  tg_av_last_seq;
-static __xdata uint8_t  tg_av_last_slot;
-static __xdata uint8_t  tg_buf_hi;    /* 0x00=Buf0 (0x000000), 0x01=Buf1 (0x010000) */
+static __xdata struct {
+    uint8_t  decim_x2;
+    uint8_t  last_fmt;
+    uint8_t  last_frm;
+    uint8_t  cur_kind;
+    uint16_t av_frame;
+    uint8_t  av_last_seq;
+    uint8_t  av_last_slot;
+    uint8_t  buf_hi;
+} tg_s;
+#define tg_decim_x2     tg_s.decim_x2
+#define tg_last_fmt     tg_s.last_fmt
+#define tg_last_frm     tg_s.last_frm
+#define tg_cur_kind     tg_s.cur_kind
+#define tg_av_frame     tg_s.av_frame
+#define tg_av_last_seq  tg_s.av_last_seq
+#define tg_av_last_slot tg_s.av_last_slot
+#define tg_buf_hi       tg_s.buf_hi
 static __xdata uint16_t tg_stride;
 static __xdata uint8_t  tg_osd_row[OSD_LIVE_ROW_BYTES + 4U];
 static __xdata uint8_t  tg_str[16];
@@ -236,6 +247,22 @@ static void tg_fill_words(void) MS_SAMEBANK
     }
 }
 
+static void tg_set_sd_pair(uint8_t a, uint8_t b) MS_SAMEBANK
+{
+    tg_sd[0] = a;
+    tg_sd[1] = b;
+    tg_sd[2] = a;
+    tg_sd[3] = b;
+}
+
+static void tg_set_gray(uint8_t y) MS_SAMEBANK
+{
+    tg_l0 = y;
+    tg_l1 = y;
+    tg_cb = 128U;
+    tg_cr = 128U;
+}
+
 static void tg_set_pal(uint8_t pal_id) MS_SAMEBANK
 {
     tg_l0 = tg_pal[pal_id][0];
@@ -272,6 +299,9 @@ static void tg_fill_rows_ya(uint16_t y0, uint16_t ye) MS_SAMEBANK
 /* Fill rectangle (tg_rx0, tg_ry0, tg_rw, tg_rh) with (tg_l0, tg_l1, tg_cb, tg_cr). */
 static void tg_fill_rect(void) MS_SAMEBANK
 {
+    uint8_t nv12 = (cur_format == UVC_FMT_NV12) ? 1U : 0U;
+    uint8_t sh = nv12 ? 2U : 1U;
+
     tg_rx0 &= (uint16_t)~3U;
     tg_rw  &= (uint16_t)~3U;
     if (tg_rw == 0U || tg_rh == 0U)
@@ -280,16 +310,13 @@ static void tg_fill_rect(void) MS_SAMEBANK
     if (tg_lye > tg_h)
         tg_lye = tg_h;
 
-    if (cur_format == UVC_FMT_NV12) {
-        tg_rcnt = tg_rw >> 2;
-        tg_row_ya(tg_ry0);
-        tg_ya_add16(tg_rx0 >> 2);
-        if (tg_buf_hi != 0U)
-            tg_ya += 0x00010000UL;
-        tg_sd[0] = tg_l0;
-        tg_sd[1] = tg_l1;
-        tg_sd[2] = tg_l0;
-        tg_sd[3] = tg_l1;
+    tg_rcnt = tg_rw >> sh;
+    tg_row_ya(tg_ry0);
+    tg_ya_add16(tg_rx0 >> sh);
+    if (tg_buf_hi != 0U)
+        tg_ya += 0x00010000UL;
+    if (nv12 != 0U) {
+        tg_set_sd_pair(tg_l0, tg_l1);
         tg_fill_rows_ya(tg_ry0, tg_lye);
         if (tg_buf_hi == 0U) {
             if (tg_rh == 1U && (tg_ry0 & 1U) != 0U)
@@ -301,18 +328,10 @@ static void tg_fill_rect(void) MS_SAMEBANK
             tg_row_ya(tg_uy0);
             tg_ya_add16(tg_rx0 >> 2);
             tg_ya += TESTGEN_NV12_UV_BASE;
-            tg_sd[0] = tg_cb;
-            tg_sd[1] = tg_cr;
-            tg_sd[2] = tg_cb;
-            tg_sd[3] = tg_cr;
+            tg_set_sd_pair(tg_cb, tg_cr);
             tg_fill_rows_ya(tg_uy0, tg_uye);
         }
     } else {
-        tg_rcnt = tg_rw >> 1;
-        tg_row_ya(tg_ry0);
-        tg_ya_add16(tg_rx0 >> 1);
-        if (tg_buf_hi != 0U)
-            tg_ya += 0x00010000UL;
         tg_sd[0] = tg_l0;
         tg_sd[1] = tg_cb;
         tg_sd[2] = tg_l1;
@@ -323,33 +342,12 @@ static void tg_fill_rect(void) MS_SAMEBANK
 
 static void tg_clear_canvas(void) MS_SAMEBANK
 {
-    tg_ya = (uint32_t)tg_stride * (uint32_t)tg_h;
-    if (cur_format == UVC_FMT_NV12) {
-        tg_sd[0] = tg_l0;
-        tg_sd[1] = tg_l0;
-        tg_sd[2] = tg_l0;
-        tg_sd[3] = tg_l0;
-        tg_wa = (uint32_t)tg_buf_hi << 16;
-        tg_wc = tg_ya;
-        tg_fill_words();
-        if (tg_buf_hi == 0U) {
-            tg_sd[0] = tg_cb;
-            tg_sd[1] = tg_cr;
-            tg_sd[2] = tg_cb;
-            tg_sd[3] = tg_cr;
-            tg_wa = TESTGEN_NV12_UV_BASE;
-            tg_wc = tg_ya >> 1;
-            tg_fill_words();
-        }
-    } else {
-        tg_sd[0] = tg_l0;
-        tg_sd[1] = tg_cb;
-        tg_sd[2] = tg_l0;
-        tg_sd[3] = tg_cr;
-        tg_wa = (uint32_t)tg_buf_hi << 16;
-        tg_wc = tg_ya;
-        tg_fill_words();
-    }
+    tg_rx0 = 0U;
+    tg_ry0 = 0U;
+    tg_rw  = tg_w;
+    tg_rh  = tg_h;
+    tg_l1  = tg_l0;
+    tg_fill_rect();
 }
 
 /* ---- Pattern 1: SMPTE 75% Color Bars + Reverse Bars + PLUGE ---- */
@@ -363,41 +361,33 @@ static uint16_t tg_scale_u16(uint16_t val, uint8_t num, uint8_t den) MS_SAMEBANK
     return (uint16_t)(((uint16_t)(val * (uint16_t)num)) / (uint16_t)den);
 }
 
+static void tg_draw_smpte_band(void) MS_SAMEBANK
+{
+    tg_b1 = (tg_b5 == 2U) ? 8U : 7U;
+    tg_b2 = (tg_b5 == 2U) ? 42U : 7U;
+
+    for (tg_b0 = 0U; tg_b0 < tg_b1; tg_b0++) {
+        tg_b3 = (tg_b5 == 2U) ? tg_smpte_bot_num[tg_b0] : tg_b0;
+        tg_b4 = (tg_b5 == 2U) ? tg_smpte_bot_num[tg_b0 + 1U] : (uint8_t)(tg_b0 + 1U);
+        tg_t2 = tg_scale_u16(tg_w, tg_b3, tg_b2) & (uint16_t)~3U;
+        tg_t3 = (tg_b0 == (uint8_t)(tg_b1 - 1U)) ? tg_w
+              : (tg_scale_u16(tg_w, tg_b4, tg_b2) & (uint16_t)~3U);
+        tg_rx0 = tg_t2;
+        tg_rw  = (uint16_t)(tg_t3 - tg_t2);
+        tg_set_pal((tg_b5 == 0U) ? tg_smpte_top[tg_b0]
+                   : ((tg_b5 == 1U) ? tg_smpte_mid[tg_b0] : tg_smpte_bot[tg_b0]));
+        tg_fill_rect();
+    }
+}
+
 static void tg_draw_smpte(void) MS_SAMEBANK
 {
     tg_t0 = tg_scale_u16(tg_h, 2U, 3U) & (uint16_t)~1U;
     tg_t1 = tg_scale_u16(tg_h, 3U, 4U) & (uint16_t)~1U;
 
-    for (tg_b0 = 0U; tg_b0 < 7U; tg_b0++) {
-        tg_t2 = tg_scale_u16(tg_w, tg_b0, 7U) & (uint16_t)~3U;
-        tg_t3 = (tg_b0 == 6U) ? tg_w : (tg_scale_u16(tg_w, (uint8_t)(tg_b0 + 1U), 7U) & (uint16_t)~3U);
-        tg_rx0 = tg_t2;
-        tg_rw  = (uint16_t)(tg_t3 - tg_t2);
-        tg_ry0 = 0U;
-        tg_rh  = tg_t0;
-        tg_set_pal(tg_smpte_top[tg_b0]);
-        tg_fill_rect();
-
-        tg_rx0 = tg_t2;
-        tg_rw  = (uint16_t)(tg_t3 - tg_t2);
-        tg_ry0 = tg_t0;
-        tg_rh  = (uint16_t)(tg_t1 - tg_t0);
-        tg_set_pal(tg_smpte_mid[tg_b0]);
-        tg_fill_rect();
-    }
-
-    for (tg_b0 = 0U; tg_b0 < 8U; tg_b0++) {
-        tg_t2 = tg_scale_u16(tg_w, tg_smpte_bot_num[tg_b0], 42U) & (uint16_t)~3U;
-        tg_t3 = (tg_b0 == 7U)
-              ? tg_w
-              : (tg_scale_u16(tg_w, tg_smpte_bot_num[tg_b0 + 1U], 42U) & (uint16_t)~3U);
-        tg_rx0 = tg_t2;
-        tg_rw  = (uint16_t)(tg_t3 - tg_t2);
-        tg_ry0 = tg_t1;
-        tg_rh  = (uint16_t)(tg_h - tg_t1);
-        tg_set_pal(tg_smpte_bot[tg_b0]);
-        tg_fill_rect();
-    }
+    tg_ry0 = 0U;    tg_rh = tg_t0;                   tg_b5 = 0U; tg_draw_smpte_band();
+    tg_ry0 = tg_t0; tg_rh = (uint16_t)(tg_t1 - tg_t0); tg_b5 = 1U; tg_draw_smpte_band();
+    tg_ry0 = tg_t1; tg_rh = (uint16_t)(tg_h - tg_t1);  tg_b5 = 2U; tg_draw_smpte_band();
 }
 
 /* ---- Pattern 2: 1-px H/V Resolution Stripes + 4:4:4 Chroma Sharpness ---- */
@@ -411,38 +401,36 @@ static void tg_draw_checker(void) MS_SAMEBANK
 
     /* Q0: 1-pixel vertical B/W resolution stripes. */
     tg_rx0 = 0U; tg_ry0 = 0U; tg_rw = tg_t0; tg_rh = tg_t1;
-    tg_l0 = 235U; tg_l1 = 16U; tg_cb = 128U; tg_cr = 128U;
+    tg_set_gray(235U);
+    tg_l1 = 16U;
     tg_fill_rect();
 
-    /* Q1: 1-pixel horizontal B/W resolution stripes. */
-    tg_cb = 128U; tg_cr = 128U;
-    for (tg_t4 = 0U; tg_t4 < tg_t1; tg_t4++) {
-        tg_b0 = ((tg_t4 & 1U) == 0U) ? 235U : 16U;
-        tg_rx0 = tg_t0; tg_ry0 = tg_t4; tg_rw = tg_t2; tg_rh = 1U;
-        tg_l0 = tg_b0; tg_l1 = tg_b0;
-        tg_fill_rect();
-    }
-
-    /* Q2 upper: 1-pixel checkerboard (Nyquist H+V). */
-    tg_cb = 128U; tg_cr = 128U;
-    for (tg_t4 = tg_t1; tg_t4 < tg_t3; tg_t4++) {
-        tg_rx0 = 0U; tg_ry0 = tg_t4; tg_rw = tg_t0; tg_rh = 1U;
-        if ((tg_t4 & 1U) == 0U) { tg_l0 = 235U; tg_l1 = 16U; }
-        else                    { tg_l0 = 16U;  tg_l1 = 235U; }
-        tg_fill_rect();
+    /* Q1 & Q2 upper: 1-pixel horizontal stripes & checkerboard (Nyquist H+V). */
+    tg_rh = 1U;
+    for (tg_b2 = 0U; tg_b2 < 2U; tg_b2++) {
+        tg_rx0 = (tg_b2 == 0U) ? tg_t0 : 0U;
+        tg_rw  = (tg_b2 == 0U) ? tg_t2 : tg_t0;
+        tg_t5  = (tg_b2 == 0U) ? 0U : tg_t1;
+        tg_t6  = (tg_b2 == 0U) ? tg_t1 : tg_t3;
+        for (tg_t4 = tg_t5; tg_t4 < tg_t6; tg_t4++) {
+            tg_ry0 = tg_t4;
+            tg_l0 = ((tg_t4 & 1U) == 0U) ? 235U : 16U;
+            tg_l1 = (tg_b2 == 0U) ? tg_l0 : ((tg_l0 == 235U) ? 16U : 235U);
+            tg_fill_rect();
+        }
     }
 
     /* Q2 lower: 4-px & 8-px multiburst vertical bars. */
     tg_t5 = (tg_t0 >> 1) & (uint16_t)~3U;
-    tg_cb = 128U; tg_cr = 128U;
+    tg_ry0 = tg_t3; tg_rh = (uint16_t)(tg_h - tg_t3);
     tg_t4 = 0U;
     while (tg_t4 < tg_t0) {
         tg_b1 = (tg_t4 < tg_t5) ? 4U : 8U;
-        tg_b0 = ((tg_t4 & (uint16_t)tg_b1) == 0U) ? 235U : 16U;
+        tg_l0 = ((tg_t4 & (uint16_t)tg_b1) == 0U) ? 235U : 16U;
+        tg_l1 = tg_l0;
         tg_t6 = (uint16_t)(tg_t0 - tg_t4);
-        if (tg_t6 > (uint16_t)tg_b1) tg_t6 = (uint16_t)tg_b1;
-        tg_rx0 = tg_t4; tg_ry0 = tg_t3; tg_rw = tg_t6; tg_rh = (uint16_t)(tg_h - tg_t3);
-        tg_l0 = tg_b0; tg_l1 = tg_b0;
+        tg_rx0 = tg_t4;
+        tg_rw = (tg_t6 > (uint16_t)tg_b1) ? (uint16_t)tg_b1 : tg_t6;
         tg_fill_rect();
         tg_t4 += (uint16_t)tg_b1;
     }
@@ -463,11 +451,12 @@ static void tg_draw_checker(void) MS_SAMEBANK
 
         tg_b2 = q3_c0[tg_b1];
         tg_b3 = q3_c1[tg_b1];
+        tg_ry0 = tg_t3;
+        tg_rh  = (uint16_t)(tg_h - tg_t3);
         for (tg_t4 = tg_t6; tg_t4 < tg_t7; tg_t4 += 4U) {
+            uint16_t rem = (uint16_t)(tg_t7 - tg_t4);
             tg_rx0 = tg_t4;
-            tg_ry0 = tg_t3;
-            tg_rw  = ((uint16_t)(tg_t7 - tg_t4) >= 4U) ? 4U : (uint16_t)(tg_t7 - tg_t4);
-            tg_rh  = (uint16_t)(tg_h - tg_t3);
+            tg_rw  = (rem >= 4U) ? 4U : rem;
             tg_set_pal((((tg_t4 - tg_t6) & 4U) == 0U) ? tg_b2 : tg_b3);
             tg_fill_rect();
         }
@@ -476,21 +465,33 @@ static void tg_draw_checker(void) MS_SAMEBANK
 
 /* ---- Pattern 3: Smooth 0..255 Grayscale + Primary R/G/B Ramps ---- */
 
+static uint8_t tg_mul8(uint8_t k) MS_SAMEBANK
+{
+    return (uint8_t)(((uint16_t)tg_b0 * (uint16_t)k) >> 8);
+}
+
 static void tg_draw_ramp(void) MS_SAMEBANK
 {
+    /* BT.709 ramp coefficients: { y_k (0 = identity), cb_k, cr_k, sign_bits (b0=cb+, b1=cr+) }. */
+    static const __code uint8_t ramp_cfg[4][4] = {
+        {   0U,   0U,   0U, 0x03U }, /* Gray  */
+        {  54U,  29U, 128U, 0x02U }, /* Red   */
+        { 183U,  99U, 116U, 0x00U }, /* Green */
+        {  19U, 128U,  12U, 0x01U }, /* Blue  */
+    };
+
     tg_t0 = (uint16_t)(tg_h >> 3) & (uint16_t)~1U; /* top_h */
     tg_t1 = (uint16_t)(tg_h - tg_t0);              /* ramp_h */
     tg_t2 = (tg_w >> 2) & (uint16_t)~3U;           /* cw */
     tg_t3 = (uint16_t)(tg_w - (uint16_t)(tg_t2 * 3U)); /* c3_w */
 
     /* Top strip: 16-step discrete 0..255 grayscale reference. */
-    tg_cb = 128U; tg_cr = 128U;
+    tg_ry0 = 0U; tg_rh = tg_t0;
     for (tg_b0 = 0U; tg_b0 < 16U; tg_b0++) {
         tg_t4 = tg_scale_u16(tg_w, tg_b0, 16U) & (uint16_t)~3U;
         tg_t5 = (tg_b0 == 15U) ? tg_w : (tg_scale_u16(tg_w, (uint8_t)(tg_b0 + 1U), 16U) & (uint16_t)~3U);
-        tg_b1 = (uint8_t)((tg_b0 << 4) | tg_b0);
-        tg_rx0 = tg_t4; tg_ry0 = 0U; tg_rw = (uint16_t)(tg_t5 - tg_t4); tg_rh = tg_t0;
-        tg_l0 = tg_b1; tg_l1 = tg_b1;
+        tg_rx0 = tg_t4; tg_rw = (uint16_t)(tg_t5 - tg_t4);
+        tg_set_gray((uint8_t)((tg_b0 << 4) | tg_b0));
         tg_fill_rect();
     }
 
@@ -498,37 +499,24 @@ static void tg_draw_ramp(void) MS_SAMEBANK
     tg_b0 = 0U;
     tg_t6 = 0U;
     tg_t7 = (tg_t1 > 1U) ? (uint16_t)(tg_t1 - 1U) : 1U;
+    tg_rh = 1U;
     for (tg_t4 = 0U; tg_t4 < tg_t1; tg_t4++) {
-        tg_t5 = (uint16_t)(tg_t0 + tg_t4); /* dy */
-
-        /* Col 0: Gray 0..255 */
-        tg_rx0 = 0U; tg_ry0 = tg_t5; tg_rw = tg_t2; tg_rh = 1U;
-        tg_l0 = tg_b0; tg_l1 = tg_b0; tg_cb = 128U; tg_cr = 128U;
-        tg_fill_rect();
-
-        /* Col 1: Red 0..255 */
-        tg_b1 = (uint8_t)(((uint16_t)tg_b0 * 54U) >> 8);
-        tg_rx0 = tg_t2; tg_ry0 = tg_t5; tg_rw = tg_t2; tg_rh = 1U;
-        tg_l0 = tg_b1; tg_l1 = tg_b1;
-        tg_cb = (uint8_t)(128U - (uint8_t)(((uint16_t)tg_b0 * 29U) >> 8));
-        tg_cr = (uint8_t)(128U + (uint8_t)(tg_b0 >> 1));
-        tg_fill_rect();
-
-        /* Col 2: Green 0..255 */
-        tg_b1 = (uint8_t)(((uint16_t)tg_b0 * 183U) >> 8);
-        tg_rx0 = (uint16_t)(tg_t2 << 1); tg_ry0 = tg_t5; tg_rw = tg_t2; tg_rh = 1U;
-        tg_l0 = tg_b1; tg_l1 = tg_b1;
-        tg_cb = (uint8_t)(128U - (uint8_t)(((uint16_t)tg_b0 * 99U) >> 8));
-        tg_cr = (uint8_t)(128U - (uint8_t)(((uint16_t)tg_b0 * 116U) >> 8));
-        tg_fill_rect();
-
-        /* Col 3: Blue 0..255 */
-        tg_b1 = (uint8_t)(((uint16_t)tg_b0 * 19U) >> 8);
-        tg_rx0 = (uint16_t)(tg_t2 * 3U); tg_ry0 = tg_t5; tg_rw = tg_t3; tg_rh = 1U;
-        tg_l0 = tg_b1; tg_l1 = tg_b1;
-        tg_cb = (uint8_t)(128U + (uint8_t)(tg_b0 >> 1));
-        tg_cr = (uint8_t)(128U - (uint8_t)(((uint16_t)tg_b0 * 12U) >> 8));
-        tg_fill_rect();
+        tg_ry0 = (uint16_t)(tg_t0 + tg_t4);
+        tg_rx0 = 0U;
+        for (tg_b2 = 0U; tg_b2 < 4U; tg_b2++) {
+            const __code uint8_t *rc = ramp_cfg[tg_b2];
+            tg_b1 = rc[0];
+            tg_b3 = tg_mul8(rc[1]);
+            tg_b4 = tg_mul8(rc[2]);
+            tg_b5 = rc[3];
+            tg_l0 = (tg_b1 == 0U) ? tg_b0 : tg_mul8(tg_b1);
+            tg_l1 = tg_l0;
+            tg_cb = ((tg_b5 & 0x01U) != 0U) ? (uint8_t)(128U + tg_b3) : (uint8_t)(128U - tg_b3);
+            tg_cr = ((tg_b5 & 0x02U) != 0U) ? (uint8_t)(128U + tg_b4) : (uint8_t)(128U - tg_b4);
+            tg_rw = (tg_b2 == 3U) ? tg_t3 : tg_t2;
+            tg_fill_rect();
+            tg_rx0 += tg_t2;
+        }
 
         tg_t6 += 255U;
         while (tg_t6 >= tg_t7) {
@@ -656,22 +644,23 @@ static void tg_draw_avsync_init(void) MS_SAMEBANK
     }
 
     {
-        static const __code uint16_t av_box[8][4] = {
-            { 36U,  116U, 248U,  2U },
-            { 36U,  150U, 248U,  2U },
-            { 40U,  120U, 240U, 28U },
-            { 40U,  120U,   4U, 28U },
-            { 100U, 154U,   4U,  6U },
-            { 160U, 154U,   4U,  6U },
-            { 220U, 154U,   4U,  6U },
-            { 276U, 154U,   4U,  6U },
+        /* Packed { x>>2, y>>1, w>>2, h>>1 } fits in 32 B instead of 64 B. */
+        static const __code uint8_t av_box[8][4] = {
+            {  9U, 58U, 62U,  1U },
+            {  9U, 75U, 62U,  1U },
+            { 10U, 60U, 60U, 14U },
+            { 10U, 60U,  1U, 14U },
+            { 25U, 77U,  1U,  3U },
+            { 40U, 77U,  1U,  3U },
+            { 55U, 77U,  1U,  3U },
+            { 69U, 77U,  1U,  3U },
         };
         for (tg_b0 = 0U; tg_b0 < 8U; tg_b0++) {
             tg_set_pal((tg_b0 == 2U) ? TG_PAL_SLATE : TG_PAL_BORDER);
-            tg_rx0 = av_box[tg_b0][0];
-            tg_ry0 = av_box[tg_b0][1];
-            tg_rw  = av_box[tg_b0][2];
-            tg_rh  = av_box[tg_b0][3];
+            tg_rx0 = (uint16_t)av_box[tg_b0][0] << 2;
+            tg_ry0 = (uint16_t)av_box[tg_b0][1] << 1;
+            tg_rw  = (uint16_t)av_box[tg_b0][2] << 2;
+            tg_rh  = (uint16_t)av_box[tg_b0][3] << 1;
             tg_fill_rect();
         }
     }
@@ -742,8 +731,7 @@ static void tg_draw_live_osd_row_nv12(void) MS_SAMEBANK
             tg_sd[3] = tg_osd_luma[tg_b4 & 0x0FU];
             tg_write_word_wa(tg_ya);
             if (tg_b2 != 0U) {
-                tg_sd[0] = 0x80U; tg_sd[1] = 0x80U;
-                tg_sd[2] = 0x80U; tg_sd[3] = 0x80U;
+                tg_set_sd_pair(0x80U, 0x80U);
                 tg_write_word_wa(tg_uva);
             }
         }
@@ -771,6 +759,21 @@ static void tg_draw_live_osd_row_yuy2(void) MS_SAMEBANK
     }
 }
 
+static void tg_draw_osd_plate(uint8_t extra, uint8_t pal) MS_SAMEBANK
+{
+    tg_t6 = (uint16_t)(tg_t3 + (uint16_t)extra);
+    tg_t7 = (uint16_t)(12U + (uint16_t)(extra >> 1));
+
+    tg_set_pal(pal);
+    tg_rx0 = (tg_t1 >= tg_t6) ? (uint16_t)(tg_t1 - tg_t6) : 0U;
+    tg_ry0 = (tg_t2 >= tg_t7) ? (uint16_t)(tg_t2 - tg_t7) : 0U;
+    tg_rw  = (uint16_t)(tg_t0 + (tg_t6 << 1));
+    tg_rh  = (uint16_t)(OSD_LIVE_LOGO_H + (tg_t7 << 1));
+    if ((uint16_t)(tg_rx0 + tg_rw) > tg_w) tg_rw = (uint16_t)(tg_w - tg_rx0);
+    if ((uint16_t)(tg_ry0 + tg_rh) > tg_h) tg_rh = (uint16_t)(tg_h - tg_ry0);
+    tg_fill_rect();
+}
+
 static void tg_draw_live_osd(void) MS_SAMEBANK
 {
     tg_set_pal(TG_PAL_SLATE);
@@ -790,25 +793,8 @@ static void tg_draw_live_osd(void) MS_SAMEBANK
     tg_t1 &= (uint16_t)~3U;
     tg_t2 &= (uint16_t)~1U;
 
-    /* Outer border frame */
-    tg_set_pal(TG_PAL_BORDER);
-    tg_rx0 = (tg_t1 >= (tg_t3 + 4U)) ? (uint16_t)(tg_t1 - tg_t3 - 4U) : 0U;
-    tg_ry0 = (tg_t2 >= 14U) ? (uint16_t)(tg_t2 - 14U) : 0U;
-    tg_rw  = (uint16_t)(tg_t0 + ((tg_t3 + 4U) << 1));
-    tg_rh  = OSD_LIVE_LOGO_H + 28U;
-    if ((uint16_t)(tg_rx0 + tg_rw) > tg_w) tg_rw = (uint16_t)(tg_w - tg_rx0);
-    if ((uint16_t)(tg_ry0 + tg_rh) > tg_h) tg_rh = (uint16_t)(tg_h - tg_ry0);
-    tg_fill_rect();
-
-    /* Inner pure-black plate */
-    tg_set_pal(TG_PAL_PUREBLK);
-    tg_rx0 = (tg_t1 >= tg_t3) ? (uint16_t)(tg_t1 - tg_t3) : 0U;
-    tg_ry0 = (tg_t2 >= 12U) ? (uint16_t)(tg_t2 - 12U) : 0U;
-    tg_rw  = (uint16_t)(tg_t0 + (tg_t3 << 1));
-    tg_rh  = OSD_LIVE_LOGO_H + 24U;
-    if ((uint16_t)(tg_rx0 + tg_rw) > tg_w) tg_rw = (uint16_t)(tg_w - tg_rx0);
-    if ((uint16_t)(tg_ry0 + tg_rh) > tg_h) tg_rh = (uint16_t)(tg_h - tg_ry0);
-    tg_fill_rect();
+    tg_draw_osd_plate(4U, TG_PAL_BORDER);
+    tg_draw_osd_plate(0U, TG_PAL_PUREBLK);
 
     for (tg_t4 = 0U; tg_t4 < OSD_LIVE_LOGO_H; tg_t4++) {
         tg_t5 = (uint16_t)(tg_t2 + tg_t4);
@@ -888,14 +874,7 @@ void testgen_init(void)
     testgen_isr_reset();
     tg_w = TESTGEN_MAX_CANVAS_W;
     tg_h = TESTGEN_MAX_CANVAS_H;
-    tg_decim_x2 = 0U;
-    tg_last_fmt = 0U;
-    tg_last_frm = 0U;
-    tg_cur_kind = 0U;
-    tg_av_frame = 0U;
-    tg_av_last_seq = 0U;
-    tg_av_last_slot = 0U;
-    tg_buf_hi = 0U;
+    xzero((volatile __xdata uint8_t *)&tg_s, (uint8_t)sizeof(tg_s));
     tg_stride = 960U;
 }
 
@@ -956,8 +935,10 @@ void testgen_exit(void)
     tg_cur_kind = 0U;
     XBYTE[REG_WIN_PAGE_HI]        = 0x00U;
     XBYTE[REG_RX_WIN1_START + 2U] = 0x00U;
-    XBYTE[REG_RX_F582]           &= (uint8_t)~0x08U;
-    XBYTE[REG_S_NV12_UV_FE82]    &= (uint8_t)~0x08U;
+    if (capture_freeze_en == 0U) {
+        XBYTE[REG_RX_F582]           &= (uint8_t)~0x08U;
+        XBYTE[REG_S_NV12_UV_FE82]    &= (uint8_t)~0x08U;
+    }
     XBYTE[REG_RX_F510]           |= 0x08U;
     audio_mute_update();
 }
@@ -1020,74 +1001,47 @@ static void tg_wake_sdram_idle(void) MS_SAMEBANK
     osd_sdram_wake_req = 0U;
 }
 
-void testgen_task(uint16_t now_tick)
+static void testgen_task_step(void) MS_SAMEBANK
 {
-    uint8_t want_kind;
-    uint8_t dirty;
-    uint8_t seq;
-    uint8_t mod;
-
-    (void)now_tick;
-
     if (osd_sdram_wake_req != 0U)
         tg_wake_sdram_idle();
 
     if (osd_sdram_awake != 0U && video_running == 0U && stream_live == 0U) {
-        uint8_t drop_sdram = 0U;
+        tg_b0 = 0U;
 
         EA = 0;
         if (osd_live_valid == 0U && osd_rx_armed == 0U && osd_sdram_wake_req == 0U) {
             osd_sdram_awake = 0U;
             XBYTE[REG_SYS_F003] &= (uint8_t)~0x40U;
-            drop_sdram = 1U;
+            tg_b0 = 1U;
         }
         EA = 1;
-        if (drop_sdram != 0U) {
+        if (tg_b0 != 0U) {
             f5ed_f5cf_enable(0U);
             pll_s_enable(2U, 0U);
         }
     }
 
     EA = 0;
-    dirty = (uint8_t)(testgen_dirty | osd_live_dirty);
+    tg_b1 = (uint8_t)(testgen_dirty | osd_live_dirty);
     testgen_dirty = 0U;
     osd_live_dirty = 0U;
     EA = 1;
 
-    want_kind = tg_desired_kind();
-
-    if (dirty != 0U) {
-        if (video_running != 0U) {
-            if (testgen_active != 0U && want_kind == 0U)
-                testgen_exit();
-            uvc_mark_vs_dirty();
-            return;
-        }
-        if (want_kind == 0U && testgen_active != 0U)
-            testgen_exit();
-    }
-
-    if (want_kind == 0U) {
+    tg_b0 = tg_desired_kind();
+    if (tg_b0 == 0U || stream_live == 0U || video_running == 0U) {
         if (testgen_active != 0U) {
             testgen_exit();
-            if (video_running != 0U)
+            if (tg_b0 == 0U && video_running != 0U)
                 uvc_mark_vs_dirty();
+        } else if (tg_b1 != 0U && video_running != 0U) {
+            uvc_mark_vs_dirty();
         }
         return;
     }
 
-    if (stream_live == 0U || video_running == 0U) {
-        if (testgen_active != 0U)
-            testgen_exit();
-        return;
-    }
-
-    if (testgen_active == 0U || want_kind != tg_cur_kind) {
-        uvc_mark_vs_dirty();
-        return;
-    }
-
-    if (cur_format != tg_last_fmt || cur_frame != tg_last_frm) {
+    if (tg_b1 != 0U || testgen_active == 0U || tg_b0 != tg_cur_kind
+        || cur_format != tg_last_fmt || cur_frame != tg_last_frm) {
         tg_last_fmt = cur_format;
         tg_last_frm = cur_frame;
         uvc_mark_vs_dirty();
@@ -1101,21 +1055,27 @@ void testgen_task(uint16_t now_tick)
 
     if (tg_cur_kind == TESTGEN_AVSYNC && (XBYTE[REG_SYS_F003] & 0x40U) != 0U) {
         EA = 0;
-        seq = avsync_frame_seq;
-        mod = avsync_mod;
+        tg_b2 = avsync_frame_seq;
+        tg_b3 = avsync_mod;
         EA = 1;
-        if (seq != tg_av_last_seq) {
-            tg_av_frame += (uint16_t)(uint8_t)(seq - tg_av_last_seq);
-            tg_av_last_seq = seq;
+        if (tg_b2 != tg_av_last_seq) {
+            tg_av_frame += (uint16_t)(uint8_t)(tg_b2 - tg_av_last_seq);
+            tg_av_last_seq = tg_b2;
             tg_buf_hi = 0U;
-            if (tg_av_last_slot != mod) {
+            if (tg_av_last_slot != tg_b3) {
                 tg_avsync_draw_beat_slot(tg_av_last_slot, 0U);
-                tg_avsync_draw_beat_slot(mod, 1U);
-                tg_av_last_slot = mod;
+                tg_avsync_draw_beat_slot(tg_b3, 1U);
+                tg_av_last_slot = tg_b3;
             }
-            tg_avsync_draw_counter(tg_av_frame, mod);
+            tg_avsync_draw_counter(tg_av_frame, tg_b3);
         }
     }
+}
+
+void testgen_task(uint16_t now_tick)
+{
+    (void)now_tick;
+    testgen_task_step();
 }
 
 void testgen_overlay_init(void)
@@ -1130,7 +1090,7 @@ void testgen_overlay_init(void)
 
 void testgen_overlay_task(uint16_t now_tick)
 {
-    testgen_task(now_tick);
+    testgen_task_step();
 #if MS_ENABLE_OSD
     if (testgen_active == 0U && tg_desired_kind() == 0U)
         osd_logo_task(now_tick);

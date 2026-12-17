@@ -15,10 +15,6 @@
 #define OTG_WIN_MAX_W           1920U
 #define OTG_WIN_MAX_H           1080U
 
-static const __code uint8_t uvc_frame_mode_idx[UVC_MAX_FRAMES] = {
-    UVC_FRAME_MODE_IDX_INIT
-};
-
 static __xdata uint16_t sc_src_w;
 static __xdata uint16_t sc_src_h;
 static __xdata uint16_t sc_dst_w;
@@ -158,27 +154,26 @@ static const __code struct s_sdram_cfg s_sdram_cfgs[5] = {
 static void s_sdram_win_cfg(uint8_t idx, uint8_t dual, uint8_t use_ov) MS_SAMEBANK
 {
     static __xdata struct s_sdram_cfg sw_cur;
-    const __code uint8_t *src = (const __code uint8_t *)&s_sdram_cfgs[idx];
-    __xdata uint8_t *dst = (__xdata uint8_t *)&sw_cur;
-    uint8_t i;
+    uint16_t base;
     uint8_t en1 = (dual != 0U) ? 0x2BU : 0x23U;
     uint8_t enb = (dual != 0U) ? 0xA0U : 0x80U;
 
-    for (i = 0U; i < (uint8_t)sizeof(sw_cur); i++)
-        dst[i] = src[i];
+    xcopy_code((__xdata uint8_t *)&sw_cur, (const __code uint8_t *)&s_sdram_cfgs[idx],
+               (uint8_t)sizeof(sw_cur));
     if (use_ov != 0U)
         sw_cur.e1 = sw_e1_ov;
 
-    XBYTE[sw_cur.base + 0x03U] = 0x0DU;
-    XBYTE[sw_cur.base + 0x0CU] = 0x25U;
-    reg_write_le16(sw_cur.base + 0x17U, sc_stride);
-    reg_write_le16(sw_cur.base + 0x19U, sc_stride);
-    reg_write_le24(sw_cur.base + 0x11U, sw_cur.s1);
-    reg_write_le24(sw_cur.base + 0x04U, sw_cur.e1);
-    reg_write_le24(sw_cur.base + 0x14U, sw_cur.s2);
-    reg_write_le24(sw_cur.base + 0x07U, sw_cur.e2);
-    XBYTE[sw_cur.base + 0x01U] = (XBYTE[sw_cur.base + 0x01U] & (uint8_t)~0x2BU) | en1;
-    XBYTE[sw_cur.base + 0x0BU] = (XBYTE[sw_cur.base + 0x0BU] & (uint8_t)~0xA0U) | enb;
+    base = sw_cur.base;
+    XBYTE[base + 0x03U] = 0x0DU;
+    XBYTE[base + 0x0CU] = 0x25U;
+    reg_write_le16(base + 0x17U, sc_stride);
+    reg_write_le16(base + 0x19U, sc_stride);
+    reg_write_le24(base + 0x11U, sw_cur.s1);
+    reg_write_le24(base + 0x04U, sw_cur.e1);
+    reg_write_le24(base + 0x14U, sw_cur.s2);
+    reg_write_le24(base + 0x07U, sw_cur.e2);
+    XBYTE[base + 0x01U] = (XBYTE[base + 0x01U] & (uint8_t)~0x2BU) | en1;
+    XBYTE[base + 0x0BU] = (XBYTE[base + 0x0BU] & (uint8_t)~0xA0U) | enb;
 }
 
 static uint8_t s_decim_band(uint16_t num, uint16_t den) MS_SAMEBANK
@@ -351,46 +346,34 @@ static void scaler_apply_state(void) MS_SAMEBANK
     sc_win_h = (sc_src_h < sc_dst_h) ? sc_src_h : sc_dst_h;
 
     {
-        uint16_t max_w = 0U;
-        uint16_t max_h = 0U;
-        uint16_t max_px64 = 0U;
+        /* { max_w >> 4, max_h >> 4, max_px64 >> 8 } for NV12 / RGB24-2buf / 4MiB / YUY2-1buf. */
+        static const __code uint8_t sc_lim_tbl[4][3] = {
+            { 120U, 90U, 160U }, /* 0: NV12 (1920, 1440, 40960) */
+            {  80U, 45U,   0U }, /* 1: RGB24 dual (1280, 720, 0) */
+            { 120U, 75U, 128U }, /* 2: RGB24 single / YUY2+MJPEG dual (1920, 1200, 32768) */
+            { 160U, 90U,   0U }, /* 3: YUY2 single (2560, 1440, 0) */
+        };
+        uint8_t li = 0xFFU;
 
-        if (cur_format == UVC_FMT_NV12) {
-            /* Dual-buffer NV12 Y window is 0x0A0000 words (2,621,440 px = 40,960 * 64). */
-            max_w = OTG_WIN_MAX_W;
-            max_h = 1440U;
-            max_px64 = 40960U;
-        } else if (OVERLAY_AND_INACTIVE(cur_format == UVC_FMT_RGB24 && sc_path_mode != 0x20U)) {
-            if (sc_path_mode == 0x01U) {
-                /* Dual-buffer RGB24 (4 MiB per half): fits up to 1280x720. */
-                max_w = 1280U;
-                max_h = 720U;
-            } else {
-                /* Single-buffer RGB24 (8 MiB = 2M words): fits 1920x1080 and 1600x1200. */
-                max_w = OTG_WIN_MAX_W;
-                max_h = 1200U;
-                max_px64 = 32768U;
-            }
-        } else if (cur_format == UVC_FMT_YUY2
-                   || (cur_format == UVC_FMT_MJPEG && (sc_path_mode & 0x60U) == 0U)) {
-            if ((sc_path_mode & 0x02U) != 0U) {
-                /* Single-buffer YUY2 (8 MiB = 2M words): fits native 2560x1440. */
-                max_w = 2560U;
-                max_h = 1440U;
-            } else {
-                /* Dual-buffer YUY2/MJPEG (4 MiB = 1M words): fits 1920x1080 and 1600x1200. */
-                max_w = OTG_WIN_MAX_W;
-                max_h = 1200U;
-                max_px64 = 32768U;
-            }
-        }
-        if (max_w != 0U) {
-            if (sc_win_w > max_w)
-                sc_win_w = max_w;
-            if (sc_win_h > max_h)
-                sc_win_h = max_h;
-            if (max_px64 != 0U
-                && ((uint16_t)(uint8_t)(sc_win_w >> 3) * (uint8_t)(sc_win_h >> 3)) > max_px64)
+        if (cur_format == UVC_FMT_NV12)
+            li = 0U;
+        else if (OVERLAY_AND_INACTIVE(cur_format == UVC_FMT_RGB24 && sc_path_mode != 0x20U))
+            li = (sc_path_mode == 0x01U) ? 1U : 2U;
+        else if (cur_format == UVC_FMT_YUY2
+                 || (cur_format == UVC_FMT_MJPEG && (sc_path_mode & 0x60U) == 0U))
+            li = ((sc_path_mode & 0x02U) != 0U) ? 3U : 2U;
+
+        if (li != 0xFFU) {
+            ratio = (uint16_t)sc_lim_tbl[li][0] << 4;
+            if (sc_win_w > ratio)
+                sc_win_w = ratio;
+            ratio = (uint16_t)sc_lim_tbl[li][1] << 4;
+            if (sc_win_h > ratio)
+                sc_win_h = ratio;
+            hsel = sc_lim_tbl[li][2];
+            if (hsel != 0U
+                && ((uint16_t)(uint8_t)(sc_win_w >> 3) * (uint8_t)(sc_win_h >> 3))
+                   > ((uint16_t)hsel << 8))
                 sc_win_h = OTG_WIN_MAX_H;
         }
     }
@@ -748,6 +731,21 @@ static void s_calc_pclk_10k_x100(uint16_t vt, uint16_t vf_x100) MS_SAMEBANK
     sc_den32 = (sc_num32 + 5000UL) / 10000UL;
 }
 
+static void s_cap_unhold_clk(uint8_t mjpeg_ring) MS_SAMEBANK
+{
+    XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
+    EA = 0;
+    XBYTE[REG_USB_RST_CTL] |= 0x80U;
+    if (mjpeg_ring != 0U) {
+        XBYTE[REG_SYS_F004] |= 0x10U;
+        XBYTE[REG_SYS_F00C] |= 0x05U;
+    } else {
+        XBYTE[REG_SYS_F004] &= (uint8_t)~0x10U;
+        XBYTE[REG_SYS_F00C]  = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x01U;
+    }
+    EA = 1;
+}
+
 void frame_rate_apply(void)
 {
     uint8_t idx;
@@ -760,7 +758,7 @@ void frame_rate_apply(void)
         video_capture_pause_hw();
 
     idx = (cur_frame >= 1U && cur_frame <= UVC_MAX_FRAMES)
-        ? uvc_frame_mode_idx[cur_frame - 1U]
+        ? (uint8_t)(cur_frame - 1U)
         : VIDEO_MODE_1080P_IDX;
     copy_timing_code(&out_timing, &video_modes[idx]);
 
@@ -774,7 +772,7 @@ void frame_rate_apply(void)
 
     /* Configure scaler & XBYTE[0x1F00] PATH_MODE before VEHC/OTG so bypass/NV12 rules apply. */
     scaler_window_apply();
-    vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
+    vehc_apply_pu(0x0FU, pu_val);
     vehc_range_apply();
     pm = XBYTE[XRAM_PATH_MODE];
 #if !MS_DEMO_HOOKS
@@ -836,12 +834,7 @@ void frame_rate_apply(void)
          * REG_SYS_F008[2]==0, and PLL3 < 300 MHz so CPU paged writes land cleanly. */
         XBYTE[REG_SYS_F008] &= (uint8_t)~0x04U;
         mjpeg_encoder_disable();
-        XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
-        EA = 0;
-        XBYTE[REG_USB_RST_CTL]   |= 0x80U;
-        XBYTE[REG_SYS_F004]      &= (uint8_t)~0x10U;
-        XBYTE[REG_SYS_F00C]       = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x01U;
-        EA = 1;
+        s_cap_unhold_clk(0U);
         pixclk_set_s_10k((sc_den32 >= 30000UL) ? 16000U : (uint16_t)sc_den32);
         XBYTE[REG_RX_F510] &= (uint8_t)~0x08U;
         overlay_draw_now();
@@ -860,19 +853,8 @@ void frame_rate_apply(void)
     out_timing_apply(&out_timing);
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 
-    if (active != 0U) {
-        XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
-        EA = 0;
-        XBYTE[REG_USB_RST_CTL]   |= 0x80U;
-        if ((pm & 0x0CU) != 0U) {
-            XBYTE[REG_SYS_F004] |= 0x10U;
-            XBYTE[REG_SYS_F00C] |= 0x05U;
-        } else {
-            XBYTE[REG_SYS_F004] &= (uint8_t)~0x10U;
-            XBYTE[REG_SYS_F00C]  = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x01U;
-        }
-        EA = 1;
-    }
+    if (active != 0U)
+        s_cap_unhold_clk((pm & 0x0CU) ? 1U : 0U);
 
     /* Path mux: bit 1 selects MJPEG encoder vs uncompressed; S bit 2 enables 0xF860 ring. */
     if (cur_format == UVC_FMT_MJPEG) {

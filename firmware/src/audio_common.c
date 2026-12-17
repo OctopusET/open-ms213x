@@ -78,8 +78,16 @@ const __code struct audio_rate_entry audio_rate_tbl[AUDIO_RATE_COUNT] = {
 
 void audio_mute_update(void)
 {
+    uint8_t cap_priv_mute = 0U;
+#if MS_TX_CTRL_CAPABLE
+    if (tx_ctrl.cap_blank_en != 0U
+        && ((tx_ctrl.blank_opts & TX_BLANK_OPT_MUTE_AUD) != 0U
+            || (tx_ctrl.aud_flags & TX_AUD_F_MUTE) != 0U))
+        cap_priv_mute = 1U;
+#endif
     uint8_t muted = OVERLAY_OR_ACTIVE(host_aud_mute != 0U || alt_aud == 0U
                                       || av_muted != 0U || aud_non_pcm != 0U
+                                      || cap_priv_mute != 0U
                                       || dwc.dev_asleep != 0U) ? 1U : 0U;
 #if MS_IS_S_SERIES && MS_UAC_OUT
     uint8_t out_muted = (host_aud_out_mute != 0U || dwc.dev_asleep != 0U) ? 1U : 0U;
@@ -99,6 +107,18 @@ void audio_mute_update(void)
     XBYTE[REG_UAC_MUTE] = muted;
 #endif
 }
+
+static const __code struct reg8_op aupll_pre_seq[] = {
+    REG8_CLR(REG_AUPLL_FC01, 0x52U),
+    REG8_SET(REG_AUPLL_FC00, 0x07U),
+    REG8_CLR(REG_RX_SYS_F063, 0x04U),
+};
+
+static const __code struct reg8_op aupll_post_seq[] = {
+    REG8_SET(REG_RX_SYS_F063, 0x14U),
+    REG8_SET(REG_AUPLL_FC01, 0x02U),
+    REG8_W(REG_AUPLL_FC10, 0x01U),
+};
 
 /* Keep n16 16-bit (400..781 must not wrap mod 256) and clamp pkt_size <= 0x100 with burst_sel = 6. */
 void audio_clk_div_config(uint16_t rate, uint8_t x2)
@@ -122,10 +142,7 @@ void audio_clk_div_config(uint16_t rate, uint8_t x2)
     else if (pkt_size >= 0x80U) { pkt_size = 0x80U;  burst_sel = 3U; }
     else                        { pkt_size = 0x40U;  burst_sel = 1U; }
 
-    XBYTE[REG_AUPLL_FC01] &= (uint8_t)~0x50U;
-    XBYTE[REG_AUPLL_FC00] |= 0x07U;
-    XBYTE[REG_RX_SYS_F063] &= (uint8_t)~0x04U;
-    XBYTE[REG_AUPLL_FC01] &= (uint8_t)~0x02U;
+    reg_apply_seq(aupll_pre_seq, REG_SEQ_LEN(aupll_pre_seq));
     XBYTE[REG_AUPLL_FC08]  = (uint8_t)pkt_size;
     XBYTE[REG_AUPLL_FC00]  = (XBYTE[REG_AUPLL_FC00] & 0x0FU) | (uint8_t)(burst_sel << 4);
     XBYTE[REG_AUPLL_FC03]  = 0x20U;
@@ -136,9 +153,7 @@ void audio_clk_div_config(uint16_t rate, uint8_t x2)
     XBYTE[REG_AUPLL_FC0F]  = 0x00U;
     XBYTE[REG_AUPLL_FC00] &= (uint8_t)~0x07U;
     delay_units(10U);
-    XBYTE[REG_RX_SYS_F063] |= 0x14U;
-    XBYTE[REG_AUPLL_FC01]  |= 0x02U;
-    XBYTE[REG_AUPLL_FC10]   = 0x01U;
+    reg_apply_seq(aupll_post_seq, REG_SEQ_LEN(aupll_post_seq));
 }
 
 void hdmi_rx_audio_fifo_reset(uint8_t hold)
@@ -159,6 +174,17 @@ static const __code struct reg8_op asp_bringup_seq[] = {
     REG8_W(REG_ASP_D0A8, 0x30U),
     REG8_W(REG_ASP_D0A9, 0x20U),
     REG8_RMW(REG_ASP_D0A7, 0xF0U, 0xB0U),
+};
+
+static const __code struct reg8_op asp_enable_seq[] = {
+    REG8_SET(REG_SYS_GATE, 0x10U),
+    REG8_CLR(REG_UNIT_OFF, 0x14U),
+    REG8_RMW(REG_ASP_CTRL, 0x03U, 0x02U),
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+    REG8_W(REG_ASP_FORMAT, 0x21U), /* 2ch 24-bit I2S for CJC8988 */
+#else
+    REG8_W(REG_ASP_FORMAT, 0x11U), /* 2ch 16-bit */
+#endif
 };
 
 #if MS_SPDIF_PAD_MASK != 0
@@ -207,17 +233,9 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
         XBYTE[REG_SYS_F004] |= 0x20U;
         if (saved_ea != 0U)
             EA = 1;
-        XBYTE[REG_SYS_GATE] |= 0x10U;
-        XBYTE[REG_UNIT_OFF] &= (uint8_t)~0x14U;
-        XBYTE[REG_ASP_CTRL] |= 0x02U;
-        XBYTE[REG_ASP_CTRL] &= (uint8_t)~0x01U;
+        reg_apply_seq(asp_enable_seq, REG_SEQ_LEN(asp_enable_seq));
         reg_write_le16(REG_ASP_MCLK_BY_800, cnt);
         XBYTE[REG_ASP_MCLK_RATIO] = ratio_reg;
-#if MS_HAS_EXT_CODEC
-        XBYTE[REG_ASP_FORMAT]     = 0x21U; /* 2ch 24-bit I2S for CJC8988 */
-#else
-        XBYTE[REG_ASP_FORMAT]     = 0x11U; /* 2ch 16-bit */
-#endif
         EA = 0;
         if (f00c5 != 0U && video_running != 0U)
             XBYTE[REG_SYS_F00C]  |= 0x20U;
@@ -230,13 +248,9 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     XBYTE[REG_SYS_F004] |= 0x20U;
     if (saved_ea != 0U)
         EA = 1;
-    XBYTE[REG_SYS_GATE] |= 0x10U;
-    XBYTE[REG_UNIT_OFF] &= (uint8_t)~0x14U;
-    XBYTE[REG_ASP_CTRL] |= 0x02U;
-    XBYTE[REG_ASP_CTRL] &= (uint8_t)~0x01U;
+    reg_apply_seq(asp_enable_seq, REG_SEQ_LEN(asp_enable_seq));
     reg_write_le16(REG_ASP_MCLK_BY_800, cnt);
     XBYTE[REG_ASP_MCLK_RATIO] = ratio_reg;
-    XBYTE[REG_ASP_FORMAT]     = 0x11U; /* 2ch 16-bit */
     EA = 0;
     XBYTE[REG_SYS_F00C]      |= 0x20U;
     if (saved_ea != 0U)
@@ -255,6 +269,7 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
         if (saved_ea != 0U)
             EA = 1;
     }
+
 #if MS_SPDIF_PAD_MASK != 0
     audio_spdif_pad_set((cfg_live.spdif_out_mode != 0U) ? MS_SPDIF_PAD_VAL : 0x02U);
 #endif
@@ -267,6 +282,7 @@ void audio_spdif_i2s_disable(void)
     XBYTE[REG_ASP_D09C] &= (uint8_t)~0x08U;
     XBYTE[REG_ASP_D0AA]  = 0x00U;
 #endif
+
 #if MS_SPDIF_PAD_MASK != 0
     audio_spdif_pad_set(0x02U);
 #endif

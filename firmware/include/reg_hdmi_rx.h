@@ -43,12 +43,15 @@
 #define RX_PKT_STS              0xE360U
 #define RX_PKT_AUD_STS          0xE364U
 #define RX_PKT_VSI0             0xE368U
+#define RX_PKT_VSI5             0xE37CU
 #define RX_PKT_GCP              0xE380U
 #define RX_PKT_ACR_CTS          0xE390U
 #define RX_PKT_ACR_N            0xE394U
 #define RX_PKT_AVI_HDR          0xE3A0U
 #define RX_PKT_AVI_DATA         0xE3A4U
 #define RX_PKT_AIF0             0xE3C8U
+#define RX_PKT_VSI_ST0          0xE3E0U
+#define RX_PKT_VSI_ST1          0xE3E4U
 #define RX_VID_OUT_CFG          0xE400U
 #define RX_PKT_DRM_HDR          0xE4C0U
 #define RX_PKT_DRM0             0xE4C4U

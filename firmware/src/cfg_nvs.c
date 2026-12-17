@@ -12,7 +12,8 @@
 #define NVS_REC_VER             1U
 #define NVS_F_POLICY            0x01U
 #define NVS_F_MIXER             0x02U
-#define NVS_F_LOW_LATENCY       0x04U
+#define NVS_F_LOW_LATENCY       0x04U   /* sub-flag when NVS_F_POLICY bit 0 is set */
+#define NVS_F_TX_CTRL           0x04U   /* standalone companion record (bit 0 == 0) */
 #if MS_IS_S_SERIES
 #define NVS_RGB_LIMIT_SHIFT     3U
 #define NVS_RGB_LIMIT_MASK      0x18U
@@ -68,11 +69,18 @@ __xdata uint8_t nvs_flash_ok;
 __xdata uint8_t nvs_active_sec;
 __xdata uint8_t nvs_active_slot;
 __xdata uint8_t nvs_mixer_saved;
+__xdata uint8_t nvs_tx_saved;
 __xdata uint8_t nvs_cur_seq[4];
 
 static __xdata uint8_t nvs_next_slot[2];
 static __xdata uint8_t nvs_buf[NVS_SLOT_SIZE];
 static __xdata uint8_t nvs_tmp_buf[NVS_SLOT_SIZE];
+static __xdata uint8_t nvs_pol_seq[4];
+static __xdata uint8_t nvs_pol_found;
+#if MS_TX_CTRL_CAPABLE
+static __xdata uint8_t nvs_tx_seq[4];
+static __xdata uint8_t nvs_tx_buf[TX_CTRL_NVS_LEN];
+#endif
 #if MS_HAS_EXT_CODEC
 static __xdata uint8_t nvs_wait_waiting;
 static __xdata uint16_t nvs_wait_start_tick;
@@ -159,6 +167,13 @@ void cfg_init(void)
     cfg_mixer_load_defaults();
     mixer_dirty = 0U;
 #endif
+#if MS_TX_CTRL_CAPABLE
+    cfg_tx_ctrl_load_defaults();
+    tx_ctrl_dirty = 0U;
+    tx_rt_flags = 0U;
+#endif
+    capture_freeze_en = 0U;
+    capture_freeze_dirty = 0U;
 
     if (!recovery_mode) {
         const volatile __code uint8_t *p = (const volatile __code uint8_t *)&ms_cfg_default;
@@ -189,14 +204,59 @@ static uint16_t nvs_crc16(void) MS_SAMEBANK
     return crc;
 }
 
-static uint8_t nvs_record_valid(void) MS_SAMEBANK
+#if MS_TX_CTRL_CAPABLE
+static const __code uint8_t nvs_tx_max[TX_CTRL_NVS_LEN] = {
+    7U, 255U, 255U, 255U, 0x3FU, 3U, 255U, 3U, TX_CAP_PAT_MAX
+};
+#endif
+
+static uint8_t nvs_seq_gt(const __xdata uint8_t *ref) MS_SAMEBANK
+{
+    uint8_t i = 3U;
+
+    for (;;) {
+        if (nvs_buf[4U + i] != ref[i])
+            return (nvs_buf[4U + i] > ref[i]) ? 1U : 0U;
+        if (i == 0U)
+            return 0U;
+        i--;
+    }
+}
+
+static uint8_t nvs_seq_crc_ok(const __xdata uint8_t *ref) MS_SAMEBANK
+{
+    return (nvs_seq_gt(ref) != 0U && get_le16_x(&nvs_buf[30]) == nvs_crc16()) ? 1U : 0U;
+}
+
+static uint8_t nvs_check_max(uint8_t ofs, const __code uint8_t *mx, uint8_t n) MS_SAMEBANK
+{
+    while (n-- != 0U) {
+        if (nvs_buf[ofs++] > *mx++)
+            return 0U;
+    }
+    return 1U;
+}
+
+static uint8_t nvs_record_kind(void) MS_SAMEBANK
 {
     uint8_t flags;
-    uint8_t i;
 
     if (nvs_buf[0] != NVS_MAGIC_0 || nvs_buf[1] != NVS_MAGIC_1 || nvs_buf[2] != NVS_REC_VER)
         return 0U;
+    if ((uint8_t)(nvs_buf[4] & nvs_buf[5] & nvs_buf[6] & nvs_buf[7]) == 0xFFU)
+        return 0U;
+
     flags = nvs_buf[3];
+#if MS_TX_CTRL_CAPABLE
+    if (flags == NVS_F_TX_CTRL) {
+        if (nvs_seq_crc_ok(nvs_tx_seq) == 0U
+            || nvs_check_max(8U, nvs_tx_max, TX_CTRL_NVS_LEN) == 0U
+            || (uint8_t)((nvs_buf[12] >> TX_MODE_VSIF_SHIFT) & 0x03U) > 2U)
+            return 0U;
+        return 2U;
+    }
+#endif
+
     if ((uint8_t)(flags & (uint8_t)~NVS_FLAGS_ALLOW) != NVS_F_POLICY)
         return 0U;
 #if MS_IS_S_SERIES
@@ -204,37 +264,14 @@ static uint8_t nvs_record_valid(void) MS_SAMEBANK
         return 0U;
 #endif
 
-    if ((uint8_t)(nvs_buf[4] & nvs_buf[5] & nvs_buf[6] & nvs_buf[7]) == 0xFFU)
+    if (nvs_seq_crc_ok(nvs_pol_seq) == 0U
+        || nvs_check_max(8U, cfg_policy_max, NVS_POLICY_COUNT) == 0U)
         return 0U;
-
-    /* Compare candidate seq against best seq seen so far (zeroed at boot). */
-    i = 3U;
-    for (;;) {
-        if (nvs_buf[4U + i] != nvs_cur_seq[i]) {
-            if (nvs_buf[4U + i] < nvs_cur_seq[i])
-                return 0U;
-            break;
-        }
-        if (i == 0U)
-            return 0U;
-        i--;
-    }
-
-    if (get_le16_x(&nvs_buf[30]) != nvs_crc16())
-        return 0U;
-
-    for (i = 0U; i < NVS_POLICY_COUNT; i++) {
-        if (nvs_buf[8U + i] > cfg_policy_max[i])
-            return 0U;
-    }
 
 #if MS_AUDIO_MIXER_CAPABLE
-    if ((flags & NVS_F_MIXER) != 0U) {
-        for (i = 0U; i < MIXER_STATE_LEN; i++) {
-            if (nvs_buf[21U + i] > nvs_mixer_max[i])
-                return 0U;
-        }
-    }
+    if ((flags & NVS_F_MIXER) != 0U
+        && nvs_check_max(21U, nvs_mixer_max, MIXER_STATE_LEN) == 0U)
+        return 0U;
 #endif
 
     return 1U;
@@ -246,42 +283,62 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
 
     EA = 0;
 
-    xcopy((volatile __xdata uint8_t *)&cfg_live, &nvs_tmp_buf[8], 11U);
-    cfg_live.aspect_mode = nvs_tmp_buf[19];
-    cfg_live.deinterlace = nvs_tmp_buf[20];
+    if (nvs_pol_found != 0U) {
+        xcopy((volatile __xdata uint8_t *)&cfg_live, &nvs_tmp_buf[8], 11U);
+        cfg_live.aspect_mode = nvs_tmp_buf[19];
+        cfg_live.deinterlace = nvs_tmp_buf[20];
 #if !MS_IS_S_SERIES
-    cfg_live.rgb_limit = nvs_tmp_buf[21];
+        cfg_live.rgb_limit = nvs_tmp_buf[21];
 #else
-    cfg_live.rgb_limit = (uint8_t)((nvs_tmp_buf[3] & NVS_RGB_LIMIT_MASK) >> NVS_RGB_LIMIT_SHIFT);
+        cfg_live.rgb_limit = (uint8_t)((nvs_tmp_buf[3] & NVS_RGB_LIMIT_MASK) >> NVS_RGB_LIMIT_SHIFT);
 #endif
-    cfg_live.low_latency = ((nvs_tmp_buf[3] & NVS_F_LOW_LATENCY) != 0U) ? 1U : 0U;
+        cfg_live.low_latency = ((nvs_tmp_buf[3] & NVS_F_LOW_LATENCY) != 0U) ? 1U : 0U;
 #if !MS_SPDIF_CAPABLE
-    cfg_live.spdif_out_mode = 0U;
+        cfg_live.spdif_out_mode = 0U;
 #endif
 #if !MS_ASPECT_CAPABLE
-    cfg_live.aspect_mode = 0U;
+        cfg_live.aspect_mode = 0U;
 #endif
 
-    pu_sharpness_def = cfg_live.sharpness;
+        pu_sharpness_def = cfg_live.sharpness;
 #if MS_ASPECT_CAPABLE
-    pu_aspect_def = cfg_live.aspect_mode;
+        pu_aspect_def = cfg_live.aspect_mode;
 #endif
 
-    cfg_source = MS_CFG_SRC_FLASH_NVS;
-    cfg_pu_dirty = 0x0FU;
-    cfg_dirty = 0xFFU;
-    cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT
-               | CFG_DIRTY2_LOW_LATENCY;
+        cfg_source = MS_CFG_SRC_FLASH_NVS;
+        cfg_pu_dirty = 0x0FU;
+        cfg_dirty = 0xFFU;
+        cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT
+                   | CFG_DIRTY2_LOW_LATENCY;
 
 #if MS_AUDIO_MIXER_CAPABLE
-    if ((nvs_tmp_buf[3] & NVS_F_MIXER) != 0U) {
-        xcopy((volatile __xdata uint8_t *)&mixer_state, &nvs_tmp_buf[21], MIXER_STATE_LEN);
+        if ((nvs_tmp_buf[3] & NVS_F_MIXER) != 0U) {
+            xcopy((volatile __xdata uint8_t *)&mixer_state, &nvs_tmp_buf[21], MIXER_STATE_LEN);
 #if !MS_UAC_OUT_CAPABLE
-        if (mixer_state.monitor_src >= MIXER_MON_USB_OUT)
-            mixer_state.monitor_src = MIXER_MON_HDMI;
+            if (mixer_state.monitor_src >= MIXER_MON_USB_OUT)
+                mixer_state.monitor_src = MIXER_MON_HDMI;
 #endif
-        mixer_dirty = (MIXER_DIRTY_ROUTE | MIXER_DIRTY_MIC | MIXER_DIRTY_HP);
-        nvs_mixer_saved = 1U;
+            mixer_dirty = (MIXER_DIRTY_ROUTE | MIXER_DIRTY_MIC | MIXER_DIRTY_HP);
+            nvs_mixer_saved = 1U;
+        }
+#endif
+    }
+
+#if MS_TX_CTRL_CAPABLE
+    if (nvs_tx_saved != 0U) {
+        xcopy((volatile __xdata uint8_t *)&tx_ctrl, nvs_tx_buf, TX_CTRL_NVS_LEN);
+#if !MS_TX_AUD_SRC_CAPABLE
+        tx_ctrl.aud_src = 0U;
+#endif
+#if !MS_IS_S_SERIES
+        if ((uint8_t)((tx_ctrl.mode_flags >> TX_MODE_VSIF_SHIFT) & 0x03U) == TX_VSIF_PASSTHROUGH)
+            tx_ctrl.mode_flags &= (uint8_t)~TX_MODE_VSIF_MASK;
+#endif
+        /* Transient blank/avmute MUST always boot cleared (0). */
+        tx_ctrl.tx_blank_en = 0U;
+        tx_ctrl.cap_blank_en = 0U;
+        tx_ctrl.avmute_en = 0U;
+        tx_ctrl_dirty |= (TX_DIRTY_MODE | TX_DIRTY_DRM | TX_DIRTY_AUD_VOL | TX_DIRTY_AUD_SRC);
     }
 #endif
 
@@ -292,6 +349,7 @@ static void nvs_scan_sector(uint8_t sec) MS_SAMEBANK
 {
     uint8_t slot;
     uint8_t i;
+    uint8_t kind;
     uint8_t next = 0U;
 
     spi_set_addr24(NVS_SEC_AHI, (uint16_t)(NVS_SEC0_PAGE + (sec ? 0x10U : 0U)) << 8);
@@ -304,11 +362,23 @@ static void nvs_scan_sector(uint8_t sec) MS_SAMEBANK
             }
         }
 
-        if (nvs_record_valid() != 0U) {
+        kind = nvs_record_kind();
+        if (kind == 1U) {
+            nvs_pol_found = 1U;
+            xcopy(nvs_pol_seq, &nvs_buf[4], 4U);
+            xcopy(nvs_tmp_buf, nvs_buf, NVS_SLOT_SIZE);
+        }
+#if MS_TX_CTRL_CAPABLE
+        else if (kind == 2U) {
+            nvs_tx_saved = 1U;
+            xcopy(nvs_tx_seq, &nvs_buf[4], 4U);
+            xcopy(nvs_tx_buf, &nvs_buf[8], TX_CTRL_NVS_LEN);
+        }
+#endif
+        if (kind != 0U && nvs_seq_gt(nvs_cur_seq) != 0U) {
             nvs_active_sec = sec;
             nvs_active_slot = slot;
             xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
-            xcopy(nvs_tmp_buf, nvs_buf, NVS_SLOT_SIZE);
         }
         spi_alo += NVS_SLOT_SIZE;
     }
@@ -320,7 +390,13 @@ static void nvs_clear_meta(void) MS_SAMEBANK
     nvs_active_sec = 0xFFU;
     nvs_active_slot = 0xFFU;
     xzero(nvs_cur_seq, 4U);
+    xzero(nvs_pol_seq, 4U);
+    nvs_pol_found = 0U;
     nvs_mixer_saved = 0U;
+    nvs_tx_saved = 0U;
+#if MS_TX_CTRL_CAPABLE
+    xzero(nvs_tx_seq, 4U);
+#endif
 }
 
 void nvs_boot_load(void)
@@ -346,9 +422,8 @@ void nvs_boot_load(void)
         nvs_apply_best_record();
 }
 
-static void nvs_encode_record(void) MS_SAMEBANK
+static void nvs_begin_buf(void) MS_SAMEBANK
 {
-    uint16_t crc;
     uint8_t i;
 
     nvs_buf[0] = NVS_MAGIC_0;
@@ -359,6 +434,19 @@ static void nvs_encode_record(void) MS_SAMEBANK
         if (++nvs_buf[i] != 0U)
             break;
     }
+}
+
+static void nvs_finish_crc(void) MS_SAMEBANK
+{
+    uint16_t crc = nvs_crc16();
+
+    nvs_buf[30] = (uint8_t)crc;
+    nvs_buf[31] = (uint8_t)(crc >> 8);
+}
+
+static void nvs_encode_record(void) MS_SAMEBANK
+{
+    nvs_begin_buf();
 
     EA = 0;
     {
@@ -386,10 +474,35 @@ static void nvs_encode_record(void) MS_SAMEBANK
 #endif
     EA = 1;
 
-    crc = nvs_crc16();
-    nvs_buf[30] = (uint8_t)crc;
-    nvs_buf[31] = (uint8_t)(crc >> 8);
+    nvs_finish_crc();
 }
+
+#if MS_TX_CTRL_CAPABLE
+static uint8_t nvs_tx_needs_slot(void) MS_SAMEBANK
+{
+    const __xdata uint8_t *p = (const __xdata uint8_t *)&tx_ctrl;
+    uint8_t i;
+
+    if (nvs_tx_saved != 0U)
+        return 1U;
+    for (i = 0U; i < TX_CTRL_NVS_LEN; i++) {
+        if (p[i] != 0U)
+            return 1U;
+    }
+    return 0U;
+}
+
+static void nvs_encode_tx_record(void) MS_SAMEBANK
+{
+    nvs_begin_buf();
+    nvs_buf[3] = NVS_F_TX_CTRL;
+    EA = 0;
+    xcopy(&nvs_buf[8], (const __xdata uint8_t *)&tx_ctrl, TX_CTRL_NVS_LEN);
+    EA = 1;
+    xzero(&nvs_buf[8U + TX_CTRL_NVS_LEN], (uint8_t)(NVS_CRC_LEN - 8U - TX_CTRL_NVS_LEN));
+    nvs_finish_crc();
+}
+#endif
 
 static uint8_t nvs_write_verify_slot(uint8_t sec, uint8_t slot) MS_SAMEBANK
 {
@@ -409,21 +522,37 @@ static uint8_t nvs_write_verify_slot(uint8_t sec, uint8_t slot) MS_SAMEBANK
     return 0U;
 }
 
+static uint8_t nvs_commit_slot(uint8_t sec, uint8_t slot) MS_SAMEBANK
+{
+    nvs_next_slot[sec] = (uint8_t)(slot + 1U);
+    if (nvs_write_verify_slot(sec, slot) != 0U)
+        return 1U;
+    nvs_active_sec = sec;
+    nvs_active_slot = slot;
+    xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
+    return 0U;
+}
+
 static uint8_t nvs_do_save(void) MS_SAMEBANK
 {
     uint8_t cur_sec = nvs_active_sec;
     uint8_t target_sec = 0U;
     uint8_t target_slot = 0U;
     uint8_t old_sec = 0xFFU;
+    uint8_t need_tx = 0U;
+
+#if MS_TX_CTRL_CAPABLE
+    need_tx = nvs_tx_needs_slot();
+#endif
 
     if ((uint8_t)(nvs_cur_seq[1] & nvs_cur_seq[2] & nvs_cur_seq[3]) == 0xFFU
-        && nvs_cur_seq[0] >= 0xFEU)
+        && nvs_cur_seq[0] >= 0xFDU)
         return NVS_ERR_SPI_FAIL;
 
     nvs_encode_record();
 
     if (cur_sec <= 1U) {
-        if (nvs_next_slot[cur_sec] < NVS_SLOTS_PER_SEC) {
+        if ((uint8_t)(nvs_next_slot[cur_sec] + (need_tx ? 2U : 1U)) <= NVS_SLOTS_PER_SEC) {
             target_sec = cur_sec;
             target_slot = nvs_next_slot[cur_sec];
             goto write_slot;
@@ -438,19 +567,23 @@ static uint8_t nvs_do_save(void) MS_SAMEBANK
 
 write_slot:
     /* Step B: advance next_slot before read-back verify so dirty slots are never reused. */
-    nvs_next_slot[target_sec] = (uint8_t)(target_slot + 1U);
-    if (nvs_write_verify_slot(target_sec, target_slot) != 0U)
+    if (nvs_commit_slot(target_sec, target_slot) != 0U)
         return NVS_ERR_SPI_FAIL;
-
-    nvs_active_sec = target_sec;
-    nvs_active_slot = target_slot;
-    xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
 #if MS_AUDIO_MIXER_CAPABLE
     nvs_mixer_saved = 1U;
 #endif
     cfg_source = MS_CFG_SRC_FLASH_NVS;
 
-    /* Step C: erase previous sector only after alternate sector slot 0 is verified on flash. */
+#if MS_TX_CTRL_CAPABLE
+    if (need_tx != 0U) {
+        nvs_encode_tx_record();
+        if (nvs_commit_slot(target_sec, (uint8_t)(target_slot + 1U)) != 0U)
+            return NVS_ERR_SPI_FAIL;
+        nvs_tx_saved = 1U;
+    }
+#endif
+
+    /* Step C: erase previous sector only after alternate sector slots are verified on flash. */
     if (old_sec <= 1U && nvs_erase_sec(old_sec) != 0U)
         return NVS_ERR_SPI_FAIL;
 
@@ -472,6 +605,10 @@ static uint8_t nvs_do_reset(void) MS_SAMEBANK
 #if MS_AUDIO_MIXER_CAPABLE
     cfg_mixer_load_defaults();
     mixer_dirty = (MIXER_DIRTY_ROUTE | MIXER_DIRTY_MIC | MIXER_DIRTY_HP);
+#endif
+#if MS_TX_CTRL_CAPABLE
+    cfg_tx_ctrl_load_defaults();
+    tx_ctrl_dirty = 0x3FU;
 #endif
     EA = 1;
 

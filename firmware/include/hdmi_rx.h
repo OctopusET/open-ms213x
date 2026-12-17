@@ -65,6 +65,11 @@ extern __xdata struct hdmi_info rx_info;
 extern __xdata uint8_t rx_hdr_valid;
 extern __xdata uint8_t rx_hdr_eotf;
 extern __xdata uint8_t rx_hdr_pkt[26];
+#if MS_IS_S_SERIES && MS_HAS_HDMI_TX
+extern __xdata uint8_t rx_vsi_valid;
+extern __xdata uint8_t rx_vsi_len;
+extern __xdata uint8_t rx_vsi_pkt[27];
+#endif
 
 /* Explicit ascending byte-lane 32-bit LE DWC HDMI RX MMIO helpers (BANK1-only). */
 uint32_t hdmi_rx_read32(uint16_t addr) MS_SAMEBANK;
@@ -74,7 +79,7 @@ void hdmi_rx_set_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK;
 void hdmi_rx_clear_bits32(uint16_t addr, uint32_t mask) MS_SAMEBANK;
 void hdmi_rx_modify_bool32(uint16_t addr, uint32_t mask, uint8_t on) MS_SAMEBANK;
 
-void hdmirx_init(uint32_t clk_hz);
+void hdmirx_init(void);
 uint8_t source_scan(void);
 void hdmi_rx_poll(void);
 void hdmi_rx_reapply_raw_bypass(void);

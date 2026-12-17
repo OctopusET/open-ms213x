@@ -15,6 +15,9 @@
 #include "audio.h"
 #include "video.h"
 #include "hdmi_rx.h"
+#if MS_HAS_HDMI_TX
+#include "hdmi_tx.h"
+#endif
 #include "nosig_overlay.h"
 
 #define REG_USB_REENUM_F21E     0xF21EU
@@ -253,6 +256,23 @@ void main(void)
         if (!recovery_mode) {
             if (cfg_dirty != 0U || cfg_dirty2 != 0U)
                 cfg_apply_pending();
+#if MS_TX_CTRL_CAPABLE
+            if (tx_ctrl_dirty != 0U) {
+                uint8_t td;
+                EA = 0;
+                td = tx_ctrl_dirty;
+                tx_ctrl_dirty = 0U;
+                EA = 1;
+                if ((td & TX_DIRTY_CAP) != 0U)
+                    video_capture_privacy_apply();
+#if MS_HAS_HDMI_TX
+                if ((td & (uint8_t)~TX_DIRTY_CAP) != 0U)
+                    hdmi_tx_ctrl_sync(td);
+#endif
+            }
+#endif
+            if (capture_freeze_dirty != 0U)
+                video_freeze_sync();
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
             if (mixer_dirty != 0U)
                 audio_mixer_sync();

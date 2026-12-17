@@ -8,6 +8,9 @@
 #include "uac.h"
 #include "audio.h"
 #include "audio_internal.h"
+#if MS_HAS_HDMI_TX
+#include "hdmi_tx.h"
+#endif
 
 #if MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX
 void audio_s_apply_alt(void)
@@ -222,6 +225,10 @@ void audio_hw_init(void) MS_SAMEBANK
     if (cfg_live.spdif_out_mode != 0U)
         audio_spdif_i2s_apply(IEC958_FS_48000);
 #endif
+#endif
+#if MS_TX_CTRL_CAPABLE && MS_TX_AUD_SRC_CAPABLE
+    if (tx_ctrl.aud_src != TX_AUD_SRC_HDMI)
+        hdmi_tx_apply_audio_src();
 #endif
 #else
     /* MS2130S: HDMI RX direct to USB IN (0xD28E[1:0] = 2), 0 writes to 0xD090..0xD0AC. */

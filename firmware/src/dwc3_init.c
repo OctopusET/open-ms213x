@@ -160,9 +160,9 @@ uint8_t dwc3_init(void)
             break;
     }
 
-    (void)dwc3_send_ep_cmd(0U, DWC3_DEPCMD_DEPSTARTCFG, 0UL, 0UL, 0UL);
+    (void)dwc3_send_ep_cmd(0U, DWC3_DEPCMD_DEPSTARTCFG, 0UL, 0UL);
     for (i = 0U; i < dwc.num_eps; i++)
-        (void)dwc3_send_ep_cmd(i, DWC3_DEPCMD_SETTRANSFRESOURCE, 1UL, 0UL, 0UL);
+        (void)dwc3_send_ep_cmd(i, DWC3_DEPCMD_SETTRANSFRESOURCE, 1UL, 0UL);
 
     dwc3_ep0_set_config(0U, DWC3_DEPCFG_ACTION_INIT);
     dwc3_dalepena_or(1U);
@@ -213,12 +213,11 @@ static void patch_vid_pid(uint16_t xaddr, uint8_t ofs) MS_SAMEBANK
     }
 }
 
-static uint8_t cfg_has_serial_override(void) MS_SAMEBANK
+static uint8_t is_ascii_digits(const __xdata uint8_t *p, uint8_t n) MS_SAMEBANK
 {
-    uint8_t i;
-
-    for (i = 0U; i < 8U; i++) {
-        if (cfg_live.serial_override[i] < '0' || cfg_live.serial_override[i] > '9')
+    while (n-- > 0U) {
+        uint8_t c = *p++;
+        if (c < '0' || c > '9')
             return 0U;
     }
     return 1U;
@@ -245,10 +244,8 @@ static uint8_t spi_read_uid(__xdata uint8_t *dst) MS_SAMEBANK
 
     P2_2 = 0;
     (void)spi_xfer_byte(0x4BU);
-    (void)spi_xfer_byte(0x00U);
-    (void)spi_xfer_byte(0x00U);
-    (void)spi_xfer_byte(0x00U);
-    (void)spi_xfer_byte(0xFFU);
+    for (i = 0U; i < 4U; i++)
+        (void)spi_xfer_byte((i == 3U) ? 0xFFU : 0x00U);
     for (i = 0U; i < 16U; i++) {
         uint8_t b = spi_xfer_byte(0xFFU);
         *dst++ = b;
@@ -289,16 +286,20 @@ static void fill_utf16_serial(uint8_t len, uint8_t rev_hs) MS_SAMEBANK
 
 void usb_descriptors_init(void)
 {
-    uint8_t all_digits;
     uint8_t i;
+
+    usb_desc_unpack();
 
     if (recovery_mode) {
         /* Recovery mode ignores flash header VID/PID/product and uses fixed strings. */
-        xcopy_code(dev_desc_ss, DEV_DESC_REC_SS, 18U);
-        xcopy_code(dev_desc_hs, DEV_DESC_REC_HS, 18U);
-        xcopy_code(str_product, STR_PROD_RECOVERY, STR_PROD_RECOVERY_LEN);
-        xcopy_code(str_serial_ss, STR_SERIAL_RECOVERY, 18U);
-        xcopy_code(str_serial_hs, STR_SERIAL_RECOVERY, 18U);
+        xcopy(dev_desc_ss, DEV_DESC_REC_SS, 18U);
+        xcopy(dev_desc_hs, DEV_DESC_REC_HS, 18U);
+        xcopy(str_product, STR_PROD_RECOVERY, STR_PROD_RECOVERY_LEN);
+#if MS_HAS_HDMI_TX || (MS_DEMO_HOOKS && (MS_CPU_MHZ >= 48U))
+        str_product[12] = '1';
+#endif
+        xcopy(str_serial_ss, STR_SERIAL_RECOVERY, 18U);
+        xcopy(str_serial_hs, STR_SERIAL_RECOVERY, 18U);
         return;
     }
 
@@ -310,35 +311,30 @@ void usb_descriptors_init(void)
     patch_vid_pid(XRAM_BOOT_HDR_PID, 10U);
 
     /* Product string from X:0x1FE0 (length byte includes itself, 2..16). */
-    if (load_boot_str(XRAM_BOOT_HDR_VIDEO_STR, str_product) == 0U)
-        xcopy_code(str_product, STR_PROD_DEFAULT, (uint8_t)sizeof(STR_PROD_DEFAULT));
+    if (load_boot_str(XRAM_BOOT_HDR_VIDEO_STR, str_product) == 0U) {
+        xcopy(str_product, STR_PROD_DEFAULT, STR_PROD_DEFAULT_LEN);
+#if MS_HAS_HDMI_TX || (MS_DEMO_HOOKS && (MS_CPU_MHZ >= 48U))
+        str_product[12] = '1';
+#endif
+    }
 
     /* Audio function string from X:0x1FF0, fallback USB3/USB2 Digital Audio. */
     if (load_boot_str(XRAM_BOOT_HDR_AUDIO_STR, str_audio_ss) != 0U) {
-        for (i = 0U; i < str_audio_ss[0]; i++)
-            str_audio_hs[i] = str_audio_ss[i];
+        xcopy(str_audio_hs, str_audio_ss, str_audio_ss[0]);
     } else {
-        xcopy_code(str_audio_ss, STR_AUDIO_SS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_SS_DEFAULT));
-        xcopy_code(str_audio_hs, STR_AUDIO_HS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_HS_DEFAULT));
+        xcopy(str_audio_ss, STR_AUDIO_SS_DEFAULT, STR_AUDIO_SS_DEFAULT_LEN);
+        xcopy(str_audio_hs, STR_AUDIO_HS_DEFAULT, STR_AUDIO_HS_DEFAULT_LEN);
     }
 
-    if (cfg_has_serial_override() != 0U) {
-        for (i = 0U; i < 8U; i++)
-            serial_tmp[i] = cfg_live.serial_override[i];
+    if (is_ascii_digits(cfg_live.serial_override, 8U) != 0U) {
+        xcopy(serial_tmp, cfg_live.serial_override, 8U);
         fill_utf16_serial(8U, 0U);
         return;
     }
 
     /* Read-only 16-byte ASCII decimal serial at 0x018040; fallback if blank/non-digit. */
     spi_read(FLASH_SERIAL_ADDR, 16U, serial_tmp);
-    all_digits = 1U;
-    for (i = 0U; i < 16U; i++) {
-        if (serial_tmp[i] < '0' || serial_tmp[i] > '9') {
-            all_digits = 0U;
-            break;
-        }
-    }
-    if (all_digits != 0U) {
+    if (is_ascii_digits(serial_tmp, 16U) != 0U) {
 #if MS_UAC_6CH
         /* Perturb last digit (+1 for 16-bit 6ch, +2 for 24-bit 6ch) to bust Windows cache. */
         {
@@ -367,7 +363,7 @@ void usb_descriptors_init(void)
         fill_utf16_serial(nchars, 0U);
 #endif
     } else {
-        xcopy_code(serial_tmp, STR_SERIAL_FALLBACK, 8U);
+        xcopy(serial_tmp, STR_SERIAL_FALLBACK, 8U);
 #if MS_UAC_6CH
         {
             uint8_t d = (uint8_t)(serial_tmp[7] + (MS_UAC_6CH_24BIT ? 2U : 1U));
@@ -375,6 +371,39 @@ void usb_descriptors_init(void)
         }
 #endif
         fill_utf16_serial(8U, 1U);
+    }
+}
+
+static void dwc3_ack_evts(void) MS_SAMEBANK
+{
+    uint16_t pending = (uint16_t)dwc3_read32(DWC3_GEVNTCOUNT0);
+
+    if (pending != 0U) {
+        dwc3_write32(DWC3_GEVNTCOUNT0, 0x80000000UL | (uint32_t)pending);
+        dwc.evt_ofs = (uint8_t)((dwc.evt_ofs + pending) & 0xFCU);
+    }
+}
+
+void dwc3_disconnect(void)
+{
+    uint16_t retries;
+    uint8_t need_settle = ((dwc.eps[DWC3_EP_AUDIO_IN].flags
+#if MS_IS_S_SERIES && MS_UAC_OUT
+                            | dwc.eps[DWC3_EP_AUDIO_OUT].flags
+#endif
+                            | dwc.eps[DWC3_EP_HID_IN].flags)
+                           & DWC3_EP_TRANSFER_STARTED) ? 1U : 0U;
+
+    dwc3_disable_all_eps();
+    if (need_settle != 0U)
+        delay_units(200U);
+    dwc3_ack_evts();
+    dwc3_dctl_clr(DWC3_DCTL_RUN_STOP | DWC3_DCTL_KEEP_CONNECT);
+    for (retries = 500U; retries > 0U; retries--) {
+        if ((dwc3_read32(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) != 0UL)
+            break;
+        dwc3_ack_evts();
+        delay_units(1U);
     }
 }
 
@@ -388,12 +417,7 @@ void usb_reenumerate(void)
         EA = 0;
         uac_on_reset();
         uvc_on_reset();
-#if MS_IS_S_SERIES && MS_UAC_OUT
-        dwc3_audio_out_disable();
-#endif
-        dwc3_audio_in_disable();
-        dwc3_video_in_disable();
-        dwc3_hid_in_disable();
+        dwc3_disable_all_eps();
         need_video_stop = (video_running != 0U) ? 1U : 0U;
         if (video_stop_pending != 0U) {
             video_stop_pending = 0U;

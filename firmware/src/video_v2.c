@@ -268,6 +268,14 @@ void frame_rate_mode(uint16_t in_vf, uint16_t out_vf)
 
 void video_mute_set(uint8_t on)
 {
+#if MS_TX_CTRL_CAPABLE
+    if (tx_ctrl.cap_blank_en != 0U) {
+        XBYTE[REG_TST_PAT_SEL] = (XBYTE[REG_TST_PAT_SEL] & (uint8_t)~0x1FU)
+                               | tx_cap_pat_xlat(tx_ctrl.cap_pattern);
+        XBYTE[REG_VIDEO_MUTE] |= 0x01U;
+        return;
+    }
+#endif
     if (on != 0U)
         XBYTE[REG_VIDEO_MUTE] |= 0x01U;
     else
@@ -597,7 +605,13 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
 
     st = (uint8_t)((XBYTE[REG_VIDEO_MUTE] << 7) | (XBYTE[REG_TST_PAT_SEL] & 0x1FU));
     gl_flags = 0U;
+#if MS_TX_CTRL_CAPABLE
+    XBYTE[REG_TST_PAT_SEL] = (XBYTE[REG_TST_PAT_SEL] & (uint8_t)~0x1FU)
+                           | ((tx_ctrl.cap_blank_en != 0U)
+                              ? tx_cap_pat_xlat(tx_ctrl.cap_pattern) : 0U);
+#else
     XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+#endif
     XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
 
     hi_res = video_is_hi_res();
@@ -618,11 +632,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     out_timing_apply(&out_timing);
     XBYTE[REG_PIC_F6B5] &= (uint8_t)~0x02U;
     XBYTE[REG_PIC_F6B4]  = 0x7AU;
-    XBYTE[REG_OTG_BORDER_Y]    = 0x10U;
-    XBYTE[REG_OTG_BORDER_CB]   = 0x80U;
-    XBYTE[REG_OTG_BORDER_CR]   = 0x80U;
-    XBYTE[REG_OTG_BORDER_CTRL] = 0x02U;
-    vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
+    reg_apply_seq(&vid_v2_border_seq[7], 4U);
+    vehc_apply_pu(0x0FU, pu_val);
     vehc_range_apply();
 
     video_v2_path_resume(1U);

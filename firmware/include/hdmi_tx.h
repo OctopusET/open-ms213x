@@ -21,6 +21,12 @@ void hdmi_tx_set_audio_rate(uint8_t iec_fs);
 void hdmi_tx_sync_drm(void);
 void hdmi_tx_apply(void);
 void hdmi_tx_stop(void);
+#if MS_TX_CTRL_CAPABLE
+void hdmi_tx_apply_blank(void);
+void hdmi_tx_apply_audio_vol(void);
+void hdmi_tx_apply_audio_src(void);
+void hdmi_tx_ctrl_sync(uint8_t dirty);
+#endif
 
 #endif /* MS_HAS_HDMI_TX */
 

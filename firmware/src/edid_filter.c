@@ -35,12 +35,14 @@ static __xdata uint8_t y420_vics[6];
 /* 256-bit VIC bitmap persisted across all VDBs in a CTA block (0..255). */
 static __xdata uint8_t vdb_seen_bits[32];
 
+#define EF_F_ADB                0x01U
+#define EF_F_SPK                0x02U
+#define EF_F_HDMI               0x04U
+#define EF_F_VCDB               0x08U
+
 static __xdata uint8_t ef_out_pos;
 static __xdata uint8_t ef_dtd_start;
-static __xdata uint8_t ef_has_adb;
-static __xdata uint8_t ef_has_spk;
-static __xdata uint8_t ef_has_hdmi;
-static __xdata uint8_t ef_has_vcdb;
+static __xdata uint8_t ef_flags;
 static __xdata uint8_t ef_y420_cnt;
 
 __xdata uint8_t edid_fsm_state;
@@ -163,6 +165,11 @@ static uint8_t remap_4k_vic(uint8_t vic) MS_SAMEBANK
     return vic;
 }
 
+static void ef_emit_u8(uint8_t b) MS_SAMEBANK
+{
+    edid_cta_tmp[ef_out_pos++] = b;
+}
+
 static void ef_emit_code(const __code uint8_t *src, uint8_t n) MS_SAMEBANK
 {
     if (ef_out_pos > (uint8_t)(127U - n))
@@ -257,7 +264,7 @@ static void ef_handle_adb(uint8_t p, uint8_t len) MS_SAMEBANK
     if (sad_out > (uint8_t)(sad_hdr + 1U)) {
         edid_cta_tmp[sad_hdr] = (uint8_t)(0x20U | (sad_out - sad_hdr - 1U));
         ef_out_pos = sad_out;
-        ef_has_adb = 1U;
+        ef_flags |= EF_F_ADB;
     }
 }
 
@@ -312,7 +319,7 @@ static void ef_handle_vsdb(uint8_t p, uint8_t len) MS_SAMEBANK
         ef_copy_raw_block(p, (uint8_t)(1U + len));
         if (ef_out_pos > start) {
             sink_caps.is_hdmi = 1U;
-            ef_has_hdmi = 1U;
+            ef_flags |= EF_F_HDMI;
             if (len >= 7U && edid_cta_tmp[start + 7U] > 0x44U)
                 edid_cta_tmp[start + 7U] = 0x44U;
         }
@@ -328,7 +335,7 @@ static void ef_handle_ext(uint8_t p, uint8_t len) MS_SAMEBANK
     if (ext_tag == 0x00U) {
         if (len < 2U)
             return;
-        ef_has_vcdb = 1U;
+        ef_flags |= EF_F_VCDB;
         ef_copy_raw_block(p, (uint8_t)(1U + len));
         if (ef_out_pos > start)
             edid_cta_tmp[start + 2U] |= 0x40U;
@@ -366,21 +373,21 @@ static void ef_append_required(void) MS_SAMEBANK
 {
     uint8_t i;
 
-    if (ef_has_adb == 0U)
+    if ((ef_flags & EF_F_ADB) == 0U)
         ef_emit_code(ef_def_adb, sizeof(ef_def_adb));
-    if (ef_has_spk == 0U)
+    if ((ef_flags & EF_F_SPK) == 0U)
         ef_emit_code(ef_def_spk, sizeof(ef_def_spk));
-    if (ef_has_hdmi == 0U)
+    if ((ef_flags & EF_F_HDMI) == 0U)
         ef_emit_code(ef_def_hdmi, sizeof(ef_def_hdmi));
-    if (ef_has_vcdb == 0U && ef_out_pos <= 124U) {
+    if ((ef_flags & EF_F_VCDB) == 0U && ef_out_pos <= 124U) {
         ef_emit_code(ef_def_vcdb_prefix, sizeof(ef_def_vcdb_prefix));
-        edid_cta_tmp[ef_out_pos++] = (sink_caps.ycc != 0U) ? 0xCAU : 0x4AU;
+        ef_emit_u8((sink_caps.ycc != 0U) ? 0xCAU : 0x4AU);
     }
     if (ef_y420_cnt > 0U && ef_out_pos <= (uint8_t)(125U - ef_y420_cnt)) {
-        edid_cta_tmp[ef_out_pos++] = (uint8_t)(0xE0U | (1U + ef_y420_cnt));
-        edid_cta_tmp[ef_out_pos++] = 0x0EU;
+        ef_emit_u8((uint8_t)(0xE0U | (1U + ef_y420_cnt)));
+        ef_emit_u8(0x0EU);
         for (i = 0U; i < ef_y420_cnt; i++)
-            edid_cta_tmp[ef_out_pos++] = y420_vics[i];
+            ef_emit_u8(y420_vics[i]);
     }
 }
 
@@ -511,10 +518,7 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
             edid_cta_tmp[3] = 0xC0U;
             ef_out_pos = 4U;
         }
-        ef_has_adb = 0U;
-        ef_has_spk = 0U;
-        ef_has_hdmi = 0U;
-        ef_has_vcdb = 0U;
+        ef_flags = 0U;
         ef_y420_cnt = 0U;
         ef_append_required();
         edid_cta_tmp[2] = ef_out_pos;
@@ -534,10 +538,7 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
     sink_caps.is_hdmi = 0U;
 
     ef_out_pos = 4U;
-    ef_has_adb = 0U;
-    ef_has_spk = 0U;
-    ef_has_hdmi = 0U;
-    ef_has_vcdb = 0U;
+    ef_flags = 0U;
     ef_y420_cnt = 0U;
 
     p = 4U;
@@ -562,16 +563,16 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
                 ef_handle_vsdb(p, len);
         } else if (tag == 4U) {
             /* Accept only valid 3-byte Speaker Allocation DB; never expand len < 3. */
-            if (len == 3U && ef_has_spk == 0U && ef_out_pos <= 123U) {
-                edid_cta_tmp[ef_out_pos++] = 0x83U;
+            if (len == 3U && (ef_flags & EF_F_SPK) == 0U && ef_out_pos <= 123U) {
 #if MS_IS_S_SERIES && MS_UAC_6CH
-                edid_cta_tmp[ef_out_pos++] = (edid_blk1[p + 1U] & 0x0FU) | 0x01U;
+                ef_emit_u8(0x83U);
+                ef_emit_u8((edid_blk1[p + 1U] & 0x0FU) | 0x01U);
+                ef_emit_u8(0x00U);
+                ef_emit_u8(0x00U);
 #else
-                edid_cta_tmp[ef_out_pos++] = 0x01U;
+                ef_emit_code(ef_def_spk, 4U);
 #endif
-                edid_cta_tmp[ef_out_pos++] = 0x00U;
-                edid_cta_tmp[ef_out_pos++] = 0x00U;
-                ef_has_spk = 1U;
+                ef_flags |= EF_F_SPK;
             }
         } else if (tag == 7U) {
             if (len >= 1U)

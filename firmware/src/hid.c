@@ -154,54 +154,37 @@ static void vendor_read_data(void) MS_NONBANKED
     addr = ((uint16_t)aH << 8) | (uint16_t)aL;
 
 #if MS_IS_S_SERIES
-    /* 0xFE00..0xFE6F: S-series 8-slice MJPEG double-read window (1 valid byte). */
-    if (aH == 0xFEU && aL < 0x70U) {
-        cmd_buf[3] = XBYTE[addr];
-        NOP();
-        NOP();
-        NOP();
-        NOP();
-        cmd_buf[3] = XBYTE[addr];
-        return;
-    }
+    /* 0xFE00..0xFE6F (S MJPEG) and 0xF300..0xF4FF: double-read window (1 valid byte). */
+    if ((aH == 0xFEU && aL < 0x70U) || aH == 0xF3U || aH == 0xF4U) {
 #else
-    /* 0xF800..0xF83F: non-S MJPEG double-read window (1 valid byte). */
-    if (aH == 0xF8U && aL < 0x40U) {
-        cmd_buf[3] = XBYTE[addr];
-        NOP();
-        NOP();
-        NOP();
-        NOP();
-        cmd_buf[3] = XBYTE[addr];
-        return;
-    }
+    /* 0xF800..0xF83F (non-S MJPEG) and 0xF300..0xF4FF: double-read window (1 valid byte). */
+    if ((aH == 0xF8U && aL < 0x40U) || aH == 0xF3U || aH == 0xF4U) {
 #endif
-
-    /* 0xF300..0xF4FF: slow double-read window (1 valid byte). */
-    if (aH == 0xF3U || aH == 0xF4U) {
         cmd_buf[3] = XBYTE[addr];
-        hid_delay_1ms();
+        if (aH == 0xF3U || aH == 0xF4U) {
+            hid_delay_1ms();
+        } else {
+            NOP();
+            NOP();
+            NOP();
+            NOP();
+        }
         cmd_buf[3] = XBYTE[addr];
         return;
     }
 
     /* 0xE000..0xEFFF: 32-bit HDMI RX port requires word-base pre-read. */
     if ((aH & 0xF0U) == 0xE0U) {
-        if ((aL & 0x03U) == 0U) {
-            (void)XBYTE[addr];
-            NOP();
-            NOP();
-            NOP();
-            NOP();
+        base = addr & (uint16_t)~0x0003U;
+        (void)XBYTE[base];
+        NOP();
+        NOP();
+        NOP();
+        NOP();
+        if (addr == base) {
             for (i = 0U; i < 4U; i++)
                 cmd_buf[3U + i] = XBYTE[addr + i];
         } else {
-            base = addr & (uint16_t)~0x0003U;
-            (void)XBYTE[base];
-            NOP();
-            NOP();
-            NOP();
-            NOP();
             (void)XBYTE[base];
             cmd_buf[3] = XBYTE[addr];
         }
@@ -235,41 +218,62 @@ static void vendor_write_data(void) MS_NONBANKED
         reenum_pending = 1;
 }
 
+static const __code uint8_t hid_sfr_addr[] = {
+    0x80U, 0x88U, 0x89U, 0x8EU, 0x90U, 0x98U, 0x99U,
+    0xA0U, 0xA1U, 0xA2U, 0xAAU, 0xB0U, 0xB1U, 0xB2U,
+    0xBAU, 0xBCU, 0xBDU, 0xBEU, 0xBFU, 0xC7U, 0xC8U,
+    0xC9U, 0xCAU,
+#if MS_IS_S_SERIES
+    0xFAU, 0xFCU, 0xFEU, 0xFDU,
+#endif
+};
+
+static uint8_t hid_sfr_find(uint8_t r) MS_NONBANKED
+{
+    uint8_t i;
+
+    for (i = 0U; i < (uint8_t)sizeof(hid_sfr_addr); i++) {
+        if (hid_sfr_addr[i] == r)
+            return i;
+    }
+    return 0xFFU;
+}
+
 static uint8_t vendor_read_sfr_val(uint8_t idx) MS_NONBANKED
 {
     /* SFR whitelist: 23 SFRs on V2, 27 SFRs on V3 S (never read write-only 0xFF). */
-    switch (idx) {
-    case 0x80U: return P0;
-    case 0x88U: return TCON;
-    case 0x89U: return TMOD;
-    case 0x8EU: return SFR_8E;
-    case 0x90U: return P1;
-    case 0x98U: return SCON;
-    case 0x99U: return SBUF;
-    case 0xA0U: return P2;
-    case 0xA1U: return P1_CFG;
-    case 0xA2U: return SFR_A2;
-    case 0xAAU: return SFR_AA;
-    case 0xB0U: return P3;
-    case 0xB1U: return P3_CFG;
-    case 0xB2U: return SFR_B2;
-    case 0xBAU: return SFR_BA;
-    case 0xBCU: return T1_BC;
-    case 0xBDU: return T1_BD;
-    case 0xBEU: return T1_BE;
-    case 0xBFU: return T1_BF;
-    case 0xC7U: return SPIM_CFG;
-    case 0xC8U: return SPIM_CMD;
-    case 0xC9U: return SPIM_DATA;
-    case 0xCAU: return SPIM_CTRL;
+    switch (hid_sfr_find(idx)) {
+    case 0U:  return P0;
+    case 1U:  return TCON;
+    case 2U:  return TMOD;
+    case 3U:  return SFR_8E;
+    case 4U:  return P1;
+    case 5U:  return SCON;
+    case 6U:  return SBUF;
+    case 7U:  return P2;
+    case 8U:  return P1_CFG;
+    case 9U:  return SFR_A2;
+    case 10U: return SFR_AA;
+    case 11U: return P3;
+    case 12U: return P3_CFG;
+    case 13U: return SFR_B2;
+    case 14U: return SFR_BA;
+    case 15U: return T1_BC;
+    case 16U: return T1_BD;
+    case 17U: return T1_BE;
+    case 18U: return T1_BF;
+    case 19U: return SPIM_CFG;
+    case 20U: return SPIM_CMD;
+    case 21U: return SPIM_DATA;
+    case 22U: return SPIM_CTRL;
 #if MS_IS_S_SERIES
-    case 0xFAU: return SFR_FA;
-    case 0xFCU: return CPU_CLK_SFR;
-    case 0xFDU: return SFR_FD;
-    case 0xFEU: return SFR_FE;
-    default:    return 0U;
+    case 23U: return SFR_FA;
+    case 24U: return CPU_CLK_SFR;
+    case 25U: return SFR_FE;
+    case 26U: return SFR_FD;
+    default:  return 0U;
 #else
-    default:    return cmd_buf[2];
+    default:  return cmd_buf[2];
 #endif
     }
 }
@@ -284,36 +288,36 @@ static void vendor_write_sfr(void) MS_NONBANKED
         return;
 
     /* Stock SFR write whitelist (23 V2 / 26 V3 S; 0xFD is read-only, never 0xFF). */
-    switch (r) {
-    case 0x80U: P0        = v; break;
-    case 0x88U: TCON      = v; break;
-    case 0x89U: TMOD      = v; break;
-    case 0x8EU: SFR_8E    = v; break;
-    case 0x90U: P1        = v; break;
-    case 0x98U: SCON      = v; break;
-    case 0x99U: SBUF      = v; break;
-    case 0xA0U: P2        = v; break;
-    case 0xA1U: P1_CFG    = v; break;
-    case 0xA2U: SFR_A2    = v; break;
-    case 0xAAU: SFR_AA    = v; break;
-    case 0xB0U: P3        = v; break;
-    case 0xB1U: P3_CFG    = v; break;
-    case 0xB2U: SFR_B2    = v; break;
-    case 0xBAU: SFR_BA    = v; break;
-    case 0xBCU: T1_BC     = v; break;
-    case 0xBDU: T1_BD     = v; break;
-    case 0xBEU: T1_BE     = v; break;
-    case 0xBFU: T1_BF     = v; break;
-    case 0xC7U: SPIM_CFG  = v; break;
-    case 0xC8U: SPIM_CMD  = v; break;
-    case 0xC9U: SPIM_DATA = v; break;
-    case 0xCAU: SPIM_CTRL = v; break;
+    switch (hid_sfr_find(r)) {
+    case 0U:  P0        = v; break;
+    case 1U:  TCON      = v; break;
+    case 2U:  TMOD      = v; break;
+    case 3U:  SFR_8E    = v; break;
+    case 4U:  P1        = v; break;
+    case 5U:  SCON      = v; break;
+    case 6U:  SBUF      = v; break;
+    case 7U:  P2        = v; break;
+    case 8U:  P1_CFG    = v; break;
+    case 9U:  SFR_A2    = v; break;
+    case 10U: SFR_AA    = v; break;
+    case 11U: P3        = v; break;
+    case 12U: P3_CFG    = v; break;
+    case 13U: SFR_B2    = v; break;
+    case 14U: SFR_BA    = v; break;
+    case 15U: T1_BC     = v; break;
+    case 16U: T1_BD     = v; break;
+    case 17U: T1_BE     = v; break;
+    case 18U: T1_BF     = v; break;
+    case 19U: SPIM_CFG  = v; break;
+    case 20U: SPIM_CMD  = v; break;
+    case 21U: SPIM_DATA = v; break;
+    case 22U: SPIM_CTRL = v; break;
 #if MS_IS_S_SERIES
-    case 0xFAU: SFR_FA      = v; break;
-    case 0xFCU: CPU_CLK_SFR = v; break;
-    case 0xFEU: SFR_FE      = v; break;
+    case 23U: SFR_FA      = v; break;
+    case 24U: CPU_CLK_SFR = v; break;
+    case 25U: SFR_FE      = v; break;
 #endif
-    default:    break;
+    default:  break;
     }
 }
 
@@ -389,7 +393,9 @@ static void vendor_flash_size(void) MS_NONBANKED
 
 static void vendor_cmd_exec(void) MS_NONBANKED
 {
-    switch (cmd_buf[0]) {
+    uint8_t op = cmd_buf[0];
+
+    switch (op) {
     case HID_OP_OPEN_CFG:
 #if MS_IS_S_SERIES && !MS_DEMO_HOOKS
         if (cmd_buf[1] == CFG_SUB_TESTGEN || cmd_buf[1] == CFG_SUB_OSD_CMD) {
@@ -489,7 +495,7 @@ static void vendor_cmd_exec(void) MS_NONBANKED
         return;
     case HID_OP_READ_FLASH_8:
     case HID_OP_READ_FLASH_BURST:
-        if (cmd_buf[0] == HID_OP_READ_FLASH_BURST && cmd_buf[1] != 0U) {
+        if (op == HID_OP_READ_FLASH_BURST && cmd_buf[1] != 0U) {
             f7_hi = cmd_buf[2];
             f7_lo = cmd_be16(3U);
             return;
@@ -499,7 +505,7 @@ static void vendor_cmd_exec(void) MS_NONBANKED
                 dwc.ep0_stall = 1U;
             return;
         }
-        if (cmd_buf[0] == HID_OP_READ_FLASH_8) {
+        if (op == HID_OP_READ_FLASH_8) {
             spi_prep_cmd_addr();
             spi_read_cur(8U, cmd_buf);
         } else {
@@ -516,26 +522,26 @@ static void vendor_cmd_exec(void) MS_NONBANKED
             dwc.ep0_stall = 1U;
             return;
         }
-        if (cmd_buf[0] == HID_OP_ERASE_DEFER) {
+        if (op == HID_OP_ERASE_DEFER) {
             erase_pending = 1;
             return;
         }
         if (hid_spi_busy() != 0U)
             return;
-        if (cmd_buf[0] == HID_OP_WRITE_FLASH_BRST) {
+        if (op == HID_OP_WRITE_FLASH_BRST) {
             vendor_flash_write_burst();
             return;
         }
-        if (cmd_buf[0] == HID_OP_ERASE_CHIP) {
+        if (op == HID_OP_ERASE_CHIP) {
             spi_ensure_ready();
             (void)spi_erase_fw_region();
             return;
         }
         spi_prep_cmd_addr();
-        if (cmd_buf[0] == HID_OP_ERASE_SECTOR)
+        if (op == HID_OP_ERASE_SECTOR)
             (void)spi_erase_sector_cur();
         else
-            spi_write_cur((cmd_buf[0] == HID_OP_WRITE_FLASH_1) ? 1U : 4U, &cmd_buf[4]);
+            spi_write_cur((op == HID_OP_WRITE_FLASH_1) ? 1U : 4U, &cmd_buf[4]);
         return;
     default:
 #if MS_IS_S_SERIES

@@ -1,11 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include <stddef.h>
 #include "ms213x.h"
 #include "board.h"
 #include "cfg.h"
 #include "uvc.h"
 #include "uac.h"
 #include "audio.h"
+#include "hid.h"
 #include "hdmi_rx.h"
+#if MS_HAS_HDMI_TX
+#include "hdmi_tx.h"
+#endif
 #if MS_IS_S_SERIES && !MS_DEMO_HOOKS
 #include "testgen.h"
 #endif
@@ -19,6 +24,15 @@ volatile __xdata uint8_t cfg_dirty2;
 __xdata struct audio_mixer_state mixer_state;
 volatile __xdata uint8_t mixer_dirty;
 #endif
+static __xdata uint8_t cfg_rep[8];
+
+#if MS_TX_CTRL_CAPABLE
+__xdata struct tx_ctrl_state tx_ctrl;
+volatile __xdata uint8_t tx_ctrl_dirty;
+volatile __xdata uint8_t tx_rt_flags;
+#endif
+volatile __xdata uint8_t capture_freeze_en;
+volatile __xdata uint8_t capture_freeze_dirty;
 
 __xdata uint8_t cfg_boot_valid;
 volatile __xdata uint8_t cfg_pu_dirty;
@@ -222,6 +236,209 @@ void cfg_mixer_load_defaults(void) MS_NONBANKED
 }
 #endif
 
+#if MS_TX_CTRL_CAPABLE
+static const __code uint8_t tx_param_max[12] = {
+    1U,               /* 0: tx_blank_en */
+    7U,               /* 1: blank_opts */
+    1U,               /* 2: avmute */
+    3U,               /* 3: out_mode */
+    1U,               /* 4: hdr_mode */
+    2U,               /* 5: vsif_mode */
+    3U,               /* 6: aud_src */
+    255U,             /* 7: aud_vol */
+    3U,               /* 8: aud_flags */
+    1U,               /* 9: auto_avmute */
+    TX_CAP_PAT_MAX,   /* 10: cap_pattern */
+    1U,               /* 11: cap_blank_en */
+};
+
+/* Bit 7 = mode_flags bitfield (low 3 bits = shift); else byte offset in tx_ctrl. */
+static const __code uint8_t tx_param_ofs[12] = {
+    (uint8_t)offsetof(struct tx_ctrl_state, tx_blank_en),
+    (uint8_t)offsetof(struct tx_ctrl_state, blank_opts),
+    (uint8_t)offsetof(struct tx_ctrl_state, avmute_en),
+    0x80U,
+    0x82U,
+    0x83U,
+    (uint8_t)offsetof(struct tx_ctrl_state, aud_src),
+    (uint8_t)offsetof(struct tx_ctrl_state, aud_vol),
+    (uint8_t)offsetof(struct tx_ctrl_state, aud_flags),
+    0x85U,
+    (uint8_t)offsetof(struct tx_ctrl_state, cap_pattern),
+    (uint8_t)offsetof(struct tx_ctrl_state, cap_blank_en),
+};
+
+static const __code uint8_t tx_param_dirty[12] = {
+    TX_DIRTY_BLANK,
+    TX_DIRTY_BLANK | TX_DIRTY_CAP,
+    TX_DIRTY_BLANK,
+    TX_DIRTY_MODE,
+    TX_DIRTY_DRM,
+    TX_DIRTY_MODE,
+    TX_DIRTY_AUD_SRC,
+    TX_DIRTY_AUD_VOL,
+    TX_DIRTY_AUD_VOL | TX_DIRTY_BLANK,
+    0U,
+    TX_DIRTY_CAP,
+    TX_DIRTY_CAP,
+};
+
+/* Self-inverse bijection: NVS/RAM 0 <-> HW 0x11 (solid black default). */
+uint8_t tx_cap_pat_xlat(uint8_t v) MS_NONBANKED
+{
+    if (v == 0U)
+        return TX_CAP_PAT_BLACK_HW;
+    if (v == TX_CAP_PAT_BLACK_HW)
+        return 0U;
+    return v;
+}
+
+void cfg_tx_ctrl_load_defaults(void) MS_NONBANKED
+{
+    __xdata uint8_t *dst = (__xdata uint8_t *)&tx_ctrl;
+    uint8_t i;
+
+    for (i = 0U; i < TX_CTRL_TOTAL_LEN; i++)
+        dst[i] = 0U;
+}
+
+static uint8_t tx_build_blank_st(void) MS_NONBANKED
+{
+    uint8_t st = (uint8_t)((tx_ctrl.blank_opts & 0x07U) << 1);
+
+    if (tx_ctrl.tx_blank_en != 0U)
+        st |= 0x01U;
+    if (tx_ctrl.avmute_en != 0U)
+        st |= 0x10U;
+#if MS_HAS_HDMI_TX
+    if (tx_active != 0U)
+        st |= 0x20U;
+    if ((tx_rt_flags & TX_RT_HPD) != 0U)
+        st |= 0x40U;
+#endif
+    if (tx_ctrl.cap_blank_en != 0U)
+        st |= 0x80U;
+    return st;
+}
+
+static void tx_fill_blank_rep(uint8_t st) MS_NONBANKED
+{
+    cfg_rep[3] = st;
+    cfg_rep[4] = tx_ctrl.blank_r;
+    cfg_rep[5] = tx_ctrl.blank_g;
+    cfg_rep[6] = tx_ctrl.blank_b;
+}
+
+static uint8_t cfg_tx_ctrl_exec(void) MS_NONBANKED
+{
+    uint8_t act = cmd_buf[2];
+    uint8_t arg0 = cmd_buf[3];
+    uint8_t arg1 = cmd_buf[4];
+
+    if (act == TX_ACT_GET) {
+        cfg_rep[2] = arg0;
+        if (arg0 == 0U) {
+            tx_fill_blank_rep(tx_build_blank_st());
+            return CFG_ERR_OK;
+        }
+        if (arg0 == 1U) {
+            uint8_t mf = tx_ctrl.mode_flags & 0x3FU;
+#if MS_HAS_HDMI_TX
+            if ((tx_rt_flags & TX_RT_IS_DVI) != 0U)
+                mf |= 0x40U;
+#endif
+            if (capture_freeze_en != 0U)
+                mf |= 0x80U;
+            cfg_rep[3] = mf;
+            cfg_rep[4] = tx_ctrl.aud_src;
+            cfg_rep[5] = tx_ctrl.aud_vol;
+            cfg_rep[6] = (uint8_t)((tx_ctrl.aud_flags & 0x03U)
+                                   | (uint8_t)(tx_cap_pat_xlat(tx_ctrl.cap_pattern) << 3));
+            return CFG_ERR_OK;
+        }
+        return CFG_ERR_RANGE;
+    }
+
+    if (recovery_mode)
+        return CFG_ERR_RECOVERY;
+
+    if (act == TX_ACT_SET_PARAM) {
+        uint8_t ofs;
+        uint8_t mx;
+
+        cfg_rep[2] = arg0;
+        if (arg0 == TX_PARAM_RESET) {
+            if (arg1 != 0U)
+                return CFG_ERR_RANGE;
+            cfg_tx_ctrl_load_defaults();
+            tx_ctrl_dirty |= 0x3FU;
+            return CFG_ERR_OK;
+        }
+        if (arg0 >= 12U)
+            return CFG_ERR_BAD_KEY;
+        mx = tx_param_max[arg0];
+        if (arg1 > mx)
+            return CFG_ERR_RANGE;
+#if !MS_HAS_HDMI_TX
+        if (arg0 != TX_PARAM_BLANK_OPTS && arg0 != TX_PARAM_CAP_PATTERN
+            && arg0 != TX_PARAM_CAP_BLANK)
+            return CFG_ERR_UNSUPPORTED;
+#elif !MS_IS_S_SERIES
+        if (arg0 == TX_PARAM_AUD_SRC
+            || (arg0 == TX_PARAM_VSIF_MODE && arg1 == TX_VSIF_PASSTHROUGH))
+            return CFG_ERR_UNSUPPORTED;
+#endif
+        cfg_rep[3] = arg1;
+        ofs = tx_param_ofs[arg0];
+        if ((ofs & 0x80U) != 0U) {
+            uint8_t sh = ofs & 0x07U;
+            uint8_t m = (mx == 1U) ? 1U : 3U;
+            while (sh-- != 0U) {
+                m <<= 1;
+                arg1 <<= 1;
+            }
+            tx_ctrl.mode_flags = (tx_ctrl.mode_flags & (uint8_t)~m) | arg1;
+        } else {
+            if (arg0 == TX_PARAM_CAP_PATTERN)
+                arg1 = tx_cap_pat_xlat(arg1);
+            ((__xdata uint8_t *)&tx_ctrl)[ofs] = arg1;
+        }
+        tx_ctrl_dirty |= tx_param_dirty[arg0];
+        return CFG_ERR_OK;
+    }
+
+    if (act == TX_ACT_SET_BLANK) {
+        uint8_t tx_en = arg0 & 0x01U;
+        uint8_t cap_en = (arg0 & 0x20U) ? 1U : 0U;
+
+        cfg_rep[2] = TX_ACT_SET_BLANK;
+        if ((arg0 & 0xC0U) != 0U)
+            return CFG_ERR_RANGE;
+#if !MS_HAS_HDMI_TX
+        if (tx_en != 0U && cap_en == 0U)
+            return CFG_ERR_UNSUPPORTED;
+        tx_en = 0U;
+#endif
+        if ((arg0 & 0x02U) != 0U) {
+            tx_ctrl.blank_r = arg1;
+            tx_ctrl.blank_g = cmd_buf[5];
+            tx_ctrl.blank_b = cmd_buf[6];
+        }
+        if ((arg0 & 0x04U) != 0U) {
+            tx_ctrl.blank_opts = (tx_ctrl.blank_opts & (uint8_t)~0x03U)
+                               | (uint8_t)((arg0 >> 3) & 0x03U);
+        }
+        tx_ctrl.tx_blank_en = tx_en;
+        tx_ctrl.cap_blank_en = cap_en;
+        tx_ctrl_dirty |= (TX_DIRTY_BLANK | TX_DIRTY_CAP);
+        tx_fill_blank_rep(tx_build_blank_st() & 0x8FU);
+        return CFG_ERR_OK;
+    }
+
+    return CFG_ERR_BAD_KEY;
+}
+#endif
+
 void cfg_reset_ram_live(void) MS_NONBANKED
 {
     cfg_reload_defaults();
@@ -245,8 +462,6 @@ void cfg_reset_ram_live(void) MS_NONBANKED
     }
 #endif
 }
-
-static __xdata uint8_t cfg_rep[8];
 
 #if MS_ENABLE_UVC_XU
 uint8_t cfg_get_default_key(uint8_t key) MS_NONBANKED
@@ -302,8 +517,11 @@ uint8_t cfg_set_key_val(uint8_t key, uint8_t val) MS_NONBANKED
 }
 
 /* Called from usb_isr via hid.c: strictly HOME, --nooverlay, 0 SDCC lib helpers, 0 MMIO. */
-static uint8_t cfg_hid_exec(uint8_t sub, uint8_t arg0, uint8_t arg1) MS_NONBANKED
+static uint8_t cfg_hid_exec(void) MS_NONBANKED
 {
+    uint8_t sub = cmd_buf[1];
+    uint8_t arg0 = cmd_buf[2];
+    uint8_t arg1 = cmd_buf[3];
     uint8_t err;
     uint8_t i;
 
@@ -440,6 +658,10 @@ static uint8_t cfg_hid_exec(uint8_t sub, uint8_t arg0, uint8_t arg1) MS_NONBANKE
             if (nvs_mixer_saved != 0U)
                 i |= NVS_STAT_MIXER_SAVED;
 #endif
+#if MS_TX_CTRL_CAPABLE
+            if (nvs_tx_saved != 0U)
+                i |= NVS_STAT_TX_SAVED;
+#endif
             cfg_rep[2] = nvs_state;
             cfg_rep[3] = nvs_last_err;
             cfg_rep[4] = i;
@@ -468,6 +690,14 @@ static uint8_t cfg_hid_exec(uint8_t sub, uint8_t arg0, uint8_t arg1) MS_NONBANKE
         return CFG_ERR_OK;
     }
 
+#if MS_TX_CTRL_CAPABLE
+    if (sub == CFG_SUB_TX_CTRL)
+        return cfg_tx_ctrl_exec();
+#else
+    if (sub == CFG_SUB_TX_CTRL)
+        return CFG_ERR_UNSUPPORTED;
+#endif
+
 #if !MS_IS_S_SERIES
     if (sub == CFG_SUB_TESTGEN || sub == CFG_SUB_OSD_CMD)
         return CFG_ERR_UNSUPPORTED;
@@ -491,7 +721,7 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
     for (i = 2U; i < 8U; i++)
         cfg_rep[i] = 0U;
 
-    cfg_rep[7] = cfg_hid_exec(sub, buf[2], buf[3]);
+    cfg_rep[7] = cfg_hid_exec();
     for (i = 0U; i < 8U; i++)
         *buf++ = cfg_rep[i];
 }

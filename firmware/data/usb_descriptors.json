@@ -24,9 +24,9 @@
   "uvc_xu": {
     "unit_id": 4,
     "guid_ascii": "MS213XCFGXU00001",
-    "num_controls": 8,
+    "num_controls": 16,
     "source_id": 2,
-    "bm_controls": [255]
+    "bm_controls": [255, 255]
   },
   "uvc_formats": {
     "YUY2": {

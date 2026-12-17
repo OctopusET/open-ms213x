@@ -7,25 +7,52 @@
 #include "mjpeg.h"
 #include "mjpeg_qtab_gen.h"
 
-/* ITU-T T.81 Annex K quantization tables generated from data/mjpeg_qtab.json. */
-const __code uint8_t mjpeg_qtab[MJPEG_QTAB_ROWS][MJPEG_QTAB_LEN] = {
-    MJPEG_QTAB_INIT
+/* ITU-T T.81 Annex K base quantization table + IJG quality scale factors. */
+static const __code uint8_t mjpeg_qtab_base[MJPEG_QTAB_LEN] = {
+    MJPEG_QTAB_BASE_INIT
 };
+static const __code uint8_t mjpeg_qs_y[MJPEG_QTAB_ROWS] = { MJPEG_QTAB_QS_Y_INIT };
+#if !MS_MJPEG_QTAB_ZIGZAG
+static const __code uint8_t mjpeg_qs_c[MJPEG_QTAB_ROWS] = { MJPEG_QTAB_QS_C_INIT };
+#endif
 
 __xdata uint8_t mjpeg_qtab_row;
 volatile __xdata uint8_t mjpeg_enabled;
 
+static __xdata uint8_t mq_qs_y;
+#if !MS_MJPEG_QTAB_ZIGZAG
+static __xdata uint8_t mq_qs_c;
+#endif
+static __xdata uint16_t mq_qv;
+
 void mjpeg_qtab_load(uint8_t row)
 {
-    const __code uint8_t *src;
     uint8_t i;
 
     if (row >= MJPEG_QTAB_ROWS)
         row = 0U;
-    src = mjpeg_qtab[row];
+    mq_qs_y = mjpeg_qs_y[row];
+#if !MS_MJPEG_QTAB_ZIGZAG
+    mq_qs_c = mjpeg_qs_c[row];
+#endif
     XBYTE[REG_MJPEG_QTAB_INDEX] = 0x00U;
-    for (i = 0U; i < MJPEG_QTAB_LEN; i++)
-        XBYTE[REG_MJPEG_QTAB_DATA] = src[i];
+    for (i = 0U; i < MJPEG_QTAB_LEN; i++) {
+#if MS_MJPEG_QTAB_ZIGZAG
+        if (i == 64U) {
+            XBYTE[REG_MJPEG_QTAB_DATA] = MJPEG_QTAB_SEP;
+            continue;
+        }
+        mq_qv = (uint16_t)(((uint16_t)mjpeg_qtab_base[i] * (uint16_t)mq_qs_y + 50U) / 100U);
+#else
+        mq_qv = (uint16_t)(((uint16_t)mjpeg_qtab_base[i]
+                            * (uint16_t)((i < 64U) ? mq_qs_y : mq_qs_c) + 50U) / 100U);
+#endif
+        if (mq_qv == 0U)
+            mq_qv = 1U;
+        else if (mq_qv > 255U)
+            mq_qv = 255U;
+        XBYTE[REG_MJPEG_QTAB_DATA] = (uint8_t)mq_qv;
+    }
     mjpeg_qtab_row = row;
 }
 
@@ -64,17 +91,20 @@ static const __code uint8_t mjpeg_blk_vals[14] = {
     0x00U, 0x01U,
 };
 
+#if MS_IS_S_SERIES
+static __xdata uint16_t mj_blk_base;
+static __xdata uint16_t mj_blk_plus1;
+static __xdata uint8_t  mj_rem;
+#endif
+
 void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
 {
 #if MS_IS_S_SERIES
     uint16_t cols;
     uint16_t rows;
     uint16_t base_cols;
-    uint16_t blk_base;
-    uint16_t blk_plus1;
     uint16_t last_mcu;
     uint16_t sbase;
-    uint8_t rem;
     uint8_t s;
 #else
     uint16_t mcu_last;
@@ -99,17 +129,17 @@ void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
 
 #if MS_IS_S_SERIES
     /* 3..5. 8-slice 4:2:2 (16x8 MCU) distribution across bank 0 (0xFE04) & banks 1..7 (0xFE30..67). */
-    cols      = w >> 4;
-    rows      = h >> 3;
-    base_cols = cols >> 3;
-    rem       = (uint8_t)(cols & 7U);
-    blk_base  = (base_cols > 0U) ? (uint16_t)(base_cols * rows - 1U) : 0U;
-    blk_plus1 = (uint16_t)((base_cols + 1U) * rows - 1U);
+    cols         = w >> 4;
+    rows         = h >> 3;
+    base_cols    = cols >> 3;
+    mj_rem       = (uint8_t)(cols & 7U);
+    mj_blk_base  = (base_cols > 0U) ? (uint16_t)(base_cols * rows - 1U) : 0U;
+    mj_blk_plus1 = (uint16_t)((base_cols + 1U) * rows - 1U);
 
     for (s = 0U; s < 8U; s++) {
         sbase = (s == 0U) ? REG_MJPEG_FRAME_HEIGHT
                           : (uint16_t)(REG_MJPEG_SLICE1_BASE + ((uint16_t)(s - 1U) << 3));
-        last_mcu = (s < rem) ? blk_plus1 : blk_base;
+        last_mcu = (s < mj_rem) ? mj_blk_plus1 : mj_blk_base;
         XBYTE[sbase]      = (uint8_t)(h >> 8);
         XBYTE[sbase + 1U] = (uint8_t)h;
         XBYTE[sbase + 2U] = 0x01U;
@@ -127,7 +157,7 @@ void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
     xzero(&XBYTE[REG_MJPEG_CFG_B], 4U);
 #else
     /* 16x8 4:2:2 MCU count minus 1 (guard w >= 16 && h >= 8 prevents underflow). */
-    mcu_last = (uint16_t)((((uint32_t)w * (uint32_t)h) >> 7) - 1UL);
+    mcu_last = (uint16_t)((w >> 4) * (h >> 3)) - 1U;
 
     /* 3..7. Frame height (BE16), CFG_A (01 E2), MCU count-1, frame width (BE16), CFG_B. */
     XBYTE[REG_MJPEG_FRAME_HEIGHT]      = (uint8_t)(h >> 8);

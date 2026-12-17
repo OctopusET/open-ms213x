@@ -7,7 +7,6 @@
 #define MJPEG_QTAB_ROWS         4U
 #define MJPEG_QTAB_LEN          128U
 
-extern const __code uint8_t mjpeg_qtab[MJPEG_QTAB_ROWS][MJPEG_QTAB_LEN];
 extern __xdata uint8_t mjpeg_qtab_row;
 extern volatile __xdata uint8_t mjpeg_enabled;
 
