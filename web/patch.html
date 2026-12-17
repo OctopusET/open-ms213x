@@ -25,7 +25,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
   <div id="inspect-summary"></div>
 </fieldset>
 
-<fieldset id="sec-header" hidden>
+<fieldset id="sec-header" disabled>
   <legend>USB Header &amp; Serial</legend>
   <p>
     <label for="p-vid">VID (hex):</label> <input id="p-vid" type="text" placeholder="default" size="8">
@@ -42,7 +42,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
   </p>
 </fieldset>
 
-<fieldset id="sec-mscf" hidden>
+<fieldset id="sec-mscf" disabled>
   <legend>MSCF Boot Defaults</legend>
   <p>
     <label for="p-nosig_mode">No-signal:</label>
@@ -80,7 +80,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
   </p>
 </fieldset>
 
-<fieldset id="sec-edid-patch" hidden>
+<fieldset id="sec-edid-patch" disabled>
   <legend>Embedded EDID (256 B)</legend>
   <p>
     <label for="p-edid-source">Source:</label>
@@ -134,7 +134,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
   <p id="p-edid-status">Keep embedded EDID</p>
 </fieldset>
 
-<fieldset id="sec-osd-patch" hidden>
+<fieldset id="sec-osd-patch" disabled>
   <legend>OSD Slot 0 (260x77 4bpp)</legend>
   <p>
     <input id="p-osd-file" type="file" accept=".png,.bin,image/*">
@@ -148,6 +148,17 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 
 <p><button id="btn-patch" type="button" disabled>Patch &amp; Download .bin</button></p>
 <pre id="log"></pre>
+<hr>
+<h2>Images</h2>
+<table border="1" cellpadding="4" cellspacing="0">
+<tr><th>Image</th><th>Chip</th><th>Features</th></tr>
+<tr><td><code>ms2130.bin</code></td><td>MS2130</td><td>YUY2, MJPEG (up to 1440p30)</td></tr>
+<tr><td><code>ms2131.bin</code></td><td>MS2131</td><td>MS2130 + HDMI loop-out, SPDIF, CJC8988</td></tr>
+<tr><td><code>ms2130s.bin</code></td><td>MS2130S</td><td>YUY2, MJPEG, NV12, bit-exact RGB24, OSD splash</td></tr>
+<tr><td><code>ms2131s.bin</code></td><td>MS2131S</td><td>MS2130S + HDMI loop-out, CJC8988 mixer, UAC OUT</td></tr>
+<tr><td><code>ms2131s-6ch.bin</code></td><td>MS2131S</td><td>5.1 surround capture (6ch UAC + EDID), loop-out, OSD</td></tr>
+<tr><td><code>ms2131s-hud.bin</code></td><td>MS2131S</td><td>No-signal HUD (replaces OSD splash), loop-out, UAC OUT</td></tr>
+</table>
 <script type="module" src="js/patch_app.js"></script>
 </body>
 </html>

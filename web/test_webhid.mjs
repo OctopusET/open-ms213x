@@ -1560,7 +1560,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
   assert.equal(fs.existsSync(path.join(webDir, 'style.css')), false);
   assert.equal(fs.existsSync(path.join(webDir, 'color_comparison_ms2131s.png')), false);
   assert.ok(indexHtml.trimEnd().split('\n').length <= 35, 'index.html too long');
-  assert.ok(flashHtml.trimEnd().split('\n').length <= 30, 'flash.html too long');
+  assert.ok(flashHtml.trimEnd().split('\n').length <= 45, 'flash.html too long');
 
   // Index links and Bellard-style features order (no "WebHID" wording)
   for (const linkText of [

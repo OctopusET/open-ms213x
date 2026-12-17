@@ -194,10 +194,10 @@ function updateUI() {
   }
 
   $('sec-inspect').hidden = !rep;
-  $('sec-header').hidden = !canPatch;
-  $('sec-mscf').hidden = !canPatch;
-  $('sec-edid-patch').hidden = !canPatch;
-  $('sec-osd-patch').hidden = !canOsd;
+  $('sec-header').disabled = !canPatch;
+  $('sec-mscf').disabled = !canPatch;
+  $('sec-edid-patch').disabled = !canPatch;
+  $('sec-osd-patch').disabled = !canOsd;
   $('btn-patch').disabled = !canPatch || Boolean(state.edidError);
   const edidSourceVal = $('p-edid-source') ? $('p-edid-source').value : 'embedded';
   const edidModified = Boolean(
