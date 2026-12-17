@@ -327,11 +327,13 @@ The filter rewrites downstream sink EDIDs to fit the bridge's 340 MHz TMDS ceili
 
 Hardware HDMI CEC is absent across MS2130, MS2131, MS2130S, and MS2131S.
 
-**No CEC MMIO aperture:**
+**No CEC MMIO aperture (live probe verified on `MS2131` and `MS2131S`):**
 
-| Address Range | Assignment |
+| Address Range | Assignment / Probe Result |
 |---|---|
 | `0xE000..0xEFFF` | 4 KiB HDMI RX aperture only (`0xE600` followed by unallocated `0xE700..0xE7FF`, then `0xE800..0xE828` HDMI 2.0 / SCDC) |
+| `0xEFF4` / `0xEFF8` | Reads `0x0000005F` / `0x0000211A` on both `MS2131` and `MS2131S`. Clearing `0xEFF4` to `0x00000000` wedges RX PHY (`0xE2C0 = 0x43`, `0xE824..0xE82B = 0xFFFF`) until cold reset |
+| `0xEC00..0xEC5F` | Reads `0x00` and ignores `0xAA`/`0x55` 32-bit writes on both `MS2131` and `MS2131S` even when `0xEFF4 = 0` |
 | `0xF000..0xFFFF` | System, video, TX, and chip ID MMIO (including `0xFF00..0xFF02` `REG_CHIP_ID`) |
 
 **No CEC pin:** Neither QFN-64 nor LQFP-100 bonds a CEC pin, and HDMI pin `13` is NC on HDMI IN and OUT on tested boards. Custom PCBs require an external CEC bridge MCU or a 5 V-tolerant open-drain level shifter on a spare GPIO (`GPIO6` / `GPIO7` via `P2` / `P3` SFRs) for software bit-banging.

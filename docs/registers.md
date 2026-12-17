@@ -329,6 +329,8 @@ Indirect PHY Gen3 registers accessed via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c
 | `0xEFC8` / `0xEFD0` | `RX_IRQ_TIM_STS` / `RX_IRQ_TIM_CLR` | 32b R / W1C | Mode-detect IRQ |
 | `0xEFE0` / `0xEFE8` | `RX_IRQ_LINK_STS` / `RX_IRQ_LINK_CLR` | 32b R / W1C | HDMI link IRQ (`[6]` clock change, `[30:28]` IREG completion) |
 | `0xEFF0` | `RX_SW_RST` | 32b W | Soft reset (`0x01` main, `0x02` modet, `0x04` HDMI, `0x10` audio on V3) |
+| `0xEFF4` | `DMI_DISABLE_IF` | 32b R/W | Reads `0x0000005F` on V2/V3. Clearing to `0` wedges RX PHY (`0xE2C0 = 0x43`, `0xE824..0xE82B = 0xFFFF`) until cold reset |
+| `0xEC00..0xEC5F` | `(unmapped CEC)` | 32b RO0 | Reads `0x00` and ignores writes on V2/V3 even when `0xEFF4 = 0` |
 
 `RX_IRQ_PKT_STS` / `RX_IRQ_PKT_CLR` (`0xEF80` / `0xEF88`) bit map:
 
@@ -484,7 +486,7 @@ Present on V3 only.
 
 - `0xF130[1:0]`: input color format (`0` = RGB, `1` = 4:4:4, `2` = 4:2:2, `3` = 4:2:0). Writing `0x12` forces 4:2:2.
 - `0xF131[5]`: 4:2:0 flag.
-- `0xF135`: `0x08` normal, `0x0A` YUY2 transparent bypass.
+- `0xF135`: `[0]` Full-to-Limited `16..234` CSC (`rgb_limit`), `[1]` YUY2 transparent bypass (`0x0A`), `[3]` CSC enable (required, clearing stalls video), `[4]` Limited-to-Full `0..255` CSC (`0x18`). Live values: `0x08` full, `0x09` full->limited, `0x0A` YUY2 bypass (`0xF130`/`0xF133`/`0xF134`/`0xF03C` do not scale UVC range).
 - `0xF136`: RGB24 control (`0x08` / `0x0C`).
 
 ### USB PHY and Bring-Up Glue (`0xF200..0xF223`)
@@ -521,7 +523,7 @@ All SDRAM window blocks share the same internal offset layout:
 
 Key SDRAM Window 0 and PHY sub-registers:
 
-- `0xF582`: `[7]` FRC, `[6]` interlace, `[3]` freeze.
+- `0xF582`: `[7]` FRC, `[6]` interlace, `[3]` freeze. Live `MS2131S` dumps (`YUY2`: `0xF581=0x23, 0xF582=0x82, 0xF583=0x0D, 0xF5BF=0x00` with `0xF860`/`0xFE80` inactive, `NV12`: `0xF581=0x2B, 0xF582=0x02, 0xF5BF=0x07, 0xFE81=0x2B, 0xFE82=0x02`) confirm no separate Bob/Weave mode bits exist beyond `[6]`.
 - `0xF584..0xF5AA`: Window 1..3 bounds.
 - `0xF5BF`: `0x07` dual-buffer vs `0x00` single-buffer.
 - `0xF5CF[7]`: tap load pulse.
@@ -572,7 +574,7 @@ Present on V3 only. Addresses `0xF622..0xF628` collide with V2 OTG timing regist
 | `0xF620` | `0xF620` | `REG_OTG_STROBE` | `[0]` R/W | OTG update strobe (self-clearing, polled on V3) |
 | `0xF621` | `0xF621` | `REG_OTG_CTRL` | 8b R/W | OTG enable / control |
 | `0xF622` | `0xF638` | `REG_OTG_HTOTAL` / `REG_S_OTG_HTOTAL` | LE16 R/W | Output `htotal` (halved on V3 dual-pixel NV12) |
-| `0xF624` | `0xF63A` | `REG_OTG_VTOTAL` / `REG_S_OTG_VTOTAL` | LE16 R/W | Output `vtotal` (`vtotal + vactive/2` on V3 NV12) |
+| `0xF624` | `0xF63A` | `REG_OTG_VTOTAL` / `REG_S_OTG_VTOTAL` | LE16 R/W | Output `vtotal` (`vtotal + vactive/2` on V3 NV12). On V3, modulating `0xF63A` smoothly shifts output fps without needing `0xF65C` writes or strobe |
 | `0xF626` | `0xF63C` | `REG_OTG_HSYNC` / `REG_S_OTG_HSYNC` | LE16 R/W | Output `hsync` width |
 | `0xF628` | `0xF63E` | `REG_OTG_VSYNC` / `REG_S_OTG_VSYNC` | LE16 R/W | Output `vsync` width |
 | `0xF62E` | `0xF640` | `REG_OTG_WIN1` / `REG_S_OTG_WIN1` | 12 B (V2) / 8 B (V3) R/W | Active picture window copy 1 (V2 inner box for aspect mode) |

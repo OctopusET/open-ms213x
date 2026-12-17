@@ -193,8 +193,9 @@ Mutable `body` (`cfg_live`, 24 B at offset `0x16`):
 | `[11..18]` | 8 B | `serial_override[8]` | 8 ASCII digits or `0xFF` x 8 |
 | `[19]` | 1 B | `aspect_mode` | Policy key `19` (V2 only) |
 | `[20]` | 1 B | `deinterlace` | Policy key `20` |
-| `[21]` | 1 B | `rgb_limit` | V2 only: `0` auto, `1` off, `2` on |
-| `[22..23]` | 2 B | `reserved` | Reserved |
+| `[21]` | 1 B | `rgb_limit` | Policy key `21` (`0` auto, `1` off, `2` on) |
+| `[22]` | 1 B | `low_latency` | Policy key `22` (`0` auto, `1` genlock) |
+| `[23]` | 1 B | `reserved` | Reserved |
 
 ### `0xA0` Subcommands (`0x00..0x0B`)
 
@@ -240,9 +241,9 @@ Each 4 KiB sector holds 128 append-only 32-byte slots:
 |---|---|---|
 | `[0..1]` | `magic` | `"NV"` |
 | `[2]` | `version` | `1` |
-| `[3]` | `flags` | `b0` policy valid, `b1` mixer valid |
+| `[3]` | `flags` | `b0` policy valid, `b1` mixer valid, `b2` `low_latency` (`0x04`), `b[4:3]` V3 `rgb_limit` (`0..2`, backward-compatible with v0.6.5 where `[4:2] == 0`) |
 | `[4..7]` | `seq` | LE32 sequence number (`1..0xFFFFFFFE`) |
-| `[8..29]` | `payload` | V3: 13 policy bytes `[8..20]` + 9 MS2131S mixer bytes `[21..29]`. V2: 14 policy bytes `[8..21]` (including `rgb_limit`). `serial_override` is never stored in NVS. |
+| `[8..29]` | `payload` | V3: 13 policy bytes `[8..20]` + 9 MS2131S mixer bytes `[21..29]` (`rgb_limit` in `flags[4:3]`). V2: 14 policy bytes `[8..21]` (including `rgb_limit`). Both store `low_latency` in `flags[2]`. `serial_override` is never stored in NVS. |
 | `[30..31]` | `crc16` | LE16 CRC-16/CCITT-FALSE over `[0..29]` |
 
 NVS writes and sector rollover are deferred from ISR context and power-fail safe:

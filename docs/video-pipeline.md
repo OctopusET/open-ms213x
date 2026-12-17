@@ -63,17 +63,17 @@ V2 lacks SDRAM bandwidth for raw 4K capture, so UHD and YCbCr 4:2:0 streams pass
 
 > Note: Always clear `0xF031[7]` outside 4K pre-decimation to prevent stale cropping.
 
-#### RGB Quantization (`0xF039`) and Output Color Contract
+#### RGB Quantization (`0xF039` / `0xF135`) and Output Color Contract
 
-Stock V2 writes `0xA4` unconditionally. Open firmware controls `0xF039[4]` (`0x10`, scaling `0..255` to `16..234` BT.709 Limited) via `rgb_limit` (`MSCF` key `21`).
+Open firmware controls full-to-limited RGB quantization via `rgb_limit` (`MSCF` key `21`) on both V2 (`0xF039[4]`, vs stock V2 writing `0xA4` unconditionally) and V3 (`0xF135[0]`, scaling `0..255` to `16..234` BT.709 Limited on YUV/RGB paths except YUY2 raw bypass `0x0A`):
 
-| `rgb_limit` | Key `21` | `0xF039` Behavior on RGB Input |
+| `rgb_limit` | Key `21` | V2 `0xF039` / V3 `0xF135` Behavior on RGB Input |
 |---|---|---|
-| `auto` (default) | `0` | Sets `0xB4` for Full RGB (`avi_q == 2`), DVI (`hdmi_flag == 0`), or IT/VGA default (`avi_q == 0` with `vic <= 1`). Keeps `0xA4` for Limited RGB (`avi_q == 1`, or `avi_q == 0` with CEA `vic >= 2`) |
-| `off` | `1` | Keeps bit `4` clear (`0xA4`) for full-range YUV capture |
-| `on` | `2` | Forces bit `4` set (`0xB4`) on all RGB inputs |
+| `auto` (default) | `0` | Enables compression (`0xB4` on V2, `0x09` on V3) for Full RGB (`avi_q == 2`), DVI (`hdmi_flag == 0`), or IT/VGA default (`avi_q == 0` with `vic <= 1`). Leaves compression off (`0xA4` / `0x08`) for Limited RGB (`avi_q == 1`, or `avi_q == 0` with CEA `vic >= 2`) |
+| `off` | `1` | Keeps compression clear (`0xA4` on V2, `0x08` on V3) for full-range YUV capture |
+| `on` | `2` | Forces compression enabled (`0xB4` on V2, `0x09` on V3) on all RGB inputs |
 
-> Note: V2 YUY2 output is BT.709 Limited, whereas V3 RGB-to-YUV CSC is fixed unity-gain BT.709 Full.
+> Note: On V3 live silicon (`MS2131S`), `0xF135[3]` (`0x08`) enables CSC, `0xF135[0]` (`0x09`) applies clean Full-to-Limited CSC (`Y_out = 0.8568 * Y_in + 15.34`, `16..234` Y and `224/255` centered U/V scaling), and `0xF135[4]` (`0x18`) applies Limited-to-Full expansion (`Y_out = 1.1569 * Y_in - 17.37`, clipped at `0`/`255`).
 
 ### S-Series (V3) Input Staging (`0xF130..0xF136`)
 
@@ -83,7 +83,7 @@ V3 replaces the V2 staging registers with a compact 7-byte block supporting YUY2
 |---|---|---|
 | `0xF130` | `REG_S_IN_FMT` | `0x10 \| code`: `0` RGB, `1` 4:4:4, `2` 4:2:2 (`0x12` YUY2 transparent bypass), `3` 4:2:0 |
 | `0xF131` | `REG_S_IN_WIN` | `[3]` (`0x08`) enable, `[5]` (`0x20`) 4:2:0 flag (must clear on non-4:2:0) |
-| `0xF135` | `REG_S_IN_CSC` | `0x08` normal CSC, `0x0A` (`[1]` set) YUY2 transparent bypass |
+| `0xF135` | `REG_S_IN_CSC` | `0x08` full-range CSC, `0x09` (`[0]` set) Full-to-Limited CSC, `0x18` (`[4]` set) Limited-to-Full CSC, `0x0A` (`[1]` set) YUY2 raw bypass |
 | `0xF136` | `REG_S_IN_OUT` | `0x00` YUY2 / NV12 / MJPEG, `0x08` RGB24, `0x0C` bit-exact RGB24 bypass |
 
 **V3 YCbCr 4:2:0 input setup:**
@@ -256,6 +256,8 @@ The SDRAM controller performs frame-rate conversion (FRC) and hardware deinterla
 | V2 | `0xF582[6]` + `0xF5A4[2]` (Win 3 at `0x180000..0x1FFFFF`) |
 | V3 | `0xF582[6]` / `0xF862[6]` + `0xFE82[6]` |
 
+Live register probes of `0xF580..0xF5BF`, `0xF860..0xF89F`, and `0xFE80..0xFEBF` on `MS2131` and `MS2131S` found no separate hardware Bob/Weave field-selection mode bits beyond the `+0x02[6]` deinterlace enable, so `deinterlace` exposes `0` (`auto`) and `1` (`bypass`) only.
+
 ### Output Clocking
 
 | Architecture | Output PLL & Divider Programming | Constraints |
@@ -263,23 +265,15 @@ The SDRAM controller performs frame-rate conversion (FRC) and hardware deinterla
 | V2 | Pick `div` in `3..240` with `out_timing.htotal = (480000000 / div) / (stream_fps * vtotal) >= min_ht`. Program FracPLL (`0xD140`) to `96000 / div` (10 kHz) and `REG_PIXCLK_DIV` (`0xF006`) `= div - 1` | FracPLL range `48..340` MHz |
 | V3 | Program PLL3 (`0xD1C0`) to `clk_10k = (htotal * otg_vt * pll_fps) / 10000` | Range `4..600` MHz (floor `40` MHz for MJPEG). Set `REG_SYS_F008[2]` when MJPEG `>= 300` MHz (or direct 4:2:0 `>= 200` MHz). `3840x2160` YUY2 caps at `25` fps for USB 3.0 bulk headroom |
 
-### V2 OTG Watchdog, 1440p Genlock, and Telemetry
+### Low-Latency Genlock (`low_latency`, `MSCF` Key `22`), Watchdog, and Telemetry
 
-Four lightweight runtime mechanisms keep capture synchronized, detect OTG stalls, track output FPS, and cleanly tear down streams.
+Four runtime mechanisms keep capture synchronized, detect OTG stalls, track output FPS, and cleanly tear down streams:
 
-- **1440p single-buffer genlock (`frc_single_buf == 1`)**: Active only in single-buffer `>1080p` mode. Tracks input VSYNC via `RX_IRQ_PKT_STS[18]` (AVI InfoFrame arrival, acked via `RX_IRQ_PKT_CLR[18]`, with `RX_TIM_VCNT` `0xE160` fallback) and `DWC3_DSTS.SOFFN`. On each `REG_OTG_STROBE` output VSYNC, firmware modulates `REG_OTG_VTOTAL` (`0xF624`) within `[vactive + 24, 4095]` while zeroing `frame_count` so the stall watchdog does not trip.
-- **OTG stall watchdog**: Outside single-buffer genlock, if `REG_OTG_STROBE[0]` stays `1` and `REG_CAP_ACT_F041 == 0` for `1,428` polls (`5` ms `frame_count`), capture restarts the video path.
+- **V2 single-buffer genlock (`frc_single_buf == 1`)**: Engages automatically on `>1080p` modes (`video_is_hi_res()`) or when `low_latency == 1` (`genlock`) on progressive locked sources within `1.50` Hz (`|in_vf - out_vf| <= 150`). `video_frc_win_apply()` precomputes `gl_to_lines_q8 = (10 * pixel_clk_rate) / htotal` and `gl_out_rd = ((vactive * htotal * 32) / (125 * (pixel_clk_rate / 10)))` (guarded by `single_buf != 0 && htotal != 0 && pixel_clk_rate != 0`). Polling tracks input VSYNC via `RX_IRQ_PKT_STS[18]` (AVI InfoFrame arrival, acked via `RX_IRQ_PKT_CLR[18]`, with `RX_TIM_VCNT` `0xE160` fallback) and `DWC3_DSTS.SOFFN`, modulating `REG_OTG_VTOTAL` (`0xF624`) via `REG_OTG_STROBE` (`0xF620[0]`) while zeroing `frame_count`. Note that merging `W0` and `W1` saves ~1 frame (~16.7 ms at 60 Hz) at the cost of double-buffered tearing protection if USB EP7 or HID stalls delay `REG_OTG_STROBE`.
+- **V3 low-latency genlock (`low_latency == 1`)**: On progressive locked sources within `1.50` Hz (`|in_vf - out_vf| <= 150`): `RGB24` relaxes its `1:1` zero-SDRAM `PATH_MODE = 0x20` gate from `0.30` Hz to `1.50` Hz, `YUY2` and scaled `MJPEG` pick single-buffer line-chase `PATH_MODE = 0x02` (`in_vf + 150 >= out_vf`), and `NV12` forces single-buffer mode (`nv12_dual = 0`, `0xF5BF = 0x00`). Because `REG_OTG_STROBE` (`0xF620[0]`) self-clears immediately on V3, `video_housekeeping_poll()` detects output VSYNC via `INT1` (`vsync_cnt` at `0x1F3C`) and modulates `REG_S_OTG_VTOTAL` (`0xF63A`) directly without needing to rewrite `REG_S_OTG_VBLANK` (`0xF65C`).
+- **OTG stall watchdog**: Outside active genlock (`frc_single_buf == 0` / V2), if `REG_OTG_STROBE[0]` stays `1` and `REG_CAP_ACT_F041 == 0` for `1,428` polls (`5` ms `frame_count`), capture restarts the video path.
 - **VSYNC telemetry**: `INT1` increments LE32 `0x1F3C..0x1F3F` and `int1_tick_count`. Every 1 s, Timer 1 (`T1_BC..BF`) latches `int1_tick_count` to `0x1F3B` and clears it.
 - **Stream stop teardown**: Disables MJPEG and sets `0xF050[0]`. Clears stream enable bits (`0xF04C[1:0]` on V2, `0xF04C[2:0]` on V3) while preserving USB reset bits (`0xF00B[1:0]` on V2, `0xF00B[2:0]` on V3).
-
-### V2 Single-Buffer 1080p60 Tradeoffs
-
-Single-buffer genlock (`frc_single_buf`, merging `W1 = W0`) runs only for `>1080p` modes where SDRAM cannot hold two full frames. Extending it to `<=1080p60` is deferred for four reasons:
-
-- **`vtotal` (`0xF624`) vs `htotal` (`0xF622`)**: Genlock modulates `REG_OTG_VTOTAL` with hardcoded 120 MHz / `htotal = 2636` constants (`GL_OUT_RD_1440P`, `gl_to_lines()`). Sub-frame phase slewing at 1080p60 requires `REG_OTG_HTOTAL` modulation and rate-parameterized math.
-- **64 KiB CODE budget**: Non-S `ms2131` with `codec_v2.c` already sits near the flat `0xFC00` (64,512 B) CODE SRAM ceiling.
-- **Schema cost**: An opt-in toggle requires a new `MSCF`/NVS policy field across firmware (`cfg.h`, `cfg_nvs.c`), `ms213xtool`, and `web/`.
-- **Tearing on USB stalls**: Merging `W0` and `W1` saves ~1 frame (~16.7 ms at 60 Hz) at the cost of double-buffered isolation, allowing EP7 bulk back-pressure or HID bursts that stall `REG_OTG_STROBE` to tear horizontally.
 
 ## Hardware MJPEG Encoder
 
@@ -307,6 +301,8 @@ Run the following steps with interrupts disabled (`EA = 0`):
 5. **Set dimensions and arm**: Write LE16 `ENC_WIDTH` and `ENC_HEIGHT` (`+0x21..+0x24`), then arm head (`00 00 00 01`).
 
 Four ITU-T T.81 Annex K quality rows are compiled into `mjpeg_qtab`: zigzag `Q75 / Q55 / Q35 / Q25`, and MS2130S raster `Q90 / Q80 / Q65 / Q50` (chroma `Q80 / Q80 / Q65 / Q50`). `mjpeg_q_default` (`MSCF` key `3`) selects `0` (auto) or `1..4` to pin a fixed row.
+
+> Note (16:9 UVC frame alignment): V3 descriptors include `640x360` (`640 % 16 == 0`, `360 % 8 == 0`). `960x540` is intentionally omitted because `540 % 8 == 4` violates 8-row MJPEG MCU alignment and exceeds V3 `HOME` descriptor headroom without banking.
 
 ## S-Series No-Signal OSD, HUD, and SDRAM Fill DMA
 
