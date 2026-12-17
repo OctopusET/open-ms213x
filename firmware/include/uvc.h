@@ -105,16 +105,17 @@ enum uvc_fmt_idx {
 
 enum uvc_frame_limits {
 #if MS_IS_S_SERIES
-    UVC_MAX_FRAMES      = 8,
-    UVC_SS_FRAMES_YUY2  = 7,
-    UVC_SS_FRAMES_MJPEG = 8,
-    UVC_SS_FRAMES_NV12  = 7,
-    UVC_SS_FRAMES_RGB24 = 6,
+    UVC_MAX_FRAMES      = 9,
+    UVC_SS_FRAMES_YUY2  = 8,
+    UVC_SS_FRAMES_MJPEG = 9,
+    UVC_SS_FRAMES_NV12  = 8,
+    UVC_SS_FRAMES_RGB24 = 7,
+    UVC_NUM_FRAMES      = 6,
 #else
     UVC_MAX_FRAMES      = 6,
     UVC_SS_FRAMES_YUY2  = 6,
-#endif
     UVC_NUM_FRAMES      = 5,
+#endif
     UVC_PROBE_LEN       = 26,
     UVC_PROBE_MAX_LEN   = 48,
 };

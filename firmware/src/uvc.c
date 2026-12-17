@@ -262,10 +262,10 @@ static uint8_t vs_default_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONB
 #if MS_IS_S_SERIES
     if (speed == USB_SPEED_SUPER) {
         if (fmt == UVC_FMT_YUY2) {
-            if (frame == 6U) return IV_IDX_50;
-            if (frame == 7U) return IV_IDX_30;
-        } else if ((fmt == UVC_FMT_NV12 && frame == 7U)
-                   || (fmt == UVC_FMT_RGB24 && frame == 6U)) {
+            if (frame == 7U) return IV_IDX_50;
+            if (frame == 8U) return IV_IDX_30;
+        } else if ((fmt == UVC_FMT_NV12 && frame == 8U)
+                   || (fmt == UVC_FMT_RGB24 && frame == 7U)) {
             return IV_IDX_30;
         }
         return (fmt != UVC_FMT_MJPEG && frame == 1U) ? IV_IDX_30 : IV_IDX_60;
@@ -291,21 +291,21 @@ static uint8_t vs_min_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKE
 #if MS_IS_S_SERIES
     if (speed == USB_SPEED_SUPER) {
         if (fmt == UVC_FMT_YUY2) {
-            if (frame == 6U) return IV_IDX_50;
-            if (frame == 7U) return IV_IDX_30;
+            if (frame == 7U) return IV_IDX_50;
+            if (frame == 8U) return IV_IDX_30;
             return IV_IDX_60;
         }
         if (fmt == UVC_FMT_MJPEG) {
             if (frame == 1U) return IV_IDX_240;
-            if (frame == 6U) return IV_IDX_144;
+            if (frame == 7U) return IV_IDX_144;
             return IV_IDX_60;
         }
         if (fmt == UVC_FMT_NV12) {
             if (frame == 1U) return IV_IDX_120;
-            if (frame == 7U) return IV_IDX_30;
+            if (frame == 8U) return IV_IDX_30;
             return IV_IDX_60;
         }
-        if (fmt == UVC_FMT_RGB24 && frame == 6U)
+        if (fmt == UVC_FMT_RGB24 && frame == 7U)
             return IV_IDX_30;
         return IV_IDX_60;
     }
@@ -329,18 +329,20 @@ static uint8_t vs_max_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKE
 {
 #if MS_IS_S_SERIES
     if (speed == USB_SPEED_SUPER) {
-        if (fmt == UVC_FMT_YUY2 && frame == 7U)
+        if (fmt == UVC_FMT_YUY2 && frame == 8U)
             return IV_IDX_25;
         return IV_IDX_30;
     }
     if (fmt == UVC_FMT_MJPEG)
         return IV_IDX_30;
+    if (frame == 3U || frame == 5U || frame == 6U)
+        return IV_IDX_10;
 #else
     if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)
         return IV_IDX_30;
-#endif
     if (frame == 3U || frame == 5U)
         return IV_IDX_10;
+#endif
     return IV_IDX_5;
 }
 
@@ -359,11 +361,11 @@ static void vs_snap_interval_tmp(uint8_t speed, uint8_t fmt, uint8_t frame) MS_N
 #if MS_IS_S_SERIES
     if (speed == USB_SPEED_SUPER) {
         if (fmt == UVC_FMT_YUY2) {
-            if (frame == 6U) {
+            if (frame == 7U) {
                 idx = (iv32 <= 8333U) ? IV_IDX_50 : IV_IDX_30;
                 goto done;
             }
-            if (frame == 7U) {
+            if (frame == 8U) {
                 idx = (iv32 <= 11458U) ? IV_IDX_30 : IV_IDX_25;
                 goto done;
             }
@@ -372,27 +374,27 @@ static void vs_snap_interval_tmp(uint8_t speed, uint8_t fmt, uint8_t frame) MS_N
                 if (iv32 < 1736U)      { idx = IV_IDX_240; goto done; }
                 if (iv32 < 2387U)      { idx = IV_IDX_144; goto done; }
                 if (iv32 < 3906U)      { idx = IV_IDX_120; goto done; }
-            } else if (frame == 6U) {
+            } else if (frame == 7U) {
                 if (iv32 < 3689U)      idx = IV_IDX_144;
                 else if (iv32 < 7812U) idx = IV_IDX_60;
                 else                   idx = IV_IDX_30;
                 goto done;
-            } else if (frame >= 7U) {
+            } else if (frame >= 8U) {
                 idx = (iv32 < 7812U) ? IV_IDX_60 : IV_IDX_30;
                 goto done;
             }
         } else if (fmt == UVC_FMT_NV12) {
             if (frame == 1U) {
                 if (iv32 < 3906U)      { idx = IV_IDX_120; goto done; }
-            } else if (frame == 6U) {
+            } else if (frame == 7U) {
                 idx = (iv32 < 7812U) ? IV_IDX_60 : IV_IDX_30;
                 goto done;
-            } else if (frame == 7U) {
+            } else if (frame == 8U) {
                 idx = IV_IDX_30;
                 goto done;
             }
         } else if (fmt == UVC_FMT_RGB24) {
-            if (frame == 6U) {
+            if (frame == 7U) {
                 idx = IV_IDX_30;
                 goto done;
             }

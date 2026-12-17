@@ -686,9 +686,10 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
     iv_map = spec["fps_intervals_100ns"]
     v3_frames = spec["uvc_frames"]["v3"]
     v2_frames = spec["uvc_frames"]["v2"]
+    m5_ss_fmts = {f["name"]: len(f["frames"]) for f in spec["configs"]["m5_ss"]["formats"]}
     v3_16 = [f"    {w * h * 2}UL" for w, h in v3_frames]
-    v3_nv12 = [f"    {w * h * 3 // 2}UL" for w, h in v3_frames[:7]]
-    v3_rgb24 = [f"    {w * h * 3}UL" for w, h in v3_frames[:6]]
+    v3_nv12 = [f"    {w * h * 3 // 2}UL" for w, h in v3_frames[: m5_ss_fmts["NV12"]]]
+    v3_rgb24 = [f"    {w * h * 3}UL" for w, h in v3_frames[: m5_ss_fmts["RGB24"]]]
     v2_16 = [f"    {w * h * 2}UL" for w, h in v2_frames]
 
     uvc_lines = [

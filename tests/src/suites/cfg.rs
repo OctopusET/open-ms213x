@@ -2335,8 +2335,8 @@ fn check_uvc_xu(
     let hs_trim = if uac_6ch { 129 } else { 0 };
     let ss_out = if has_uac_out { 90 } else { 0 };
     let hs_out = if has_uac_out { 84 } else { 0 };
-    let exp_ss_len: usize = if v3 { 1599 - ss_trim + ss_out } else { 776 };
-    let exp_hs_len: usize = if v3 { 1219 - hs_trim + hs_out } else { 708 };
+    let exp_ss_len: usize = if v3 { 1751 - ss_trim + ss_out } else { 776 };
+    let exp_hs_len: usize = if v3 { 1371 - hs_trim + hs_out } else { 708 };
     let exp_ss_hid: usize = exp_ss_len - 22;
     let exp_hs_hid: usize = exp_hs_len - 16;
     audit_xu_cfg_descriptor(

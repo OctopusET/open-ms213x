@@ -70,6 +70,11 @@
       "pixclk": 2517, "vfreq": 5994, "hoffset": 64, "voffset": 20, "hsw": 96, "vsw": 2
     },
     {
+      "id": "VIDEO_MODE_640X360P60",
+      "polarity": 7, "htotal": 800, "vtotal": 375, "hactive": 640, "vactive": 360,
+      "pixclk": 1800, "vfreq": 6000, "hoffset": 80, "voffset": 10, "hsw": 32, "vsw": 3
+    },
+    {
       "id": "VIDEO_MODE_160X120P60",
       "polarity": 7, "htotal": 200, "vtotal": 140, "hactive": 160, "vactive": 120,
       "pixclk": 1680, "vfreq": 6000, "hoffset": 20, "voffset": 10, "hsw": 10, "vsw": 2
@@ -95,6 +100,7 @@
       "VIDEO_MODE_640X480P60",
       "VIDEO_MODE_1600X1200P60",
       "VIDEO_MODE_800X600P60",
+      "VIDEO_MODE_640X360P60",
       "VIDEO_MODE_2560X1440P30",
       "VIDEO_MODE_3840X2160P30",
       "VIDEO_MODE_4096X2160P30"

@@ -44,8 +44,8 @@ fn detect_m5_variant(code: &[u8], syms: &BTreeMap<String, u32>) -> M5Variant {
         num_if: if has_uac_out { 6 } else { 5 },
         ep0_base,
         ep0_end: ep0_base + 0x0800,
-        ss_cfg_len: 1573 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 },
-        hs_cfg_len: 1193 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 },
+        ss_cfg_len: 1725 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 },
+        hs_cfg_len: 1345 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 },
     }
 }
 
@@ -455,6 +455,33 @@ fn check2_boot_descriptors_and_hid_speeds(
     let mut script_hs = script_common;
     script_hs.push(HostStep::control_in("osc", gd(7, 0, 2048, 0)));
     script_hs.push(HostStep::snapshot("after_osc"));
+    // Verify HS 640x360 (frame 6) min/max/snap intervals and frame byte sizes across all 4 formats.
+    for (tag, fmt, req_iv) in [
+        ("hs360_yuy2", 1u8, 166_666u32),
+        ("hs360_mjpg", 2u8, 166_666u32),
+        ("hs360_nv12", 3u8, 400_000u32),
+        ("hs360_rgb", 4u8, 2_000_000u32),
+    ] {
+        script_hs.push(step_uvc_set(
+            &format!("p_{tag}"),
+            1,
+            0,
+            1,
+            &make_vs_probe_q(fmt, 6, req_iv, 0),
+        ));
+        script_hs.push(HostStep::control_in(
+            format!("g_cur_{tag}"),
+            uvc_get(0x81, 1, 0, 1, 26, 0),
+        ));
+        script_hs.push(HostStep::control_in(
+            format!("g_min_{tag}"),
+            uvc_get(0x82, 1, 0, 1, 26, 0),
+        ));
+        script_hs.push(HostStep::control_in(
+            format!("g_max_{tag}"),
+            uvc_get(0x83, 1, 0, 1, 26, 0),
+        ));
+    }
     let res_hs = run_profile_s(code, &blank_flash, script_hs, 0)?;
     let m_hs = &res_hs.model;
     for &(bpl, sz) in &m_hs.ep0_in_trbs {
@@ -496,6 +523,61 @@ fn check2_boot_descriptors_and_hid_speeds(
         res_hs.first_bytes("str4")? == utf16_desc("USB2 Digital Audio"),
         "HS str4 mismatch",
     )?;
+    for (tag, fmt, exp_iv, exp_min, exp_max, exp_sz) in [
+        (
+            "hs360_yuy2",
+            1u8,
+            333_333u32,
+            333_333u32,
+            1_000_000u32,
+            460_800u32,
+        ),
+        (
+            "hs360_mjpg",
+            2u8,
+            166_666u32,
+            166_666u32,
+            333_333u32,
+            460_800u32,
+        ),
+        (
+            "hs360_nv12",
+            3u8,
+            400_000u32,
+            333_333u32,
+            1_000_000u32,
+            345_600u32,
+        ),
+        (
+            "hs360_rgb",
+            4u8,
+            1_000_000u32,
+            333_333u32,
+            1_000_000u32,
+            691_200u32,
+        ),
+    ] {
+        let cur = res_hs.first_bytes(&format!("g_cur_{tag}"))?;
+        let mn = res_hs.first_bytes(&format!("g_min_{tag}"))?;
+        let mx = res_hs.first_bytes(&format!("g_max_{tag}"))?;
+        ensure(
+            cur[2] == fmt
+                && cur[3] == 6
+                && get_le32(cur, 4) == exp_iv
+                && get_le32(cur, 18) == exp_sz
+                && get_le32(mn, 4) == exp_min
+                && get_le32(mx, 4) == exp_max,
+            format!(
+                "{tag}: cur=({},{},iv={},sz={}) min={} max={}",
+                cur[2],
+                cur[3],
+                get_le32(cur, 4),
+                get_le32(cur, 18),
+                get_le32(mn, 4),
+                get_le32(mx, 4)
+            ),
+        )?;
+    }
 
     let res_fs = run_profile_s(
         code,
@@ -524,17 +606,18 @@ fn check2_boot_descriptors_and_hid_speeds(
         0x7D, 0xEB, 0x36, 0xE4, 0x4F, 0x52, 0xCE, 0x11, 0x9F, 0x53, 0x00, 0x20, 0xAF, 0x0B, 0xA7,
         0x70,
     ];
-    let base_dims: [(u32, u32); 5] = [
+    let base_dims: [(u32, u32); 6] = [
         (1920, 1080),
         (1280, 720),
         (640, 480),
         (1600, 1200),
         (800, 600),
+        (640, 360),
     ];
 
     for (label, cfg, exp_len, exp_vs_len) in [
-        ("SS", ss_cfg, var.ss_cfg_len as u16, 1177u16),
-        ("HS", hs_cfg, var.hs_cfg_len as u16, 833u16),
+        ("SS", ss_cfg, var.ss_cfg_len as u16, 1329u16),
+        ("HS", hs_cfg, var.hs_cfg_len as u16, 985u16),
     ] {
         let tlvs = parse_tlv(cfg)?;
         ensure(
@@ -591,15 +674,15 @@ fn check2_boot_descriptors_and_hid_speeds(
             .collect();
         let exp_uncomp_hdrs: [(u8, u8, u8, [u8; 16]); 3] = if label == "SS" {
             [
-                (1, 7, 16, guid_yuy2),
-                (3, 7, 12, guid_nv12),
-                (4, 6, 24, guid_rgb24),
+                (1, 8, 16, guid_yuy2),
+                (3, 8, 12, guid_nv12),
+                (4, 7, 24, guid_rgb24),
             ]
         } else {
             [
-                (1, 5, 16, guid_yuy2),
-                (3, 5, 12, guid_nv12),
-                (4, 5, 24, guid_rgb24),
+                (1, 6, 16, guid_yuy2),
+                (3, 6, 12, guid_nv12),
+                (4, 6, 24, guid_rgb24),
             ]
         };
         ensure(
@@ -617,7 +700,7 @@ fn check2_boot_descriptors_and_hid_speeds(
             .iter()
             .filter(|d| d[1] == 0x24 && d[2] == 0x06)
             .collect();
-        let exp_mjpg_n: u8 = if label == "SS" { 8 } else { 5 };
+        let exp_mjpg_n: u8 = if label == "SS" { 9 } else { 6 };
         ensure(
             mjpg_fmts.len() == 1 && mjpg_fmts[0][3] == 2 && mjpg_fmts[0][4] == exp_mjpg_n,
             format!("{label} MJPEG format header mismatch"),
@@ -630,20 +713,21 @@ fn check2_boot_descriptors_and_hid_speeds(
         type UncompGroup = (u32, u32, u32, Vec<(u32, u32)>, Vec<(u32, u32)>);
         let uncomp_groups: Vec<UncompGroup> = if label == "SS" {
             ensure(
-                uncomp_frames.len() == 20,
-                "SS expected 20 uncompressed frames",
+                uncomp_frames.len() == 23,
+                "SS expected 23 uncompressed frames",
             )?;
             let mjpg_frames: Vec<&&[u8]> = if1
                 .iter()
                 .filter(|d| d[1] == 0x24 && d[2] == 0x07)
                 .collect();
-            ensure(mjpg_frames.len() == 8, "SS expected 8 MJPEG frames")?;
-            let exp_mjpg: [(u16, u16, &[u32]); 8] = [
+            ensure(mjpg_frames.len() == 9, "SS expected 9 MJPEG frames")?;
+            let exp_mjpg: [(u16, u16, &[u32]); 9] = [
                 (1920, 1080, &[41666, 69444, 83333, 166666, 200000, 333333]),
                 (1280, 720, &[166666, 200000, 333333]),
                 (640, 480, &[166666, 200000, 333333]),
                 (1600, 1200, &[166666, 200000, 333333]),
                 (800, 600, &[166666, 200000, 333333]),
+                (640, 360, &[166666, 200000, 333333]),
                 (2560, 1440, &[69444, 166666, 333333]),
                 (3840, 2160, &[166666, 333333]),
                 (4096, 2160, &[166666, 333333]),
@@ -680,6 +764,7 @@ fn check2_boot_descriptors_and_hid_speeds(
                         (30, 60),
                         (30, 60),
                         (30, 60),
+                        (30, 60),
                         (30, 50),
                         (25, 30),
                     ],
@@ -691,6 +776,7 @@ fn check2_boot_descriptors_and_hid_speeds(
                     ext_dims,
                     vec![
                         (30, 120),
+                        (30, 60),
                         (30, 60),
                         (30, 60),
                         (30, 60),
@@ -708,15 +794,33 @@ fn check2_boot_descriptors_and_hid_speeds(
                         rgb_dims.push((2560, 1440));
                         rgb_dims
                     },
-                    vec![(30, 60), (30, 60), (30, 60), (30, 60), (30, 60), (30, 30)],
+                    vec![
+                        (30, 60),
+                        (30, 60),
+                        (30, 60),
+                        (30, 60),
+                        (30, 60),
+                        (30, 60),
+                        (30, 30),
+                    ],
                 ),
             ]
         } else {
             ensure(
-                uncomp_frames.len() == 15,
-                "HS expected 15 uncompressed frames",
+                uncomp_frames.len() == 18,
+                "HS expected 18 uncompressed frames",
             )?;
-            let hs_bounds = vec![(5, 5), (5, 10), (10, 30), (5, 5), (10, 30)];
+            let mjpg_frames: Vec<&&[u8]> = if1
+                .iter()
+                .filter(|d| d[1] == 0x24 && d[2] == 0x07)
+                .collect();
+            ensure(mjpg_frames.len() == 6, "HS expected 6 MJPEG frames")?;
+            let hs_mjpg_fd6 = mjpg_frames[5];
+            ensure(
+                hs_mjpg_fd6[3] == 6 && r16(hs_mjpg_fd6, 5) == 640 && r16(hs_mjpg_fd6, 7) == 360,
+                "HS MJPEG frame 6 dims mismatch",
+            )?;
+            let hs_bounds = vec![(5, 5), (5, 10), (10, 30), (5, 5), (10, 30), (10, 30)];
             vec![
                 (16, 2, 1, base_dims.to_vec(), hs_bounds.clone()),
                 (12, 3, 2, base_dims.to_vec(), hs_bounds.clone()),
@@ -803,7 +907,7 @@ fn check2_boot_descriptors_and_hid_speeds(
     println!(
         "PASS M5 Check 2 ({target} boot + descriptors + unified 54B HID): \
 FC={exp_fc} T0=0x{exp_t0:04X} SPIM_CFG=0x{:02X} EP9=0xE400 \
-SS={}B HS={}B 4fmts(7/8/7/6) 4uac_alts HID=54B(SS/HS/FS) serial=OK",
+SS={}B HS={}B 4fmts(8/9/8/7) 4uac_alts HID=54B(SS/HS/FS) serial=OK",
         sfr[0xC7], var.ss_cfg_len, var.hs_cfg_len
     );
     Ok(())
@@ -1386,6 +1490,22 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
         step_uvc_set("c_mjpg_480p30", 2, 0, 1, &make_vs_probe_q(2, 3, 333333, 0)),
         HostStep::wait(1_000_000),
         HostStep::snapshot("mjpg_480p30_floor"),
+        step_uvc_set("c_yuy2_360p", 2, 0, 1, &make_vs_probe_q(1, 6, 166666, 0)),
+        HostStep::control_in("g_yuy2_360p", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        HostStep::wait(500_000),
+        HostStep::snapshot("yuy2_360p"),
+        step_uvc_set("c_mjpg_360p", 2, 0, 1, &make_vs_probe_q(2, 6, 166666, 7500)),
+        HostStep::control_in("g_mjpg_360p", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        HostStep::wait(500_000),
+        HostStep::snapshot("mjpg_360p"),
+        step_uvc_set("c_nv12_360p", 2, 0, 1, &make_vs_probe_q(3, 6, 166666, 0)),
+        HostStep::control_in("g_nv12_360p", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        HostStep::wait(500_000),
+        HostStep::snapshot("nv12_360p"),
+        step_uvc_set("c_rgb_360p", 2, 0, 1, &make_vs_probe_q(4, 6, 166666, 0)),
+        HostStep::control_in("g_rgb_360p", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        HostStep::wait(500_000),
+        HostStep::snapshot("rgb_360p"),
         step_uvc_set("c_back_yuy2", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
         HostStep::wait(1_000_000),
         HostStep::snapshot("back_yuy2"),
@@ -1778,6 +1898,95 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
         ),
     )?;
 
+    for (tag, fmt, exp_sz) in [
+        ("g_yuy2_360p", 1u8, 460_800u32),
+        ("g_mjpg_360p", 2u8, 460_800u32),
+        ("g_nv12_360p", 3u8, 345_600u32),
+        ("g_rgb_360p", 4u8, 691_200u32),
+    ] {
+        let p = res.first_bytes(tag)?;
+        ensure(
+            p[2] == fmt && p[3] == 6 && get_le32(p, 4) == 166_666 && get_le32(p, 18) == exp_sz,
+            format!(
+                "{tag}: fmt={} frm={} iv={} sz={}",
+                p[2],
+                p[3],
+                get_le32(p, 4),
+                get_le32(p, 18)
+            ),
+        )?;
+    }
+
+    let xy360 = &res.snapshot("yuy2_360p")?.x[..];
+    ensure(
+        r16(xy360, 0xF610) == 1920
+            && r16(xy360, 0xF612) == 1080
+            && r16(xy360, 0xF614) == 640
+            && r16(xy360, 0xF616) == 360
+            && r16(xy360, 0xF622) == 640
+            && r16(xy360, 0xF624) == 640
+            && r16(xy360, 0xF626) == 360
+            && r16(xy360, 0xF628) == 360
+            && r16(xy360, 0xF597) == 320
+            && r16(xy360, 0xF638) == 800
+            && r16(xy360, 0xF63A) == 375
+            && (decode_s_pll3_10k(xy360) - 1800).abs() <= 5,
+        "yuy2_360p geometry/timing mismatch",
+    )?;
+
+    let xm360 = &res.snapshot("mjpg_360p")?.x[..];
+    ensure(
+        r16_be(xm360, 0xFE0C) == 640
+            && r16(xm360, 0xFE21) == 640
+            && r16(xm360, 0xFE23) == 360
+            && r16(xm360, 0xF638) == 1777
+            && r16(xm360, 0xF63A) == 375
+            && (decode_s_pll3_10k(xm360) - 4000).abs() <= 5,
+        format!(
+            "mjpg_360p mismatch: enc={}x{} ht={} pll3={}",
+            r16(xm360, 0xFE21),
+            r16(xm360, 0xFE23),
+            r16(xm360, 0xF638),
+            decode_s_pll3_10k(xm360)
+        ),
+    )?;
+    for sl in 0..8usize {
+        let sb = if sl == 0 {
+            0xFE04
+        } else {
+            0xFE30 + (sl - 1) * 8
+        };
+        ensure(
+            r16_be(xm360, sb) == 360 && r16_be(xm360, sb + 6) == 224,
+            format!(
+                "640x360 slice {sl}: h={} last_mcu={}",
+                r16_be(xm360, sb),
+                r16_be(xm360, sb + 6)
+            ),
+        )?;
+    }
+
+    let xnv360 = &res.snapshot("nv12_360p")?.x[..];
+    ensure(
+        xnv360[0x1F00] == 0x10
+            && r16(xnv360, 0xF597) == 160
+            && r16(xnv360, 0xFE97) == 160
+            && r16(xnv360, 0xF624) == 640
+            && r16(xnv360, 0xF628) == 360
+            && r16(xnv360, 0xF63A) == 375 + 180,
+        "nv12_360p geometry/timing mismatch",
+    )?;
+
+    let xrgb360 = &res.snapshot("rgb_360p")?.x[..];
+    ensure(
+        xrgb360[0xF136] == 0x08
+            && xrgb360[0x1F00] == 0x02
+            && r16(xrgb360, 0xF597) == 480
+            && r16(xrgb360, 0xF624) == 640
+            && r16(xrgb360, 0xF628) == 360,
+        "rgb_360p geometry/stride mismatch",
+    )?;
+
     let xby = &res.snapshot("back_yuy2")?.x[..];
     ensure(
         xby[0xF130] == 0x10 && xby[0xF131] == 0x08 && xby[0xF136] == 0x00,
@@ -1888,19 +2097,19 @@ fn check6b_highres_highfps_modes(
     });
 
     let modes: [(&str, u8, u8, u32); 14] = [
-        ("yuy2_1440p50", 1, 6, 200000),
-        ("yuy2_4k30", 1, 7, 333333),
+        ("yuy2_1440p50", 1, 7, 200000),
+        ("yuy2_4k30", 1, 8, 333333),
         ("nv12_1080p120", 3, 1, 83333),
-        ("nv12_1440p60", 3, 6, 166666),
-        ("nv12_4k30", 3, 7, 333333),
+        ("nv12_1440p60", 3, 7, 166666),
+        ("nv12_4k30", 3, 8, 333333),
         ("mjpg_1080p60", 2, 1, 166666),
         ("mjpg_1080p120", 2, 1, 83333),
         ("mjpg_1080p240", 2, 1, 41666),
-        ("mjpg_1440p144", 2, 6, 69444),
-        ("mjpg_1440p60", 2, 6, 166666),
-        ("mjpg_4k60", 2, 7, 166666),
-        ("mjpg_4k30", 2, 7, 333333),
-        ("mjpg_dci4k60", 2, 8, 166666),
+        ("mjpg_1440p144", 2, 7, 69444),
+        ("mjpg_1440p60", 2, 7, 166666),
+        ("mjpg_4k60", 2, 8, 166666),
+        ("mjpg_4k30", 2, 8, 333333),
+        ("mjpg_dci4k60", 2, 9, 166666),
         ("bgr3_1080p60", 4, 1, 166666),
     ];
 
@@ -3676,7 +3885,7 @@ fn check11_osd_v3b_splash(
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::hdmi_wait_cond("idle_ready", osd_ready_idle.clone(), 2_500_000),
         HostStep::snapshot("idle_ready"),
-        step_uvc_set("c_mjpg_4k60", 2, 0, 1, &make_vs_probe_q(2, 7, 166666, 0)),
+        step_uvc_set("c_mjpg_4k60", 2, 0, 1, &make_vs_probe_q(2, 8, 166666, 0)),
         HostStep::ep7_in(100_000),
         HostStep::hdmi_wait_cond("mjpg_4k60_up", osd_done_unparked.clone(), 5_000_000),
         HostStep::wait(600_000),
@@ -3841,11 +4050,11 @@ fn check11_osd_v3b_splash(
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::hdmi_wait_cond("nv_ready", osd_ready_idle, 2_500_000),
-        step_uvc_set("c_nv12_1440p60", 2, 0, 1, &make_vs_probe_q(3, 6, 166666, 0)),
+        step_uvc_set("c_nv12_1440p60", 2, 0, 1, &make_vs_probe_q(3, 7, 166666, 0)),
         HostStep::ep7_in(100_000),
         HostStep::hdmi_wait_cond("nv12_1440_done", osd_done_unparked.clone(), 5_000_000),
         HostStep::snapshot("nv12_1440p60"),
-        step_uvc_set("c_nv12_4k30", 2, 0, 1, &make_vs_probe_q(3, 7, 333333, 0)),
+        step_uvc_set("c_nv12_4k30", 2, 0, 1, &make_vs_probe_q(3, 8, 333333, 0)),
         HostStep::hdmi_wait_cond("nv12_4k_done", osd_done_unparked.clone(), 5_000_000),
         HostStep::snapshot("nv12_4k30"),
         step_uvc_set("c_nv12_1080p120", 2, 0, 1, &make_vs_probe_q(3, 1, 83333, 0)),
@@ -4047,7 +4256,7 @@ fn check12_s_bringup_regressions(
             2,
             0,
             1,
-            &make_vs_probe_q(3, 6, 166666, 0),
+            &make_vs_probe_q(3, 7, 166666, 0),
         ),
         HostStep::wait(150_000),
         HostStep::hdmi_wait_cond("nv12_1440_ready", stream_ready.clone(), 5_000_000),
@@ -4333,13 +4542,13 @@ fn check12_s_bringup_regressions(
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::hdmi_mode("4k60_y420", false),
         HostStep::hdmi_wait_cond("mj_lock_4k", is_locked, 3_000_000),
-        step_uvc_set("c_mj_4k60", 2, 0, 1, &make_vs_probe_q(2, 7, 166666, 0)),
+        step_uvc_set("c_mj_4k60", 2, 0, 1, &make_vs_probe_q(2, 8, 166666, 0)),
         HostStep::ep7_in(700_000),
         HostStep::snapshot("mj_4k60_on"),
         HostStep::control_in("h_mj_4k60", ep83_clr_halt),
         HostStep::wait(150_000),
         HostStep::snapshot("mj_4k60_off"),
-        step_uvc_set("c_mj_1440p", 2, 0, 1, &make_vs_probe_q(2, 6, 166666, 0)),
+        step_uvc_set("c_mj_1440p", 2, 0, 1, &make_vs_probe_q(2, 7, 166666, 0)),
         HostStep::ep7_in(700_000),
         HostStep::snapshot("mj_1440p_on"),
         HostStep::control_in("h_mj_1440p", ep83_clr_halt),
@@ -4553,7 +4762,7 @@ fn check13_m1_m2_regressions(
             2,
             0,
             1,
-            &make_vs_probe_q(2, 7, 166666, 0),
+            &make_vs_probe_q(2, 8, 166666, 0),
         ),
         HostStep::hdmi_wait_cond("w_1080p120_4k60mj", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r11_1080p120_4k60mj"),
@@ -4562,7 +4771,7 @@ fn check13_m1_m2_regressions(
             2,
             0,
             1,
-            &make_vs_probe_q(2, 6, 69444, 0),
+            &make_vs_probe_q(2, 7, 69444, 0),
         ),
         HostStep::hdmi_wait_cond("w_1080p120_1440_144", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r11_1080p120_1440_144"),
@@ -4599,7 +4808,7 @@ fn check13_m1_m2_regressions(
         step_uvc_set("c_r12_yuy2", 2, 0, 1, &make_vs_probe_q(1, 1, 166666, 0)),
         HostStep::hdmi_wait_cond("w_r12_yuy2", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r12_yuy2"),
-        step_uvc_set("c_r12_4k60mj", 2, 0, 1, &make_vs_probe_q(2, 7, 166666, 0)),
+        step_uvc_set("c_r12_4k60mj", 2, 0, 1, &make_vs_probe_q(2, 8, 166666, 0)),
         HostStep::hdmi_wait_cond("w_r12_4k60mj", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r12_4k60mj"),
         step_uvc_set(
@@ -4607,7 +4816,7 @@ fn check13_m1_m2_regressions(
             2,
             0,
             1,
-            &make_vs_probe_q(2, 6, 333333, 0),
+            &make_vs_probe_q(2, 7, 333333, 0),
         ),
         HostStep::hdmi_wait_cond("w_r12_1440p30mj", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r12_1440p30mj"),
@@ -4621,7 +4830,7 @@ fn check13_m1_m2_regressions(
             vec![(7 << 1) | (2 << 6)],
             3_000_000,
         ),
-        step_uvc_set("c_r12_4k30mj", 2, 0, 1, &make_vs_probe_q(2, 7, 333333, 0)),
+        step_uvc_set("c_r12_4k30mj", 2, 0, 1, &make_vs_probe_q(2, 8, 333333, 0)),
         HostStep::hdmi_wait_cond("w_r12_4k30mj", is_restarted.clone(), 2_500_000),
         HostStep::snapshot("r12_4k30mj"),
         step_uvc_set("c_r13_nv12_a", 2, 0, 1, &make_vs_probe_q(3, 1, 166666, 0)),

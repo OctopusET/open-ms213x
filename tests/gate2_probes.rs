@@ -217,15 +217,15 @@ fn probe_1080p120_resolution_format_matrix() -> Result<(), EmuError> {
 
     // Format IDs: 1=YUY2, 2=MJPEG, 3=NV12, 4=RGB24(BGR3)
     // SS frame indices:
-    // YUY2 (fmt 1): 1=1080p, 2=720p, 3=480p, 7=3840x2160
-    // MJPEG (fmt 2): 1=1080p, 2=720p, 3=480p, 7=3840x2160
-    // NV12 (fmt 3): 1=1080p, 2=720p, 3=480p, 7=3840x2160
-    // BGR3 (fmt 4): 1=1080p, 2=720p, 3=480p
+    // YUY2 (fmt 1): 1=1080p, 2=720p, 3=480p, 6=360p, 8=3840x2160
+    // MJPEG (fmt 2): 1=1080p, 2=720p, 3=480p, 6=360p, 7=2560x1440, 8=3840x2160
+    // NV12 (fmt 3): 1=1080p, 2=720p, 3=480p, 6=360p, 8=3840x2160
+    // BGR3 (fmt 4): 1=1080p, 2=720p, 3=480p, 6=360p
     let cases: [(&str, u8, u8, u32); 14] = [
-        ("yuyv_4k", 1, 7, 333_333),
-        ("nv12_4k", 3, 7, 333_333),
-        ("mjpg_4k", 2, 7, 166_666),
-        ("mjpg_1440_144", 2, 6, 69_444),
+        ("yuyv_4k", 1, 8, 333_333),
+        ("nv12_4k", 3, 8, 333_333),
+        ("mjpg_4k", 2, 8, 166_666),
+        ("mjpg_1440_144", 2, 7, 69_444),
         ("yuyv_720", 1, 2, 166_666),
         ("nv12_720", 3, 2, 166_666),
         ("mjpg_720", 2, 2, 166_666),
@@ -579,7 +579,7 @@ fn probe_4k60_mjpg_paths_aud_xnr_pending_and_cold_recommit() -> Result<(), EmuEr
             HostStep::hdmi_mode("4k60_y420", false),
             HostStep::hdmi_wait_cond("lock_4k", is_locked, 3_000_000),
             // 1) 4K60 -> 2560x1440@30 MJPG must use dual-buffer 0x44 (not 0x48)
-            step_uvc_set("c_1440p30", 2, 0, 1, &make_vs_probe_q(2, 6, 333_333, 0)),
+            step_uvc_set("c_1440p30", 2, 0, 1, &make_vs_probe_q(2, 7, 333_333, 0)),
             HostStep::hdmi_wait_cond("w_1440p30", is_restarted.clone(), 2_500_000),
             HostStep::snapshot("mj_1440p30"),
             // 2) Hot switch to 4K60 -> 4K30 MJPG with XferInProgress(EP7) arriving while vs_dirty == 1:
@@ -595,7 +595,7 @@ fn probe_4k60_mjpg_paths_aud_xnr_pending_and_cold_recommit() -> Result<(), EmuEr
                 vec![(7 << 1) | (2 << 6)],
                 3_000_000,
             ),
-            step_uvc_set("c_4k30", 2, 0, 1, &make_vs_probe_q(2, 7, 333_333, 0)),
+            step_uvc_set("c_4k30", 2, 0, 1, &make_vs_probe_q(2, 8, 333_333, 0)),
             HostStep::hdmi_wait_cond("w_4k30", is_restarted.clone(), 2_500_000),
             HostStep::snapshot("mj_4k30"),
             // 3) CLEAR_HALT primes EP7 with stream_live=0; subsequent cold VS_COMMIT skips ENDTRANSFER
