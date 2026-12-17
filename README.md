@@ -37,6 +37,8 @@ MS2131S 1080p60 RGB input, 2x crops (color bars: top ref, bottom capture):
 | libre213x RGB24 60 fps | 0.00 | 0.0 | 100.0% | 0.0% | Bit-exact bypass |
 | libre213x YUY2/NV12 60 fps | 0.34 | 1.9 | 0.0% | 0.0% | Neutral color, 0% ringing |
 
+See [docs/vs-stock.md](docs/vs-stock.md) for root causes and details.
+
 ## Build
 
 ### Host CLI
@@ -116,6 +118,7 @@ Run `ms213xtool --help` or `ms213xtool <cmd> --help` for all commands and option
 - [firmware/README.md](firmware/README.md): firmware targets and custom builds
 - [host/README.md](host/README.md): `ms213xtool` CLI
 - [tests/hw/README.md](tests/hw/README.md): Linux hardware test suite
+- [docs/vs-stock.md](docs/vs-stock.md): stock firmware issues and root causes
 - [docs/](docs/): hardware, register, video, audio, EDID, and USB/HID docs
 
 ## License
