@@ -756,7 +756,9 @@ static const __code struct reg8_op vid_stop_pre_seq[] = {
 
 static const __code struct reg8_op vid_stop_mid_seq[] = {
     REG8_SET(REG_CAP_HOLD_F050, 0x01U),
+#if !MS_HAS_HDMI_TX
     REG8_CLR(REG_USB_RST_CTL, 0x20U),
+#endif
     REG8_SET(REG_SDRAM_TAP_TEST, 0x01U),
     REG8_W(REG_PATH_STATE, 0x32U),
     REG8_SET(REG_UNIT_OFF, 0x01U),
@@ -800,29 +802,48 @@ void video_path_stop(void)
     f5ed_f5cf_enable(0U);
     pll_s_enable(2U, 0U);
     EA = 0;
+#if MS_HAS_HDMI_TX
+    XBYTE[REG_USB_RST_CTL] &= 0x27U;
+#else
     XBYTE[REG_USB_RST_CTL] &= 0x07U;
+#endif
     XBYTE[REG_SYS_F003]    &= 0x07U;
     XBYTE[REG_SYS_F00C]    &= 0xA0U;
     XBYTE[REG_SYS_F004]    &= 0xA0U;
     EA = 1;
 #else
-    if (osd_live_valid != 0U || osd_rx_armed != 0U) {
+    {
+        uint8_t drop_sdram = 0U;
+
+        /* Gate REG_SYS_F003[6] atomically under EA=0 before powering down SDRAM PHY/PLL2
+         * so a concurrent usb_isr live-OSD BEGIN always sees bit 6 == 0 and requests wake. */
         EA = 0;
-        XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0xB8U;
-        XBYTE[REG_SYS_F003]    &= (uint8_t)~0xB8U;
-        XBYTE[REG_SYS_F00C]    &= (uint8_t)~0x5FU;
-        XBYTE[REG_SYS_F004]    &= (uint8_t)~0x5FU;
+        if (osd_live_valid != 0U || osd_rx_armed != 0U) {
+#if MS_HAS_HDMI_TX
+            XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0x98U;
+#else
+            XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0xB8U;
+#endif
+            XBYTE[REG_SYS_F003]    &= (uint8_t)~0xB8U;
+            XBYTE[REG_SYS_F00C]    &= (uint8_t)~0x5FU;
+            XBYTE[REG_SYS_F004]    &= (uint8_t)~0x5FU;
+        } else {
+            osd_sdram_awake = 0U;
+#if MS_HAS_HDMI_TX
+            XBYTE[REG_USB_RST_CTL] &= 0x27U;
+#else
+            XBYTE[REG_USB_RST_CTL] &= 0x07U;
+#endif
+            XBYTE[REG_SYS_F003]    &= 0x07U;
+            XBYTE[REG_SYS_F00C]    &= 0xA0U;
+            XBYTE[REG_SYS_F004]    &= 0xA0U;
+            drop_sdram = 1U;
+        }
         EA = 1;
-    } else {
-        f5ed_f5cf_enable(0U);
-        pll_s_enable(2U, 0U);
-        osd_sdram_awake = 0U;
-        EA = 0;
-        XBYTE[REG_USB_RST_CTL] &= 0x07U;
-        XBYTE[REG_SYS_F003]    &= 0x07U;
-        XBYTE[REG_SYS_F00C]    &= 0xA0U;
-        XBYTE[REG_SYS_F004]    &= 0xA0U;
-        EA = 1;
+        if (drop_sdram != 0U) {
+            f5ed_f5cf_enable(0U);
+            pll_s_enable(2U, 0U);
+        }
     }
 #endif
 }

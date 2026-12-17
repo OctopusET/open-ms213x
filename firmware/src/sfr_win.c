@@ -28,10 +28,27 @@ uint32_t dwc3_read32(uint16_t addr) MS_NONBANKED
     return u.v;
 }
 
-/* Read DWC3_DSTS.SOFFN (bits [16:3], 14-bit 125 us microframe counter). */
+/* Read DWC3_DSTS.SOFFN (bits [16:3], 14-bit 125 us microframe counter).
+ * Reads Window A directly under EA=0 so V2 main-loop callers never re-enter
+ * non-reentrant dwc3_read32() while usb_isr is active. */
 uint16_t dwc3_soffn(void) MS_NONBANKED
 {
-    return (uint16_t)(dwc3_read32(DWC3_DSTS) >> 3) & 0x3FFFU;
+    __bit saved_ea = EA;
+    uint8_t b0;
+    uint8_t b1;
+    uint8_t b2;
+
+    EA = 0;
+    REGA_ADDR_L = (uint8_t)DWC3_DSTS;
+    REGA_ADDR_H = (uint8_t)(DWC3_DSTS >> 8);
+    b0 = REGA_D0;
+    b1 = REGA_D1;
+    b2 = REGA_D2;
+    (void)REGA_D3;
+    EA = saved_ea;
+    return (uint16_t)((uint8_t)(b0 >> 3))
+         | (uint16_t)((uint16_t)b1 << 5)
+         | (uint16_t)((uint16_t)(b2 & 0x01U) << 13);
 }
 
 void dwc3_write32(uint16_t addr, uint32_t val) MS_NONBANKED

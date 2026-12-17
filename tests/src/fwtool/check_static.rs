@@ -1275,9 +1275,9 @@ fn run_v3(
     ] {
         if let Some(&(lo, ln)) = areas.get(area_name) {
             let end = lo + ln;
-            if end > 0x8000 {
+            if end > V3_COMMON_MIRROR_SRC as u32 {
                 return Err(check_err(format!(
-                    "HOME-resident area {area_name} 0x{lo:X}+0x{ln:X} exceeds 0x8000"
+                    "HOME-resident area {area_name} 0x{lo:X}+0x{ln:X} exceeds 0x{V3_COMMON_MIRROR_SRC:X}"
                 )));
             }
             if end > home_end {

@@ -1032,12 +1032,20 @@ void testgen_task(uint16_t now_tick)
     if (osd_sdram_wake_req != 0U)
         tg_wake_sdram_idle();
 
-    if (osd_sdram_awake != 0U && osd_live_valid == 0U && osd_rx_armed == 0U
-        && video_running == 0U && stream_live == 0U) {
-        osd_sdram_awake = 0U;
-        f5ed_f5cf_enable(0U);
-        pll_s_enable(2U, 0U);
-        XBYTE[REG_SYS_F003] &= (uint8_t)~0x40U;
+    if (osd_sdram_awake != 0U && video_running == 0U && stream_live == 0U) {
+        uint8_t drop_sdram = 0U;
+
+        EA = 0;
+        if (osd_live_valid == 0U && osd_rx_armed == 0U && osd_sdram_wake_req == 0U) {
+            osd_sdram_awake = 0U;
+            XBYTE[REG_SYS_F003] &= (uint8_t)~0x40U;
+            drop_sdram = 1U;
+        }
+        EA = 1;
+        if (drop_sdram != 0U) {
+            f5ed_f5cf_enable(0U);
+            pll_s_enable(2U, 0U);
+        }
     }
 
     EA = 0;

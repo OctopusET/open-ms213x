@@ -276,13 +276,43 @@ static uint8_t spi_erase_try(uint8_t op, uint8_t mark) MS_NONBANKED
 
 uint8_t spi_erase_sector_cur(void) MS_NONBANKED
 {
+    uint16_t orig_alo;
+    uint8_t err = 1U;
+
     spi_alo &= 0xF000U;
+    orig_alo = spi_alo;
     if (spi_erase_try(SPI_CMD_SE_4K, 0x55U) == 0U)
         return 0U;
+    /* Block 32K/64K fallback where it would wipe OSD or NVS sectors. */
+#if MS_IS_S_SERIES
+    if (spi_ahi == 0x01U && orig_alo >= 0x8000U) {
+        spi_alo = orig_alo;
+        return 1U;
+    }
+    if (spi_ahi != 0x01U) {
+        spi_alo = 0U;
+        if (spi_erase_try(SPI_CMD_BE_64K, 0xAAU) == 0U)
+            err = 0U;
+    }
+    if (err != 0U) {
+        spi_alo = orig_alo & 0x8000U;
+        err = spi_erase_try(SPI_CMD_BE_32K, 0xAAU);
+    }
+#else
+    if (spi_ahi == 0x01U && orig_alo < 0x2000U) {
+        spi_alo = orig_alo;
+        return 1U;
+    }
     spi_alo = 0U;
-    if (spi_erase_try(SPI_CMD_BE_64K, 0xAAU) == 0U)
-        return 0U;
-    return spi_erase_try(SPI_CMD_BE_32K, 0xAAU);
+    if (spi_erase_try(SPI_CMD_BE_64K, 0xAAU) == 0U) {
+        err = 0U;
+    } else {
+        spi_alo = orig_alo & 0x8000U;
+        err = spi_erase_try(SPI_CMD_BE_32K, 0xAAU);
+    }
+#endif
+    spi_alo = orig_alo;
+    return err;
 }
 
 /* Non-destructive FW-region erase: preserves per-unit serial and V3b OSD / log sectors. */

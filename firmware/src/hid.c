@@ -753,7 +753,8 @@ static void hid_bulk_out(void) MS_NONBANKED
     }
 #elif MS_IS_S_SERIES
     if (!recovery_mode) {
-        if (osd_rx_armed == 0U || osd_rx_rem == 0U || setup.wLength < 2U) {
+        if (osd_rx_armed == 0U || osd_rx_rem == 0U || osd_sdram_wake_req != 0U
+            || (XBYTE[REG_SYS_F003] & 0x40U) == 0U || setup.wLength < 2U) {
             dwc.ep0_stall = 1U;
             return;
         }
@@ -897,7 +898,8 @@ void hid_class_setup(void) MS_NONBANKED
                 goto stall;
 #elif MS_IS_S_SERIES
             if (!recovery_mode) {
-                if (osd_rx_armed == 0U || osd_rx_rem == 0U || usb_disconnecting() != 0U
+                if (osd_rx_armed == 0U || osd_rx_rem == 0U || osd_sdram_wake_req != 0U
+                    || (XBYTE[REG_SYS_F003] & 0x40U) == 0U || usb_disconnecting() != 0U
                     || setup.wLength < 2U || setup.wLength > max_rep)
                     goto stall;
                 if (setup.wLength <= 2048U) {

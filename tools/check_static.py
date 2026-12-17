@@ -577,7 +577,7 @@ def scan_instructions(
 
     exec_areas = [
         "GSINIT0", "GSINIT1", "GSINIT2", "GSINIT3", "GSINIT4", "GSINIT5",
-        "GSINIT", "GSFINAL", "CSEG",
+        "GSINIT", "GSFINAL", "CSEG", "COLD_RST",
     ]
     if v3:
         exec_areas.extend(("BANK0", "BANK1"))
@@ -1142,14 +1142,14 @@ def run_v3(
     home_end = 0
     for area_name in (
         "HOME", "GSINIT0", "GSINIT1", "GSINIT2", "GSINIT3", "GSINIT4", "GSINIT5",
-        "GSINIT", "GSFINAL", "CSEG", "CONST", "XINIT",
+        "GSINIT", "GSFINAL", "CSEG", "CONST", "XINIT", "COLD_RST",
     ):
         if area_name in areas:
             lo, ln = areas[area_name]
             end = lo + ln
-            if end > 0x8000:
+            if end > V3_COMMON_MIRROR_SRC:
                 raise FwtoolError(
-                    f"HOME-resident area {area_name} 0x{lo:X}+0x{ln:X} exceeds 0x8000"
+                    f"HOME-resident area {area_name} 0x{lo:X}+0x{ln:X} exceeds 0x{V3_COMMON_MIRROR_SRC:X}"
                 )
             if end > home_end:
                 home_end = end

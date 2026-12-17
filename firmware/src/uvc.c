@@ -10,6 +10,9 @@
 #include "mjpeg.h"
 #include "uvc.h"
 #include "uvc_tables_gen.h"
+#if MS_IS_S_SERIES && !MS_DEMO_HOOKS
+#include "testgen.h"
+#endif
 
 #define UVC_PU_MIN              0U
 #define UVC_PU_MAX              100U
@@ -710,10 +713,33 @@ static void uvc_s_video_park_isr(void) MS_NONBANKED
     /* Keep S-series SDRAM clocks/resets live across stop/reopen. */
     XBYTE[REG_USB_RST_CTL]   &= 0x7FU;
     XBYTE[REG_SYS_F00C]      &= 0xFEU;
+#elif MS_DEMO_HOOKS
+#if MS_HAS_HDMI_TX
+    XBYTE[REG_USB_RST_CTL]   &= 0x27U;
 #else
     XBYTE[REG_USB_RST_CTL]   &= 0x07U;
+#endif
     XBYTE[REG_SYS_F00C]      &= 0xA0U;
     XBYTE[REG_SYS_F003]      &= 0x07U;
+    XBYTE[REG_SYS_F004]      &= 0xA0U;
+#else
+    if (osd_live_valid != 0U || osd_rx_armed != 0U) {
+#if MS_HAS_HDMI_TX
+        XBYTE[REG_USB_RST_CTL] &= 0x67U;
+#else
+        XBYTE[REG_USB_RST_CTL] &= 0x47U;
+#endif
+        XBYTE[REG_SYS_F003]    &= 0x47U;
+    } else {
+        osd_sdram_awake = 0U;
+#if MS_HAS_HDMI_TX
+        XBYTE[REG_USB_RST_CTL] &= 0x27U;
+#else
+        XBYTE[REG_USB_RST_CTL] &= 0x07U;
+#endif
+        XBYTE[REG_SYS_F003]    &= 0x07U;
+    }
+    XBYTE[REG_SYS_F00C]      &= 0xA0U;
     XBYTE[REG_SYS_F004]      &= 0xA0U;
 #endif
     video_running = 0U;
