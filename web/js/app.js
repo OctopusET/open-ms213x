@@ -151,6 +151,24 @@ function updateUI() {
     imgStatus.textContent = line;
   }
 
+  const fwWarn = $('fw-warning');
+  if (fwWarn) {
+    fwWarn.textContent = '';
+    if (state.imageInfo && !state.imageError && !state.imageInfo.mscf) {
+      const b = document.createElement('b');
+      b.textContent = 'Warning: ';
+      fwWarn.appendChild(b);
+      fwWarn.appendChild(
+        document.createTextNode(
+          'Loaded .bin is not libre213x firmware (no MSCF config block). This is expected if restoring a stock backup.'
+        )
+      );
+      fwWarn.hidden = false;
+    } else {
+      fwWarn.hidden = true;
+    }
+  }
+
   const supportedChip = Boolean(state.device && state.device.info.family !== ChipFamily.V1);
   btnBackup.disabled = state.busy || !supportedChip;
   btnFlash.disabled = state.busy || !supportedChip || !state.imageInfo || Boolean(state.imageError) || !compat.ok;

@@ -152,6 +152,28 @@ function updateUI() {
     state.bytes.length >= OSD_SLOT0_PADDED_END
   );
 
+  const fwWarn = $('fw-warning');
+  if (fwWarn) {
+    fwWarn.textContent = '';
+    let warnMsg = '';
+    if (rep && (!rep.headerChecksumOk || !rep.codeChecksumOk)) {
+      warnMsg = 'Firmware header or code checksum failed. Refusing to patch this image.';
+    } else if (rep && !rep.mscf) {
+      warnMsg = 'Loaded .bin is not a libre213x firmware image (no MSCF config block). Offline patching only supports libre213x .bin files.';
+    } else if (rep && !rep.mscf.crcOk) {
+      warnMsg = 'MSCF config block CRC failed. Refusing to patch this image.';
+    }
+    if (warnMsg) {
+      const b = document.createElement('b');
+      b.textContent = 'Warning: ';
+      fwWarn.appendChild(b);
+      fwWarn.appendChild(document.createTextNode(warnMsg));
+      fwWarn.hidden = false;
+    } else {
+      fwWarn.hidden = true;
+    }
+  }
+
   $('sec-inspect').hidden = !rep;
   $('sec-header').hidden = !canPatch;
   $('sec-mscf').hidden = !canPatch;

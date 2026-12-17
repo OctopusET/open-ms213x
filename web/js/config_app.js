@@ -149,6 +149,28 @@ function updateUI() {
   const openCfg2 = dev && dev.info.openCfg2 ? dev.info.openCfg2 : null;
   const writableOpen = Boolean(openCfg && !dev.isRecoveryMode() && openCfg.cfgSource !== 'recovery');
 
+  const fwWarn = $('fw-warning');
+  if (fwWarn) {
+    fwWarn.textContent = '';
+    let warnMsg = '';
+    if (dev && dev.info.family === ChipFamily.V1) {
+      warnMsg = 'MS2109/V1 devices are not supported by libre213x.';
+    } else if (dev && !openCfg) {
+      warnMsg = 'Connected device is not running libre213x firmware. Live config, audio mixer, EDID write, test patterns, and OSD require libre213x firmware (flash it on the Flasher page). Only Read Active EDID and Raw XDATA / SFR work on stock firmware.';
+    } else if (dev && (dev.isRecoveryMode() || openCfg.cfgSource === 'recovery')) {
+      warnMsg = 'Device is in 345f:0001 recovery mode. Reboot to normal mode to change live settings.';
+    }
+    if (warnMsg) {
+      const b = document.createElement('b');
+      b.textContent = 'Warning: ';
+      fwWarn.appendChild(b);
+      fwWarn.appendChild(document.createTextNode(warnMsg));
+      fwWarn.hidden = false;
+    } else {
+      fwWarn.hidden = true;
+    }
+  }
+
   $('btn-refresh-status').disabled = !hasDev || !openCfg || state.busy;
   $('auto-refresh').disabled = !hasDev || !openCfg;
 
