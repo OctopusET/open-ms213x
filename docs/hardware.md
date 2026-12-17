@@ -90,8 +90,24 @@ Boot status, code remap, reset control, and CPU clock selection move from XDATA 
 All four chips share the same RAM-copy boot model and package limits:
 
 - **RAM-copy boot (no XIP)**: At reset, the Mask ROM copies the firmware payload from external SPI NOR into internal code SRAM (64 KiB flat on V2, 96 KiB banked on V3) before jumping to `CODE 0x0000`.
-- **Flash capacity limit**: Larger external SPI NOR chips expand only auxiliary asset storage (such as V3b OSD splash slots) and never increase executable code size.
-- **No hardware CEC**: HDMI CEC is not bonded out on any package (LQFP-100 pin 13 is NC).
+- **Flash capacity limit**: Larger external SPI NOR chips expand only auxiliary asset storage (such as V3b OSD splash slots and 2-sector SPI NVS, `v0.5.4` `6ee272e`) and never increase executable code size.
+- **Cold-reset reload**: Both V2 (`v0.5.2` `e63ad10`, `v0.6.4` `1e0984a`) and V3 (`v0.5.0` `9f0d565`, `v0.6.4` `1e0984a`) support atomic Mask ROM cold reset over USB without unplugging.
+
+### Hardware-Absent and Silicon-Impossible Features
+
+The following capabilities are physically absent from MS2130, MS2131, MS2130S, and MS2131S silicon or board interfaces and cannot be enabled in firmware:
+
+| Feature / Limit | Silicon / Hardware Constraint | Workaround / Alternative |
+|---|---|---|
+| **HDMI CEC, ARC, and eARC** | No CEC MMIO block (`0xEC00..0xEC5F` RO0, `v0.5.0` `6544281`), HDMI pin 13 is NC on all packages, and neither ARC nor eARC exists in RX or TX | External CEC bridge MCU or 5 V-tolerant open-drain level shifter on spare GPIO (`GPIO6`/`GPIO7`) |
+| **> 340 MHz HDMI TX (HDMI 2.0 600 MHz)** | HDMI TX loop-out PHY and shell cap at HDMI 1.4b 340 MHz TMDS (`v0.4.2` `e46855a`, `v0.6.5` `8cc117d`) | Filter downstream EDIDs to `<= 340` MHz and remap 4K60 to 297 MHz YCbCr 4:2:0 ([edid-hdmi.md](edid-hdmi.md)) |
+| **> 3.3 Gbps USB 3.0 Gen 1 UVC** | 5 Gbps USB 3.0 Gen 1 PHY caps effective UVC bulk throughput at ~3.0-3.3 Gbps | Use NV12 or 8-slice MJPEG for `1080p120/240`, `1440p144`, or `4K60` ([video-pipeline.md](video-pipeline.md)) |
+| **Native S/PDIF IN** | Only `SPDIFOUT` exists (LQFP-100 pin 73, `v0.4.1` `ff63db0`). No S/PDIF receiver block exists on-die | Feed an external S/PDIF-to-I2S receiver (such as TI `DIR9001` or `SRC4392`) into `I2SIN` ([custom-board.md](custom-board.md)) |
+| **Hardware audio delay line** | HDMI TX video loop-out is wire-speed (~0.1 ms) and no programmable audio delay buffer exists on-die | Apply A/V lip-sync delay upstream in an audio mixer/DSP or on the host |
+| **Hardware H/V flip/mirror and loop-out alpha OSD** | Scaler/OTG lack mirror/flip addressing, and HDMI TX loop-out has no alpha-blended OSD overlay plane (only full-frame solid-color blanking via `0xFB10..0xFB13`, `3de3c92`) | Perform rotation/mirroring or overlay compositing upstream or on the host GPU |
+| **MJPEG 4:4:4 hardware DCT** | Changing `0xFE12` (`REG_MJPEG_BLK0`) alters SOF0 header bytes only. The hardware DCT engine remains fixed 4:2:2 | Capture uncompressed RGB24 (`PATH_MODE = 0x20`) on S-series for 4:4:4 chroma |
+| **CJC8988 hardware notch filter** | The external CJC8988 (WM8988-compatible) analog codec lacks a programmable notch filter | Filter hum/narrowband tones upstream or on the host |
+| **Independent `I2SIN` clock domains (`MS2131S`)** | All three `I2SIN_SD0..2` lanes share a single `I2SIN_WS` (pin 63) and `I2SIN_SCLK` (pin 64) clock pair ([custom-board.md](custom-board.md)) | Keep all active `I2SIN` sources synchronous to one shared clock pair |
 
 ### LQFP-100 Pinout Delta (MS2131 to MS2131S)
 
@@ -121,7 +137,7 @@ Board-level pin assignments across MS2130/MS2131 and S-series PCBs:
 |---|---|---|
 | `P0.6` | `P1.6` | MS2131S mic jack detect input (active-low, 20-tick debounce in `audio_codec_poll()`). Never touch `P0` on MS2131 |
 | `P2.0` | `P3.0` | Status LED output driven high at boot |
-| `P2.1` | `P3.1` | Pull-up input (`P3_CFG[1] = 1`). MS2131 active-high mic jack detect (when CJC8988 `0x34` ACKs). Also tied low as HDCP strap on many V2 and MS2130S boards (ignored at cold boot, `345f:0001` entered only via HID `0xFC`) |
+| `P2.1` | `P3.1` | Pull-up input (`P3_CFG[1] = 1`). MS2131 active-high mic jack detect (when CJC8988 `0x34` ACKs, `v0.6.0` `fea57ba`). Optional active-low privacy blanking toggle button on S-series (`tx blank --button on`, 50 ms debounce, `3de3c92`). Also tied low as HDCP strap on many V2 and MS2130S boards (ignored at cold boot, `345f:0001` entered only via HID `0xFC`) |
 | `P2.2` | `P3.2` | SPI NOR CS# (active-low, `P3.2 = 0` output, `P2.2 = 1` idle high) |
 | `P2.3` | `P3.3` | CJC8988 bit-banged I2C SDA (`P2.3` `SDA_IN`, `P3.3` open-drain `SDA`, MS2131 and MS2131S, shared with SPI bus pins) |
 | `P2.4` | `P3.4` | CJC8988 bit-banged I2C SCL (`P2.4` `SCL_IN`, `P3.4` open-drain `SCL`, MS2131 and MS2131S, shared with SPI bus pins) |
@@ -207,14 +223,14 @@ The linker caps normal globals at `--xram-loc 0x0000 --xram-size 0x1F00` so firm
 |---|---|---|
 | `0x0000..0x1EFF` | `XSEG` / `XISEG` | Linker globals (7,936 B max) |
 | `0x1F00` | `XRAM_PATH_MODE` | V3 active video path mode bitmask (`0x01`, `0x02`, `0x04`, `0x08`, `0x10`, `0x20`, `0x40`) |
-| `0x1F20..0x1F3F` | `XRAM_TELEMETRY_BASE` | 32 B LE telemetry mirror (`+0x00..0x1A` `hdmi_rx_poll()`, `+0x1B` fps, `+0x1C..0x1F` VSYNC count) |
-| `0x1F40..0x1F5F` | `XRAM_TELEMETRY_EXT_BASE` | 32 B extended LE telemetry mirror (`"T2"`, TMDS/VSI/AVI/HDR/ACR/lock counters) |
+| `0x1F20..0x1F3F` | `XRAM_TELEMETRY_BASE` | 32 B LE telemetry mirror (`+0x00..0x1A` `hdmi_rx_poll()`, `+0x1B` fps, `+0x1C..0x1F` VSYNC count, `v0.3.0` `a74a3c5`, HDCP/AVMUTE `v0.5.0` `cba79ea`) |
+| `0x1F40..0x1F5F` | `XRAM_TELEMETRY_EXT_BASE` | 32 B extended LE telemetry mirror (`"T2"`, TMDS/VSI/AVI/HDR/ACR/lock counters, `v0.5.0` `6544281`) |
 | `0x1FC0..0x1FC3` | `XRAM_FW_DATE_*` | Build date stamp (`0x22`, `YY`, `MM`, `DD`) |
 | `0x1FD0..0x1FFF` | `XRAM_BOOT_HDR_BASE` | 48 B flash header mirror copied by Mask ROM (never overwrite) |
-| `0x2000..0x20FF` | `XRAM_EDID_SHADOW` | Active upstream EDID mirror (`0xF900` is unreadable when `EDID_GATE[7] = 0`) |
-| `0x2100..0x21FF` | `XRAM_EDID_STAGE` | Host staging buffer for live EDID upload (`0xA0 0x05`) |
+| `0x2000..0x20FF` | `XRAM_EDID_SHADOW` | Active upstream EDID mirror (`0xF900` is unreadable when `EDID_GATE[7] = 0`, `v0.3.0` `a74a3c5`) |
+| `0x2100..0x21FF` | `XRAM_EDID_STAGE` | Host staging buffer for live EDID upload (`0xA0 0x05`, `v0.3.0` `a74a3c5`) |
 | `0x7F02` (V2) / `0x3F02` (V3) | `XRAM_REENUM_FLAG` | Soft USB re-enumeration flag preserved across reset |
-| `0x7F04..0x7F09` (V2) / `0x3F04..0x3F09` (V3) | `XRAM_BOOT_GUARD` | 6 B warm-reset boot-loop guard (`"BGRD"`, strike count, `strikes ^ 0xA5`) |
+| `0x7F04..0x7F09` (V2) / `0x3F04..0x3F09` (V3) | `XRAM_BOOT_GUARD` | 6 B warm-reset boot-loop guard (`"BGRD"`, strike count, `strikes ^ 0xA5`, `v0.5.0` `7816a56`) |
 | `0x8000..0x8FFF` | `XRAM_SDRAM_WIN_BASE` | 4 KiB paged SDRAM word window when `0xF058[7] = 1` |
 | `0xD000..0xFFFF` | MMIO | Peripheral registers ([registers.md](registers.md)) |
 
@@ -315,6 +331,15 @@ Given target frequency `clk_10k` in 10 kHz units (`REF = 2400`):
 | `0x02` | PLL off |
 | `0x00` | Unpopulated (`PLL4` on V3) |
 
+### 144 MHz `PLL0` Split-CKCON Overclock Reference (Standalone Demos Only)
+
+Mainline `libre213x` capture images always run the 8051 core at stock clocks (24 MHz XTAL on V2 / MS2130S, 48 MHz `PLL0` on MS2131S) for thermal and stability margin.
+Opt-in `MS_DEMO_HOOKS` builds (`v0.5.1` `3df4d64`, `demo_cpu_boost_144mhz()` in [video_v3.c](../firmware/src/video_v3.c) and [sfr_win_asm.asm](../firmware/src/sfr_win_asm.asm)) expose a silicon-proven 144 MHz `PLL0` boost on V3 for CPU-heavy standalone demos:
+
+- **PLL0 parameters**: Park `CPU_CLK_SFR = 0x00` (24 MHz XTAL) with `SFR_8E = 0x02`, program `PLL0` (`0xD100`) to `NINT = 96`, `FRAC = 0`, `POSTDIV_SEL = 3` (`VCO / 16`: `2304 MHz / 16 = 144 MHz`), VCO band `0x20`, wait for lock (`(status & 0x03) == 0x03`), and switch `CPU_CLK_SFR = 0x01`.
+- **Split-CKCON wait-state discipline**: Keep `SFR_8E = 0x01` (`CKCON = 1`) for fast internal code and XRAM execution, and temporarily raise `SFR_8E = 0x02` (`CKCON = 2`) strictly inside short `EA = 0` paged SDRAM window (`0x8000..0x8FFF`) brackets (`< 0.3 us` per word).
+- **Timer and SPI rescaling**: Reload Timer 0 to `703` (`0x02BF`, `(144 * 5000) / 1024`), reload 32-bit Timer 1 to `0xF76ABBFF` (`0xFFFFFFFF - 144000000`), and re-run `spi_init()`. Entering recovery mode restores 48 MHz via `demo_cpu_restore_48mhz()`.
+
 ### Hardware Timers and Delay Scaling
 
 Both hardware timers ([board.c](../firmware/src/board.c)) bypass standard 8051 `TL0`/`TH0`/`TL1`/`TH1` registers and scale with `cpu_mhz`.
@@ -338,9 +363,9 @@ Compare V2 and V3 base addresses below before porting or auditing register acces
 | PLL bank | `0xD100..0xD156` (int + frac4) | `0xD100..0xD25E` (6 x frac) | Stride `0x40`, `n = 4` unpopulated |
 | Audio mixer / ASRC | `0xF0A0..0xF0A6` | `0xD280..0xD2A7` | `AUD_MIX1..3` move `-0x1E1C` to `0xD284..0xD289` |
 | Input format staging | `0xF030..0xF03A` | `0xF130..0xF136` | `0xF03C`/`0xF03D` remain shared |
-| USB audio/video streamer | `0xF100..0xF16F` | `0xF700..0xF76F` | Shifted `+0x600`. `0xF120..0xF12A` becomes SDRAM fill DMA on V3 |
-| Scaler and OTG | `0xF601..0xF66B` (1-stage) | `0xF604..0xF664` (2-stage) | Overlapping addresses (`0xF622..0xF628`, `0xF660`) change meaning |
-| VEHC picture controls | `0xF6B0..0xF6EA` | `0xFC80..0xFCBA` | Shifted `+0x5D0` |
+| USB audio/video streamer | `0xF100..0xF16F` | `0xF700..0xF76F` | Shifted `+0x600`. `0xF120..0xF12A` becomes SDRAM fill DMA and `0xF160..0xF16F` is an identity LUT on V3 (V2 `0xF700..0xF7EF` is an idle SVGA block) |
+| Scaler and OTG | `0xF601..0xF66B` (1-stage) | `0xF604..0xF665` (2-stage) | Overlapping addresses (`0xF622..0xF628`, `0xF660`) change meaning |
+| VEHC picture controls | `0xF6B0..0xF6EA` | `0xFC80..0xFCC7` | Shifted `+0x5D0`, V3 adds relocated aspect borders `0xFCBF..0xFCC7` |
 | MJPEG encoder | `0xF800..0xF82B` (1-slice) | `0xFE00..0xFE67` (8-slice) | Shifted `+0x600`, adds slice banks `0xFE30..0xFE67` |
 | SDRAM windows 2 and 3 | Unused | `0xF860..0xF89F`, `0xFE80..0xFEBF` | Direct MJPEG ring (Win 2) and NV12 UV plane (Win 3) |
 | Boot, reset, and CPU clock | `0xFF10..0xFF13`, `0xFFFF` | `SFR 0xFD`, `0xFA`, `0xFE`, `0xFC` | `0xFF10..0xFF13` undecoded (`0xFF`) on V3 |
@@ -359,7 +384,7 @@ These peripheral ranges remain at the same offsets on all four chips.
 | `0xF209..0xF221` | USB PHY and bring-up glue |
 | `0xF500..0xF5FF` | RX front-end, SDRAM Window 0, and read-capture delay tap |
 | `0xF900..0xFAFF` | Upstream EDID RAM |
-| `0xFB02..0xFB70` | HDMI TX shell (MS2131 / MS2131S) |
+| `0xFB02..0xFB75` | HDMI TX shell, blanking, and audio vol/remap (MS2131 / MS2131S) |
 | `0xFC00..0xFC3B` | Audio PLL (AUPLL) |
 | `0xFD00..0xFDEE` | HDMI TX misc, hardware DDC master, and TX serial master (SERM) |
 | `0xFF00..0xFF02` | `CHIP_ID` generation bytes |
