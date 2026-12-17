@@ -131,9 +131,106 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  build-cli:
+    name: Build ms213xtool (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.xz
+            bin: ms213xtool
+          - label: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.xz
+            bin: ms213xtool
+          - label: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            archive: tar.xz
+            bin: ms213xtool
+          - label: macos-x86_64
+            os: macos-15
+            target: x86_64-apple-darwin
+            archive: tar.xz
+            bin: ms213xtool
+          - label: windows-x86_64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            bin: ms213xtool.exe
+          - label: windows-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            archive: zip
+            bin: ms213xtool.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libudev-dev pkg-config xz-utils
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build ms213xtool release binary
+        run: cargo build --release --locked --package ms213xtool --target ${{ matrix.target }}
+
+      - name: Package Unix archive
+        if: matrix.archive == 'tar.xz'
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          LABEL: ${{ matrix.label }}
+          TARGET: ${{ matrix.target }}
+          BIN: ${{ matrix.bin }}
+        run: |
+          pkg="ms213xtool-${TAG}-${LABEL}"
+          mkdir -p "release-cli" "staging/${pkg}"
+          cp "target/${TARGET}/release/${BIN}" "staging/${pkg}/${BIN}"
+          chmod +x "staging/${pkg}/${BIN}"
+          cp COPYING README.md "staging/${pkg}/"
+          if [ -f udev/99-ms213x.rules ] && [[ "$LABEL" == linux-* ]]; then
+            cp udev/99-ms213x.rules "staging/${pkg}/"
+          fi
+          tar -cJf "release-cli/${pkg}.tar.xz" -C staging "${pkg}"
+
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+          LABEL: ${{ matrix.label }}
+          TARGET: ${{ matrix.target }}
+          BIN: ${{ matrix.bin }}
+        run: |
+          $pkg = "ms213xtool-$env:TAG-$env:LABEL"
+          New-Item -ItemType Directory -Force -Path "release-cli", "staging/$pkg" | Out-Null
+          Copy-Item "target/$env:TARGET/release/$env:BIN" "staging/$pkg/$env:BIN"
+          Copy-Item "COPYING", "README.md" "staging/$pkg/"
+          Compress-Archive -Path "staging/$pkg" -DestinationPath "release-cli/$pkg.zip" -Force
+
+      - name: Upload CLI release artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-cli-${{ matrix.label }}
+          path: release-cli/*
+          retention-days: 7
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: [build-firmware]
+    needs: [build-firmware, build-cli]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -145,10 +242,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download firmware release artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: release-firmware
+          pattern: release-*
+          merge-multiple: true
           path: release-assets
 
       - name: Generate SHA256SUMS
@@ -208,12 +306,22 @@ jobs:
           or with `ms213xtool image patch`, or build custom feature combinations from source with
           `meson setup -Dchip=<chip> ...` (see `meson_options.txt`).
 
+          ### Host CLI (`ms213xtool`)
+
+          Prebuilt binaries for Linux, macOS, and Windows (x86_64 and ARM64):
+
+          - `ms213xtool-*-linux-x86_64.tar.xz` (includes `99-ms213x.rules`)
+          - `ms213xtool-*-linux-aarch64.tar.xz` (Raspberry Pi / ARM64 Linux, includes `99-ms213x.rules`)
+          - `ms213xtool-*-macos-arm64.tar.xz` (Apple Silicon)
+          - `ms213xtool-*-macos-x86_64.tar.xz` (Intel Mac)
+          - `ms213xtool-*-windows-x86_64.zip`
+          - `ms213xtool-*-windows-arm64.zip`
+
           ### Other assets
           EOF
             echo ""
             echo "- \`libre213x-${TAG}-firmware.tar.xz\` and \`MANIFEST.json\`"
             echo "- \`SHA256SUMS\` and build provenance attestations"
-            echo "- Build the \`ms213xtool\` host CLI from source with \`cargo\` or \`meson\` (see README.md)"
             if [ -n "$PREV_TAG" ]; then
               echo ""
               echo "**Full Changelog**: https://github.com/${REPO}/compare/${PREV_TAG}...${TAG}"
