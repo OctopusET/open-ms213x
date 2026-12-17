@@ -889,8 +889,8 @@ impl Transport for HidTransport {
 /// (`nusb`) for unclaimed HID-only / ROM interfaces (`345f:0001`, `534d:2130`, `534d:2131`).
 #[derive(Debug)]
 pub enum UnifiedTransport {
-    Hid(HidTransport),
-    Usb(UsbfsTransport),
+    Hid(Box<HidTransport>),
+    Usb(Box<UsbfsTransport>),
 }
 
 impl UnifiedTransport {
@@ -907,8 +907,8 @@ impl UnifiedTransport {
 
     pub fn open_node(node: &DeviceInfo) -> Result<Self, TransportError> {
         match node.transport_kind {
-            TransportKind::Hidraw => Ok(Self::Hid(HidTransport::open_node(node)?)),
-            TransportKind::Usbfs => Ok(Self::Usb(UsbfsTransport::open_node(node)?)),
+            TransportKind::Hidraw => Ok(Self::Hid(Box::new(HidTransport::open_node(node)?))),
+            TransportKind::Usbfs => Ok(Self::Usb(Box::new(UsbfsTransport::open_node(node)?))),
             TransportKind::Mock => Err(TransportError::Hid(
                 "cannot open mock DeviceInfo through hardware UnifiedTransport".into(),
             )),

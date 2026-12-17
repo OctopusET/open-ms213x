@@ -3913,7 +3913,6 @@ mod tests {
 
     #[test]
     fn config_presets_validate_and_hsdaoh_sets_raw_bit_exact_profile() {
-        assert!(!CONFIG_PRESETS.is_empty());
         assert!(config_preset_names_csv().contains("hsdaoh"));
         assert!(find_config_preset("nonexistent").is_none());
 
