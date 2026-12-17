@@ -28,6 +28,7 @@
 	.area CSEG    (CODE)
 	.area CONST   (CODE)
 	.area XINIT   (CODE)
+	.area COLD_RST (CODE)
 	.area BANK0   (CODE)
 	.area BANK0_CONST (CODE)
 	.area BANK1   (CODE)
@@ -122,3 +123,19 @@ _crt_bank0_select::
 
 sdcc_atomic_maybe_rollback::
 	reti
+
+	.area COLD_RST (CODE)
+
+; Placed after XINIT (high HOME >= 0x6000, < 0x7FD0) so SFR 0xFA = 0
+; never remaps the low Mask ROM window over the running PC before SFR 0xFE = 1.
+_crt_cold_reset_handoff::
+	mov	0x00FC,#0x00		; CPU_CLK_SFR = 0 (24 MHz XTAL)
+	nop
+	nop
+	nop
+	nop
+	mov	0x00FA,#0x00		; SFR_FA = 0 (Mask ROM at 0x0000..)
+	mov	0x00FE,#0x01		; SFR_FE = 1 (cold reset into Mask ROM)
+00005$:
+	nop
+	sjmp	00005$

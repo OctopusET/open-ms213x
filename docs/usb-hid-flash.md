@@ -239,11 +239,11 @@ Advertised via `GET_INFO2` (`MS_CAP2_COLD_RESET = 0x01`) and accepted only in V3
 2. Perform a 400 ms USB pull-off (`spin2(200)` twice) with `XBYTE[0xF21E] = 0x58` so host xHCI sees a clean SS disconnect without `error -71`.
 3. Quiesce peripherals surviving `SFR_FE = 0x01`: stop Timer 0/1 (`TR0 = 0`, `TR1 = 0`, `0xF051 = 0`, `0xF054 = 0`), close the SDRAM window (`0xF058 = 0`), disable SDRAM video windows (`0xF581 &= ~0x01`, `0xF58B &= ~0x80`), hold capture (`0xF050 |= 0x01`), and clear `XRAM_REENUM_FLAG = 0`.
 4. Run `spi_init()`, set `P2_2 = 1`, and wait `delay_units(5)` before Mask ROM `0x03` read.
-5. Execute zero-gap Bank 0 handoff: `crt_bank0_select()` (`SFR 0xFF = 0`) -> `CPU_CLK_SFR = 0x00` (24 MHz) -> 4x `NOP()` -> `SFR_FA = 0x00` (Mask ROM remap) -> `SFR_FE = 0x01` (**0 NOPs between `SFR_FA` and `SFR_FE`**) -> infinite `NOP()` loop. Separate HID packets or NOPs between `SFR_FA` and `SFR_FE` risk fetching Mask ROM bytes or ISR vectors under SRAM code.
+5. Execute zero-gap Bank 0 handoff from high `HOME` (`COLD_RST` after `XINIT`, `>= 0x4000` and `< 0x7FD0`, outside the low Mask ROM window): `crt_bank0_select()` (`SFR 0xFF = 0`) -> `CPU_CLK_SFR = 0x00` (24 MHz) -> 4x `NOP()` -> `SFR_FA = 0x00` (Mask ROM remap) -> `SFR_FE = 0x01` (**0 NOPs between `SFR_FA` and `SFR_FE`**) -> infinite `NOP()` loop. Executing `SFR_FA = 0x00` inside low `CSEG` risks remapping Mask ROM under the running PC before `SFR_FE = 0x01` fetches.
 
 #### Non-S V2 Atomic Mask ROM Cold Reset (`0xFC 0x5A 0xA5 0x3C`)
 
-Also advertised via `MS_CAP2_COLD_RESET` in V2 recovery mode. Firmware disconnects DWC3, holds `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) across `0xFFFF = 0x01`, clears `GUSB3PIPECTL0`/`GUSB2PHYCFG0` `SUSPHY` before `DCTL.CSFTRST`, drains 4 bytes from the `SPIM_DATA` RX FIFO, and executes `0xFF13 = 0`, `0xFF12 = 0`, `0xFF11 = 0`, `0xFFFF = 1` (~1.0 s Mask ROM reload, no replug).
+Also advertised via `MS_CAP2_COLD_RESET` in V2 recovery mode. Firmware disconnects DWC3 without writing `0xF21E = 0x58` (which hangs V2 `0xFFFF = 0x01`), holds `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) across `0xFFFF = 0x01`, clears `GUSB3PIPECTL0`/`GUSB2PHYCFG0` `SUSPHY` before `DCTL.CSFTRST`, drains 4 bytes from the `SPIM_DATA` RX FIFO, and executes `0xFF13 = 0`, `0xFF12 = 0`, `0xFF11 = 0`, `0xFFFF = 1` from high `CODE` (`COLD_RST` after `XINIT`, `>= 0x4000`) (~1.2 s Mask ROM reload, no replug).
 
 ## Source Files
 

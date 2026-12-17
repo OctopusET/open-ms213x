@@ -973,7 +973,7 @@ fn test3_fc_hid_only_bulk_and_exit(
             res.model.disconnect_count, res.model.reconnect_count
         )));
     }
-    let exp_f21e: &[u8] = &[0x58, 0x58, 0x58, 0x58];
+    let exp_f21e: &[u8] = if v3 { &[0x58, 0x58, 0x58, 0x58] } else { &[] };
     if res.model.f21e_writes.as_slice() != exp_f21e {
         return Err(EmuError::Assertion(format!(
             "unexpected f21e_writes: {:02X?} (want {exp_f21e:02X?})",
@@ -1438,6 +1438,21 @@ fn test4_cold_reset_gating_and_sequence(
                 "{target} V2 0xFF11=0 must precede 0xFFFF=1"
             )));
         }
+        if !res.model.f21e_writes.is_empty() {
+            return Err(EmuError::Assertion(format!(
+                "{target} V2 must not write 0xF21E before cold reset: {:02X?}",
+                res.model.f21e_writes
+            )));
+        }
+        for &idx in &[idx_ff11, idx_ffff] {
+            let ev = tail[idx];
+            if ev.pc < 0x4000 {
+                return Err(EmuError::Assertion(format!(
+                    "{target} V2 cold-reset handoff {:?} executed inside low Mask ROM window (pc=0x{:04X})",
+                    ev.kind, ev.pc
+                )));
+            }
+        }
 
         if res.cpu.sfr[0xA8] != 0x00 {
             return Err(EmuError::Assertion(format!(
@@ -1583,6 +1598,12 @@ fn test4_cold_reset_gating_and_sequence(
             return Err(EmuError::Assertion(format!(
                 "{target} PIN_MUX[4] cleared during cold-reset event {:?} (pin_mux=0x{:02X})",
                 ev.kind, ev.pin_mux
+            )));
+        }
+        if idx >= idx_fa && ev.pc < 0x4000 {
+            return Err(EmuError::Assertion(format!(
+                "{target} cold-reset handoff {:?} executed inside low Mask ROM window (pc=0x{:04X})",
+                ev.kind, ev.pc
             )));
         }
         if idx >= idx_fc && ev.bank != 0 {

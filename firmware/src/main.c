@@ -91,12 +91,15 @@ static void usb_pulloff_wait(void) MS_NONBANKED
      * disconnect without error -71. */
     spin2(200U);
     spin2(200U);
+#if MS_IS_S_SERIES
     XBYTE[REG_USB_REENUM_F21E] = 0x58U;
+#endif
 }
 
 #if MS_IS_S_SERIES
 extern void crt_bank0_select(void) MS_NONBANKED;
 #endif
+extern void crt_cold_reset_handoff(void) MS_NONBANKED;
 
 static const __code struct reg8_op cold_quiesce_seq[] = {
     REG8_W(REG_TIMER0_EN, 0x00U),
@@ -137,29 +140,15 @@ static void chip_cold_reset(void) MS_NONBANKED
     delay_units(5U);
 
 #if MS_IS_S_SERIES
-    /* Zero-gap atomic Mask ROM handoff from HOME (Bank 0) at 24 MHz XTAL. */
+    /* Zero-gap atomic Mask ROM handoff from high HOME (COLD_RST >= 0x6000)
+     * so SFR_FA = 0 never remaps Mask ROM over the running PC before SFR_FE = 1. */
     crt_bank0_select();
-    CPU_CLK_SFR = 0x00U;
-    NOP();
-    NOP();
-    NOP();
-    NOP();
-    SFR_FA = 0x00U;
-    SFR_FE = 0x01U;
+    crt_cold_reset_handoff();
 #else
     /* Hold DWC3 + USB PHY in hardware reset (matching POR 0xF00B[1:0]==0) across
      * V2 0xFFFF=1 MCU reset and next boot's board_init_usb_pll() PLL1 re-lock. */
     XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0x03U;
-    XBYTE[REG_V2_CPU_CLK_SEL] = 0x00U;
-    NOP();
-    NOP();
-    NOP();
-    NOP();
-    XBYTE[REG_V2_RST_CTL] = 0x00U;
-    XBYTE[REG_V2_BOOT_REMAP] = 0x00U;
-    NOP();
-    NOP();
-    XBYTE[REG_V2_MCU_RESET] = 0x01U;
+    crt_cold_reset_handoff();
 #endif
     for (;;) {
         NOP();

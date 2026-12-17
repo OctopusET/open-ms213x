@@ -379,7 +379,7 @@ fn scan_instructions(
 
     let mut exec_areas = vec![
         "GSINIT0", "GSINIT1", "GSINIT2", "GSINIT3", "GSINIT4", "GSINIT5", "GSINIT", "GSFINAL",
-        "CSEG",
+        "CSEG", "COLD_RST",
     ];
     if v3 {
         exec_areas.push("BANK0");
@@ -570,7 +570,7 @@ fn check_isr_oseg_and_calls(
                 let area_name = area_tok.split('(').next().unwrap_or(area_tok);
                 in_oseg = area_name == "OSEG";
                 cur_area = match area_name {
-                    "CSEG" | "HOME" | "BANK0" | "BANK1" => Some(area_name),
+                    "CSEG" | "HOME" | "COLD_RST" | "BANK0" | "BANK1" => Some(area_name),
                     _ => None,
                 };
                 cur_fn = None;
@@ -616,7 +616,7 @@ fn check_isr_oseg_and_calls(
                 if let Some(after) = line.strip_prefix(".area") {
                     let area_tok = after.split_whitespace().next().unwrap_or("");
                     let area_name = area_tok.split('(').next().unwrap_or(area_tok);
-                    in_code = matches!(area_name, "CSEG" | "HOME" | "BANK0" | "BANK1");
+                    in_code = matches!(area_name, "CSEG" | "HOME" | "COLD_RST" | "BANK0" | "BANK1");
                     cur_fn = None;
                     continue;
                 }
@@ -1271,7 +1271,7 @@ fn run_v3(
     let mut home_end = 0u32;
     for area_name in [
         "HOME", "GSINIT0", "GSINIT1", "GSINIT2", "GSINIT3", "GSINIT4", "GSINIT5", "GSINIT",
-        "GSFINAL", "CSEG", "CONST", "XINIT",
+        "GSFINAL", "CSEG", "CONST", "XINIT", "COLD_RST",
     ] {
         if let Some(&(lo, ln)) = areas.get(area_name) {
             let end = lo + ln;
