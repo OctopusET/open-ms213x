@@ -5274,7 +5274,7 @@ struct NvsCtx<'a> {
     nvs_pending_addr: usize,
 }
 
-impl<'a> NvsCtx<'a> {
+impl NvsCtx<'_> {
     fn sec0(&self) -> usize {
         if self.v3 { V3_NVS_SEC0 } else { V2_NVS_SEC0 }
     }

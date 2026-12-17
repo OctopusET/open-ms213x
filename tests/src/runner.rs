@@ -1190,7 +1190,7 @@ struct TraceBus<'a> {
     movc_sites: BTreeMap<(String, String), (usize, u16)>,
 }
 
-impl<'a> TraceBus<'a> {
+impl TraceBus<'_> {
     fn lin_pc(&self, cpu: &C51, pc: u16) -> usize {
         let p = usize::from(pc);
         if p < 0x8000 || !self.banked || (self.dlo <= p && p < self.dhi) {
