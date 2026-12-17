@@ -1569,7 +1569,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     '<a href="patch.html">Firmware Patcher</a>',
     'Firmware Releases</a>',
     'Documentation</a>',
-    'Source Code (GitHub)</a>',
+    'Source Code</a>',
   ]) {
     assert.ok(indexHtml.includes(linkText), `index.html missing link ${linkText}`);
   }
@@ -1649,7 +1649,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     assert.ok(html.includes(boldLabel), `${name} missing current-page bold nav ${boldLabel}`);
     assert.ok(html.includes('href="index.html">Home</a>'), `${name} missing Home nav link`);
     assert.ok(html.includes('releases">Releases</a>'), `${name} missing Releases nav link`);
-    assert.ok(html.includes('libre213x">GitHub</a>'), `${name} missing GitHub nav link`);
+    assert.ok(html.includes('libre213x">Source Code</a>'), `${name} missing Source Code nav link`);
   }
 
   // No browser brand names or user-facing "WebHID" strings in UI JS files
