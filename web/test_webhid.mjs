@@ -1574,8 +1574,8 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     assert.ok(indexHtml.includes(linkText), `index.html missing link ${linkText}`);
   }
   const featuresIdx = indexHtml.indexOf('<h2>Features</h2>');
-  const fossIdx = indexHtml.indexOf('<li>Free and Open source Firmware!</li>');
-  assert.ok(featuresIdx > 0 && fossIdx > featuresIdx, 'index.html must put Free and Open source Firmware! first under Features');
+  const fossIdx = indexHtml.indexOf('<li>Free and Open Source Firmware!</li>');
+  assert.ok(featuresIdx > 0 && fossIdx > featuresIdx, 'index.html must put Free and Open Source Firmware! first under Features');
   assert.ok(
     indexHtml.includes('<li>Live runtime control from the browser or CLI (EDID, audio mixer, OSD, test patterns)</li>'),
     'index.html missing updated live runtime control feature bullet'
