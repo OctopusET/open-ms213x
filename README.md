@@ -120,4 +120,4 @@ Run `ms213xtool --help` or `ms213xtool <cmd> --help` for all commands and option
 
 ## License
 
-GPL-2.0-only ([LICENSE](LICENSE)).
+GPL-2.0-only ([COPYING](COPYING)).

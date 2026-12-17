@@ -57,7 +57,7 @@ jobs:
           mkdir -p release-fw "staging/libre213x-${TAG}-firmware"
           cp build/artifacts/*.bin release-fw/
           cp build/artifacts/*.bin "staging/libre213x-${TAG}-firmware/"
-          cp LICENSE "staging/libre213x-${TAG}-firmware/"
+          cp COPYING "staging/libre213x-${TAG}-firmware/"
 
           python3 - "$TAG" "$COMMIT" <<'PY'
           import hashlib
