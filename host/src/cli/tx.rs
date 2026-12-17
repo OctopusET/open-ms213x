@@ -599,7 +599,7 @@ mod tests {
             TxCommand::Blank {
                 color: Some("#112233".into()),
                 scope: None,
-                cap_pattern: Some("checker".into()),
+                cap_pattern: Some("grid".into()),
                 mute_audio: true,
                 no_mute_audio: false,
                 gcp_avmute: true,
@@ -613,8 +613,8 @@ mod tests {
         assert!(st.tx_blank_en);
         assert!(st.cap_blank_en);
         assert_eq!(st.blank_rgb, [0x11, 0x22, 0x33]);
-        assert_eq!(st.cap_pattern, 0x07);
-        assert_eq!(st.cap_pattern_name, "checker");
+        assert_eq!(st.cap_pattern, 0x05);
+        assert_eq!(st.cap_pattern_name, "grid");
         assert!(st.blank_mute_aud);
         assert!(st.blank_gcp_avmute);
         assert!(!st.p21_btn_en);
@@ -792,7 +792,7 @@ mod tests {
         let st30s = dev30s.read_tx_ctrl().unwrap();
         assert!(st30s.cap_blank_en);
         assert!(!st30s.tx_blank_en);
-        assert_eq!(st30s.cap_pattern, 0x00);
+        assert_eq!(st30s.cap_pattern, 0x08);
         assert!(st30s.partial_privacy_warning(false).is_none());
 
         assert!(

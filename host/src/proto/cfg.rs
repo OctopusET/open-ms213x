@@ -3295,25 +3295,26 @@ impl TxParam {
 }
 
 /// Human-readable name for a hardware capture privacy test pattern index (`0x00..=0x11`).
+/// Indices verified against live MS2131S `0xFCBA` output.
 pub fn cap_pattern_name(hw_pat: u8) -> &'static str {
     match hw_pat {
-        0x00 => "colorbar",
+        0x00 => "black0",
         0x01 => "blue",
         0x02 => "green",
         0x03 => "red",
-        0x04 => "bars4",
-        0x05 => "bars5",
-        0x06 => "grid",
-        0x07 => "checker",
-        0x08 => "pattern8",
-        0x09 => "pattern9",
-        0x0A => "pattern10",
-        0x0B => "pattern11",
-        0x0C => "pattern12",
-        0x0D => "pattern13",
-        0x0E => "pattern14",
-        0x0F => "pattern15",
-        0x10 => "pattern16",
+        0x04 => "white",
+        0x05 => "grid",
+        0x06 => "hgrad",
+        0x07 => "vgrad",
+        0x08 => "colorbar",
+        0x09 => "hramp",
+        0x0A => "vramp",
+        0x0B => "graybars",
+        0x0C => "rgbw",
+        0x0D => "stripes",
+        0x0E => "redramp",
+        0x0F => "greenramp",
+        0x10 => "blueramp",
         0x11 => "black",
         _ => "unknown",
     }
@@ -3324,14 +3325,23 @@ pub fn parse_cap_pattern(raw: &str) -> Result<u8, String> {
     let s = raw.trim().to_ascii_lowercase().replace('-', "_");
     match s.as_str() {
         "black" | "solid_black" => return Ok(TX_CAP_PAT_BLACK_HW),
-        "colorbar" | "colorbars" | "bars" => return Ok(0x00),
+        "black0" => return Ok(0x00),
         "blue" => return Ok(0x01),
         "green" => return Ok(0x02),
         "red" => return Ok(0x03),
-        "bars4" | "hbars" => return Ok(0x04),
-        "bars5" | "vbars" => return Ok(0x05),
-        "grid" => return Ok(0x06),
-        "checker" | "checkerboard" => return Ok(0x07),
+        "white" => return Ok(0x04),
+        "grid" | "crosshatch" => return Ok(0x05),
+        "hgrad" => return Ok(0x06),
+        "vgrad" => return Ok(0x07),
+        "colorbar" | "colorbars" | "bars" => return Ok(0x08),
+        "hramp" => return Ok(0x09),
+        "vramp" => return Ok(0x0A),
+        "graybars" | "greybars" => return Ok(0x0B),
+        "rgbw" | "rgbw_ramp" => return Ok(0x0C),
+        "stripes" | "vstripes" => return Ok(0x0D),
+        "redramp" => return Ok(0x0E),
+        "greenramp" => return Ok(0x0F),
+        "blueramp" => return Ok(0x10),
         _ => {}
     }
     let val = if let Some(rest) = s.strip_prefix("pattern") {
@@ -3343,7 +3353,7 @@ pub fn parse_cap_pattern(raw: &str) -> Result<u8, String> {
     }
     .map_err(|_| {
         format!(
-            "invalid capture pattern '{raw}' (valid: black, colorbar, blue, green, red, bars4, bars5, grid, checker, or 0..=17 / 0x00..=0x11)"
+            "invalid capture pattern '{raw}' (valid: black, blue, green, red, white, grid, hgrad, vgrad, colorbar, hramp, vramp, graybars, rgbw, stripes, redramp, greenramp, blueramp, or 0..=17 / 0x00..=0x11)"
         )
     })?;
     if val > TX_CAP_PAT_MAX {
@@ -4828,13 +4838,15 @@ mod tests {
         assert_eq!(c2.labels(), vec!["cold_reset", "tx_ctrl"]);
 
         assert_eq!(parse_cap_pattern("black").unwrap(), TX_CAP_PAT_BLACK_HW);
-        assert_eq!(parse_cap_pattern("colorbar").unwrap(), 0x00);
-        assert_eq!(parse_cap_pattern("checker").unwrap(), 0x07);
+        assert_eq!(parse_cap_pattern("colorbar").unwrap(), 0x08);
+        assert_eq!(parse_cap_pattern("grid").unwrap(), 0x05);
+        assert_eq!(parse_cap_pattern("rgbw").unwrap(), 0x0C);
         assert_eq!(parse_cap_pattern("0x11").unwrap(), 0x11);
         assert_eq!(parse_cap_pattern("17").unwrap(), 0x11);
         assert!(parse_cap_pattern("18").is_err());
         assert_eq!(cap_pattern_name(0x11), "black");
-        assert_eq!(cap_pattern_name(0x00), "colorbar");
+        assert_eq!(cap_pattern_name(0x08), "colorbar");
+        assert_eq!(cap_pattern_name(0x05), "grid");
 
         assert_eq!(parse_rgb_color("black").unwrap(), [0, 0, 0]);
         assert_eq!(parse_rgb_color("blue").unwrap(), [0, 0, 255]);

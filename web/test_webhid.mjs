@@ -3314,7 +3314,7 @@ test('txCtrl (0xA0 0x0C): atomic blank scopes, cap_pattern, NVS txSaved, guards,
   assert.equal(getPrivacyScope(st0, true), 'off');
   assert.equal(getPartialPrivacyWarning(st0, true), null);
 
-  await devS.setTxParam(TxParam.CAP_PATTERN, 0x00); // colorbar
+  await devS.setTxParam(TxParam.CAP_PATTERN, 0x08); // colorbar
   await devS.setTxParam(TxParam.AUD_SRC, 1); // mic
   await devS.setTxParam(TxParam.AUD_VOL, 12); // -6.0 dB
   const both = await devS.setTxBlank({
@@ -3327,7 +3327,7 @@ test('txCtrl (0xA0 0x0C): atomic blank scopes, cap_pattern, NVS txSaved, guards,
   assert.equal(both.txBlankEn, true);
   assert.equal(both.capBlankEn, true);
   assert.deepEqual(both.blankRgb, [0x10, 0x20, 0x30]);
-  assert.equal(both.capPattern, 0x00);
+  assert.equal(both.capPattern, 0x08);
   assert.equal(both.capPatternName, 'colorbar');
   assert.equal(both.audSrcName, 'mic');
   assert.equal(both.audVolDb, -6.0);
