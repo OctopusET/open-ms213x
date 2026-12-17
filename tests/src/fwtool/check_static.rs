@@ -387,10 +387,10 @@ fn scan_instructions(
     }
 
     for area in exec_areas {
-        if let Some(&(start, length)) = areas.get(area)
-            && length > 0
-        {
-            ranges.push((start as usize, (start + length) as usize));
+        if let Some(&(start, length)) = areas.get(area) {
+            if length > 0 {
+                ranges.push((start as usize, (start + length) as usize));
+            }
         }
     }
 
@@ -593,13 +593,13 @@ fn check_isr_oseg_and_calls(
                 cur_fn = Some(name);
                 continue;
             }
-            if let Some(ref f) = cur_fn
-                && let Some(callee) = parse_call_target(line)
-            {
-                fn_calls
-                    .entry(f.clone())
-                    .or_default()
-                    .insert(callee.to_string());
+            if let Some(ref f) = cur_fn {
+                if let Some(callee) = parse_call_target(line) {
+                    fn_calls
+                        .entry(f.clone())
+                        .or_default()
+                        .insert(callee.to_string());
+                }
             }
         }
     }
@@ -667,10 +667,10 @@ fn check_isr_oseg_and_calls(
                 "ISR {simple_isr} must make 0 calls, found {calls:?}"
             )));
         }
-        if let Some(refs) = fn_oseg_refs.get(simple_isr)
-            && !refs.is_empty()
-        {
-            return Err(check_err(format!("ISR {simple_isr} uses OSEG: {refs:?}")));
+        if let Some(refs) = fn_oseg_refs.get(simple_isr) {
+            if !refs.is_empty() {
+                return Err(check_err(format!("ISR {simple_isr} uses OSEG: {refs:?}")));
+            }
         }
         if v3 && syms.get(simple_isr).copied().unwrap_or(0xFFFF) >= 0x8000 {
             return Err(check_err(format!(
@@ -696,27 +696,27 @@ fn check_isr_oseg_and_calls(
                 "forbidden NVS/4K flash function '{fn_name}' reachable from _usb_isr"
             )));
         }
-        if let Some(refs) = fn_oseg_refs.get(&fn_name)
-            && !refs.is_empty()
-        {
-            return Err(check_err(format!(
-                "OSEG symbol(s) {refs:?} used by '{fn_name}' reachable from _usb_isr"
-            )));
-        }
-        if v3 {
-            if let Some(area) = fn_area.get(&fn_name)
-                && matches!(area.as_str(), "BANK0" | "BANK1")
-            {
+        if let Some(refs) = fn_oseg_refs.get(&fn_name) {
+            if !refs.is_empty() {
                 return Err(check_err(format!(
-                    "banked function '{fn_name}' ({area}) reachable from _usb_isr"
+                    "OSEG symbol(s) {refs:?} used by '{fn_name}' reachable from _usb_isr"
                 )));
             }
-            if let Some(&addr) = syms.get(&fn_name)
-                && addr >= 0x8000
-            {
-                return Err(check_err(format!(
-                    "function '{fn_name}' at 0x{addr:X} reachable from _usb_isr is not in HOME"
-                )));
+        }
+        if v3 {
+            if let Some(area) = fn_area.get(&fn_name) {
+                if matches!(area.as_str(), "BANK0" | "BANK1") {
+                    return Err(check_err(format!(
+                        "banked function '{fn_name}' ({area}) reachable from _usb_isr"
+                    )));
+                }
+            }
+            if let Some(&addr) = syms.get(&fn_name) {
+                if addr >= 0x8000 {
+                    return Err(check_err(format!(
+                        "function '{fn_name}' at 0x{addr:X} reachable from _usb_isr is not in HOME"
+                    )));
+                }
             }
         }
         if let Some(callees) = fn_calls.get(&fn_name) {
@@ -776,13 +776,14 @@ fn check_free_stack(
             "free stack {free_stack} B (< {min_free_stack} B), __start__stack=0x{stack_start:02X}"
         )));
     }
-    if let Some(mem) = mem_text
-        && let Some(mem_avail) = parse_mem_free_stack(mem)
-        && mem_avail < min_free_stack
-    {
-        return Err(check_err(format!(
-            ".mem reports only {mem_avail} B stack available (< {min_free_stack} B)"
-        )));
+    if let Some(mem) = mem_text {
+        if let Some(mem_avail) = parse_mem_free_stack(mem) {
+            if mem_avail < min_free_stack {
+                return Err(check_err(format!(
+                    ".mem reports only {mem_avail} B stack available (< {min_free_stack} B)"
+                )));
+            }
+        }
     }
     Ok((stack_start, free_stack))
 }
@@ -814,24 +815,24 @@ fn has_sp_frame_op(code_part: &str) -> bool {
         if matches!(tok, "inc" | "dec") && tokens.get(idx + 1).copied() == Some("sp") {
             return true;
         }
-        if matches!(tok, "mov" | "add" | "xch")
-            && let Some(rest) = tokens.get(idx + 1..)
-        {
-            let joined: String = rest
-                .concat()
-                .chars()
-                .filter(|c| !c.is_ascii_whitespace())
-                .collect();
-            if joined.starts_with("a,sp")
-                && joined.as_bytes().get(4).is_none_or(|&b| !is_ident_char(b))
-            {
-                return true;
-            }
-            if tok == "mov"
-                && joined.starts_with("sp,a")
-                && joined.as_bytes().get(4).is_none_or(|&b| !is_ident_char(b))
-            {
-                return true;
+        if matches!(tok, "mov" | "add" | "xch") {
+            if let Some(rest) = tokens.get(idx + 1..) {
+                let joined: String = rest
+                    .concat()
+                    .chars()
+                    .filter(|c| !c.is_ascii_whitespace())
+                    .collect();
+                if joined.starts_with("a,sp")
+                    && joined.as_bytes().get(4).is_none_or(|&b| !is_ident_char(b))
+                {
+                    return true;
+                }
+                if tok == "mov"
+                    && joined.starts_with("sp,a")
+                    && joined.as_bytes().get(4).is_none_or(|&b| !is_ident_char(b))
+                {
+                    return true;
+                }
             }
         }
     }

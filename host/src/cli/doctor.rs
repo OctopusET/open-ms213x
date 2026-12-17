@@ -282,12 +282,12 @@ fn find_usb_dev_dir(
     busnum: Option<u8>,
     devnum: Option<u8>,
 ) -> Option<(String, PathBuf)> {
-    if let Some(port) = usb_port
-        && !port.is_empty()
-    {
-        let candidate = sysfs_usb_devices.join(port);
-        if candidate.is_dir() {
-            return Some((port.to_string(), candidate));
+    if let Some(port) = usb_port {
+        if !port.is_empty() {
+            let candidate = sysfs_usb_devices.join(port);
+            if candidate.is_dir() {
+                return Some((port.to_string(), candidate));
+            }
         }
     }
 
@@ -361,12 +361,13 @@ pub fn read_sysfs_usb_details_from(
                         for centry in c_entries.flatten() {
                             let cname = centry.file_name().to_string_lossy().into_owned();
                             let prefix = format!("pcmC{card_num}D");
-                            if let Some(rest) = cname.strip_prefix(&prefix)
-                                && let Some(dev_str) = rest.strip_suffix('c')
-                                && let Ok(dev_num) = dev_str.parse::<u32>()
-                            {
-                                alsa_devices.push(format!("hw:{card_num},{dev_num}"));
-                                found_capture = true;
+                            if let Some(rest) = cname.strip_prefix(&prefix) {
+                                if let Some(dev_str) = rest.strip_suffix('c') {
+                                    if let Ok(dev_num) = dev_str.parse::<u32>() {
+                                        alsa_devices.push(format!("hw:{card_num},{dev_num}"));
+                                        found_capture = true;
+                                    }
+                                }
                             }
                         }
                     }

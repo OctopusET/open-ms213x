@@ -4,7 +4,7 @@
 name = "libre213x-tests"
 version = "0.6.2"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 license = "GPL-2.0-only"
 repository = "https://github.com/libre213x/libre213x"
 publish = false

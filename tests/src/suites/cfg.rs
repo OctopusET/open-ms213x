@@ -294,13 +294,14 @@ fn check_cfg_apply_ea0_static(map_path: &Path) -> Result<usize, EmuError> {
         if line.starts_with('.') {
             continue;
         }
-        if let Some(lbl) = line.strip_suffix(':')
-            && !lbl.is_empty()
-            && lbl
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
-        {
-            continue;
+        if let Some(lbl) = line.strip_suffix(':') {
+            if !lbl.is_empty()
+                && lbl
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+            {
+                continue;
+            }
         }
         let mut parts = line.split_whitespace();
         let op = parts.next().unwrap_or("");

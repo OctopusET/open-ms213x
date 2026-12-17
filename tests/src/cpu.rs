@@ -252,10 +252,10 @@ impl C51 {
         if a == 0xD0 {
             self.parity();
         }
-        if !is_std_sfr(a)
-            && let Some(v) = bus.sfr_read(self, a)
-        {
-            return v;
+        if !is_std_sfr(a) {
+            if let Some(v) = bus.sfr_read(self, a) {
+                return v;
+            }
         }
         self.sfr[usize::from(a)]
     }

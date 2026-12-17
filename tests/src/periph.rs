@@ -1830,25 +1830,23 @@ impl ChipModel {
         let len = self.spi_cmd.len();
         self.spi_ops.push((op, len));
 
-        if let Some((cut_op, nth)) = self.power_cut_on_spi_op
-            && op == cut_op
-            && nth > 0
-            && !self.power_cut_triggered
-        {
-            let active_op = match op {
-                0x02 => len >= 5 && self.wel,
-                0x20 | 0x52 | 0xD8 => {
-                    len == 4 && self.wel && !self.disabled_erase_ops.contains(&op)
-                }
-                0xC7 | 0x60 => len == 1 && self.wel && !self.disabled_erase_ops.contains(&op),
-                _ => true,
-            };
-            if active_op {
-                self.power_cut_op_hits += 1;
-                if self.power_cut_op_hits == nth {
-                    self.apply_power_cut_corruption(op);
-                    self.power_cut_triggered = true;
-                    return;
+        if let Some((cut_op, nth)) = self.power_cut_on_spi_op {
+            if op == cut_op && nth > 0 && !self.power_cut_triggered {
+                let active_op = match op {
+                    0x02 => len >= 5 && self.wel,
+                    0x20 | 0x52 | 0xD8 => {
+                        len == 4 && self.wel && !self.disabled_erase_ops.contains(&op)
+                    }
+                    0xC7 | 0x60 => len == 1 && self.wel && !self.disabled_erase_ops.contains(&op),
+                    _ => true,
+                };
+                if active_op {
+                    self.power_cut_op_hits += 1;
+                    if self.power_cut_op_hits == nth {
+                        self.apply_power_cut_corruption(op);
+                        self.power_cut_triggered = true;
+                        return;
+                    }
                 }
             }
         }
@@ -1974,26 +1972,24 @@ impl ChipModel {
             if self.cfg.ep9_poison_ec00 && ad == 0xC89C && (val & 0x400) != 0 && (val & 0xF) == 6 {
                 self.ep9_buf_on_start.push(self.bm[0xEC00..0xEC40].to_vec());
             }
-            if !self.aborted_once
-                && ad == 0xC81C
-                && (val & 0x400) != 0
-                && (val & 0xF) == 6
-                && let Some(ref step_name) = self.cfg.mid_data_reset_step
-                && self.cur.as_ref().is_some_and(|c| c.name == *step_name)
-            {
-                self.aborted_once = true;
-                self.rega_write_model3(cpu, ad, val);
-                self.finish_transfer(cpu, StepOutcome::Note("ABORTED_BY_RST".into()));
-                self.pending_nrdy = false;
-                self.setup_trb = None;
-                self.ep7_xfer_active = false;
-                self.ep7_nrdy_pending = false;
-                self.ep7_wedged = false;
-                self.push_events(vec![0x101]);
-                self.push_events(vec![0x201]);
-                self.next_at = Some(cpu.icount + self.cfg.gap);
-                self.recompute_fast_until();
-                return;
+            if !self.aborted_once && ad == 0xC81C && (val & 0x400) != 0 && (val & 0xF) == 6 {
+                if let Some(ref step_name) = self.cfg.mid_data_reset_step {
+                    if self.cur.as_ref().is_some_and(|c| c.name == *step_name) {
+                        self.aborted_once = true;
+                        self.rega_write_model3(cpu, ad, val);
+                        self.finish_transfer(cpu, StepOutcome::Note("ABORTED_BY_RST".into()));
+                        self.pending_nrdy = false;
+                        self.setup_trb = None;
+                        self.ep7_xfer_active = false;
+                        self.ep7_nrdy_pending = false;
+                        self.ep7_wedged = false;
+                        self.push_events(vec![0x101]);
+                        self.push_events(vec![0x201]);
+                        self.next_at = Some(cpu.icount + self.cfg.gap);
+                        self.recompute_fast_until();
+                        return;
+                    }
+                }
             }
 
             if self.cfg.writable_flash {
@@ -2328,10 +2324,10 @@ impl ChipModel {
                         }
                     }
                     self.next_at = Some(cpu.icount + self.cfg.gap);
-                } else if cmd == 4
-                    && let Some(cur) = self.cur.as_mut()
-                {
-                    cur.stalled = true;
+                } else if cmd == 4 {
+                    if let Some(cur) = self.cur.as_mut() {
+                        cur.stalled = true;
+                    }
                 }
             } else if ad == 0xC400 && self.cfg.ring_restart {
                 self.wpos = 0;
@@ -2442,11 +2438,10 @@ impl ChipModel {
                 if !cpu.insvc.is_empty() && cpu.pc >= 0x8000 {
                     self.osd_isr_banked_hits += 1;
                 }
-                if let Some(sh) = self.osd_bank_shadow_addr
-                    && cpu.pc >= 0x8000
-                    && cpu.bank != cpu.ram[usize::from(sh)]
-                {
-                    self.osd_bank_mismatches += 1;
+                if let Some(sh) = self.osd_bank_shadow_addr {
+                    if cpu.pc >= 0x8000 && cpu.bank != cpu.ram[usize::from(sh)] {
+                        self.osd_bank_mismatches += 1;
+                    }
                 }
                 if (cpu.sfr[0xA8] & 0x80) != 0 {
                     self.osd_cur_ea0 = 0;
@@ -2458,48 +2453,48 @@ impl ChipModel {
                 }
             }
 
-            if self.started
-                && let Some(ref mut rng) = self.rand_irq_rng
-            {
-                let in_tramp = self
-                    .cfg
-                    .trampoline_ranges
-                    .iter()
-                    .any(|&(lo, hi)| cpu.pc >= lo && cpu.pc < hi);
-                if in_tramp && cpu.insvc.is_empty() && (cpu.sfr[0xA8] & 0x80) != 0 {
-                    let vec = rng.choice3();
-                    match vec {
-                        0 if (cpu.sfr[0xA8] & 0x02) != 0 => {
-                            cpu.sfr[0x88] |= 0x20;
-                            self.rand_irq_counts[0] += 1;
+            if self.started {
+                if let Some(ref mut rng) = self.rand_irq_rng {
+                    let in_tramp = self
+                        .cfg
+                        .trampoline_ranges
+                        .iter()
+                        .any(|&(lo, hi)| cpu.pc >= lo && cpu.pc < hi);
+                    if in_tramp && cpu.insvc.is_empty() && (cpu.sfr[0xA8] & 0x80) != 0 {
+                        let vec = rng.choice3();
+                        match vec {
+                            0 if (cpu.sfr[0xA8] & 0x02) != 0 => {
+                                cpu.sfr[0x88] |= 0x20;
+                                self.rand_irq_counts[0] += 1;
+                            }
+                            1 if (cpu.sfr[0xA8] & 0x04) != 0 => {
+                                cpu.sfr[0x88] |= 0x08;
+                                self.rand_irq_counts[1] += 1;
+                            }
+                            2 if (cpu.sfr[0xA8] & 0x08) != 0 => {
+                                cpu.sfr[0x88] |= 0x80;
+                                self.rand_irq_counts[2] += 1;
+                            }
+                            _ => {}
                         }
-                        1 if (cpu.sfr[0xA8] & 0x04) != 0 => {
-                            cpu.sfr[0x88] |= 0x08;
-                            self.rand_irq_counts[1] += 1;
+                    } else if cpu.icount >= self.rand_irq_next {
+                        self.rand_irq_next = cpu.icount + rng.range_u64(190, 590);
+                        let vec = rng.choice3();
+                        match vec {
+                            0 if (cpu.sfr[0xA8] & 0x02) != 0 => {
+                                cpu.sfr[0x88] |= 0x20;
+                                self.rand_irq_counts[0] += 1;
+                            }
+                            1 if (cpu.sfr[0xA8] & 0x04) != 0 => {
+                                cpu.sfr[0x88] |= 0x08;
+                                self.rand_irq_counts[1] += 1;
+                            }
+                            2 if (cpu.sfr[0xA8] & 0x08) != 0 => {
+                                cpu.sfr[0x88] |= 0x80;
+                                self.rand_irq_counts[2] += 1;
+                            }
+                            _ => {}
                         }
-                        2 if (cpu.sfr[0xA8] & 0x08) != 0 => {
-                            cpu.sfr[0x88] |= 0x80;
-                            self.rand_irq_counts[2] += 1;
-                        }
-                        _ => {}
-                    }
-                } else if cpu.icount >= self.rand_irq_next {
-                    self.rand_irq_next = cpu.icount + rng.range_u64(190, 590);
-                    let vec = rng.choice3();
-                    match vec {
-                        0 if (cpu.sfr[0xA8] & 0x02) != 0 => {
-                            cpu.sfr[0x88] |= 0x20;
-                            self.rand_irq_counts[0] += 1;
-                        }
-                        1 if (cpu.sfr[0xA8] & 0x04) != 0 => {
-                            cpu.sfr[0x88] |= 0x08;
-                            self.rand_irq_counts[1] += 1;
-                        }
-                        2 if (cpu.sfr[0xA8] & 0x08) != 0 => {
-                            cpu.sfr[0x88] |= 0x80;
-                            self.rand_irq_counts[2] += 1;
-                        }
-                        _ => {}
                     }
                 }
             }
@@ -2525,13 +2520,13 @@ impl ChipModel {
                 }
             }
 
-            if let Some(at) = self.glitch_switch_at
-                && cpu.icount >= at
-            {
-                let target = self.glitch_target_mode.take().unwrap();
-                let sticky = self.scdc_sticky_err;
-                self.glitch_switch_at = None;
-                self.inject_hdmi_mode(cpu, &target, false, sticky);
+            if let Some(at) = self.glitch_switch_at {
+                if cpu.icount >= at {
+                    let target = self.glitch_target_mode.take().unwrap();
+                    let sticky = self.scdc_sticky_err;
+                    self.glitch_switch_at = None;
+                    self.inject_hdmi_mode(cpu, &target, false, sticky);
+                }
             }
 
             if let Some(target_reconn) = self.wait_reenum_target {
@@ -2584,34 +2579,33 @@ impl ChipModel {
                     self.recompute_fast_until();
                     return;
                 }
-                if self.cur.is_none()
-                    && self.evq.is_empty()
-                    && !self.pending_nrdy
-                    && let Some(t) = self.setup_trb
-                    && self.pc_matches_preempt(cpu, kind)
-                {
-                    let pt = self.preempt_target.take().unwrap();
-                    self.setup_trb = None;
-                    self.idle = false;
-                    let bpl = (get_le32(&*self.bm, t) & 0xFFFF) as usize;
-                    self.trb_done(t, 0);
-                    self.bm[bpl..bpl + 8].copy_from_slice(&pt.setup);
-                    let wlen = u16::from_le_bytes([pt.setup[6], pt.setup[7]]);
-                    self.cur = Some(ActiveTransfer {
-                        name: pt.label.clone(),
-                        setup: pt.setup,
-                        out_data: pt.out_data,
-                        res: StepOutcome::Ok,
-                        stalled: false,
-                    });
-                    self.preempt_hits.push((pt.label, cpu.pc, cpu.icount));
-                    self.deliver_events_now(cpu, &[0x40], 2_000);
-                    if wlen == 0 {
-                        self.push_events(vec![0x20C2]);
+                if self.cur.is_none() && self.evq.is_empty() && !self.pending_nrdy {
+                    if let Some(t) = self.setup_trb {
+                        if self.pc_matches_preempt(cpu, kind) {
+                            let pt = self.preempt_target.take().unwrap();
+                            self.setup_trb = None;
+                            self.idle = false;
+                            let bpl = (get_le32(&*self.bm, t) & 0xFFFF) as usize;
+                            self.trb_done(t, 0);
+                            self.bm[bpl..bpl + 8].copy_from_slice(&pt.setup);
+                            let wlen = u16::from_le_bytes([pt.setup[6], pt.setup[7]]);
+                            self.cur = Some(ActiveTransfer {
+                                name: pt.label.clone(),
+                                setup: pt.setup,
+                                out_data: pt.out_data,
+                                res: StepOutcome::Ok,
+                                stalled: false,
+                            });
+                            self.preempt_hits.push((pt.label, cpu.pc, cpu.icount));
+                            self.deliver_events_now(cpu, &[0x40], 2_000);
+                            if wlen == 0 {
+                                self.push_events(vec![0x20C2]);
+                            }
+                            cpu.sfr[0x88] |= 0x02;
+                            self.recompute_fast_until();
+                            return;
+                        }
                     }
-                    cpu.sfr[0x88] |= 0x02;
-                    self.recompute_fast_until();
-                    return;
                 }
                 return;
             }
@@ -3178,15 +3172,17 @@ impl ChipModel {
         let is_s = self.cfg.is_s_series;
         let mut handled = false;
 
-        if is_full
-            && let Some((pc_lo, pc_hi, x_lo, x_hi)) = self.cfg.oob_watch
-            && !(is_s && addr == 0xF120 && (val & 0x03) == 0x03)
-            && pc >= pc_lo
-            && pc < pc_hi
-            && addr >= x_lo
-            && addr < x_hi
-        {
-            self.oob_hits.push((cpu.icount, pc, addr, val));
+        if is_full {
+            if let Some((pc_lo, pc_hi, x_lo, x_hi)) = self.cfg.oob_watch {
+                if !(is_s && addr == 0xF120 && (val & 0x03) == 0x03)
+                    && pc >= pc_lo
+                    && pc < pc_hi
+                    && addr >= x_lo
+                    && addr < x_hi
+                {
+                    self.oob_hits.push((cpu.icount, pc, addr, val));
+                }
+            }
         }
 
         match page {
@@ -3493,14 +3489,13 @@ impl ChipModel {
                 } else if addr == 0xF5C0 && (val & 0x01) != 0 {
                     let tap = cpu.x[0xF5C1] & 0x1F;
                     self.eq_sweep_taps.push(tap);
-                    let pass = if !is_s
-                        && cpu.x[0xD123] == 69
-                        && (cpu.x[0xD124] & 0x07) == 3
-                        && let Some(taps_210m) = &self.cfg.eq_pass_taps_210m
-                    {
-                        taps_210m.contains(&tap)
-                    } else {
-                        self.eq_pass_taps.contains(&tap)
+                    let pass = match &self.cfg.eq_pass_taps_210m {
+                        Some(taps_210m)
+                            if !is_s && cpu.x[0xD123] == 69 && (cpu.x[0xD124] & 0x07) == 3 =>
+                        {
+                            taps_210m.contains(&tap)
+                        }
+                        _ => self.eq_pass_taps.contains(&tap),
                     };
                     cpu.x[0xF5C0] = (val & !0x01) | u8::from(pass);
                     handled = true;
@@ -3608,15 +3603,15 @@ impl ChipModel {
                 }
                 if addr == 0xFB0B {
                     self.if_cur = Some((cpu.x[0xFB0A], cpu.x[0xFB09], val, Vec::new()));
-                } else if addr == 0xFB0D
-                    && let Some((itype, ver, ilen, mut buf)) = self.if_cur.take()
-                {
-                    buf.push(val);
-                    if buf.len() == usize::from(ilen) + 1 {
-                        self.tx_infoframes.push((itype, ver, ilen, buf.clone()));
-                        self.tx_last_if.insert(itype, (ver, ilen, buf));
-                    } else {
-                        self.if_cur = Some((itype, ver, ilen, buf));
+                } else if addr == 0xFB0D {
+                    if let Some((itype, ver, ilen, mut buf)) = self.if_cur.take() {
+                        buf.push(val);
+                        if buf.len() == usize::from(ilen) + 1 {
+                            self.tx_infoframes.push((itype, ver, ilen, buf.clone()));
+                            self.tx_last_if.insert(itype, (ver, ilen, buf));
+                        } else {
+                            self.if_cur = Some((itype, ver, ilen, buf));
+                        }
                     }
                 }
             }
@@ -3656,16 +3651,16 @@ impl ChipModel {
                         off += 256 * usize::from(cpu.x[0xFD8A]);
                         self.ddc_seg_bursts += 1;
                     }
-                    if slave == 0x50
-                        && let Some(ref edid) = self.sink_edid
-                        && off + 8 <= edid.len()
-                    {
-                        cpu.x[0xFDA0..0xFDA8].copy_from_slice(&edid[off..off + 8]);
-                        cpu.x[0xFD17] = 0x02;
-                        self.ddc_bursts += 1;
-                    } else {
-                        cpu.x[0xFD17] = 0x01;
-                        self.ddc_nacks += 1;
+                    match &self.sink_edid {
+                        Some(edid) if slave == 0x50 && off + 8 <= edid.len() => {
+                            cpu.x[0xFDA0..0xFDA8].copy_from_slice(&edid[off..off + 8]);
+                            cpu.x[0xFD17] = 0x02;
+                            self.ddc_bursts += 1;
+                        }
+                        _ => {
+                            cpu.x[0xFD17] = 0x01;
+                            self.ddc_nacks += 1;
+                        }
                     }
                 }
             }
@@ -3740,10 +3735,10 @@ impl Bus for ChipModel {
 
     #[inline]
     fn xwrite(&mut self, cpu: &mut C51, addr: u16, val: u8) {
-        if let Some(ra) = self.cfg.reenum_flag_addr
-            && addr == ra
-        {
-            self.reenum_flag_writes.push(val);
+        if let Some(ra) = self.cfg.reenum_flag_addr {
+            if addr == ra {
+                self.reenum_flag_writes.push(val);
+            }
         }
 
         if addr < self.cfg.regbase {
@@ -3807,10 +3802,10 @@ impl ChipModel {
             self.p0_reads.push((cpu.icount, cpu.cur_pc));
         }
         if let Some(ref slave) = self.codec_slave {
-            if a == 0x80
-                && let Some(p0) = self.cfg.p0_val
-            {
-                return Some(p0 & pin_mask);
+            if a == 0x80 {
+                if let Some(p0) = self.cfg.p0_val {
+                    return Some(p0 & pin_mask);
+                }
             }
             if a == 0xA0 {
                 let (sda, scl) = slave.wire_lines(cpu.sfr[0xA0], cpu.sfr[0xB0]);
@@ -4011,10 +4006,10 @@ impl ChipModel {
             }
         }
 
-        if (a == 0xA0 || a == 0xB0)
-            && let Some(ref mut slave) = self.codec_slave
-        {
-            slave.on_bus_update(cpu.sfr[0xA0], cpu.sfr[0xB0], cpu.x[0xF01F], cpu.icount);
+        if a == 0xA0 || a == 0xB0 {
+            if let Some(ref mut slave) = self.codec_slave {
+                slave.on_bus_update(cpu.sfr[0xA0], cpu.sfr[0xB0], cpu.x[0xF01F], cpu.icount);
+            }
         }
     }
 }

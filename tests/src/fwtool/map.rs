@@ -39,9 +39,10 @@ pub fn parse_map_symbols(map_text: &str) -> BTreeMap<String, u32> {
             && hex_tok
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
-            && let Ok(addr) = u32::from_str_radix(hex_tok, 16)
         {
-            syms.insert(name_tok.to_string(), addr);
+            if let Ok(addr) = u32::from_str_radix(hex_tok, 16) {
+                syms.insert(name_tok.to_string(), addr);
+            }
         }
     }
     syms
@@ -82,14 +83,13 @@ pub fn parse_map_areas(map_text: &str) -> BTreeMap<String, (u32, u32)> {
                 && s.bytes()
                     .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
         };
-        if is_hex8(addr_s)
-            && is_hex8(len_s)
-            && let (Ok(addr), Ok(len)) = (
+        if is_hex8(addr_s) && is_hex8(len_s) {
+            if let (Ok(addr), Ok(len)) = (
                 u32::from_str_radix(addr_s, 16),
                 u32::from_str_radix(len_s, 16),
-            )
-        {
-            areas.insert(name.to_string(), (addr, len));
+            ) {
+                areas.insert(name.to_string(), (addr, len));
+            }
         }
     }
     areas
@@ -114,9 +114,10 @@ pub fn parse_code_fn_ranges(map_text: &str) -> BTreeMap<String, (u32, u32)> {
             && hex_tok
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
-            && let Ok(addr) = u32::from_str_radix(hex_tok, 16)
         {
-            code_syms.push((addr, name_tok.to_string()));
+            if let Ok(addr) = u32::from_str_radix(hex_tok, 16) {
+                code_syms.push((addr, name_tok.to_string()));
+            }
         }
     }
     code_syms.sort();
@@ -136,12 +137,14 @@ pub fn parse_code_fn_ranges(map_text: &str) -> BTreeMap<String, (u32, u32)> {
 
 pub fn parse_mem_free_stack(mem_text: &str) -> Option<usize> {
     for line in mem_text.lines() {
-        if let Some(after) = line.split("with ").nth(1)
-            && let Some(num_str) = after.split(" bytes available").next()
-            && line.contains("Stack starts at:")
-            && let Ok(bytes) = num_str.trim().parse::<usize>()
-        {
-            return Some(bytes);
+        if let Some(after) = line.split("with ").nth(1) {
+            if let Some(num_str) = after.split(" bytes available").next() {
+                if line.contains("Stack starts at:") {
+                    if let Ok(bytes) = num_str.trim().parse::<usize>() {
+                        return Some(bytes);
+                    }
+                }
+            }
         }
     }
     None

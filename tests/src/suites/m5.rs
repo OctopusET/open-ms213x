@@ -1180,7 +1180,7 @@ fn check5_trampoline_irq_stress(
         let mut pending: BTreeSet<u16> = all_tramp_pcs.iter().copied().collect();
         let mut steps = 0usize;
         while !pending.is_empty() && steps < 600_000 {
-            if steps.is_multiple_of(500) && cpu.insvc.is_empty() && (cpu.sfr[0xA8] & 0x80) != 0 {
+            if steps % 500 == 0 && cpu.insvc.is_empty() && (cpu.sfr[0xA8] & 0x80) != 0 {
                 let t = u16::from_le_bytes([cpu.ram[tick_addr], cpu.ram[tick_addr + 1]])
                     .wrapping_add(2);
                 let tb = t.to_le_bytes();
@@ -1249,7 +1249,7 @@ fn check5_trampoline_irq_stress(
         let mut rng = SplitMix64::new(seed);
         let (mut cr, mut mr, hdrr) = boot_to_main_loop()?;
         for step_i in 0..40_000usize {
-            if step_i.is_multiple_of(400) && cr.insvc.is_empty() && (cr.sfr[0xA8] & 0x80) != 0 {
+            if step_i % 400 == 0 && cr.insvc.is_empty() && (cr.sfr[0xA8] & 0x80) != 0 {
                 let t =
                     u16::from_le_bytes([cr.ram[tick_addr], cr.ram[tick_addr + 1]]).wrapping_add(2);
                 let tb = t.to_le_bytes();
@@ -1265,7 +1265,7 @@ fn check5_trampoline_irq_stress(
                 let fire = if in_tr {
                     (rng.next_u64() & 3) == 0
                 } else {
-                    rng.next_u64().is_multiple_of(200)
+                    rng.next_u64() % 200 == 0
                 };
                 if fire {
                     if cr.pc == call_win_pc || cr.pc == ret_win_pc {
@@ -3979,10 +3979,10 @@ fn check12_s_bringup_regressions(
         if c.x[vrun_addr] != 1 || (c.x[0xF04C] & 0x01) == 0 {
             return false;
         }
-        if let (Some(oa), Some(or)) = (osd_act_addr, osd_row_addr)
-            && c.x[oa] == 1
-        {
-            return r16(&c.x[..], or) == 0xFFFF;
+        if let (Some(oa), Some(or)) = (osd_act_addr, osd_row_addr) {
+            if c.x[oa] == 1 {
+                return r16(&c.x[..], or) == 0xFFFF;
+            }
         }
         true
     });
@@ -5148,10 +5148,17 @@ pub fn run(args: &M5Args) -> Result<(), EmuError> {
             check9_recovery_isolation(&code, &flash_bytes, target, var.hid_if)?;
             check10_stuck_pll_ea0_bound(&code, &flash_bytes, &syms, target)?;
 
-            if let Some(mscf_off) = find_mscf_in_home(&code)
-                && (code[mscf_off + 7] & 0x40) != 0
-            {
-                check11_osd_v3b_splash(&code, &args.bin, &syms, target, args.no_ms213x, fw_dir)?;
+            if let Some(mscf_off) = find_mscf_in_home(&code) {
+                if (code[mscf_off + 7] & 0x40) != 0 {
+                    check11_osd_v3b_splash(
+                        &code,
+                        &args.bin,
+                        &syms,
+                        target,
+                        args.no_ms213x,
+                        fw_dir,
+                    )?;
+                }
             }
 
             check12_s_bringup_regressions(&code, &flash_bytes, &syms, target)?;

@@ -534,11 +534,10 @@ fn find_matching_nusb_device(node: &DeviceInfo) -> Result<nusb::DeviceInfo, Tran
         }
         #[cfg(target_os = "linux")]
         {
-            if let (Some(bus), Some(addr)) = (node.busnum, node.devnum)
-                && dev.busnum() == bus
-                && dev.device_address() == addr
-            {
-                return Ok(dev);
+            if let (Some(bus), Some(addr)) = (node.busnum, node.devnum) {
+                if dev.busnum() == bus && dev.device_address() == addr {
+                    return Ok(dev);
+                }
             }
             let dev_path = format!(
                 "/dev/bus/usb/{:03}/{:03}",
@@ -556,13 +555,14 @@ fn find_matching_nusb_device(node: &DeviceInfo) -> Result<nusb::DeviceInfo, Tran
             if dev_path == node.path {
                 return Ok(dev);
             }
-            if let Some(addr) = node.devnum
-                && dev.device_address() == addr
-                && node.usb_port.as_deref().is_none_or(|p| {
-                    format_port_chain(dev.bus_id(), dev.port_chain()).as_deref() == Some(p)
-                })
-            {
-                return Ok(dev);
+            if let Some(addr) = node.devnum {
+                if dev.device_address() == addr
+                    && node.usb_port.as_deref().is_none_or(|p| {
+                        format_port_chain(dev.bus_id(), dev.port_chain()).as_deref() == Some(p)
+                    })
+                {
+                    return Ok(dev);
+                }
             }
         }
     }
@@ -570,29 +570,8 @@ fn find_matching_nusb_device(node: &DeviceInfo) -> Result<nusb::DeviceInfo, Tran
     Err(TransportError::NoDevice)
 }
 
-#[cfg(target_os = "linux")]
-fn try_lock_nonblocking(path: &str) -> Result<std::fs::File, String> {
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .open(path)
-        .map_err(|e| format!("open {path} for flock failed: {e}"))?;
-    f.try_lock().map_err(|e| match e {
-        std::fs::TryLockError::WouldBlock => {
-            format!("device busy (locked by another process): {path}")
-        }
-        std::fs::TryLockError::Error(io_err) => format!("flock {path} failed: {io_err}"),
-    })?;
-    Ok(f)
-}
-
 pub fn probe_report_descriptor(node: &DeviceInfo) -> Result<Vec<u8>, String> {
     let _device_lock = DeviceLock::try_acquire(node).map_err(|e| e.to_string())?;
-    #[cfg(target_os = "linux")]
-    let _lock_file = if node.path.starts_with("/dev/bus/usb/") {
-        Some(try_lock_nonblocking(&node.path)?)
-    } else {
-        None
-    };
 
     let usb_dev = find_matching_nusb_device(node).map_err(|e| e.to_string())?;
     let iface_num = u8::try_from(node.interface_number).unwrap_or(0);
@@ -617,8 +596,6 @@ pub struct UsbfsTransport {
     has_bulk_report3: bool,
     report3_payload_len: Option<usize>,
     unshifted_report1: bool,
-    #[cfg(target_os = "linux")]
-    lock_file: Option<std::fs::File>,
     _device_lock: DeviceLock,
 }
 
@@ -635,40 +612,13 @@ impl fmt::Debug for UsbfsTransport {
     }
 }
 
-#[cfg(target_os = "linux")]
-impl Drop for UsbfsTransport {
-    fn drop(&mut self) {
-        if let Some(ref f) = self.lock_file {
-            let _ = f.unlock();
-        }
-    }
-}
-
 impl UsbfsTransport {
-    /// Open a discovered USB HID node via `nusb`, acquire advisory flock on Linux, read the
+    /// Open a discovered USB HID node via `nusb`, acquire the per-device lockfile, read the
     /// exact-length HID report descriptor, and enforce the S-series Report ID 0 guard.
     pub fn open_node(node: &DeviceInfo) -> Result<Self, TransportError> {
         let device_lock = DeviceLock::acquire(node, DEVICE_LOCK_TIMEOUT)?;
         let usb_dev = find_matching_nusb_device(node)?;
         let iface_num = u8::try_from(node.interface_number).unwrap_or(0);
-
-        #[cfg(target_os = "linux")]
-        let lock_file = if node.path.starts_with("/dev/bus/usb/") {
-            let f = std::fs::OpenOptions::new()
-                .read(true)
-                .open(&node.path)
-                .map_err(|e| TransportError::Lock {
-                    path: node.path.clone(),
-                    reason: e.to_string(),
-                })?;
-            f.try_lock().map_err(|e| TransportError::Lock {
-                path: node.path.clone(),
-                reason: e.to_string(),
-            })?;
-            Some(f)
-        } else {
-            None
-        };
 
         let device = usb_dev
             .open()
@@ -699,8 +649,6 @@ impl UsbfsTransport {
             has_bulk_report3: dinfo.has_bulk_report3,
             report3_payload_len: dinfo.report3_payload_len,
             unshifted_report1: false,
-            #[cfg(target_os = "linux")]
-            lock_file,
             _device_lock: device_lock,
         })
     }
@@ -1191,20 +1139,9 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn nonblocking_usbfs_probe_lock_rejects_busy_node() {
         use std::path::PathBuf;
-
-        struct CleanupFile(PathBuf);
-        impl Drop for CleanupFile {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-                if let Some(dir) = self.0.parent() {
-                    let _ = std::fs::remove_dir(dir);
-                }
-            }
-        }
 
         let base = std::env::var_os("CARGO_TARGET_DIR")
             .filter(|p| !p.is_empty())
@@ -1216,28 +1153,44 @@ mod tests {
             })
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
         let dir = base.join(format!("usbfs_probe_lock_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create lock test dir");
-        let path = dir.join("usbfs_sim");
-        let _cleanup = CleanupFile(path.clone());
-        let path_str = path.to_string_lossy().into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
 
-        let holder = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("create usbfs test file");
+        let node = DeviceInfo {
+            vid: 0x345F,
+            pid: 0x0001,
+            model_guess: None,
+            family_guess: None,
+            is_s_series_pid: false,
+            is_hid_only: true,
+            transport_kind: TransportKind::Usbfs,
+            manufacturer: None,
+            product: None,
+            serial: None,
+            interface_number: 0,
+            usage_page: 0xFF00,
+            usage: 1,
+            path: "/dev/bus/usb/004/012".into(),
+            busnum: Some(4),
+            devnum: Some(12),
+            usb_port: Some("4-2".into()),
+            hid_phys: None,
+            descriptor_len: None,
+            framing: None,
+            has_bulk_report3: None,
+            descriptor_error: None,
+        };
 
-        let probe_lock = try_lock_nonblocking(&path_str).expect("unlocked node acquires flock");
-        probe_lock.unlock().unwrap();
-
-        holder.lock().unwrap();
-        let err = try_lock_nonblocking(&path_str).unwrap_err();
+        let probe_lock = DeviceLock::acquire_in_dir(&dir, &node, Duration::ZERO)
+            .expect("unlocked node acquires device lock");
+        let err = DeviceLock::acquire_in_dir(&dir, &node, Duration::ZERO)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("device busy"), "unexpected error: {err}");
-        holder.unlock().unwrap();
+        drop(probe_lock);
 
-        let probe_lock2 = try_lock_nonblocking(&path_str).expect("re-acquires after unlock");
-        probe_lock2.unlock().unwrap();
+        let probe_lock2 = DeviceLock::acquire_in_dir(&dir, &node, Duration::ZERO)
+            .expect("re-acquires after drop");
+        drop(probe_lock2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

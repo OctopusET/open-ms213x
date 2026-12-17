@@ -118,11 +118,7 @@ fn run_poll_tick(
                 format!("non-banked V2 switched to bank {}", cpu.bank),
             )?;
         }
-        if let Some(target_pc) = poll_sym_pc
-            && !saw_poll
-            && cpu.bank == expected_bank
-            && cpu.pc == target_pc
-        {
+        if !saw_poll && cpu.bank == expected_bank && poll_sym_pc == Some(cpu.pc) {
             saw_poll = true;
             entry_sp = cpu.sfr[0x81];
         } else if saw_poll
@@ -551,9 +547,10 @@ fn parse_rst_sym(rst_path: &Path, sym_name: &str) -> Result<usize, EmuError> {
             && addr_hex.bytes().all(|b| b.is_ascii_hexdigit())
             && line_no.bytes().all(|b| b.is_ascii_digit())
             && sym.trim_end_matches(':') == sym_name
-            && let Ok(addr) = usize::from_str_radix(addr_hex, 16)
         {
-            return Ok(addr);
+            if let Ok(addr) = usize::from_str_radix(addr_hex, 16) {
+                return Ok(addr);
+            }
         }
     }
     Err(EmuError::Assertion(format!(

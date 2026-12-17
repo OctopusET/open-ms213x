@@ -96,13 +96,13 @@ fn load_osd_bytes(path: &Path) -> Result<Vec<u8>, FwtoolError> {
 }
 
 fn write_bytes(path: &Path, data: &[u8]) -> Result<(), FwtoolError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|source| FwtoolError::IoPath {
-            path: parent.to_path_buf(),
-            source,
-        })?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|source| FwtoolError::IoPath {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
     }
     fs::write(path, data).map_err(|source| FwtoolError::IoPath {
         path: path.to_path_buf(),

@@ -1192,8 +1192,10 @@ fn check6_7_8_uac_and_acr_aupll(
         if !(c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0) {
             return false;
         }
-        if is_ms2131 && let (Some(fa), Some(ta)) = (fsm_addr, tx_act_addr) {
-            return c.x[fa] == 3 && c.x[ta] == 1;
+        if is_ms2131 {
+            if let (Some(fa), Some(ta)) = (fsm_addr, tx_act_addr) {
+                return c.x[fa] == 3 && c.x[ta] == 1;
+            }
         }
         true
     });
@@ -2132,11 +2134,10 @@ fn parse_rst_labels(text: &str) -> BTreeMap<String, u32> {
             && label.ends_with(':')
         {
             let name = label.trim_end_matches(':');
-            if !name.is_empty()
-                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                && let Ok(addr) = u32::from_str_radix(hex, 16)
-            {
-                syms.insert(name.to_string(), addr);
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                if let Ok(addr) = u32::from_str_radix(hex, 16) {
+                    syms.insert(name.to_string(), addr);
+                }
             }
         }
     }

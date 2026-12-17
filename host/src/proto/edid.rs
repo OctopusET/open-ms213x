@@ -152,7 +152,7 @@ fn parse_cta861(ext: &[u8]) -> Option<Cta861Summary> {
             match tag {
                 // Audio Data Block
                 1 => {
-                    for sad in body.as_chunks::<3>().0 {
+                    for sad in body.chunks_exact(3) {
                         let format_code = (sad[0] >> 3) & 0x0F;
                         let max_channels = (sad[0] & 0x07) + 1;
                         let format_name = match format_code {

@@ -180,10 +180,10 @@ fn sha256_hex(data: &[u8]) -> String {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for blk in msg.as_chunks::<64>().0 {
+    for blk in msg.chunks_exact(64) {
         let mut w = [0u32; 64];
-        for (i, chunk) in blk.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*chunk);
+        for (i, chunk) in blk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -902,7 +902,7 @@ fn test3_fc_hid_only_bulk_and_exit(
         .filter(|&&(bpl, _)| bpl == 0x0000)
         .map(|&(_, sz)| sz)
         .collect();
-    if bulk_out_trbs.len() < 2 || !bulk_out_trbs.iter().all(|&sz| sz.is_multiple_of(512)) {
+    if bulk_out_trbs.len() < 2 || !bulk_out_trbs.iter().all(|&sz| sz % 512 == 0) {
         return Err(EmuError::Assertion(format!(
             "EP0 OUT bulk TRB sizes not MPS-aligned: {bulk_out_trbs:?}"
         )));

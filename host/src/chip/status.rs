@@ -287,11 +287,12 @@ impl<T: Transport> Device<T> {
                 // V2 scaler + picture block lives in 0xF604..0xF6EA, plus FRAME_BYTES at 0xF070.
                 let f6_block = self.read_xdata(0xF600, 0xEA)?;
                 let mut scaler = decode_scaler(ChipFamily::V2, 0xF600, &f6_block);
-                if let Some(ref mut s) = scaler
-                    && let Ok(fb) = self.read_xdata(REG_FRAME_BYTES_V2, 3)
-                {
-                    s.frame_bytes_v2 =
-                        Some(u32::from(fb[0]) | (u32::from(fb[1]) << 8) | (u32::from(fb[2]) << 16));
+                if let Some(ref mut s) = scaler {
+                    if let Ok(fb) = self.read_xdata(REG_FRAME_BYTES_V2, 3) {
+                        s.frame_bytes_v2 = Some(
+                            u32::from(fb[0]) | (u32::from(fb[1]) << 8) | (u32::from(fb[2]) << 16),
+                        );
+                    }
                 }
                 let picture = decode_picture_controls(ChipFamily::V2, 0xF600, &f6_block);
                 // MJPEG block 0xF800..0xF824 is inside V2 1-byte double-read window (handled by read_xdata).
@@ -308,11 +309,12 @@ impl<T: Transport> Device<T> {
                     if let Ok(f06c) = self.read_xdata_u8(REG_V3_PATH_FLAGS) {
                         s.apply_v3_path_flags(f06c);
                     }
-                    if self.info.open_cfg.is_some()
-                        && let Ok(pm) = self.read_xdata_u8(XRAM_V3_PATH_MODE)
-                        && pm != 0
-                    {
-                        s.apply_v3_path_mode(pm);
+                    if self.info.open_cfg.is_some() {
+                        if let Ok(pm) = self.read_xdata_u8(XRAM_V3_PATH_MODE) {
+                            if pm != 0 {
+                                s.apply_v3_path_mode(pm);
+                            }
+                        }
                     }
                 }
                 let fc_block = self.read_xdata(0xFC80, 0x3A)?;

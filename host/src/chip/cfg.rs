@@ -312,11 +312,11 @@ impl<T: Transport> Device<T> {
         let payload = reply_payload(&rep);
         decode_cfg_reset_ram(&payload)?;
         self.live_cfg_cache = None;
-        if let Some(info) = self.info.open_cfg.as_mut()
-            && info.cfg_source != MscfSource::HardFallback
-        {
-            info.cfg_source_raw = MscfSource::CodeDefault.to_raw();
-            info.cfg_source = MscfSource::CodeDefault;
+        if let Some(info) = self.info.open_cfg.as_mut() {
+            if info.cfg_source != MscfSource::HardFallback {
+                info.cfg_source_raw = MscfSource::CodeDefault.to_raw();
+                info.cfg_source = MscfSource::CodeDefault;
+            }
         }
         Ok(())
     }
@@ -810,11 +810,11 @@ impl<T: Transport> Device<T> {
                     }
                     NvsAction::Reset => {
                         self.live_cfg_cache = None;
-                        if let Some(info) = self.info.open_cfg.as_mut()
-                            && info.cfg_source != MscfSource::HardFallback
-                        {
-                            info.cfg_source_raw = MscfSource::CodeDefault.to_raw();
-                            info.cfg_source = MscfSource::CodeDefault;
+                        if let Some(info) = self.info.open_cfg.as_mut() {
+                            if info.cfg_source != MscfSource::HardFallback {
+                                info.cfg_source_raw = MscfSource::CodeDefault.to_raw();
+                                info.cfg_source = MscfSource::CodeDefault;
+                            }
                         }
                     }
                     NvsAction::Status => {}

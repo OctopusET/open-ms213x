@@ -262,10 +262,10 @@ pub fn check_target_id_match(
             pid_tid,
         ));
     }
-    if let Some(ref cfg) = chip.open_cfg
-        && !matches!(MscfTarget::from_raw(cfg.target_id), MscfTarget::Unknown(_))
-    {
-        checks.push((format!("open_cfg 0x{:02X}", cfg.target_id), cfg.target_id));
+    if let Some(ref cfg) = chip.open_cfg {
+        if !matches!(MscfTarget::from_raw(cfg.target_id), MscfTarget::Unknown(_)) {
+            checks.push((format!("open_cfg 0x{:02X}", cfg.target_id), cfg.target_id));
+        }
     }
 
     let mismatches: Vec<String> = checks
@@ -364,11 +364,10 @@ impl<T: Transport> Device<T> {
 
     fn has_stock_v3_desc_layout(&mut self) -> bool {
         for (hs_addr, ss_addr) in [(0x1050u16, 0x1062u16), (0x104Fu16, 0x1061u16)] {
-            if let (Ok(hs), Ok(ss)) = (self.read_xdata(hs_addr, 4), self.read_xdata(ss_addr, 4))
-                && hs == [0x12, 0x01, 0x00, 0x02]
-                && ss == [0x12, 0x01, 0x20, 0x03]
-            {
-                return true;
+            if let (Ok(hs), Ok(ss)) = (self.read_xdata(hs_addr, 4), self.read_xdata(ss_addr, 4)) {
+                if hs == [0x12, 0x01, 0x00, 0x02] && ss == [0x12, 0x01, 0x20, 0x03] {
+                    return true;
+                }
             }
         }
         false
@@ -394,12 +393,10 @@ impl<T: Transport> Device<T> {
             self.read_idata(0x33, 4),
             self.read_xdata_u8(0x3F02),
             self.read_xdata_u8(0x12B2),
-        ) && flag_3f02 == 1
-            && stream_live == 0
-            && idata_33[0] != 0
-            && idata_33[3] != 0
-        {
-            let _ = self.write_xdata_u8(0x12B2, 1);
+        ) {
+            if flag_3f02 == 1 && stream_live == 0 && idata_33[0] != 0 && idata_33[3] != 0 {
+                let _ = self.write_xdata_u8(0x12B2, 1);
+            }
         }
 
         Ok(())
@@ -455,11 +452,12 @@ impl<T: Transport> Device<T> {
     /// (`Recipient::Device`, `wIndex = orig_iface`) on USB control transports.
     pub fn exit_hid_only(&mut self, origin: Option<HidOnlyOrigin>) -> Result<(), ChipError> {
         let mut restored_stock = false;
-        if self.info.open_cfg.is_none()
-            && let Some(orig) = origin
-            && !is_hid_only_pid(orig.orig_vid, orig.orig_pid)
-        {
-            restored_stock = self.restore_stock_hid_only_ram(orig);
+        if self.info.open_cfg.is_none() {
+            if let Some(orig) = origin {
+                if !is_hid_only_pid(orig.orig_vid, orig.orig_pid) {
+                    restored_stock = self.restore_stock_hid_only_ram(orig);
+                }
+            }
         }
 
         let clear_rep =
@@ -478,32 +476,33 @@ impl<T: Transport> Device<T> {
                 self.info.usb.transport_kind,
                 TransportKind::Usbfs | TransportKind::Mock
             )
-            && let Some(orig) = origin
         {
-            let prefix = if self.info.family == ChipFamily::V2 {
-                Framing::UnnumberedReport0
-            } else {
-                self.info.framing
-            };
-            if let Some(orig_pm) = orig.orig_pin_mux
-                && let Ok(pin_rep) = encode_flash_report(
-                    FlashCmd::WriteData {
-                        addr: REG_PIN_MUX,
-                        value: orig_pm,
-                    },
-                    prefix,
-                )
-            {
-                let _ = self
-                    .transport
-                    .send_raw_device_feature(0x20, orig.orig_iface, &pin_rep);
+            if let Some(orig) = origin {
+                let prefix = if self.info.family == ChipFamily::V2 {
+                    Framing::UnnumberedReport0
+                } else {
+                    self.info.framing
+                };
+                if let Some(orig_pm) = orig.orig_pin_mux {
+                    if let Ok(pin_rep) = encode_flash_report(
+                        FlashCmd::WriteData {
+                            addr: REG_PIN_MUX,
+                            value: orig_pm,
+                        },
+                        prefix,
+                    ) {
+                        let _ =
+                            self.transport
+                                .send_raw_device_feature(0x20, orig.orig_iface, &pin_rep);
+                    }
+                }
+                if let Ok(reenum_rep) = encode_flash_report(FlashCmd::SoftReenum, prefix) {
+                    let _ =
+                        self.transport
+                            .send_raw_device_feature(0x20, orig.orig_iface, &reenum_rep);
+                }
+                return Ok(());
             }
-            if let Ok(reenum_rep) = encode_flash_report(FlashCmd::SoftReenum, prefix) {
-                let _ = self
-                    .transport
-                    .send_raw_device_feature(0x20, orig.orig_iface, &reenum_rep);
-            }
-            return Ok(());
         }
 
         // Open firmware may already disconnect on 0xFC 0x00, so ignore disconnect errors.
@@ -599,10 +598,10 @@ impl<T: Transport> Device<T> {
             let mut bulk_ok = false;
             if self.bulk_write_chunk(0, &data[..first_len]).is_ok() {
                 let chk_len = first_len.min(8);
-                if let Ok(check8) = self.read_flash_8_unchecked(0)
-                    && check8[..chk_len] == data[..chk_len]
-                {
-                    bulk_ok = true;
+                if let Ok(check8) = self.read_flash_8_unchecked(0) {
+                    if check8[..chk_len] == data[..chk_len] {
+                        bulk_ok = true;
+                    }
                 }
             } else {
                 let _ = self.disarm_bulk_read();
@@ -657,11 +656,12 @@ impl<T: Transport> Device<T> {
                 .try_into()
                 .expect("4-byte slice");
             let mut w4_ok = false;
-            if self.write_flash_4(probe_ofs as u32, word).is_ok()
-                && let Ok(check8) = self.read_flash_8_unchecked(probe_ofs as u32)
-                && check8[..4] == word
-            {
-                w4_ok = true;
+            if self.write_flash_4(probe_ofs as u32, word).is_ok() {
+                if let Ok(check8) = self.read_flash_8_unchecked(probe_ofs as u32) {
+                    if check8[..4] == word {
+                        w4_ok = true;
+                    }
+                }
             }
 
             if w4_ok {
@@ -677,7 +677,7 @@ impl<T: Transport> Device<T> {
                         self.write_flash_4(ofs as u32, w)?;
                     }
                     ofs += 4;
-                    if ofs.is_multiple_of(256) || ofs >= total {
+                    if ofs % 256 == 0 || ofs >= total {
                         on_event(FlashEvent::Progress {
                             phase: "Writing",
                             done: ofs as u32,
@@ -714,7 +714,7 @@ impl<T: Transport> Device<T> {
                 self.write_flash_1(ofs as u32, byte_val)?;
             }
             let done = ofs + 1;
-            if done.is_multiple_of(256) || done == total {
+            if done % 256 == 0 || done == total {
                 on_event(FlashEvent::Progress {
                     phase: "Writing",
                     done: done as u32,
@@ -873,17 +873,15 @@ where
             if excluded_paths.contains(&n.path) {
                 continue;
             }
-            if let Some(p) = n.hid_phys.as_deref().map(phys_port_prefix)
-                && !p.is_empty()
-                && excluded_phys.contains(p)
-            {
-                continue;
+            if let Some(p) = n.hid_phys.as_deref().map(phys_port_prefix) {
+                if !p.is_empty() && excluded_phys.contains(p) {
+                    continue;
+                }
             }
-            if let Some(ref up) = n.usb_port
-                && !up.is_empty()
-                && excluded_usb_ports.contains(up)
-            {
-                continue;
+            if let Some(ref up) = n.usb_port {
+                if !up.is_empty() && excluded_usb_ports.contains(up) {
+                    continue;
+                }
             }
 
             // Strict same-port binding: when the original USB port is known, require a same-port
@@ -893,10 +891,10 @@ where
                 if got_phys != Some(want_phys.as_str()) {
                     continue;
                 }
-            } else if let Some(ref want_usb) = orig_usb_port
-                && n.usb_port.as_deref() != Some(want_usb.as_str())
-            {
-                continue;
+            } else if let Some(ref want_usb) = orig_usb_port {
+                if n.usb_port.as_deref() != Some(want_usb.as_str()) {
+                    continue;
+                }
             }
 
             candidates.push(n);
@@ -1170,27 +1168,25 @@ where
             if excluded_paths.contains(&n.path) {
                 continue;
             }
-            if let Some(p) = n.hid_phys.as_deref().map(phys_port_prefix)
-                && !p.is_empty()
-                && excluded_phys.contains(p)
-            {
-                continue;
+            if let Some(p) = n.hid_phys.as_deref().map(phys_port_prefix) {
+                if !p.is_empty() && excluded_phys.contains(p) {
+                    continue;
+                }
             }
-            if let Some(ref up) = n.usb_port
-                && !up.is_empty()
-                && excluded_usb_ports.contains(up)
-            {
-                continue;
+            if let Some(ref up) = n.usb_port {
+                if !up.is_empty() && excluded_usb_ports.contains(up) {
+                    continue;
+                }
             }
             if let Some(ref want_phys) = orig_phys_prefix {
                 let got_phys = n.hid_phys.as_deref().map(phys_port_prefix);
                 if got_phys != Some(want_phys.as_str()) {
                     continue;
                 }
-            } else if let Some(ref want_usb) = orig_usb_port
-                && n.usb_port.as_deref() != Some(want_usb.as_str())
-            {
-                continue;
+            } else if let Some(ref want_usb) = orig_usb_port {
+                if n.usb_port.as_deref() != Some(want_usb.as_str()) {
+                    continue;
+                }
             }
             candidates.push(n);
         }
@@ -1363,10 +1359,10 @@ where
     // Snapshot pre-existing normal-mode siblings before triggering cold reset so another
     // capture card on a different port can never be mistaken for the newly booted device.
     let mut pre_existing = backend.discover(&DeviceSelector::default(), false)?;
-    if let Some(ref csel) = custom_sel
-        && let Ok(extra) = backend.discover(csel, false)
-    {
-        pre_existing.extend(extra);
+    if let Some(ref csel) = custom_sel {
+        if let Ok(extra) = backend.discover(csel, false) {
+            pre_existing.extend(extra);
+        }
     }
     let pre_normal: Vec<_> = pre_existing
         .into_iter()
@@ -1421,12 +1417,12 @@ where
                 continue;
             }
         };
-        if let Some(ref csel) = custom_sel
-            && let Ok(extra) = backend.discover(csel, false)
-        {
-            for item in extra {
-                if !nodes.iter().any(|existing| existing.path == item.path) {
-                    nodes.push(item);
+        if let Some(ref csel) = custom_sel {
+            if let Ok(extra) = backend.discover(csel, false) {
+                for item in extra {
+                    if !nodes.iter().any(|existing| existing.path == item.path) {
+                        nodes.push(item);
+                    }
                 }
             }
         }
@@ -1452,17 +1448,15 @@ where
             if excluded_paths.contains(&n.path) {
                 continue;
             }
-            if let Some(p) = n.hid_phys.as_deref().map(phys_port_prefix)
-                && !p.is_empty()
-                && excluded_phys.contains(p)
-            {
-                continue;
+            if let Some(p) = n.hid_phys.as_deref().map(phys_port_prefix) {
+                if !p.is_empty() && excluded_phys.contains(p) {
+                    continue;
+                }
             }
-            if let Some(ref up) = n.usb_port
-                && !up.is_empty()
-                && excluded_usb_ports.contains(up)
-            {
-                continue;
+            if let Some(ref up) = n.usb_port {
+                if !up.is_empty() && excluded_usb_ports.contains(up) {
+                    continue;
+                }
             }
             if !on_target_port {
                 continue;
@@ -1674,21 +1668,21 @@ where
         if expected_bytes.is_empty() {
             return Err(ChipError::FlashOp("expected backup file is empty".into()));
         }
-        if let Some(req_len) = opts.read_len
-            && (req_len as usize) < expected_bytes.len()
-        {
-            return Err(ChipError::FlashOp(format!(
-                "--read-len ({req_len}) is shorter than backup ({} B)",
-                expected_bytes.len()
-            )));
+        if let Some(req_len) = opts.read_len {
+            if (req_len as usize) < expected_bytes.len() {
+                return Err(ChipError::FlashOp(format!(
+                    "--read-len ({req_len}) is shorter than backup ({} B)",
+                    expected_bytes.len()
+                )));
+            }
         }
         let file_sha = sha256_hex(expected_bytes);
-        if let Some(ref exp) = expected_digest
-            && *exp != file_sha
-        {
-            return Err(ChipError::FlashOp(format!(
-                "--expect-sha256 {exp} != SHA-256 of backup ({file_sha})"
-            )));
+        if let Some(ref exp) = expected_digest {
+            if *exp != file_sha {
+                return Err(ChipError::FlashOp(format!(
+                    "--expect-sha256 {exp} != SHA-256 of backup ({file_sha})"
+                )));
+            }
         }
         expected_digest = Some(file_sha);
     }
@@ -1943,14 +1937,14 @@ where
             capacity: flash_size,
         });
     }
-    if let Some(ref b) = opts.verify_backup_bytes
-        && b.len() > flash_size as usize
-    {
-        return Err(ChipError::FlashCapacityExceeded {
-            label: "backup",
-            size: b.len(),
-            capacity: flash_size,
-        });
+    if let Some(ref b) = opts.verify_backup_bytes {
+        if b.len() > flash_size as usize {
+            return Err(ChipError::FlashCapacityExceeded {
+                label: "backup",
+                size: b.len(),
+                capacity: flash_size,
+            });
+        }
     }
 
     let mut backup_verified = false;

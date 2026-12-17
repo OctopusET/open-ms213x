@@ -268,15 +268,16 @@ fn parse_build_stamp(magic_class: MagicClass, raw: [u8; 4]) -> BuildStamp {
             day: raw[3],
         };
     }
-    if raw[0] == 0x20
-        && let (Some(yy), Some(mm), Some(dd)) =
+    if raw[0] == 0x20 {
+        if let (Some(yy), Some(mm), Some(dd)) =
             (bcd_byte(raw[1]), bcd_byte(raw[2]), bcd_byte(raw[3]))
-    {
-        return BuildStamp::BcdCentury {
-            year: 2000 + u16::from(yy),
-            month: mm,
-            day: dd,
-        };
+        {
+            return BuildStamp::BcdCentury {
+                year: 2000 + u16::from(yy),
+                month: mm,
+                day: dd,
+            };
+        }
     }
     BuildStamp::BinaryShort {
         year: 2000 + u16::from(raw[0]),
@@ -1257,7 +1258,7 @@ pub fn encode_osd_4bpp_from_rgba(
     }
 
     let mut src_luma = Vec::with_capacity(pixel_count);
-    for px in rgba.as_chunks::<4>().0 {
+    for px in rgba.chunks_exact(4) {
         src_luma.push(rgba_pixel_to_luma(px[0], px[1], px[2], px[3]));
     }
 
@@ -1370,7 +1371,7 @@ pub fn decode_png_to_rgba8(png_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Prot
                 ));
             }
             let mut out = Vec::with_capacity(pixel_count * 4);
-            for px in samples.as_chunks::<3>().0 {
+            for px in samples.chunks_exact(3) {
                 out.extend_from_slice(&[px[0], px[1], px[2], 0xFF]);
             }
             out
@@ -1382,7 +1383,7 @@ pub fn decode_png_to_rgba8(png_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Prot
                 ));
             }
             let mut out = Vec::with_capacity(pixel_count * 4);
-            for px in samples.as_chunks::<2>().0 {
+            for px in samples.chunks_exact(2) {
                 out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
             }
             out
@@ -2023,8 +2024,8 @@ mod tests {
     fn encode_osd_4bpp_dithering_and_invalid_input_guards() {
         // Constant mid-gray 128 sits between 7*17=119 and 8*17=136.
         let mut mid_rgba = vec![0u8; OSD_LOGO_WIDTH * OSD_LOGO_HEIGHT * 4];
-        for px in mid_rgba.as_chunks_mut::<4>().0 {
-            *px = [128, 128, 128, 255];
+        for px in mid_rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[128, 128, 128, 255]);
         }
         let nodither = encode_osd_4bpp_from_rgba(
             OSD_LOGO_WIDTH as u32,
@@ -2066,8 +2067,8 @@ mod tests {
         );
 
         let mut sq_mid = vec![0u8; 77 * 77 * 4];
-        for px in sq_mid.as_chunks_mut::<4>().0 {
-            *px = [128, 128, 128, 255];
+        for px in sq_mid.chunks_exact_mut(4) {
+            px.copy_from_slice(&[128, 128, 128, 255]);
         }
         let sq_dith = encode_osd_4bpp_from_rgba(77, 77, &sq_mid, OsdFit::Contain, true).unwrap();
         let row_bytes = OSD_LOGO_WIDTH / 2;
@@ -2090,6 +2091,31 @@ mod tests {
             encode_osd_4bpp_from_rgba(4, 4, &[0u8; 60], OsdFit::Contain, false),
             Err(ProtoError::InvalidOsdInput(_))
         ));
+    }
+
+    #[test]
+    fn sha256_matches_fips_180_4_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        // 55 bytes (fits in single block) and 56 bytes (spills length into second block)
+        assert_eq!(
+            sha256_hex(&[b'a'; 55]),
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"
+        );
+        assert_eq!(
+            sha256_hex(&[b'a'; 56]),
+            "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
+        );
     }
 
     #[test]

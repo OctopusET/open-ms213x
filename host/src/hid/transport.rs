@@ -128,10 +128,10 @@ impl DeviceInfo {
                 return Some(prefix);
             }
         }
-        if let Some(ref port) = self.usb_port
-            && !port.is_empty()
-        {
-            return Some(port.as_str());
+        if let Some(ref port) = self.usb_port {
+            if !port.is_empty() {
+                return Some(port.as_str());
+            }
         }
         None
     }
@@ -153,25 +153,25 @@ impl DeviceSelector {
     }
 
     pub fn matches(&self, info: &DeviceInfo, idx: usize) -> bool {
-        if let Some(vid) = self.vid
-            && info.vid != vid
-        {
-            return false;
+        if let Some(vid) = self.vid {
+            if info.vid != vid {
+                return false;
+            }
         }
-        if let Some(pid) = self.pid
-            && info.pid != pid
-        {
-            return false;
+        if let Some(pid) = self.pid {
+            if info.pid != pid {
+                return false;
+            }
         }
-        if let Some(ref serial) = self.serial
-            && info.serial.as_deref() != Some(serial.as_str())
-        {
-            return false;
+        if let Some(ref serial) = self.serial {
+            if info.serial.as_deref() != Some(serial.as_str()) {
+                return false;
+            }
         }
-        if let Some(ref path) = self.path
-            && info.path != *path
-        {
-            return false;
+        if let Some(ref path) = self.path {
+            if info.path != *path {
+                return false;
+            }
         }
         if let Some(ref port) = self.port {
             let want = phys_port_prefix(port.trim());
@@ -185,10 +185,10 @@ impl DeviceSelector {
                 return false;
             }
         }
-        if let Some(want_idx) = self.index
-            && idx != want_idx
-        {
-            return false;
+        if let Some(want_idx) = self.index {
+            if idx != want_idx {
+                return false;
+            }
         }
         true
     }

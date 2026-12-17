@@ -514,15 +514,16 @@ pub fn decode_mjpeg_block(family: ChipFamily, block: &[u8]) -> Option<MjpegStatu
 }
 
 pub fn decode_mjpeg(family: ChipFamily, base: u16, data: &[u8]) -> Option<MjpegStatus> {
-    if family == ChipFamily::V3
-        && let (Some(f004), Some(f00b), Some(f00c)) = (
+    if family == ChipFamily::V3 {
+        if let (Some(f004), Some(f00b), Some(f00c)) = (
             read_u8(base, data, REG_V3_CLK_EN_1),
             read_u8(base, data, REG_V3_RST_CTRL_0),
             read_u8(base, data, REG_V3_RST_CTRL_1),
-        )
-        && v3_video_clock_gated(f004, f00b, f00c)
-    {
-        return Some(MjpegStatus::clock_gated());
+        ) {
+            if v3_video_clock_gated(f004, f00b, f00c) {
+                return Some(MjpegStatus::clock_gated());
+            }
+        }
     }
     let mjpeg_base = match family {
         ChipFamily::V2 => REG_V2_MJPEG_BASE,

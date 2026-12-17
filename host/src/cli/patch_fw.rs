@@ -134,19 +134,19 @@ fn apply_osd_slot0_and_record(
     patch_v3b_osd_slot0(bytes, slot0).map_err(|e| CliError::operational(e.to_string()))?;
 
     let new_sha = sha256_hex(slot0);
-    if let Some(before) = before_slice
-        && before.as_slice() != slot0.as_slice()
-    {
-        let before_desc = if before.iter().all(|&b| b == 0xFF) {
-            "blank".to_string()
-        } else {
-            format!("sha256:{}", short_hash(&sha256_hex(&before)))
-        };
-        changes.push(PatchChange {
-            field: "osd_slot0".into(),
-            before: before_desc,
-            after: format!("sha256:{} ({source})", short_hash(&new_sha)),
-        });
+    if let Some(before) = before_slice {
+        if before.as_slice() != slot0.as_slice() {
+            let before_desc = if before.iter().all(|&b| b == 0xFF) {
+                "blank".to_string()
+            } else {
+                format!("sha256:{}", short_hash(&sha256_hex(&before)))
+            };
+            changes.push(PatchChange {
+                field: "osd_slot0".into(),
+                before: before_desc,
+                after: format!("sha256:{} ({source})", short_hash(&new_sha)),
+            });
+        }
     }
 
     Ok(OsdPatchInfo {

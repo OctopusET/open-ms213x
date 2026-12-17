@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 //! Cross-platform `hidapi` + `nusb` transport, Linux sysfs topology enrichment,
-//! merged hidraw/usbfs discovery, descriptor-first S-part guard, and Linux `flock`.
+//! merged hidraw/usbfs discovery, and descriptor-first S-part guard.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -33,71 +33,6 @@ use crate::hid::usbfs::{
 
 const MAX_DESC_BUF: usize = 4096;
 const VENDOR_USAGE_PAGE: u16 = 0xFF00;
-
-#[cfg(target_os = "linux")]
-const HIDRAW_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
-#[cfg(target_os = "linux")]
-const HIDRAW_LOCK_POLL: Duration = Duration::from_millis(10);
-
-#[cfg(target_os = "linux")]
-fn acquire_exclusive_flock(
-    file: &std::fs::File,
-    path: &str,
-    timeout: Duration,
-) -> Result<(), TransportError> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    return Err(TransportError::Lock {
-                        path: path.to_string(),
-                        reason: format!(
-                            "device busy (another process holds advisory flock for >{} ms)",
-                            timeout.as_millis()
-                        ),
-                    });
-                }
-                let rem = deadline.saturating_duration_since(now);
-                std::thread::sleep(rem.min(HIDRAW_LOCK_POLL));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(TransportError::Lock {
-                    path: path.to_string(),
-                    reason: e.to_string(),
-                });
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn acquire_optional_usb_lock(
-    usb_path: &str,
-    timeout: Duration,
-) -> Result<Option<std::fs::File>, TransportError> {
-    let file = match std::fs::OpenOptions::new().read(true).open(usb_path) {
-        Ok(f) => f,
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(e) => {
-            return Err(TransportError::Lock {
-                path: usb_path.to_string(),
-                reason: e.to_string(),
-            });
-        }
-    };
-    acquire_exclusive_flock(&file, usb_path, timeout)?;
-    Ok(Some(file))
-}
 
 pub(crate) fn is_vendor_hid_interface(interface_number: i32, usage_page: u16) -> bool {
     if usage_page == VENDOR_USAGE_PAGE {
@@ -161,12 +96,12 @@ fn clean_opt_string(s: Option<&str>) -> Option<String> {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_hid_phys_from_uevent(text: &str) -> Option<String> {
     for line in text.lines() {
-        if let Some((k, v)) = line.split_once('=')
-            && k.trim() == "HID_PHYS"
-        {
-            let val = v.trim();
-            if !val.is_empty() {
-                return Some(val.to_string());
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == "HID_PHYS" {
+                let val = v.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
             }
         }
     }
@@ -349,10 +284,11 @@ pub(crate) fn merge_and_dedup_devices(
         }
         if let Some(remaining) =
             portless_hid_counts.get_mut(&(node.vid, node.pid, node.interface_number))
-            && *remaining > 0
         {
-            *remaining -= 1;
-            continue;
+            if *remaining > 0 {
+                *remaining -= 1;
+                continue;
+            }
         }
         merged.push(node);
     }
@@ -533,10 +469,6 @@ pub struct HidTransport {
     has_bulk_report3: bool,
     report3_payload_len: Option<usize>,
     unshifted_report1: bool,
-    #[cfg(target_os = "linux")]
-    lock_file: Option<std::fs::File>,
-    #[cfg(target_os = "linux")]
-    usb_lock_file: Option<std::fs::File>,
     _device_lock: DeviceLock,
 }
 
@@ -549,18 +481,6 @@ impl fmt::Debug for HidTransport {
             .field("report3_payload_len", &self.report3_payload_len)
             .field("unshifted_report1", &self.unshifted_report1)
             .finish()
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for HidTransport {
-    fn drop(&mut self) {
-        if let Some(ref f) = self.usb_lock_file {
-            let _ = f.unlock();
-        }
-        if let Some(ref f) = self.lock_file {
-            let _ = f.unlock();
-        }
     }
 }
 
@@ -704,35 +624,6 @@ impl HidTransport {
         dinfo: DescriptorInfo,
         device_lock: DeviceLock,
     ) -> Result<Self, TransportError> {
-        #[cfg(target_os = "linux")]
-        let (lock_file, usb_lock_file) = if info.path.starts_with("/dev/hidraw") {
-            let f = std::fs::OpenOptions::new()
-                .read(true)
-                .open(&info.path)
-                .map_err(|e| TransportError::Lock {
-                    path: info.path.clone(),
-                    reason: e.to_string(),
-                })?;
-            acquire_exclusive_flock(&f, &info.path, HIDRAW_LOCK_TIMEOUT)?;
-
-            let (busnum, devnum) = match (info.busnum, info.devnum) {
-                (Some(b), Some(d)) => (Some(b), Some(d)),
-                _ => {
-                    let (b, d, _, _) = enrich_hidraw_from_sysfs(&info.path);
-                    (b, d)
-                }
-            };
-            let usb_lock = if let (Some(bus), Some(dev)) = (busnum, devnum) {
-                let usb_path = format!("/dev/bus/usb/{bus:03}/{dev:03}");
-                acquire_optional_usb_lock(&usb_path, HIDRAW_LOCK_TIMEOUT)?
-            } else {
-                None
-            };
-            (Some(f), usb_lock)
-        } else {
-            (None, None)
-        };
-
         Ok(Self {
             device,
             info,
@@ -740,10 +631,6 @@ impl HidTransport {
             has_bulk_report3: dinfo.has_bulk_report3,
             report3_payload_len: dinfo.report3_payload_len,
             unshifted_report1: false,
-            #[cfg(target_os = "linux")]
-            lock_file,
-            #[cfg(target_os = "linux")]
-            usb_lock_file,
             _device_lock: device_lock,
         })
     }
@@ -1720,83 +1607,5 @@ mod tests {
         assert_eq!(sent_4097.len(), 4097);
         assert_eq!(&sent_4097[..4096], &payload[..]);
         assert_eq!(sent_4097[4096], 0xFF);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn exclusive_flock_waits_for_transient_holder_and_times_out_when_busy() {
-        use std::path::PathBuf;
-
-        struct CleanupFile(PathBuf);
-        impl Drop for CleanupFile {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-                if let Some(dir) = self.0.parent() {
-                    let _ = std::fs::remove_dir(dir);
-                }
-            }
-        }
-
-        let base = std::env::var_os("CARGO_TARGET_DIR")
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(PathBuf::from))
-            })
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
-        let dir = base.join(format!("flock_unit_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create lock test dir");
-        let path = dir.join("hidraw_sim");
-        let _cleanup = CleanupFile(path.clone());
-        let path_str = path.to_string_lossy().into_owned();
-
-        let holder = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("create lock test file");
-        let waiter = std::fs::OpenOptions::new()
-            .read(true)
-            .open(&path)
-            .expect("open second fd");
-
-        acquire_exclusive_flock(&waiter, &path_str, Duration::from_millis(100)).unwrap();
-        assert!(matches!(
-            holder.try_lock_shared(),
-            Err(std::fs::TryLockError::WouldBlock)
-        ));
-        waiter.unlock().unwrap();
-
-        holder.lock().unwrap();
-        let err =
-            acquire_exclusive_flock(&waiter, &path_str, Duration::from_millis(40)).unwrap_err();
-        assert!(matches!(err, TransportError::Lock { .. }));
-
-        let rel = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(35));
-            holder.unlock().unwrap();
-        });
-        acquire_exclusive_flock(&waiter, &path_str, Duration::from_millis(400)).unwrap();
-        rel.join().unwrap();
-        waiter.unlock().unwrap();
-
-        let missing = dir.join("does_not_exist");
-        assert!(
-            acquire_optional_usb_lock(&missing.to_string_lossy(), Duration::from_millis(50))
-                .unwrap()
-                .is_none()
-        );
-        let usb_opt = acquire_optional_usb_lock(&path_str, Duration::from_millis(100))
-            .unwrap()
-            .expect("expected lock handle on readable path");
-        assert!(matches!(
-            acquire_optional_usb_lock(&path_str, Duration::from_millis(30)),
-            Err(TransportError::Lock { .. })
-        ));
-        usb_opt.unlock().unwrap();
     }
 }

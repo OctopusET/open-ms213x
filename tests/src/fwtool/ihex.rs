@@ -12,7 +12,7 @@ use ms213xtool::proto::image::V3_BANKED_CODE_LEN;
 use crate::fwtool::FwtoolError;
 
 fn parse_hex_bytes(hex: &str, line: usize) -> Result<Vec<u8>, FwtoolError> {
-    if !hex.len().is_multiple_of(2) {
+    if hex.len() % 2 != 0 {
         return Err(FwtoolError::Ihex {
             line,
             msg: "odd hex digit count".into(),
@@ -20,7 +20,7 @@ fn parse_hex_bytes(hex: &str, line: usize) -> Result<Vec<u8>, FwtoolError> {
     }
     let mut out = Vec::with_capacity(hex.len() / 2);
     let bytes = hex.as_bytes();
-    for pair in bytes.as_chunks::<2>().0 {
+    for pair in bytes.chunks_exact(2) {
         let s = std::str::from_utf8(pair).map_err(|_| FwtoolError::Ihex {
             line,
             msg: "non-ASCII hex byte".into(),

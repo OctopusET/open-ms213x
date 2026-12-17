@@ -3,7 +3,7 @@
 //! Per-device advisory `flock` lockfiles under `$XDG_RUNTIME_DIR/ms213x-locks/`
 //! (fallback `$HOME/.cache/ms213x-locks/`, never `/tmp`).
 //!
-//! Coordinates concurrent `ms213x` invocations and background tools across both
+//! Coordinates concurrent `ms213xtool` invocations and background tools across both
 //! `hidraw` and `usbfs` transports using a canonical physical-port lockfile key.
 
 use std::ffi::OsStr;
@@ -11,6 +11,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use fs4::{FileExt, TryLockError};
 
 use crate::hid::transport::{DeviceInfo, TransportError, phys_port_prefix};
 
@@ -174,7 +176,7 @@ impl DeviceLock {
 
         let deadline = Instant::now() + timeout;
         loop {
-            match file.try_lock() {
+            match FileExt::try_lock(&file) {
                 Ok(()) => {
                     write_lock_holder_info(&mut file, &info.path);
                     return Ok(Self {
@@ -182,7 +184,7 @@ impl DeviceLock {
                         path: lock_path,
                     });
                 }
-                Err(std::fs::TryLockError::WouldBlock) => {
+                Err(TryLockError::WouldBlock) => {
                     let now = Instant::now();
                     if now >= deadline {
                         let holder = read_lock_holder_hint(&mut file)
@@ -203,7 +205,7 @@ impl DeviceLock {
                     let rem = deadline.saturating_duration_since(now);
                     std::thread::sleep(rem.min(DEVICE_LOCK_POLL));
                 }
-                Err(std::fs::TryLockError::Error(e)) => {
+                Err(TryLockError::Error(e)) => {
                     return Err(TransportError::Lock {
                         path: lock_path.display().to_string(),
                         reason: e.to_string(),
@@ -220,7 +222,7 @@ impl DeviceLock {
 
 impl Drop for DeviceLock {
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        let _ = FileExt::unlock(&self.file);
     }
 }
 

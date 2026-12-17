@@ -193,7 +193,7 @@ fn stress_s_lock(
 
     for i in 0..20usize {
         let mode_name = cycle_modes[i % cycle_modes.len()];
-        if i.is_multiple_of(5) && mode_name != "720p60_hdmi" {
+        if i % 5 == 0 && mode_name != "720p60_hdmi" {
             script.push(HostStep::hdmi_glitch(mode_name, false));
         } else {
             let (spec, _w, _h) = lock_mode_spec(mode_name)?;
@@ -760,7 +760,7 @@ fn stress_s_usb_hotplug(
 
     let mut script = Vec::new();
     for i in 0..10u8 {
-        let is_ss = i.is_multiple_of(2);
+        let is_ss = i % 2 == 0;
         let spd = if is_ss { 4 } else { 0 };
         if i > 0 {
             script.push(HostStep::usbrst_speed(spd, 90_000));
@@ -822,7 +822,7 @@ fn stress_s_usb_hotplug(
     }
 
     for i in 0..10u8 {
-        let is_ss = i.is_multiple_of(2);
+        let is_ss = i % 2 == 0;
         let dev = res.first_bytes(&format!("dev_{i}"))?;
         let cfg = res.first_bytes(&format!("cfg_{i}"))?;
         let cfgl = res.first_bytes(&format!("cfglive_{i}"))?;
@@ -1231,7 +1231,7 @@ fn stress_s_hid_concurrency(
             numbered,
             hid_if,
         ));
-        if r.is_multiple_of(3) {
+        if r % 3 == 0 {
             script.extend(hid_cfg_steps(
                 &format!("a0_set_{r}"),
                 [0xA0, 0x03, 2, (r & 1) as u8, 0, 0, 0, 0],
@@ -1253,7 +1253,7 @@ fn stress_s_hid_concurrency(
                 hid_if,
             ));
         }
-        let mute_v = u8::from(r.is_multiple_of(2));
+        let mute_v = u8::from(r % 2 == 0);
         script.push(uac_set_step(format!("uac_m_{r}"), 0x01, 2, &[mute_v]));
         if r == 4 {
             script.extend(hid_cfg_steps(

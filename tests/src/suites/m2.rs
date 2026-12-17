@@ -84,7 +84,7 @@ fn suite1_boot_ireg_parity(
         boot_e.len()
     );
     let mut m2_quartets: Vec<(u16, u32)> = Vec::with_capacity(98);
-    for q in boot_e.as_chunks::<4>().0 {
+    for q in boot_e.chunks_exact(4) {
         let base = q[0].1;
         ensure!(
             (base & 3) == 0,

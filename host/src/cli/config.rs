@@ -126,9 +126,10 @@ fn resolve_export_format(
     if let Some(ext) = out_path
         .and_then(|p| p.extension())
         .and_then(|s| s.to_str())
-        && let Some(fmt) = ProfileFormat::from_extension(ext)
     {
-        return fmt;
+        if let Some(fmt) = ProfileFormat::from_extension(ext) {
+            return fmt;
+        }
     }
     if global_json {
         ProfileFormat::Json

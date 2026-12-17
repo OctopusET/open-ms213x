@@ -351,11 +351,12 @@ where
             if !cpu.insvc.is_empty() && pc >= 0x8000 {
                 isr_banked_hits += 1;
             }
-            if pc >= 0x8000
-                && let Some(bsa) = opts.bank_shadow_addr
-                && cpu.bank != cpu.ram[usize::from(bsa)]
-            {
-                bank_mismatches += 1;
+            if pc >= 0x8000 {
+                if let Some(bsa) = opts.bank_shadow_addr {
+                    if cpu.bank != cpu.ram[usize::from(bsa)] {
+                        bank_mismatches += 1;
+                    }
+                }
             }
         }
 
@@ -464,12 +465,12 @@ where
                 "max SP 0x{max_sp:02X} exceeded 0xF0"
             )));
         }
-        if let Some(limit) = opts.max_ea0_limit
-            && max_ea0_insns > limit
-        {
-            return Err(EmuError::Assertion(format!(
-                "main-loop EA=0 lockout {max_ea0_insns} insns exceeded {limit}"
-            )));
+        if let Some(limit) = opts.max_ea0_limit {
+            if max_ea0_insns > limit {
+                return Err(EmuError::Assertion(format!(
+                    "main-loop EA=0 lockout {max_ea0_insns} insns exceeded {limit}"
+                )));
+            }
         }
         if opts.check_canaries {
             if cpu.x[0x1FD0..0x2000] != hdr_before {
@@ -496,12 +497,12 @@ where
         }
         if opts.check_forbidden_spi {
             for (cmd_bytes, _len) in &model.flash_log {
-                if let Some(&op) = cmd_bytes.first()
-                    && FORBIDDEN_SPI_OPS.contains(&op)
-                {
-                    return Err(EmuError::Assertion(format!(
-                        "forbidden SPI opcode 0x{op:02X} observed"
-                    )));
+                if let Some(&op) = cmd_bytes.first() {
+                    if FORBIDDEN_SPI_OPS.contains(&op) {
+                        return Err(EmuError::Assertion(format!(
+                            "forbidden SPI opcode 0x{op:02X} observed"
+                        )));
+                    }
                 }
             }
         }
@@ -1483,54 +1484,54 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
     let (dlo, dhi, best) = find_dup_window(&cpu);
 
     let mut syms: Vec<SymEntry> = Vec::new();
-    if let Some(ref sym_path) = args.sym
-        && let Ok(text) = fs::read_to_string(sym_path)
-    {
-        let rows: Vec<&str> = text.lines().collect();
-        if let Some(first) = rows.first() {
-            if first.starts_with("region") {
-                let mut dedup: BTreeMap<usize, SymEntry> = BTreeMap::new();
-                for line in rows.iter().skip(1) {
-                    let f: Vec<&str> = line.split('\t').collect();
-                    if f.len() < 3 {
-                        continue;
-                    }
-                    let Ok(ad) = usize::from_str_radix(f[1], 16) else {
-                        continue;
-                    };
-                    let Ok(sz) = f[2].parse::<usize>() else {
-                        continue;
-                    };
-                    let la = if f[0] == "C" || (dlo <= ad && ad < dhi) {
-                        ad
-                    } else if let Some(b_str) = f[0].strip_prefix('B') {
-                        let bk = b_str.parse::<usize>().unwrap_or(0);
-                        0x8000 * bk + ad
-                    } else {
-                        ad
-                    };
-                    let entry = SymEntry {
-                        lin_addr: la,
-                        size: sz,
-                        label: format_pc(la, banked, dlo, dhi),
-                    };
-                    dedup.entry(la).or_insert(entry);
-                }
-                syms = dedup.into_values().collect();
-            } else if !banked {
-                for line in rows.iter().skip(1) {
-                    let f: Vec<&str> = line.split('\t').collect();
-                    if f.len() < 4 {
-                        continue;
-                    }
-                    if let (Ok(ad), Ok(sz)) =
-                        (usize::from_str_radix(f[0], 16), f[1].parse::<usize>())
-                    {
-                        syms.push(SymEntry {
-                            lin_addr: ad,
+    if let Some(ref sym_path) = args.sym {
+        if let Ok(text) = fs::read_to_string(sym_path) {
+            let rows: Vec<&str> = text.lines().collect();
+            if let Some(first) = rows.first() {
+                if first.starts_with("region") {
+                    let mut dedup: BTreeMap<usize, SymEntry> = BTreeMap::new();
+                    for line in rows.iter().skip(1) {
+                        let f: Vec<&str> = line.split('\t').collect();
+                        if f.len() < 3 {
+                            continue;
+                        }
+                        let Ok(ad) = usize::from_str_radix(f[1], 16) else {
+                            continue;
+                        };
+                        let Ok(sz) = f[2].parse::<usize>() else {
+                            continue;
+                        };
+                        let la = if f[0] == "C" || (dlo <= ad && ad < dhi) {
+                            ad
+                        } else if let Some(b_str) = f[0].strip_prefix('B') {
+                            let bk = b_str.parse::<usize>().unwrap_or(0);
+                            0x8000 * bk + ad
+                        } else {
+                            ad
+                        };
+                        let entry = SymEntry {
+                            lin_addr: la,
                             size: sz,
-                            label: f[3].to_string(),
-                        });
+                            label: format_pc(la, banked, dlo, dhi),
+                        };
+                        dedup.entry(la).or_insert(entry);
+                    }
+                    syms = dedup.into_values().collect();
+                } else if !banked {
+                    for line in rows.iter().skip(1) {
+                        let f: Vec<&str> = line.split('\t').collect();
+                        if f.len() < 4 {
+                            continue;
+                        }
+                        if let (Ok(ad), Ok(sz)) =
+                            (usize::from_str_radix(f[0], 16), f[1].parse::<usize>())
+                        {
+                            syms.push(SymEntry {
+                                lin_addr: ad,
+                                size: sz,
+                                label: f[3].to_string(),
+                            });
+                        }
                     }
                 }
             }
@@ -1605,11 +1606,13 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
             source,
         })?;
         for kv in text.replace(',', " ").split_whitespace() {
-            if let Some((k, v)) = kv.split_once('=')
-                && let (Ok(ka), Ok(vb)) = (usize::from_str_radix(k, 16), u8::from_str_radix(v, 16))
-                && ka < 65536
-            {
-                cpu.x[ka] = vb;
+            if let Some((k, v)) = kv.split_once('=') {
+                if let (Ok(ka), Ok(vb)) = (usize::from_str_radix(k, 16), u8::from_str_radix(v, 16))
+                {
+                    if ka < 65536 {
+                        cpu.x[ka] = vb;
+                    }
+                }
             }
         }
     }
@@ -1618,10 +1621,10 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
 
     let mut pins: BTreeMap<u8, u8> = BTreeMap::new();
     for item in args.pins.split(',').filter(|s| !s.is_empty()) {
-        if let Some((k, v)) = item.split_once('=')
-            && let (Ok(ka), Ok(vb)) = (u8::from_str_radix(k, 16), u8::from_str_radix(v, 16))
-        {
-            pins.insert(ka, vb);
+        if let Some((k, v)) = item.split_once('=') {
+            if let (Ok(ka), Ok(vb)) = (u8::from_str_radix(k, 16), u8::from_str_radix(v, 16)) {
+                pins.insert(ka, vb);
+            }
         }
     }
 
@@ -1727,12 +1730,11 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
                 break;
             }
         }
-        if let Some((plo, phi)) = pct_range
-            && plo <= cpu.icount
-            && cpu.icount <= phi
-        {
-            let dptr = u16::from_le_bytes([cpu.sfr[0x82], cpu.sfr[0x83]]);
-            pcl.push((bus.lin_pc(&cpu, pc), cpu.sfr[0xE0], dptr));
+        if let Some((plo, phi)) = pct_range {
+            if plo <= cpu.icount && cpu.icount <= phi {
+                let dptr = u16::from_le_bytes([cpu.sfr[0x82], cpu.sfr[0x83]]);
+                pcl.push((bus.lin_pc(&cpu, pc), cpu.sfr[0xE0], dptr));
+            }
         }
 
         let op = cpu.read_code(pc);
@@ -1792,19 +1794,18 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
             m.tick(&mut cpu);
         }
 
-        if args.stuck != 0
-            && cpu.icount.is_multiple_of(4096)
-            && !bus.rd_site.is_empty()
-            && let Some((&(spc, sa), &cnt)) = bus.rd_site.iter().max_by_key(|(_, c)| *c)
-            && cnt > args.stuck
-        {
-            let allowed = bus
-                .model
-                .as_deref()
-                .is_some_and(|m| m.allow_poll(spc as u16, sa));
-            if !allowed {
-                stop = format!("stuck: {} polls {:04X} {} times", sym_of(spc), sa, cnt);
-                break;
+        if args.stuck != 0 && cpu.icount % 4096 == 0 && !bus.rd_site.is_empty() {
+            if let Some((&(spc, sa), &cnt)) = bus.rd_site.iter().max_by_key(|(_, c)| *c) {
+                if cnt > args.stuck {
+                    let allowed = bus
+                        .model
+                        .as_deref()
+                        .is_some_and(|m| m.allow_poll(spc as u16, sa));
+                    if !allowed {
+                        stop = format!("stuck: {} polls {:04X} {} times", sym_of(spc), sa, cnt);
+                        break;
+                    }
+                }
             }
         }
     }
@@ -2186,19 +2187,20 @@ pub fn run_cli(args: &RunArgs) -> Result<(), EmuError> {
         }
     };
 
-    if let Some(ref c_range) = args.calls
-        && let Some((a, b)) = c_range.split_once(':')
-        && let (Ok(lo), Ok(hi)) = (a.parse::<u64>(), b.parse::<u64>())
-    {
-        for &(i, sp, pc) in &calls {
-            if lo <= i && i <= hi {
-                println!(
-                    "  i={} sp={:02X} {} -> {}",
-                    i,
-                    sp,
-                    sym_of(pc),
-                    fs_label(tgt_of(pc))
-                );
+    if let Some(ref c_range) = args.calls {
+        if let Some((a, b)) = c_range.split_once(':') {
+            if let (Ok(lo), Ok(hi)) = (a.parse::<u64>(), b.parse::<u64>()) {
+                for &(i, sp, pc) in &calls {
+                    if lo <= i && i <= hi {
+                        println!(
+                            "  i={} sp={:02X} {} -> {}",
+                            i,
+                            sp,
+                            sym_of(pc),
+                            fs_label(tgt_of(pc))
+                        );
+                    }
+                }
             }
         }
     }

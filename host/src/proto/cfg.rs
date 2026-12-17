@@ -1766,12 +1766,12 @@ pub fn stamp_mscf_in_code(
             "MSCF at 0x{off:04X}+{MSCF_BLOB_LEN} exceeds limit 0x{limit:04X}"
         )));
     }
-    if let Some(exp) = expected_mscf_addr
-        && exp != off
-    {
-        return Err(ProtoError::InvalidMscf(format!(
-            "MSCF offset 0x{off:04X} does not match .map _ms_cfg_default 0x{exp:04X}"
-        )));
+    if let Some(exp) = expected_mscf_addr {
+        if exp != off {
+            return Err(ProtoError::InvalidMscf(format!(
+                "MSCF offset 0x{off:04X} does not match .map _ms_cfg_default 0x{exp:04X}"
+            )));
+        }
     }
 
     let edid_off = usize::from(edid_code_addr);

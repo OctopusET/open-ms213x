@@ -324,8 +324,10 @@ pub fn run(
     let recovery = is_recovery_mode(dev.info());
     let is_stock_fw = dev.info().open_cfg.is_none();
 
-    if !recovery && let Some(msg) = watch_interval_warning(effective_watch_ms, is_stock_fw) {
-        eprintln!("warning: {msg}");
+    if !recovery {
+        if let Some(msg) = watch_interval_warning(effective_watch_ms, is_stock_fw) {
+            eprintln!("warning: {msg}");
+        }
     }
 
     let mut first = true;

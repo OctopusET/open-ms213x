@@ -401,7 +401,7 @@ pub fn classify_report_descriptor(
             // Main item: Feature (0xB0..0xB3)
             (0, 0x0B) => {
                 let total_bits = report_size.saturating_mul(report_count);
-                if total_bits.is_multiple_of(8) {
+                if total_bits % 8 == 0 {
                     feature_reports.push((report_id, total_bits / 8));
                 }
             }
