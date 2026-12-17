@@ -15,6 +15,7 @@ import {
   CAP2_COLD_RESET,
   CAP2_LIVE_OSD,
   CAP2_TESTGEN,
+  CAP2_TX_CTRL,
   CAP2_UAC_OUT,
   CAP_ASPECT_MODE,
   CAP_EXT_CODEC,
@@ -73,6 +74,7 @@ import {
   OPEN_CFG_SUB_RESET_RAM,
   OPEN_CFG_SUB_SET_KEY,
   OPEN_CFG_SUB_TESTGEN,
+  OPEN_CFG_SUB_TX_CTRL,
   REG_PIN_MUX,
   SECTOR_SIZE,
   SFR_P2,
@@ -84,7 +86,10 @@ import {
   TARGET_MS2130S,
   TARGET_MS2131,
   TARGET_MS2131S,
+  TX_CAP_PAT_BLACK_HW,
   TestgenMode,
+  TxAct,
+  TxParam,
   XRAM_EDID_SHADOW,
   XRAM_EDID_STAGE,
   XRAM_TELEMETRY_BASE,
@@ -96,11 +101,16 @@ import {
   encodeColdReset,
   encodeEraseSector,
   encodeMscfBody,
+  encodeOpenCfgTxGet,
+  encodeOpenCfgTxSetBlank,
+  encodeOpenCfgTxSetParam,
   encodeReadData,
   encodeWriteData,
   encodeWriteFlash1,
   encodeWriteFlash4,
   encodeWriteSfr,
+  getPartialPrivacyWarning,
+  getPrivacyScope,
   isSfrReadable,
   isSfrWritable,
   isStrictlyReadOnlyPayload,
@@ -135,6 +145,7 @@ import {
 import {
   handleConnect as configHandleConnect,
   handlePresetApply as configHandlePresetApply,
+  handleTxBlank as configHandleTxBlank,
   state as configState,
   updatePresetPreview as configUpdatePresetPreview,
 } from './js/config_app.js';
@@ -463,6 +474,23 @@ class MockHidDevice {
       remaining: 0,
       buf: [],
       reportsSeen: [],
+    };
+
+    this.txCtrl = {
+      txBlankEn: false,
+      capBlankEn: false,
+      blankOpts: 0,
+      blankRgb: [0, 0, 0],
+      avmuteEn: false,
+      modeFlags: 0,
+      audSrc: 0,
+      audVol: 0,
+      audFlags: 0,
+      capPattern: TX_CAP_PAT_BLACK_HW,
+      txActive: true,
+      txHpd: true,
+      txIsDvi: false,
+      freezeFrame: false,
     };
 
     this.lastReply = new Uint8Array(8);
@@ -883,11 +911,13 @@ class MockHidDevice {
             if (this.nvs.busyLeft === 0) {
               if (this.nvs.pendingAction === 1) {
                 this.nvs.hasSaved = true;
+                this.nvs.txSaved = Boolean(this.openCfg2 && (this.openCfg2.cap2Flags & CAP2_TX_CTRL));
                 this.nvs.activeSlot = this.nvs.activeSlot === 0xFF ? 0 : (this.nvs.activeSlot + 1) & 0x7F;
                 this.nvs.seqLo = (this.nvs.seqLo + 1) & 0xFF;
                 this.openCfg.cfgSource = 4;
               } else if (this.nvs.pendingAction === 2) {
                 this.nvs.hasSaved = false;
+                this.nvs.txSaved = false;
                 this.nvs.activeSlot = 0xFF;
                 this.openCfg.liveBody.set(this.openCfg.defaultBody);
                 this.openCfg.cfgSource = 0;
@@ -900,7 +930,8 @@ class MockHidDevice {
           reply[4] =
             (this.nvs.hasSaved ? 1 : 0) |
             (this.nvs.flashOk ? 2 : 0) |
-            (this.nvs.activeSector ? 4 : 0);
+            (this.nvs.activeSector ? 4 : 0) |
+            (this.nvs.txSaved ? 16 : 0);
           reply[5] = this.nvs.activeSlot;
           reply[6] = this.nvs.seqLo;
           reply[7] = 0;
@@ -921,6 +952,120 @@ class MockHidDevice {
           reply[6] = this.nvs.seqLo;
           reply[7] = 0;
         }
+        break;
+      }
+      case OPEN_CFG_SUB_TX_CTRL: {
+        const act = req[2];
+        const arg0 = req[3];
+        const arg1 = req[4];
+        const hasTx = (this.openCfg.capFlags & CAP_HDMI_TX) !== 0;
+        const isS = (this.openCfg.capFlags & CAP_S_SERIES) !== 0;
+        const buildBlankSt = () =>
+          ((this.txCtrl.blankOpts & 0x07) << 1) |
+          (this.txCtrl.txBlankEn ? 0x01 : 0) |
+          (this.txCtrl.avmuteEn ? 0x10 : 0) |
+          (hasTx && this.txCtrl.txActive ? 0x20 : 0) |
+          (hasTx && this.txCtrl.txHpd ? 0x40 : 0) |
+          (this.txCtrl.capBlankEn ? 0x80 : 0);
+        if (act === TxAct.GET) {
+          reply[2] = arg0;
+          if (arg0 === 0) {
+            reply[3] = buildBlankSt();
+            reply[4] = this.txCtrl.blankRgb[0];
+            reply[5] = this.txCtrl.blankRgb[1];
+            reply[6] = this.txCtrl.blankRgb[2];
+            reply[7] = 0;
+          } else if (arg0 === 1) {
+            reply[3] =
+              (this.txCtrl.modeFlags & 0x3F) |
+              (this.txCtrl.txIsDvi ? 0x40 : 0) |
+              (this.txCtrl.freezeFrame ? 0x80 : 0);
+            reply[4] = this.txCtrl.audSrc;
+            reply[5] = this.txCtrl.audVol;
+            reply[6] = (this.txCtrl.audFlags & 0x03) | ((this.txCtrl.capPattern & 0x1F) << 3);
+            reply[7] = 0;
+          } else {
+            reply[7] = 2;
+          }
+          break;
+        }
+        if (this.openCfg.cfgSource === 3) {
+          reply[7] = 4;
+          return;
+        }
+        if (act === TxAct.SET_PARAM) {
+          reply[2] = arg0;
+          reply[3] = arg1;
+          if (arg0 === TxParam.RESET) {
+            this.txCtrl = {
+              txBlankEn: false,
+              capBlankEn: false,
+              blankOpts: 0,
+              blankRgb: [0, 0, 0],
+              avmuteEn: false,
+              modeFlags: 0,
+              audSrc: 0,
+              audVol: 0,
+              audFlags: 0,
+              capPattern: TX_CAP_PAT_BLACK_HW,
+              txActive: true,
+              txHpd: true,
+              txIsDvi: false,
+              freezeFrame: false,
+            };
+            reply[7] = 0;
+            break;
+          }
+          if (!hasTx && arg0 !== TxParam.BLANK_OPTS && arg0 !== TxParam.CAP_PATTERN && arg0 !== TxParam.CAP_BLANK_EN) {
+            reply[7] = 3;
+            return;
+          }
+          if (hasTx && !isS && (arg0 === TxParam.AUD_SRC || (arg0 === TxParam.VSIF_MODE && arg1 === 1))) {
+            reply[7] = 3;
+            return;
+          }
+          switch (arg0) {
+            case TxParam.TX_BLANK_EN: this.txCtrl.txBlankEn = arg1 !== 0; break;
+            case TxParam.BLANK_OPTS: this.txCtrl.blankOpts = arg1 & 0x07; break;
+            case TxParam.AVMUTE: this.txCtrl.avmuteEn = arg1 !== 0; break;
+            case TxParam.OUT_MODE: this.txCtrl.modeFlags = (this.txCtrl.modeFlags & ~0x03) | (arg1 & 0x03); break;
+            case TxParam.HDR_MODE: this.txCtrl.modeFlags = (this.txCtrl.modeFlags & ~0x04) | ((arg1 & 0x01) << 2); break;
+            case TxParam.VSIF_MODE: this.txCtrl.modeFlags = (this.txCtrl.modeFlags & ~0x18) | ((arg1 & 0x03) << 3); break;
+            case TxParam.AUD_SRC: this.txCtrl.audSrc = arg1 & 0x03; break;
+            case TxParam.AUD_VOL: this.txCtrl.audVol = arg1 & 0xFF; break;
+            case TxParam.AUD_FLAGS: this.txCtrl.audFlags = arg1 & 0x03; break;
+            case TxParam.AUTO_AVMUTE: this.txCtrl.modeFlags = (this.txCtrl.modeFlags & ~0x20) | ((arg1 & 0x01) << 5); break;
+            case TxParam.CAP_PATTERN: this.txCtrl.capPattern = arg1; break;
+            case TxParam.CAP_BLANK_EN: this.txCtrl.capBlankEn = arg1 !== 0; break;
+            default: reply[7] = 1; return;
+          }
+          reply[7] = 0;
+          break;
+        }
+        if (act === TxAct.SET_BLANK) {
+          reply[2] = TxAct.SET_BLANK;
+          const txEn = (arg0 & 0x01) !== 0;
+          const capEn = (arg0 & 0x20) !== 0;
+          if (!hasTx && txEn && !capEn) {
+            reply[7] = 3;
+            return;
+          }
+          if ((arg0 & 0x02) !== 0) {
+            this.txCtrl.blankRgb = [req[4], req[5], req[6]];
+          }
+          if ((arg0 & 0x04) !== 0) {
+            this.txCtrl.blankOpts = (this.txCtrl.blankOpts & ~0x03) | ((arg0 >> 3) & 0x03);
+          }
+          this.txCtrl.txBlankEn = hasTx && txEn;
+          this.txCtrl.capBlankEn = capEn;
+          reply[3] = buildBlankSt() & 0x8F;
+          reply[4] = this.txCtrl.blankRgb[0];
+          reply[5] = this.txCtrl.blankRgb[1];
+          reply[6] = this.txCtrl.blankRgb[2];
+          reply[7] = 0;
+          break;
+        }
+        reply[7] = 1;
         break;
       }
       default:
@@ -3137,6 +3282,152 @@ test('config_app: handleConnect syncs cfg-preset-edid and handlePresetApply upda
       assert.equal(v3Mock.edidCmdLog.length, 1);
       const active = await configState.device.readActiveEdid();
       assert.equal(active.summary.cta861.audioDescriptors[0].maxChannels, 6);
+
+      await configState.device.close();
+      configState.device = null;
+    }
+  );
+});
+
+test('txCtrl (0xA0 0x0C): atomic blank scopes, cap_pattern, NVS txSaved, guards, and persistent partial-privacy DOM banners', async () => {
+  // Read-only classification
+  assert.equal(isStrictlyReadOnlyPayload(encodeOpenCfgTxGet(0)), true);
+  assert.equal(isStrictlyReadOnlyPayload(encodeOpenCfgTxGet(1)), true);
+  assert.equal(isStrictlyReadOnlyPayload(encodeOpenCfgTxSetParam(TxParam.CAP_PATTERN, 0)), false);
+  assert.equal(isStrictlyReadOnlyPayload(encodeOpenCfgTxSetBlank({ txBlankEn: true, capBlankEn: true })), false);
+
+  const sCaps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES;
+  const mockS = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: sCaps, fwMajor: 0, fwMinor: 7 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET | CAP2_AUDIO_MIXER | CAP2_TX_CTRL, fwPatch: 0 },
+  });
+
+  const devS = await Ms213xDevice.openAndProbe(mockS);
+  const st0 = await devS.readTxCtrl();
+  assert.equal(st0.txBlankEn, false);
+  assert.equal(st0.capBlankEn, false);
+  assert.equal(st0.capPattern, TX_CAP_PAT_BLACK_HW);
+  assert.equal(st0.capPatternName, 'black');
+  assert.equal(getPrivacyScope(st0, true), 'off');
+  assert.equal(getPartialPrivacyWarning(st0, true), null);
+
+  await devS.setTxParam(TxParam.CAP_PATTERN, 0x00); // colorbar
+  await devS.setTxParam(TxParam.AUD_SRC, 1); // mic
+  await devS.setTxParam(TxParam.AUD_VOL, 12); // -6.0 dB
+  const both = await devS.setTxBlank({
+    txBlankEn: true,
+    capBlankEn: true,
+    rgb: [0x10, 0x20, 0x30],
+    muteAudio: true,
+    gcpAvmute: true,
+  });
+  assert.equal(both.txBlankEn, true);
+  assert.equal(both.capBlankEn, true);
+  assert.deepEqual(both.blankRgb, [0x10, 0x20, 0x30]);
+  assert.equal(both.capPattern, 0x00);
+  assert.equal(both.capPatternName, 'colorbar');
+  assert.equal(both.audSrcName, 'mic');
+  assert.equal(both.audVolDb, -6.0);
+  assert.equal(getPrivacyScope(both, true), 'both');
+  assert.equal(getPartialPrivacyWarning(both, true), null);
+
+  // NVS save reports txSaved = true
+  const nvsSaved = await devS.saveCfgNvs({ pollDelayMs: 0 });
+  assert.equal(nvsSaved.hasSaved, true);
+  assert.equal(nvsSaved.txSaved, true);
+
+  // Loopout-only triggers loud USB CAPTURE IS STILL LIVE warning
+  const lo = await devS.setTxBlank({ txBlankEn: true, capBlankEn: false });
+  assert.equal(getPrivacyScope(lo, true), 'loopout');
+  assert.match(getPartialPrivacyWarning(lo, true), /USB CAPTURE IS STILL LIVE/);
+
+  // Capture-only triggers loud HDMI LOOP-OUT IS STILL LIVE warning
+  const cap = await devS.setTxBlank({ txBlankEn: false, capBlankEn: true });
+  assert.equal(getPrivacyScope(cap, true), 'capture');
+  assert.match(getPartialPrivacyWarning(cap, true), /HDMI LOOP-OUT IS STILL LIVE/);
+
+  // Reset restores capPattern=0x11 black and unblanks both
+  const rst = await devS.resetTxCtrl();
+  assert.equal(rst.txBlankEn, false);
+  assert.equal(rst.capBlankEn, false);
+  assert.equal(rst.capPattern, TX_CAP_PAT_BLACK_HW);
+  await devS.close();
+
+  // V2 non-S MS2131 refuses aud_src and raw VSIF passthrough
+  const mock31 = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2131,
+    family: ChipFamily.V2,
+    numbered: false,
+    openCfg: { targetId: TARGET_MS2131, capFlags: CAP_HDMI_TX | CAP_FLASH_SAVE, fwMajor: 0, fwMinor: 7 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET | CAP2_TX_CTRL, fwPatch: 0 },
+  });
+  const dev31 = await Ms213xDevice.openAndProbe(mock31);
+  await assert.rejects(() => dev31.setTxParam(TxParam.AUD_SRC, 1), /S-series/);
+  await assert.rejects(() => dev31.setTxParam(TxParam.VSIF_MODE, 1), /S-series/);
+  await dev31.setTxParam(TxParam.VSIF_MODE, 2); // strip allowed on V2
+  await dev31.close();
+
+  // DOM integration: both #privacy-warning-top and #tx-privacy-warning appear on partial privacy
+  await withMockDom(
+    {
+      'tx-scope': {
+        value: 'both',
+        options: [{ value: 'both' }, { value: 'loopout' }, { value: 'capture' }],
+      },
+      'tx-blank-color': { value: '#000040' },
+      'tx-cap-pattern': { value: '17' },
+      'tx-blank-mute-aud': { checked: true },
+      'tx-blank-gcp-avmute': { checked: false },
+      'tx-p21-btn': { checked: false },
+      'tx-vsif-mode': {
+        value: '0',
+        options: [{ value: '0' }, { value: '1' }, { value: '2' }],
+      },
+      'mix-monitor': {
+        value: '0',
+        options: [{ value: '0' }, { value: '1' }, { value: '2' }, { value: '3' }],
+      },
+      'privacy-warning-top': { hidden: true, textContent: '' },
+      'tx-privacy-warning': { hidden: true, textContent: '' },
+    },
+    async ({ getEl, setNavigator }) => {
+      setNavigator({ hid: { requestDevice: async () => [mockS] } });
+      configState.device = null;
+      configState.busy = false;
+      await configHandleConnect();
+      assert.equal(getEl('sec-tx').hidden, false);
+      assert.equal(getEl('privacy-warning-top').hidden, true);
+      assert.equal(getEl('tx-privacy-warning').hidden, true);
+
+      // Default scope = both -> no partial warning
+      await configHandleTxBlank(true);
+      assert.equal(getEl('privacy-warning-top').hidden, true);
+      assert.equal(getEl('tx-privacy-warning').hidden, true);
+
+      // Partial scope = loopout -> BOTH banners visible with USB CAPTURE IS STILL LIVE
+      getEl('tx-scope').value = 'loopout';
+      await configHandleTxBlank(true);
+      assert.equal(getEl('privacy-warning-top').hidden, false);
+      assert.equal(getEl('tx-privacy-warning').hidden, false);
+      assert.match(getEl('privacy-warning-top').textContent, /USB CAPTURE IS STILL LIVE/);
+      assert.match(getEl('tx-privacy-warning').textContent, /USB CAPTURE IS STILL LIVE/);
+
+      // Partial scope = capture -> BOTH banners visible with HDMI LOOP-OUT IS STILL LIVE
+      getEl('tx-scope').value = 'capture';
+      await configHandleTxBlank(true);
+      assert.equal(getEl('privacy-warning-top').hidden, false);
+      assert.equal(getEl('tx-privacy-warning').hidden, false);
+      assert.match(getEl('privacy-warning-top').textContent, /HDMI LOOP-OUT IS STILL LIVE/);
+      assert.match(getEl('tx-privacy-warning').textContent, /HDMI LOOP-OUT IS STILL LIVE/);
+
+      // Unblank -> BOTH banners hide
+      await configHandleTxBlank(false);
+      assert.equal(getEl('privacy-warning-top').hidden, true);
+      assert.equal(getEl('tx-privacy-warning').hidden, true);
 
       await configState.device.close();
       configState.device = null;

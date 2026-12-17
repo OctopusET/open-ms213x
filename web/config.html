@@ -9,6 +9,7 @@
 body { max-width: 640px; margin: 2em auto; padding: 0 1em; line-height: 1.5; }
 fieldset { margin: 1em 0; }
 pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; overflow: auto; white-space: pre-wrap; }
+.privacy-banner { border: 3px solid #b00000; background: #fff0b3; color: #7a0000; font-weight: bold; padding: 10px 12px; margin: 10px 0; }
 </style>
 </head>
 <body>
@@ -18,6 +19,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 <p>Live device settings. Requires libre213x firmware (raw registers work on stock).</p>
 <p><button id="btn-connect" type="button">Connect</button> <span id="device-status">Not connected</span></p>
 <p id="fw-warning" hidden></p>
+<div id="privacy-warning-top" class="privacy-banner" role="alert" hidden></div>
 <p>Status: <span id="live-status">-</span> <button id="btn-refresh-status" type="button" disabled>Refresh</button> <label><input id="auto-refresh" type="checkbox" disabled> Auto 1s</label></p>
 
 <fieldset id="sec-presets" disabled>
@@ -109,6 +111,103 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
     <button id="btn-mixer-apply" type="button">Apply Mixer</button>
     <button id="btn-mixer-refresh" type="button">Refresh</button>
     <button id="btn-mixer-reset" type="button">Reset Mixer</button>
+  </p>
+</fieldset>
+
+<fieldset id="sec-tx" hidden disabled>
+  <legend>Privacy &amp; HDMI Loop-Out</legend>
+  <div id="tx-privacy-warning" class="privacy-banner" role="alert" hidden></div>
+  <p>
+    <label for="tx-scope">Privacy scope:</label>
+    <select id="tx-scope">
+      <option value="both" selected>Both (HDMI loop-out + USB capture - Safe Default)</option>
+      <option value="loopout">HDMI loop-out only (WARNING: USB capture stays LIVE!)</option>
+      <option value="capture">USB capture only (WARNING: HDMI loop-out stays LIVE!)</option>
+    </select>
+  </p>
+  <p>
+    <button id="btn-tx-blank" type="button">Blank Now</button>
+    <button id="btn-tx-unblank" type="button">Unblank All</button>
+    <span id="tx-blank-color-wrap">
+      <label for="tx-blank-color">TX RGB:</label>
+      <input id="tx-blank-color" type="color" value="#000000">
+      <button id="btn-tx-color-black" type="button">Black</button>
+      <button id="btn-tx-color-blue" type="button">Blue</button>
+    </span>
+  </p>
+  <p>
+    <label for="tx-cap-pattern">USB capture blank pattern:</label>
+    <select id="tx-cap-pattern">
+      <option value="17" selected>Solid Black (0x11 - Default)</option>
+      <option value="0">Color Bars (0x00)</option>
+      <option value="1">Solid Blue (0x01)</option>
+      <option value="2">Solid Green (0x02)</option>
+      <option value="3">Solid Red (0x03)</option>
+      <option value="4">Bars 4 (0x04)</option>
+      <option value="5">Bars 5 (0x05)</option>
+      <option value="6">Grid (0x06)</option>
+      <option value="7">Checkerboard (0x07)</option>
+      <option value="8">Pattern 8 (0x08)</option>
+      <option value="9">Pattern 9 (0x09)</option>
+      <option value="10">Pattern 10 (0x0A)</option>
+      <option value="11">Pattern 11 (0x0B)</option>
+      <option value="12">Pattern 12 (0x0C)</option>
+      <option value="13">Pattern 13 (0x0D)</option>
+      <option value="14">Pattern 14 (0x0E)</option>
+      <option value="15">Pattern 15 (0x0F)</option>
+      <option value="16">Pattern 16 (0x10)</option>
+    </select>
+  </p>
+  <p>
+    <label><input id="tx-blank-mute-aud" type="checkbox"> Mute audio on blank</label>
+    <label><input id="tx-blank-gcp-avmute" type="checkbox"> GCP AVMUTE on blank</label>
+    <label><input id="tx-p21-btn" type="checkbox"> P2.1 button</label>
+  </p>
+  <div id="sub-tx-hdmi">
+    <p>
+      <label for="tx-out-mode">TX mode:</label>
+      <select id="tx-out-mode">
+        <option value="0">auto</option>
+        <option value="1">rgb</option>
+        <option value="2">dvi</option>
+        <option value="3">hdmi_rgb</option>
+      </select>
+      <label for="tx-hdr-mode">HDR DRM:</label>
+      <select id="tx-hdr-mode">
+        <option value="0">auto</option>
+        <option value="1">strip</option>
+      </select>
+      <label for="tx-vsif-mode">VSIF:</label>
+      <select id="tx-vsif-mode">
+        <option value="0">auto</option>
+        <option value="1">passthrough</option>
+        <option value="2">strip</option>
+      </select>
+    </p>
+    <p>
+      <label><input id="tx-avmute" type="checkbox"> Manual GCP AVMUTE</label>
+      <label><input id="tx-auto-avmute" type="checkbox"> Auto transition AVMUTE</label>
+    </p>
+    <p>
+      <label for="tx-aud-src">TX audio src:</label>
+      <select id="tx-aud-src">
+        <option value="0">hdmi</option>
+        <option value="1">mic</option>
+        <option value="2">line</option>
+        <option value="3">i2s2</option>
+      </select>
+      <label for="tx-aud-vol">TX vol (0..255):</label>
+      <input id="tx-aud-vol" type="range" min="0" max="255" value="0">
+      <span id="tx-aud-vol-db">bypass</span>
+      <label><input id="tx-aud-mute" type="checkbox"> TX mute</label>
+      <label><input id="tx-aud-swap" type="checkbox"> Swap L/R</label>
+    </p>
+  </div>
+  <p id="tx-status">-</p>
+  <p>
+    <button id="btn-tx-apply" type="button">Apply TX Settings</button>
+    <button id="btn-tx-refresh" type="button">Refresh</button>
+    <button id="btn-tx-reset" type="button">Reset TX</button>
   </p>
 </fieldset>
 

@@ -48,6 +48,7 @@ import {
   SPIM_CFG_ENABLE_MASK,
   SPIM_CMD_NEXT,
   SPIM_CTRL_BURST_MASK,
+  TxParam,
   XRAM_EDID_SHADOW,
   XRAM_EDID_STAGE,
   XRAM_EDID_STAGE_LEN,
@@ -67,6 +68,9 @@ import {
   decodeCfgResetRam,
   decodeCfgSetKey,
   decodeCfgTestgen,
+  decodeCfgTxGet,
+  decodeCfgTxSetBlank,
+  decodeCfgTxSetParam,
   decodeErasePending,
   decodeFlashSizeCompat,
   decodeInfoBlock,
@@ -76,6 +80,7 @@ import {
   decodeReadSfr,
   decodeTelemetryExt,
   decodeTelemetryMirror,
+  decodeTxCtrlPages,
   edidHoldMsToTicks,
   encodeBulkFlashArm,
   encodeColdReset,
@@ -99,6 +104,9 @@ import {
   encodeOpenCfgSetKey,
   encodeOpenCfgTestgenGet,
   encodeOpenCfgTestgenSet,
+  encodeOpenCfgTxGet,
+  encodeOpenCfgTxSetBlank,
+  encodeOpenCfgTxSetParam,
   encodeReadData,
   encodeReadFlash8,
   encodeReadSfr,
@@ -121,6 +129,7 @@ import {
   validateCfgKeyValue,
   validateFlashReport,
   validateMixerParamValue,
+  validateTxParamValue,
   validateXfer8Report,
   xdataReadStride,
 } from './proto.js';
@@ -1442,5 +1451,67 @@ export class Ms213xDevice {
   async clearLiveOsd() {
     this._requireLiveOsdCap(true);
     return this._sendOsdCmd(OsdLiveAction.CLEAR, 0);
+  }
+
+  // =========================================================================
+  // HDMI TX Loop-Out & Privacy Control (0xA0 0x0C)
+  // =========================================================================
+
+  _requireTxCtrlCaps(writable) {
+    const info = writable ? this._requireOpenCfgWritable() : this._requireOpenCfgReadable();
+    const info2 = this.info.openCfg2;
+    if (!info2 || !info2.caps2.txCtrl) {
+      throw new Error(
+        'HDMI TX / privacy control requires open firmware advertising CAP2_TX_CTRL'
+      );
+    }
+    return { info, info2 };
+  }
+
+  async readTxCtrl() {
+    this._requireTxCtrlCaps(false);
+    const rx0 = await this.transport.xfer8(encodeOpenCfgTxGet(0));
+    const page0 = decodeCfgTxGet(0, rx0);
+    const rx1 = await this.transport.xfer8(encodeOpenCfgTxGet(1));
+    const page1 = decodeCfgTxGet(1, rx1);
+    return decodeTxCtrlPages(page0, page1);
+  }
+
+  async setTxParam(paramId, val) {
+    validateTxParamValue(paramId, val);
+    const { info } = this._requireTxCtrlCaps(true);
+    const capOnlyOk =
+      paramId === TxParam.BLANK_OPTS ||
+      paramId === TxParam.CAP_PATTERN ||
+      paramId === TxParam.CAP_BLANK_EN ||
+      paramId === TxParam.RESET;
+    if (!info.caps.hdmiTx && !capOnlyOk) {
+      throw new Error('HDMI loop-out parameter requires HDMI TX hardware (CAP_HDMI_TX)');
+    }
+    if (info.caps.hdmiTx && !info.caps.sSeries) {
+      if (paramId === TxParam.AUD_SRC) {
+        throw new Error('TX audio source replacement requires MS2131S S-series hardware');
+      }
+      if (paramId === TxParam.VSIF_MODE && val === 1) {
+        throw new Error('Raw VSIF passthrough requires S-series hardware');
+      }
+    }
+    const rx = await this.transport.xfer8(encodeOpenCfgTxSetParam(paramId, val));
+    return decodeCfgTxSetParam(paramId, rx);
+  }
+
+  async setTxBlank(opts) {
+    const { info } = this._requireTxCtrlCaps(true);
+    if (!info.caps.hdmiTx && opts && opts.txBlankEn && !opts.capBlankEn) {
+      throw new Error('Loopout-only blanking requires HDMI TX hardware (CAP_HDMI_TX)');
+    }
+    const rx = await this.transport.xfer8(encodeOpenCfgTxSetBlank(opts));
+    decodeCfgTxSetBlank(rx);
+    return this.readTxCtrl();
+  }
+
+  async resetTxCtrl() {
+    await this.setTxParam(TxParam.RESET, 0);
+    return this.readTxCtrl();
   }
 }

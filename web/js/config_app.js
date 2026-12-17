@@ -6,7 +6,15 @@ import {
   CFG_KEYS,
   ChipFamily,
   MixerParam,
+  TX_AUD_F_LR_SWAP,
+  TX_AUD_F_MUTE,
+  TX_BLANK_OPT_GCP_AVMUTE,
+  TX_BLANK_OPT_MUTE_AUD,
+  TX_BLANK_OPT_P21_BTN,
+  TxParam,
   bytesToHex,
+  getPartialPrivacyWarning,
+  getPrivacyScope,
   parseEdid,
   prepareRuntimeEdid,
   toHex,
@@ -38,6 +46,7 @@ export {
   decodeImageFileToOsd4bpp,
   handleConnect,
   handlePresetApply,
+  handleTxBlank,
   state,
   updatePresetPreview,
 };
@@ -50,6 +59,7 @@ const state = {
   autoTimer: null,
   refreshing: false,
   liveCfg: null,
+  txCtrl: null,
   lastEdidRaw: null,
   uploadedEdidBytes: null,
   stagedEdidBytes: null,
@@ -206,6 +216,38 @@ function updateUI() {
     }
   }
 
+  // Privacy & HDMI Loop-Out section
+  const hasTxCtrl = Boolean(openCfg && openCfg2 && openCfg2.caps2.txCtrl);
+  const hasHdmiTx = Boolean(openCfg && openCfg.caps.hdmiTx);
+  const isSSeries = Boolean(openCfg && openCfg.caps.sSeries);
+  const secTx = $('sec-tx');
+  if (secTx) {
+    secTx.hidden = !hasTxCtrl;
+    secTx.disabled = !hasTxCtrl || !writableOpen || state.busy;
+    const subHdmi = $('sub-tx-hdmi');
+    if (subHdmi) subHdmi.hidden = !hasHdmiTx;
+    const colorWrap = $('tx-blank-color-wrap');
+    if (colorWrap) colorWrap.hidden = !hasHdmiTx;
+    const scopeSel = $('tx-scope');
+    if (scopeSel) {
+      for (const opt of scopeSel.options) {
+        opt.disabled = opt.value === 'loopout' && !hasHdmiTx;
+      }
+      if (!hasHdmiTx && scopeSel.value === 'loopout') {
+        scopeSel.value = 'both';
+      }
+    }
+    const audSrcSel = $('tx-aud-src');
+    if (audSrcSel) audSrcSel.disabled = !hasHdmiTx || !isSSeries || !writableOpen || state.busy;
+    const vsifSel = $('tx-vsif-mode');
+    if (vsifSel) {
+      for (const opt of vsifSel.options) {
+        opt.disabled = Number(opt.value) === 1 && !isSSeries;
+      }
+    }
+  }
+  updatePrivacyBanners(hasTxCtrl ? state.txCtrl : null, hasHdmiTx);
+
   // EDID section
   const secEdid = $('sec-edid');
   secEdid.hidden = !hasDev;
@@ -258,6 +300,93 @@ function populateMixerForm(mix) {
     `bal=${mix.balanceLabel}, mic=${mix.micGainDb.toFixed(2)}dB, adc=${formatDb(mix.adcVolDb)}, hp=${formatDb(mix.hpVolDb)} [${flags}]`;
 }
 
+function rgbToHex(rgb) {
+  return `#${toHex(rgb[0], 2)}${toHex(rgb[1], 2)}${toHex(rgb[2], 2)}`;
+}
+
+function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return [0, 0, 0];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF];
+}
+
+function formatTxVolDb(vol) {
+  return vol === 0 ? 'bypass' : `-${(vol * 0.5).toFixed(1)}dB`;
+}
+
+function updatePrivacyBanners(tx, hasHdmiTx) {
+  const warn = getPartialPrivacyWarning(tx, hasHdmiTx);
+  for (const id of ['privacy-warning-top', 'tx-privacy-warning']) {
+    const el = $(id);
+    if (!el) continue;
+    if (warn) {
+      el.textContent = warn;
+      el.hidden = false;
+    } else {
+      el.textContent = '';
+      el.hidden = true;
+    }
+  }
+}
+
+function populateTxForm(tx) {
+  state.txCtrl = tx;
+  const hasHdmiTx = Boolean(state.device && state.device.info.openCfg && state.device.info.openCfg.caps.hdmiTx);
+  const scope = getPrivacyScope(tx, hasHdmiTx);
+  const scopeSel = $('tx-scope');
+  if (scopeSel && scope !== 'off') {
+    scopeSel.value = scope;
+  }
+  const colorEl = $('tx-blank-color');
+  if (colorEl) colorEl.value = rgbToHex(tx.blankRgb);
+  const patEl = $('tx-cap-pattern');
+  if (patEl) patEl.value = String(tx.capPattern);
+  const muteAudEl = $('tx-blank-mute-aud');
+  if (muteAudEl) muteAudEl.checked = tx.blankMuteAud;
+  const gcpEl = $('tx-blank-gcp-avmute');
+  if (gcpEl) gcpEl.checked = tx.blankGcpAvmute;
+  const btnEl = $('tx-p21-btn');
+  if (btnEl) btnEl.checked = tx.p21BtnEn;
+
+  const outEl = $('tx-out-mode');
+  if (outEl) outEl.value = String(tx.outMode);
+  const hdrEl = $('tx-hdr-mode');
+  if (hdrEl) hdrEl.value = String(tx.hdrMode);
+  const vsifEl = $('tx-vsif-mode');
+  if (vsifEl) vsifEl.value = String(tx.vsifMode);
+  const avmEl = $('tx-avmute');
+  if (avmEl) avmEl.checked = tx.avmuteEn;
+  const autoAvmEl = $('tx-auto-avmute');
+  if (autoAvmEl) autoAvmEl.checked = tx.autoAvmute;
+  const audSrcEl = $('tx-aud-src');
+  if (audSrcEl) audSrcEl.value = String(tx.audSrc);
+  const audVolEl = $('tx-aud-vol');
+  if (audVolEl) audVolEl.value = String(tx.audVol);
+  const audVolDbEl = $('tx-aud-vol-db');
+  if (audVolDbEl) audVolDbEl.textContent = formatTxVolDb(tx.audVol);
+  const audMuteEl = $('tx-aud-mute');
+  if (audMuteEl) audMuteEl.checked = tx.txAudMute;
+  const audSwapEl = $('tx-aud-swap');
+  if (audSwapEl) audSwapEl.checked = tx.audLrSwap;
+
+  const statusEl = $('tx-status');
+  if (statusEl) {
+    const parts = [`scope=${scope}`];
+    if (hasHdmiTx) {
+      parts.push(`loopout=${tx.txBlankEn ? 'BLANK(' + rgbToHex(tx.blankRgb) + ')' : 'LIVE'}`);
+      parts.push(`HPD=${tx.txHpd ? 'high' : 'low'}`);
+      parts.push(`active=${tx.txActive ? 'yes' : 'no'}`);
+      parts.push(tx.txIsDvi ? 'DVI' : 'HDMI');
+    }
+    parts.push(`capture=${tx.capBlankEn ? 'BLANK(' + tx.capPatternName + ')' : 'LIVE'}`);
+    if (tx.avmuteEn) parts.push('AVMUTE=ON');
+    if (tx.freezeFrame) parts.push('FREEZE=ON');
+    statusEl.textContent = parts.join(', ');
+  }
+  updatePrivacyBanners(tx, hasHdmiTx);
+}
+
 async function refreshTelemetry(quiet = false) {
   const dev = state.device;
   if (!dev || !dev.info.openCfg) return;
@@ -269,6 +398,14 @@ async function refreshTelemetry(quiet = false) {
     if (state.device !== dev) return;
     $('live-status').textContent = err.message;
     if (!quiet) logLine(`Telemetry read failed: ${err.message}`);
+  }
+  if (dev.info.openCfg2 && dev.info.openCfg2.caps2.txCtrl) {
+    try {
+      const tx = await dev.readTxCtrl();
+      if (state.device === dev) populateTxForm(tx);
+    } catch {
+      // Keep last known TX state on transient poll failure
+    }
   }
 }
 
@@ -309,6 +446,18 @@ async function refreshAllSections() {
     } catch (err) {
       logLine(`Mixer read failed: ${err.message}`);
     }
+  }
+
+  if (openCfg && openCfg2 && openCfg2.caps2.txCtrl) {
+    try {
+      const tx = await dev.readTxCtrl();
+      populateTxForm(tx);
+    } catch (err) {
+      logLine(`TX/Privacy read failed: ${err.message}`);
+    }
+  } else {
+    state.txCtrl = null;
+    updatePrivacyBanners(null, false);
   }
 
   if (openCfg2 && openCfg2.caps2.testgen) {
@@ -368,6 +517,7 @@ async function handleConnect() {
     logLine(`Opening ${toHex(hidDev.vendorId, 4)}:${toHex(hidDev.productId, 4)}...`);
     const dev = await Ms213xDevice.openAndProbe(hidDev);
     state.device = dev;
+    state.txCtrl = null;
     state.lastEdidRaw = null;
     state.uploadedEdidBytes = null;
     $('edid-summary').textContent = '-';
@@ -498,8 +648,108 @@ async function handleNvsReset() {
     const st = await dev.resetSavedNvs();
     const fresh = await dev.readLiveCfg();
     populateCfgForm(fresh);
+    if (dev.info.openCfg2 && dev.info.openCfg2.caps2.txCtrl) {
+      populateTxForm(await dev.readTxCtrl());
+    }
     $('nvs-status').textContent = `NVS: empty (flash_ok=${st.flashOk})`;
     logLine('Reset NVS to defaults.');
+  });
+}
+
+async function handleTxBlank(enable) {
+  const dev = state.device;
+  if (!dev || !dev.info.openCfg) return;
+  await withBusy(async () => {
+    const hasHdmiTx = Boolean(dev.info.openCfg.caps.hdmiTx);
+    const scope = $('tx-scope') ? $('tx-scope').value : 'both';
+    const capPat = $('tx-cap-pattern') ? parseInt($('tx-cap-pattern').value, 10) : 0x11;
+    const muteAud = Boolean($('tx-blank-mute-aud') && $('tx-blank-mute-aud').checked);
+    const gcpAvmute = Boolean($('tx-blank-gcp-avmute') && $('tx-blank-gcp-avmute').checked);
+    const p21Btn = Boolean($('tx-p21-btn') && $('tx-p21-btn').checked);
+    const rgb = $('tx-blank-color') ? hexToRgb($('tx-blank-color').value) : [0, 0, 0];
+
+    await dev.setTxParam(TxParam.CAP_PATTERN, capPat);
+    let bo = 0;
+    if (muteAud) bo |= TX_BLANK_OPT_MUTE_AUD;
+    if (gcpAvmute) bo |= TX_BLANK_OPT_GCP_AVMUTE;
+    if (p21Btn) bo |= TX_BLANK_OPT_P21_BTN;
+    await dev.setTxParam(TxParam.BLANK_OPTS, bo);
+
+    let txBlankEn = false;
+    let capBlankEn = false;
+    if (enable) {
+      if (scope === 'both') {
+        txBlankEn = hasHdmiTx;
+        capBlankEn = true;
+      } else if (scope === 'loopout') {
+        txBlankEn = true;
+        capBlankEn = false;
+      } else if (scope === 'capture') {
+        txBlankEn = false;
+        capBlankEn = true;
+      }
+    }
+    const fresh = await dev.setTxBlank({
+      txBlankEn,
+      capBlankEn,
+      rgb: hasHdmiTx ? rgb : null,
+      muteAudio: muteAud,
+      gcpAvmute,
+    });
+    populateTxForm(fresh);
+    const warn = getPartialPrivacyWarning(fresh, hasHdmiTx);
+    if (warn) logLine(warn);
+    logLine(enable ? `Privacy blank enabled (scope=${getPrivacyScope(fresh, hasHdmiTx)}).` : 'Privacy blank disabled (all outputs live).');
+  });
+}
+
+async function handleTxApply() {
+  const dev = state.device;
+  if (!dev || !dev.info.openCfg) return;
+  await withBusy(async () => {
+    const hasHdmiTx = Boolean(dev.info.openCfg.caps.hdmiTx);
+    const isSSeries = Boolean(dev.info.openCfg.caps.sSeries);
+    const capPat = parseInt($('tx-cap-pattern').value, 10);
+    await dev.setTxParam(TxParam.CAP_PATTERN, capPat);
+
+    let bo = 0;
+    if ($('tx-blank-mute-aud').checked) bo |= TX_BLANK_OPT_MUTE_AUD;
+    if ($('tx-blank-gcp-avmute').checked) bo |= TX_BLANK_OPT_GCP_AVMUTE;
+    if ($('tx-p21-btn').checked) bo |= TX_BLANK_OPT_P21_BTN;
+    await dev.setTxParam(TxParam.BLANK_OPTS, bo);
+
+    if (hasHdmiTx) {
+      await dev.setTxParam(TxParam.OUT_MODE, parseInt($('tx-out-mode').value, 10));
+      await dev.setTxParam(TxParam.HDR_MODE, parseInt($('tx-hdr-mode').value, 10));
+      const vsifVal = parseInt($('tx-vsif-mode').value, 10);
+      if (isSSeries || vsifVal !== 1) {
+        await dev.setTxParam(TxParam.VSIF_MODE, vsifVal);
+      }
+      await dev.setTxParam(TxParam.AVMUTE, $('tx-avmute').checked ? 1 : 0);
+      await dev.setTxParam(TxParam.AUTO_AVMUTE, $('tx-auto-avmute').checked ? 1 : 0);
+      if (isSSeries) {
+        await dev.setTxParam(TxParam.AUD_SRC, parseInt($('tx-aud-src').value, 10));
+      }
+      await dev.setTxParam(TxParam.AUD_VOL, parseInt($('tx-aud-vol').value, 10));
+      let af = 0;
+      if ($('tx-aud-mute').checked) af |= TX_AUD_F_MUTE;
+      if ($('tx-aud-swap').checked) af |= TX_AUD_F_LR_SWAP;
+      await dev.setTxParam(TxParam.AUD_FLAGS, af);
+    }
+
+    const fresh = await dev.readTxCtrl();
+    populateTxForm(fresh);
+    logLine('TX / privacy settings applied (volatile RAM; click Save NVS to persist non-transient preferences).');
+  });
+}
+
+async function handleTxReset() {
+  const dev = state.device;
+  if (!dev) return;
+  await withBusy(async () => {
+    const fresh = await dev.resetTxCtrl();
+    populateTxForm(fresh);
+    logLine('TX / privacy settings reset to defaults.');
   });
 }
 
@@ -749,7 +999,9 @@ function init() {
         stopAutoRefresh();
         logLine(`Device disconnected (${toHex(ev.device.vendorId, 4)}:${toHex(ev.device.productId, 4)}).`);
         state.device = null;
+        state.txCtrl = null;
         $('live-status').textContent = '-';
+        updatePrivacyBanners(null, false);
         updateUI();
       }
     });
@@ -789,6 +1041,27 @@ function init() {
     logLine('Refreshed audio mixer.');
   }));
   safeBind('btn-mixer-reset', 'click', handleMixerReset);
+
+  safeBind('btn-tx-blank', 'click', () => handleTxBlank(true));
+  safeBind('btn-tx-unblank', 'click', () => handleTxBlank(false));
+  safeBind('btn-tx-color-black', 'click', () => {
+    if ($('tx-blank-color')) $('tx-blank-color').value = '#000000';
+  });
+  safeBind('btn-tx-color-blue', 'click', () => {
+    if ($('tx-blank-color')) $('tx-blank-color').value = '#0000ff';
+  });
+  safeBind('tx-aud-vol', 'input', (ev) => {
+    const el = $('tx-aud-vol-db');
+    if (el) el.textContent = formatTxVolDb(parseInt(ev.target.value, 10) || 0);
+  });
+  safeBind('btn-tx-apply', 'click', handleTxApply);
+  safeBind('btn-tx-refresh', 'click', () => withBusy(async () => {
+    const dev = state.device;
+    if (!dev) return;
+    populateTxForm(await dev.readTxCtrl());
+    logLine('Refreshed TX / privacy state.');
+  }));
+  safeBind('btn-tx-reset', 'click', handleTxReset);
 
   safeBind('btn-edid-read', 'click', handleEdidRead);
   safeBind('btn-edid-download', 'click', () => {

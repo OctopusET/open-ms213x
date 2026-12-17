@@ -73,6 +73,7 @@ export const OPEN_CFG_SUB_MIXER_SET = 0x08;
 export const OPEN_CFG_SUB_TESTGEN = 0x09;
 export const OPEN_CFG_SUB_OSD_CMD = 0x0A;
 export const OPEN_CFG_SUB_NVS_CMD = 0x0B;
+export const OPEN_CFG_SUB_TX_CTRL = 0x0C;
 export const OPEN_CFG_ACK_MASK = 0x80;
 
 // XDATA and SFR register addresses
@@ -147,11 +148,104 @@ export const CAP2_AUDIO_MIXER = 0x02;
 export const CAP2_UAC_OUT = 0x04;
 export const CAP2_TESTGEN = 0x08;
 export const CAP2_LIVE_OSD = 0x10;
+export const CAP2_TX_CTRL = 0x20;
 
 export const NVS_FLAG_HAS_SAVED = 0x01;
 export const NVS_FLAG_FLASH_OK = 0x02;
 export const NVS_FLAG_ACTIVE_SEC = 0x04;
 export const NVS_FLAG_MIXER_SAVED = 0x08;
+export const NVS_FLAG_TX_SAVED = 0x10;
+
+export const TxAct = Object.freeze({
+  GET: 0,
+  SET_PARAM: 1,
+  SET_BLANK: 2,
+});
+
+export const TxParam = Object.freeze({
+  TX_BLANK_EN: 0,
+  BLANK_OPTS: 1,
+  AVMUTE: 2,
+  OUT_MODE: 3,
+  HDR_MODE: 4,
+  VSIF_MODE: 5,
+  AUD_SRC: 6,
+  AUD_VOL: 7,
+  AUD_FLAGS: 8,
+  AUTO_AVMUTE: 9,
+  CAP_PATTERN: 10,
+  CAP_BLANK_EN: 11,
+  RESET: 0xFF,
+});
+
+export const TX_CAP_PAT_BLACK_HW = 0x11;
+export const TX_CAP_PAT_MAX = 0x11;
+export const TX_BLANK_OPT_MUTE_AUD = 0x01;
+export const TX_BLANK_OPT_GCP_AVMUTE = 0x02;
+export const TX_BLANK_OPT_P21_BTN = 0x04;
+export const TX_AUD_F_MUTE = 0x01;
+export const TX_AUD_F_LR_SWAP = 0x02;
+
+export const TX_OUT_MODES = Object.freeze(['auto', 'rgb', 'dvi', 'hdmi_rgb']);
+export const TX_HDR_MODES = Object.freeze(['auto', 'strip']);
+export const TX_VSIF_MODES = Object.freeze(['auto', 'passthrough', 'strip']);
+export const TX_AUD_SRCS = Object.freeze(['hdmi', 'mic', 'line', 'i2s2']);
+
+export const TX_CAP_PATTERNS = Object.freeze([
+  { value: 0x11, name: 'black', label: 'Solid Black (0x11 - Default)' },
+  { value: 0x00, name: 'colorbar', label: 'Color Bars (0x00)' },
+  { value: 0x01, name: 'blue', label: 'Solid Blue (0x01)' },
+  { value: 0x02, name: 'green', label: 'Solid Green (0x02)' },
+  { value: 0x03, name: 'red', label: 'Solid Red (0x03)' },
+  { value: 0x04, name: 'bars4', label: 'Bars 4 (0x04)' },
+  { value: 0x05, name: 'bars5', label: 'Bars 5 (0x05)' },
+  { value: 0x06, name: 'grid', label: 'Grid (0x06)' },
+  { value: 0x07, name: 'checker', label: 'Checkerboard (0x07)' },
+  { value: 0x08, name: 'pattern8', label: 'Pattern 8 (0x08)' },
+  { value: 0x09, name: 'pattern9', label: 'Pattern 9 (0x09)' },
+  { value: 0x0A, name: 'pattern10', label: 'Pattern 10 (0x0A)' },
+  { value: 0x0B, name: 'pattern11', label: 'Pattern 11 (0x0B)' },
+  { value: 0x0C, name: 'pattern12', label: 'Pattern 12 (0x0C)' },
+  { value: 0x0D, name: 'pattern13', label: 'Pattern 13 (0x0D)' },
+  { value: 0x0E, name: 'pattern14', label: 'Pattern 14 (0x0E)' },
+  { value: 0x0F, name: 'pattern15', label: 'Pattern 15 (0x0F)' },
+  { value: 0x10, name: 'pattern16', label: 'Pattern 16 (0x10)' },
+]);
+
+export function capPatternName(hwPat) {
+  const entry = TX_CAP_PATTERNS.find((p) => p.value === hwPat);
+  return entry ? entry.name : 'unknown';
+}
+
+export function validateTxParamValue(paramId, val) {
+  if (!Number.isInteger(paramId) || !Number.isInteger(val) || val < 0 || val > 255) {
+    throw new Error(`Invalid TX param/value: param=${paramId}, val=${val}`);
+  }
+  if (paramId === TxParam.RESET) {
+    if (val !== 0) throw new Error(`TX RESET value must be 0 (got ${val})`);
+    return;
+  }
+  const maxMap = {
+    [TxParam.TX_BLANK_EN]: 1,
+    [TxParam.BLANK_OPTS]: 7,
+    [TxParam.AVMUTE]: 1,
+    [TxParam.OUT_MODE]: 3,
+    [TxParam.HDR_MODE]: 1,
+    [TxParam.VSIF_MODE]: 2,
+    [TxParam.AUD_SRC]: 3,
+    [TxParam.AUD_VOL]: 255,
+    [TxParam.AUD_FLAGS]: 3,
+    [TxParam.AUTO_AVMUTE]: 1,
+    [TxParam.CAP_PATTERN]: TX_CAP_PAT_MAX,
+    [TxParam.CAP_BLANK_EN]: 1,
+  };
+  if (!(paramId in maxMap)) {
+    throw new Error(`Unknown TX param_id: 0x${toHex(paramId, 2)}`);
+  }
+  if (val > maxMap[paramId]) {
+    throw new Error(`TX param ${paramId} value ${val} out of range (0..=${maxMap[paramId]})`);
+  }
+}
 
 export const NvsAction = Object.freeze({
   STATUS: 0,
@@ -612,12 +706,14 @@ export function decodeCaps2(bits) {
     uacOut: (bits & CAP2_UAC_OUT) !== 0,
     testgen: (bits & CAP2_TESTGEN) !== 0,
     liveOsd: (bits & CAP2_LIVE_OSD) !== 0,
+    txCtrl: (bits & CAP2_TX_CTRL) !== 0,
     labels: [
       (bits & CAP2_COLD_RESET) ? 'cold_reset' : null,
       (bits & CAP2_AUDIO_MIXER) ? 'audio_mixer' : null,
       (bits & CAP2_UAC_OUT) ? 'uac_out' : null,
       (bits & CAP2_TESTGEN) ? 'testgen' : null,
       (bits & CAP2_LIVE_OSD) ? 'live_osd' : null,
+      (bits & CAP2_TX_CTRL) ? 'tx_ctrl' : null,
     ].filter(Boolean),
   };
 }
@@ -1136,6 +1232,45 @@ export function encodeOpenCfgOsdCmd(action, argBe16 = 0) {
   return new Uint8Array([OP_OPEN_CFG, OPEN_CFG_SUB_OSD_CMD, action, p3, p4, 0, 0, 0]);
 }
 
+export function encodeOpenCfgTxGet(page) {
+  if (!Number.isInteger(page) || page < 0 || page > 1) {
+    throw new Error(`Invalid TX_CTRL GET page: ${page} (expected 0 or 1)`);
+  }
+  return new Uint8Array([OP_OPEN_CFG, OPEN_CFG_SUB_TX_CTRL, TxAct.GET, page, 0, 0, 0, 0]);
+}
+
+export function encodeOpenCfgTxSetParam(paramId, val) {
+  validateTxParamValue(paramId, val);
+  return new Uint8Array([OP_OPEN_CFG, OPEN_CFG_SUB_TX_CTRL, TxAct.SET_PARAM, paramId, val, 0, 0, 0]);
+}
+
+export function encodeOpenCfgTxSetBlank({
+  txBlankEn = false,
+  capBlankEn = false,
+  rgb = null,
+  muteAudio = null,
+  gcpAvmute = null,
+} = {}) {
+  let flags = 0;
+  if (txBlankEn) flags |= 0x01;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (rgb) {
+    flags |= 0x02;
+    r = rgb[0] & 0xFF;
+    g = rgb[1] & 0xFF;
+    b = rgb[2] & 0xFF;
+  }
+  if (muteAudio !== null || gcpAvmute !== null) {
+    flags |= 0x04;
+    if (muteAudio) flags |= 0x08;
+    if (gcpAvmute) flags |= 0x10;
+  }
+  if (capBlankEn) flags |= 0x20;
+  return new Uint8Array([OP_OPEN_CFG, OPEN_CFG_SUB_TX_CTRL, TxAct.SET_BLANK, flags, r, g, b, 0]);
+}
+
 // =========================================================================
 // Safety validators (mirroring host/src/proto/wire.rs)
 // =========================================================================
@@ -1173,7 +1308,8 @@ export function isStrictlyReadOnlyPayload(payload) {
     if (
       sub === OPEN_CFG_SUB_TESTGEN ||
       sub === OPEN_CFG_SUB_OSD_CMD ||
-      sub === OPEN_CFG_SUB_NVS_CMD
+      sub === OPEN_CFG_SUB_NVS_CMD ||
+      sub === OPEN_CFG_SUB_TX_CTRL
     ) {
       return payload[2] === 0x00;
     }
@@ -1254,6 +1390,21 @@ export function validateReadOnlyReport(reportId, payload, vid, pid, expectedFram
       case OPEN_CFG_SUB_NVS_CMD:
         if (payload[2] > 2) {
           throw new Error(`Invalid NVS action: ${payload[2]}`);
+        }
+        break;
+      case OPEN_CFG_SUB_TX_CTRL:
+        if (payload[2] === TxAct.GET) {
+          if (payload[3] > 1) {
+            throw new Error(`Invalid TX_CTRL GET page: ${payload[3]}`);
+          }
+        } else if (payload[2] === TxAct.SET_PARAM) {
+          validateTxParamValue(payload[3], payload[4]);
+        } else if (payload[2] === TxAct.SET_BLANK) {
+          if ((payload[3] & 0xC0) !== 0) {
+            throw new Error(`Invalid TX_CTRL SET_BLANK flags: 0x${toHex(payload[3], 2)}`);
+          }
+        } else {
+          throw new Error(`Invalid TX_CTRL action: ${payload[2]}`);
         }
         break;
       default:
@@ -1497,6 +1648,7 @@ export function decodeCfgNvsCmd(payload) {
     flashOk: (flags & NVS_FLAG_FLASH_OK) !== 0,
     activeSector: (flags & NVS_FLAG_ACTIVE_SEC) !== 0 ? 1 : 0,
     mixerSaved: (flags & NVS_FLAG_MIXER_SAVED) !== 0,
+    txSaved: (flags & NVS_FLAG_TX_SAVED) !== 0,
     activeSlot: payload[5],
     seqLo: payload[6],
   };
@@ -1604,6 +1756,104 @@ export function decodeCfgOsdCmd(payload) {
     sdramReady: (st & 0x10) !== 0,
     remainingBytes: (payload[3] << 8) | payload[4],
   };
+}
+
+export function decodeCfgTxGet(expectedPage, payload) {
+  return decodeCfgChunk(OPEN_CFG_SUB_TX_CTRL, expectedPage, payload);
+}
+
+export function decodeCfgTxSetParam(expectedParamId, payload) {
+  const ack = OPEN_CFG_SUB_TX_CTRL | OPEN_CFG_ACK_MASK;
+  if (payload[0] !== OP_OPEN_CFG || payload[1] !== ack || payload[2] !== expectedParamId) {
+    throw new Error(
+      `TX_CTRL SET_PARAM reply mismatch: expected A0 ${toHex(ack, 2)} ${toHex(expectedParamId, 2)}, got ${bytesToHex(payload.slice(0, 3))}`
+    );
+  }
+  checkOpenCfgErr(payload[7]);
+  return payload[3];
+}
+
+export function decodeCfgTxSetBlank(payload) {
+  const ack = OPEN_CFG_SUB_TX_CTRL | OPEN_CFG_ACK_MASK;
+  if (payload[0] !== OP_OPEN_CFG || payload[1] !== ack || payload[2] !== TxAct.SET_BLANK) {
+    throw new Error(
+      `TX_CTRL SET_BLANK reply mismatch: expected A0 ${toHex(ack, 2)} 02, got ${bytesToHex(payload.slice(0, 3))}`
+    );
+  }
+  checkOpenCfgErr(payload[7]);
+  return {
+    blankStatus: payload[3],
+    rgb: [payload[4], payload[5], payload[6]],
+  };
+}
+
+export function decodeTxCtrlPages(page0, page1) {
+  const st = page0[0];
+  const mf = page1[0];
+  const outMode = mf & 0x03;
+  const hdrMode = (mf >> 2) & 0x01;
+  const vsifMode = (mf >> 3) & 0x03;
+  if (vsifMode > 2) {
+    throw new Error(`Invalid TX vsif_mode: ${vsifMode}`);
+  }
+  const audSrc = page1[1];
+  if (audSrc > 3) {
+    throw new Error(`Invalid TX aud_src: ${audSrc}`);
+  }
+  const audVol = page1[2];
+  const afPat = page1[3];
+  const capPattern = (afPat >> 3) & 0x1F;
+  if (capPattern > TX_CAP_PAT_MAX) {
+    throw new Error(`Invalid TX cap_pattern: ${capPattern}`);
+  }
+  return {
+    txBlankEn: (st & 0x01) !== 0,
+    blankMuteAud: (st & 0x02) !== 0,
+    blankGcpAvmute: (st & 0x04) !== 0,
+    p21BtnEn: (st & 0x08) !== 0,
+    avmuteEn: (st & 0x10) !== 0,
+    txActive: (st & 0x20) !== 0,
+    txHpd: (st & 0x40) !== 0,
+    capBlankEn: (st & 0x80) !== 0,
+    blankRgb: [page0[1], page0[2], page0[3]],
+    outMode,
+    outModeName: TX_OUT_MODES[outMode],
+    hdrMode,
+    hdrModeName: TX_HDR_MODES[hdrMode],
+    vsifMode,
+    vsifModeName: TX_VSIF_MODES[vsifMode],
+    autoAvmute: (mf & 0x20) !== 0,
+    txIsDvi: (mf & 0x40) !== 0,
+    freezeFrame: (mf & 0x80) !== 0,
+    audSrc,
+    audSrcName: TX_AUD_SRCS[audSrc],
+    audVol,
+    audVolDb: audVol === 0 ? null : -(audVol * 0.5),
+    txAudMute: (afPat & TX_AUD_F_MUTE) !== 0,
+    audLrSwap: (afPat & TX_AUD_F_LR_SWAP) !== 0,
+    capPattern,
+    capPatternName: capPatternName(capPattern),
+  };
+}
+
+export function getPrivacyScope(tx, hasHdmiTx) {
+  if (!tx) return 'off';
+  if (!hasHdmiTx) return tx.capBlankEn ? 'capture' : 'off';
+  if (tx.txBlankEn && tx.capBlankEn) return 'both';
+  if (tx.txBlankEn && !tx.capBlankEn) return 'loopout';
+  if (!tx.txBlankEn && tx.capBlankEn) return 'capture';
+  return 'off';
+}
+
+export function getPartialPrivacyWarning(tx, hasHdmiTx) {
+  if (!tx || !hasHdmiTx) return null;
+  if (tx.txBlankEn && !tx.capBlankEn) {
+    return 'WARNING: PARTIAL PRIVACY ACTIVE - HDMI loop-out is blanked, but USB CAPTURE IS STILL LIVE!';
+  }
+  if (!tx.txBlankEn && tx.capBlankEn) {
+    return 'WARNING: PARTIAL PRIVACY ACTIVE - USB capture is blanked, but HDMI LOOP-OUT IS STILL LIVE!';
+  }
+  return null;
 }
 
 // =========================================================================
