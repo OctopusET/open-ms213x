@@ -41,7 +41,9 @@ MS2131S 1080p60 RGB input, 2x crops (color bars: top ref, bottom capture):
 
 ### Host CLI
 
-Requires Rust (`cargo`), plus `libudev` development headers on Linux.
+Dependencies:
+- Rust >= 1.85
+- `libudev` development headers and `pkg-config` (Linux only)
 
 ```sh
 cargo build --release
@@ -50,7 +52,11 @@ cargo install --path host
 
 ### Firmware
 
-Requires `sdcc` >= 4.6.0 (built with `lib/huge`), `meson` >= 1.1, `ninja`, and `python3`.
+Dependencies:
+- `sdcc` >= 4.6.0 (with `lib/huge`)
+- `meson` >= 1.1
+- `ninja`
+- `python3`
 
 ```sh
 meson setup build && meson compile -C build && meson test -C build
@@ -66,7 +72,7 @@ Built images are written to `build/artifacts/`. See [firmware/README.md](firmwar
 
 ## Usage
 
-Flashing, live config, and offline patching are also available in any [supported browser](https://developer.mozilla.org/en-US/docs/Web/API/WebHID_API) at https://libre213x.org.
+Flashing, live config, and offline patching are also available in any [supported browser](https://developer.mozilla.org/en-US/docs/Web/API/WebHID_API#browser_compatibility) at https://libre213x.org.
 
 For the `ms213xtool` CLI on Linux, install the udev rules for non-root access:
 

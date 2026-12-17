@@ -4,7 +4,12 @@
 
 ## Build
 
-Requires `sdcc` >= 4.6.0 (built with `lib/huge`), `meson` >= 1.1, `ninja`, and `python3`.
+Dependencies:
+- `sdcc` >= 4.6.0 (with `lib/huge`)
+- `meson` >= 1.1
+- `ninja`
+- `python3`
+
 Run from the repository root:
 
 ```sh

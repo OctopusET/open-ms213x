@@ -4,7 +4,9 @@ Rust CLI and library for MacroSilicon MS2130, MS2131, MS2130S, and MS2131S HDMI 
 
 ## Build
 
-Requires Rust (`cargo`), plus `libudev` development headers on Linux.
+Dependencies:
+- Rust >= 1.85
+- `libudev` development headers and `pkg-config` (Linux only)
 
 ```sh
 cargo install --path host
