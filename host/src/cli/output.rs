@@ -1217,7 +1217,7 @@ fn format_image_report(path: &str, r: &ImageReport) -> String {
         let b = &mscf.body;
         let _ = writeln!(
             out,
-            "  Policy:     nosig={} raw_bypass={} sharpness={} mjpeg_q={} mjpeg_vehc={} spdif_out={} edid_mode={} aspect_mode={} deinterlace={} rgb_limit={}",
+            "  Policy:     nosig={} raw_bypass={} sharpness={} mjpeg_q={} mjpeg_vehc={} spdif_out={} edid_mode={} aspect_mode={} deinterlace={} rgb_limit={} low_latency={}",
             b.nosig_mode,
             b.raw_bypass_mode,
             b.sharpness,
@@ -1227,7 +1227,8 @@ fn format_image_report(path: &str, r: &ImageReport) -> String {
             b.edid_mode,
             b.aspect_mode,
             b.deinterlace,
-            b.rgb_limit
+            b.rgb_limit,
+            b.low_latency
         );
         let _ = writeln!(
             out,
@@ -1800,7 +1801,10 @@ mod tests {
         let img_txt = format_image_report("open.bin", &rep);
         assert!(img_txt.contains("MSCF Config:  schema=v1 len=48 target=ms2131s (0x33) fw=1.2.3"));
         assert!(img_txt.contains("EDID Slot:  code=0x0200 (file 0x0230), 256 B"));
-        assert!(img_txt.contains("aspect_mode=stretch deinterlace=auto"));
+        assert!(
+            img_txt
+                .contains("aspect_mode=stretch deinterlace=auto rgb_limit=auto low_latency=auto")
+        );
         assert!(img_txt.contains("PU Default: brightness=50 contrast=50 hue=50 saturation=50"));
     }
 

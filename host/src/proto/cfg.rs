@@ -27,7 +27,7 @@ pub const MSCF_POLICY_OFFSET: u8 = 22;
 pub const MSCF_BODY_LEN: usize = 24;
 pub const MSCF_META_RESERVED_LEN: usize = 6;
 pub const MSCF_SERIAL_LEN: usize = 8;
-pub const MSCF_BODY_RESERVED_LEN: usize = 2;
+pub const MSCF_BODY_RESERVED_LEN: usize = 1;
 pub const MSCF_EDID_LEN: u16 = 256;
 
 // Runtime EDID HPD low hold limits (ms and 10 ms firmware ticks).
@@ -37,8 +37,8 @@ pub const EDID_HPD_HOLD_MAX_MS: u16 = 1000;
 pub const EDID_HPD_HOLD_DEFAULT_TICKS: u8 = 30;
 pub const EDID_HPD_HOLD_MIN_TICKS: u8 = 10;
 pub const EDID_HPD_HOLD_MAX_TICKS: u8 = 100;
-/// Highest runtime-writable `SET_KEY` ID (non-contiguous: `0..=10` and `19..=21`; validate with `CfgKey::from_id`).
-pub const MSCF_MAX_SET_KEY: u8 = 21;
+/// Highest runtime-writable `SET_KEY` ID (non-contiguous: `0..=10` and `19..=22`, validate with `CfgKey::from_id`).
+pub const MSCF_MAX_SET_KEY: u8 = 22;
 
 // V3 banked container HOME boundary and mirror region (C:7FD0..7FFF -> B0:FFD0..FFFF).
 pub const V3_HOME_END: usize = 0x8000;
@@ -982,7 +982,7 @@ impl fmt::Display for DeinterlaceMode {
     }
 }
 
-/// V2 full-to-limited RGB range conversion policy (`body[21]`, `REG_IN_FORMAT_B` `0xF039[4]`).
+/// Full-to-limited RGB range conversion policy (`body[21]`, V2 `0xF039[4]` / V3 `0xF135[0]`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RgbLimitMode {
@@ -1040,6 +1040,59 @@ impl fmt::Display for RgbLimitMode {
     }
 }
 
+/// Low-latency single-buffer / genlock policy (`body[22]`, `0=auto, 1=genlock`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LowLatencyMode {
+    #[default]
+    Auto = 0,
+    Genlock = 1,
+}
+
+impl LowLatencyMode {
+    pub const fn from_raw(raw: u8) -> Result<Self, ProtoError> {
+        match raw {
+            0 => Ok(Self::Auto),
+            1 => Ok(Self::Genlock),
+            value => Err(ProtoError::InvalidOpenCfgValue {
+                key: "low_latency",
+                value,
+                expected: "0 (auto) or 1 (genlock)",
+            }),
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Genlock => 1,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Genlock => "genlock",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Result<Self, ProtoError> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "auto" | "off" | "false" => Ok(Self::Auto),
+            "1" | "genlock" | "on" | "true" => Ok(Self::Genlock),
+            _ => Err(ProtoError::InvalidMscf(format!(
+                "invalid low_latency '{s}' (expected auto or genlock)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for LowLatencyMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Runtime-mutable policy key (`key_id` `0..=10` or `19..=21`, matching `body` byte offsets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1058,10 +1111,11 @@ pub enum CfgKey {
     AspectMode = 19,
     Deinterlace = 20,
     RgbLimit = 21,
+    LowLatency = 22,
 }
 
 impl CfgKey {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::NosigMode,
         Self::RawBypassMode,
         Self::Sharpness,
@@ -1076,6 +1130,7 @@ impl CfgKey {
         Self::AspectMode,
         Self::Deinterlace,
         Self::RgbLimit,
+        Self::LowLatency,
     ];
 
     pub const fn id(self) -> u8 {
@@ -1098,6 +1153,7 @@ impl CfgKey {
             19 => Some(Self::AspectMode),
             20 => Some(Self::Deinterlace),
             21 => Some(Self::RgbLimit),
+            22 => Some(Self::LowLatency),
             _ => None,
         }
     }
@@ -1118,6 +1174,7 @@ impl CfgKey {
             Self::AspectMode => "aspect_mode",
             Self::Deinterlace => "deinterlace",
             Self::RgbLimit => "rgb_limit",
+            Self::LowLatency => "low_latency",
         }
     }
 
@@ -1147,6 +1204,7 @@ impl CfgKey {
                 Some(Self::Deinterlace)
             }
             "rgb_limit" | "rgb-limit" => Some(Self::RgbLimit),
+            "low_latency" | "low-latency" | "genlock" => Some(Self::LowLatency),
             _ => None,
         }
     }
@@ -1225,6 +1283,10 @@ impl CfgKey {
                 let _ = RgbLimitMode::from_raw(value)?;
                 Ok(())
             }
+            Self::LowLatency => {
+                let _ = LowLatencyMode::from_raw(value)?;
+                Ok(())
+            }
         }
     }
 
@@ -1258,6 +1320,7 @@ impl CfgKey {
             Self::AspectMode => Ok(AspectMode::parse_str(s)?.to_raw()),
             Self::Deinterlace => Ok(DeinterlaceMode::parse_str(s)?.to_raw()),
             Self::RgbLimit => Ok(RgbLimitMode::parse_str(s)?.to_raw()),
+            Self::LowLatency => Ok(LowLatencyMode::parse_str(s)?.to_raw()),
         }
     }
 
@@ -1293,6 +1356,9 @@ impl CfgKey {
             Self::RgbLimit => RgbLimitMode::from_raw(raw)
                 .map(|v| v.as_str().to_string())
                 .unwrap_or_else(|_| format!("invalid({raw})")),
+            Self::LowLatency => LowLatencyMode::from_raw(raw)
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| format!("invalid({raw})")),
         }
     }
 
@@ -1312,6 +1378,7 @@ impl CfgKey {
             Self::AspectMode => body.aspect_mode.to_raw(),
             Self::Deinterlace => body.deinterlace.to_raw(),
             Self::RgbLimit => body.rgb_limit.to_raw(),
+            Self::LowLatency => body.low_latency.to_raw(),
         }
     }
 
@@ -1332,6 +1399,7 @@ impl CfgKey {
             Self::AspectMode => body.aspect_mode = AspectMode::from_raw(raw)?,
             Self::Deinterlace => body.deinterlace = DeinterlaceMode::from_raw(raw)?,
             Self::RgbLimit => body.rgb_limit = RgbLimitMode::from_raw(raw)?,
+            Self::LowLatency => body.low_latency = LowLatencyMode::from_raw(raw)?,
         }
         Ok(())
     }
@@ -1378,6 +1446,8 @@ pub struct MscfBody {
     pub deinterlace: DeinterlaceMode,
     #[serde(default)]
     pub rgb_limit: RgbLimitMode,
+    #[serde(default)]
+    pub low_latency: LowLatencyMode,
     pub reserved: [u8; MSCF_BODY_RESERVED_LEN],
 }
 
@@ -1396,6 +1466,7 @@ impl Default for MscfBody {
             aspect_mode: AspectMode::Stretch,
             deinterlace: DeinterlaceMode::Auto,
             rgb_limit: RgbLimitMode::Auto,
+            low_latency: LowLatencyMode::Auto,
             reserved: [0u8; MSCF_BODY_RESERVED_LEN],
         }
     }
@@ -1446,9 +1517,10 @@ impl MscfBody {
         let aspect_mode = AspectMode::from_raw(raw[19])?;
         let deinterlace = DeinterlaceMode::from_raw(raw[20])?;
         let rgb_limit = RgbLimitMode::from_raw(raw[21])?;
+        let low_latency = LowLatencyMode::from_raw(raw[22])?;
 
         let mut reserved = [0u8; MSCF_BODY_RESERVED_LEN];
-        reserved.copy_from_slice(&raw[22..24]);
+        reserved.copy_from_slice(&raw[23..24]);
 
         Ok(Self {
             nosig_mode,
@@ -1463,6 +1535,7 @@ impl MscfBody {
             aspect_mode,
             deinterlace,
             rgb_limit,
+            low_latency,
             reserved,
         })
     }
@@ -1498,7 +1571,8 @@ impl MscfBody {
         out[19] = self.aspect_mode.to_raw();
         out[20] = self.deinterlace.to_raw();
         out[21] = self.rgb_limit.to_raw();
-        out[22..24].copy_from_slice(&self.reserved);
+        out[22] = self.low_latency.to_raw();
+        out[23..24].copy_from_slice(&self.reserved);
         Ok(out)
     }
 
@@ -1524,6 +1598,7 @@ impl MscfBody {
             aspect_mode: Some(self.aspect_mode),
             deinterlace: Some(self.deinterlace),
             rgb_limit: Some(self.rgb_limit),
+            low_latency: Some(self.low_latency),
         }
     }
 
@@ -1558,6 +1633,7 @@ impl MscfBody {
             aspect_mode: (self.aspect_mode != default.aspect_mode).then_some(self.aspect_mode),
             deinterlace: (self.deinterlace != default.deinterlace).then_some(self.deinterlace),
             rgb_limit: (self.rgb_limit != default.rgb_limit).then_some(self.rgb_limit),
+            low_latency: (self.low_latency != default.low_latency).then_some(self.low_latency),
         }
     }
 
@@ -2013,6 +2089,8 @@ pub struct MscfProfile {
     pub deinterlace: Option<DeinterlaceMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgb_limit: Option<RgbLimitMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_latency: Option<LowLatencyMode>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2191,6 +2269,9 @@ impl MscfProfile {
         if overrides.rgb_limit.is_some() {
             self.rgb_limit = overrides.rgb_limit;
         }
+        if overrides.low_latency.is_some() {
+            self.low_latency = overrides.low_latency;
+        }
     }
 
     /// Return the names of present fields that only take effect via offline `ms213xtool image patch`
@@ -2215,7 +2296,7 @@ impl MscfProfile {
         out
     }
 
-    /// Expand all present runtime-writable policy fields (`0..=10`, `19`, `20`) into `(CfgKey, raw_u8)` pairs.
+    /// Expand all present runtime-writable policy fields (`0..=10`, `19..=22`) into `(CfgKey, raw_u8)` pairs.
     pub fn policy_key_values(&self) -> Result<Vec<(CfgKey, u8)>, ProtoError> {
         self.validate()?;
         let mut pairs = Vec::new();
@@ -2255,6 +2336,9 @@ impl MscfProfile {
         if let Some(v) = self.rgb_limit {
             pairs.push((CfgKey::RgbLimit, v.to_raw()));
         }
+        if let Some(v) = self.low_latency {
+            pairs.push((CfgKey::LowLatency, v.to_raw()));
+        }
         Ok(pairs)
     }
 
@@ -2275,6 +2359,7 @@ impl MscfProfile {
             && self.aspect_mode.is_none()
             && self.deinterlace.is_none()
             && self.rgb_limit.is_none()
+            && self.low_latency.is_none()
     }
 }
 
@@ -2332,6 +2417,7 @@ fn preset_default_profile() -> MscfProfile {
         edid_mode: Some(EdidMode::Auto),
         pu_def: Some([50, 50, 50, 50]),
         deinterlace: Some(DeinterlaceMode::Auto),
+        low_latency: Some(LowLatencyMode::Auto),
         ..Default::default()
     }
 }
@@ -2345,7 +2431,7 @@ pub const CONFIG_PRESETS: &[ConfigPreset] = &[
     },
     ConfigPreset {
         name: "default",
-        summary: "raw_bypass=0, sharpness=off, pu=50, nosig=colorbar, edid=auto, deinterlace=auto",
+        summary: "raw_bypass=0, sharpness=off, pu=50, nosig=colorbar, edid=auto, deinterlace=auto, low_latency=auto",
         description: "Standard open-firmware capture defaults",
         profile_fn: preset_default_profile,
     },
@@ -2524,15 +2610,6 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
         return Err(ProtoError::InvalidMscf(
             "aspect_mode=aspect requires CAP_ASPECT_MODE (cap_flags bit 7) in target firmware"
                 .into(),
-        ));
-    }
-    if matches!(
-        req.profile.rgb_limit,
-        Some(RgbLimitMode::Off | RgbLimitMode::On)
-    ) && mscf.caps.s_series
-    {
-        return Err(ProtoError::InvalidMscf(
-            "rgb_limit is only supported on non-S (V2) firmware".into(),
         ));
     }
 
@@ -2746,6 +2823,16 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
             });
         }
         mscf.body.rgb_limit = v;
+    }
+    if let Some(v) = req.profile.low_latency {
+        if before_body.low_latency != v {
+            changes.push(PatchChange {
+                field: "low_latency".into(),
+                before: before_body.low_latency.to_string(),
+                after: v.to_string(),
+            });
+        }
+        mscf.body.low_latency = v;
     }
 
     let mscf_bytes = mscf.to_bytes()?;
@@ -2975,7 +3062,8 @@ mod tests {
         blob.body.aspect_mode = AspectMode::Aspect;
         blob.body.deinterlace = DeinterlaceMode::Bypass;
         blob.body.rgb_limit = RgbLimitMode::Off;
-        blob.body.reserved = [4, 5];
+        blob.body.low_latency = LowLatencyMode::Genlock;
+        blob.body.reserved = [5];
 
         let raw = blob.to_bytes().unwrap();
         assert_eq!(&raw[0..4], b"MSCF");
@@ -2999,7 +3087,8 @@ mod tests {
         assert_eq!(raw[41], 1);
         assert_eq!(raw[42], 1);
         assert_eq!(raw[43], 1);
-        assert_eq!(&raw[44..46], &[4, 5]);
+        assert_eq!(raw[44], 1);
+        assert_eq!(raw[45], 5);
 
         let parsed = MscfBlob::from_bytes(&raw).unwrap();
         assert!(parsed.crc_ok);
@@ -3046,6 +3135,7 @@ mod tests {
             aspect_mode: Some(AspectMode::Aspect),
             deinterlace: Some(DeinterlaceMode::Bypass),
             rgb_limit: Some(RgbLimitMode::Off),
+            low_latency: Some(LowLatencyMode::Genlock),
         };
 
         let json = profile.to_json_pretty().unwrap();
@@ -3104,6 +3194,7 @@ mod tests {
                 aspect_mode: Some(AspectMode::Aspect),
                 deinterlace: Some(DeinterlaceMode::Bypass),
                 rgb_limit: Some(RgbLimitMode::Off),
+                low_latency: Some(LowLatencyMode::Genlock),
             },
             edid: Some(new_edid.clone()),
         };
@@ -3547,6 +3638,7 @@ mod tests {
                 aspect_mode: None,
                 deinterlace: Some(DeinterlaceMode::Bypass),
                 rgb_limit: None,
+                low_latency: Some(LowLatencyMode::Genlock),
             },
             edid: Some(new_edid.clone()),
         };
@@ -3659,7 +3751,9 @@ mod tests {
         assert_eq!(CfgKey::from_id(20), Some(CfgKey::Deinterlace));
         assert_eq!(CfgKey::RgbLimit.id(), 21);
         assert_eq!(CfgKey::from_id(21), Some(CfgKey::RgbLimit));
-        for bad_id in (11u8..=18).chain([22u8, 24, 255]) {
+        assert_eq!(CfgKey::LowLatency.id(), 22);
+        assert_eq!(CfgKey::from_id(22), Some(CfgKey::LowLatency));
+        for bad_id in (11u8..=18).chain([23u8, 24, 255]) {
             assert_eq!(CfgKey::from_id(bad_id), None);
         }
         assert_eq!(CfgKey::parse_name("aspect_mode"), Some(CfgKey::AspectMode));
@@ -3793,6 +3887,85 @@ mod tests {
             patched_v3.report.mscf.unwrap().body.deinterlace,
             DeinterlaceMode::Bypass
         );
+    }
+
+    #[test]
+    fn low_latency_and_rgb_limit_key_21_22_body_diff_and_v2_v3_patch() {
+        assert_eq!(LowLatencyMode::default(), LowLatencyMode::Auto);
+        assert_eq!(LowLatencyMode::Auto.to_raw(), 0);
+        assert_eq!(LowLatencyMode::Genlock.to_raw(), 1);
+        assert_eq!(LowLatencyMode::from_raw(0).unwrap(), LowLatencyMode::Auto);
+        assert_eq!(
+            LowLatencyMode::from_raw(1).unwrap(),
+            LowLatencyMode::Genlock
+        );
+        assert!(LowLatencyMode::from_raw(2).is_err());
+        assert_eq!(
+            LowLatencyMode::parse_str("auto").unwrap(),
+            LowLatencyMode::Auto
+        );
+        assert_eq!(
+            LowLatencyMode::parse_str("genlock").unwrap(),
+            LowLatencyMode::Genlock
+        );
+        assert_eq!(
+            LowLatencyMode::parse_str("on").unwrap(),
+            LowLatencyMode::Genlock
+        );
+        assert!(LowLatencyMode::parse_str("bogus").is_err());
+        assert_eq!(CfgKey::parse_name("low_latency"), Some(CfgKey::LowLatency));
+        assert_eq!(CfgKey::parse_name("low-latency"), Some(CfgKey::LowLatency));
+        assert_eq!(CfgKey::parse_name("genlock"), Some(CfgKey::LowLatency));
+        assert_eq!(CfgKey::LowLatency.parse_value("genlock").unwrap(), 1);
+        assert_eq!(CfgKey::LowLatency.format_raw_value(0), "auto");
+        assert_eq!(CfgKey::LowLatency.format_raw_value(1), "genlock");
+
+        let def = MscfBody::default();
+        let mut live = def.clone();
+        CfgKey::LowLatency.set_raw(&mut live, 1).unwrap();
+        CfgKey::RgbLimit.set_raw(&mut live, 1).unwrap();
+        assert_eq!(live.low_latency, LowLatencyMode::Genlock);
+        assert_eq!(live.rgb_limit, RgbLimitMode::Off);
+
+        let raw = live.to_bytes().unwrap();
+        assert_eq!(raw[21], 1);
+        assert_eq!(raw[22], 1);
+        assert_eq!(raw[23], 0);
+        assert_eq!(MscfBody::from_bytes(&raw).unwrap(), live);
+
+        let mut bad_raw = raw;
+        bad_raw[22] = 2;
+        assert!(MscfBody::from_bytes(&bad_raw).is_err());
+
+        let diff_prof = live.diff_profile(&def);
+        assert_eq!(diff_prof.rgb_limit, Some(RgbLimitMode::Off));
+        assert_eq!(diff_prof.low_latency, Some(LowLatencyMode::Genlock));
+        assert_eq!(
+            diff_prof.policy_key_values().unwrap(),
+            vec![(CfgKey::RgbLimit, 1), (CfgKey::LowLatency, 1)]
+        );
+
+        let edid = make_valid_edid_256(0x21, 0x57, 0x6001);
+        let v2_blob = make_sample_blob(TARGET_MS2130, 0x00, 0x0400);
+        let v2_img = pack_synthetic_v2(0x1000, 0x0200, 0x0400, &v2_blob, &edid);
+        let v3_blob = make_sample_blob(TARGET_MS2130S, CAP_S_SERIES, 0x0400);
+        let v3_img = pack_synthetic_v3(0x0200, 0x0400, &v3_blob, &edid, false);
+        let req = PatchRequest {
+            profile: MscfProfile {
+                rgb_limit: Some(RgbLimitMode::On),
+                low_latency: Some(LowLatencyMode::Genlock),
+                ..Default::default()
+            },
+            edid: None,
+        };
+        let patched_v2 = patch_firmware_image(&v2_img, &req).unwrap();
+        let b2 = patched_v2.report.mscf.unwrap().body;
+        assert_eq!(b2.rgb_limit, RgbLimitMode::On);
+        assert_eq!(b2.low_latency, LowLatencyMode::Genlock);
+        let patched_v3 = patch_firmware_image(&v3_img, &req).unwrap();
+        let b3 = patched_v3.report.mscf.unwrap().body;
+        assert_eq!(b3.rgb_limit, RgbLimitMode::On);
+        assert_eq!(b3.low_latency, LowLatencyMode::Genlock);
     }
 
     #[test]

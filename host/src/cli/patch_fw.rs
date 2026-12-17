@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use ms213xtool::proto::cfg::{
-    AspectMode, CfgKey, DeinterlaceMode, EdidMode, MjpegQDefault, MjpegVehcMode, MscfBody,
-    MscfProfile, NosigMode, PatchChange, PatchOutput, PatchRequest, RgbLimitMode,
+    AspectMode, CfgKey, DeinterlaceMode, EdidMode, LowLatencyMode, MjpegQDefault, MjpegVehcMode,
+    MscfBody, MscfProfile, NosigMode, PatchChange, PatchOutput, PatchRequest, RgbLimitMode,
     config_preset_names_csv, find_config_preset, patch_firmware_image,
 };
 use ms213xtool::proto::edid_presets::{find_preset, preset_names_csv};
@@ -247,6 +247,12 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
                 CfgKey::RgbLimit => {
                     cli_overrides.rgb_limit = Some(
                         RgbLimitMode::from_raw(raw).map_err(|e| CliError::usage(e.to_string()))?,
+                    );
+                }
+                CfgKey::LowLatency => {
+                    cli_overrides.low_latency = Some(
+                        LowLatencyMode::from_raw(raw)
+                            .map_err(|e| CliError::usage(e.to_string()))?,
                     );
                 }
             },

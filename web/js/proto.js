@@ -114,7 +114,7 @@ export const MSCF_POLICY_OFFSET = 22;
 export const MSCF_BODY_LEN = 24;
 export const MSCF_META_RESERVED_LEN = 6;
 export const MSCF_SERIAL_LEN = 8;
-export const MSCF_BODY_RESERVED_LEN = 2;
+export const MSCF_BODY_RESERVED_LEN = 1;
 export const MSCF_EDID_LEN = 256;
 
 // Runtime EDID HPD low hold limits (ms and 10 ms firmware ticks)
@@ -530,15 +530,26 @@ export const CFG_KEYS = Object.freeze([
   {
     id: 21,
     name: 'rgb_limit',
-    label: 'RGB Range Limit (V2)',
+    label: 'RGB Range Limit',
     kind: 'enum',
     min: 0,
     max: 2,
-    v2Only: true,
     options: [
       { value: 0, name: 'auto', label: 'Auto' },
       { value: 1, name: 'off', label: 'Off (Full)' },
       { value: 2, name: 'on', label: 'On (Limited)' },
+    ],
+  },
+  {
+    id: 22,
+    name: 'low_latency',
+    label: 'Low Latency',
+    kind: 'enum',
+    min: 0,
+    max: 1,
+    options: [
+      { value: 0, name: 'auto', label: 'Auto' },
+      { value: 1, name: 'genlock', label: 'Genlock' },
     ],
   },
 ]);
@@ -659,6 +670,7 @@ export function decodeMscfBody(raw) {
   validateCfgKeyValue(19, raw[19]);
   validateCfgKeyValue(20, raw[20]);
   validateCfgKeyValue(21, raw[21]);
+  validateCfgKeyValue(22, raw[22]);
 
   return {
     nosig_mode: raw[0],
@@ -676,7 +688,8 @@ export function decodeMscfBody(raw) {
     aspect_mode: raw[19],
     deinterlace: raw[20],
     rgb_limit: raw[21],
-    reserved: [raw[22], raw[23]],
+    low_latency: raw[22],
+    reserved: [raw[23]],
     raw: new Uint8Array(raw),
   };
 }
@@ -698,6 +711,7 @@ export function encodeMscfBody(body) {
     [19, body.aspect_mode ?? 0],
     [20, body.deinterlace ?? 0],
     [21, body.rgb_limit ?? 0],
+    [22, body.low_latency ?? 0],
   ];
   for (const [id, val] of fields) {
     validateCfgKeyValue(id, val);
@@ -713,9 +727,8 @@ export function encodeMscfBody(body) {
   } else {
     out.fill(0xFF, 11, 19);
   }
-  const res = body.reserved || [0, 0];
-  out[22] = (res[0] ?? 0) & 0xFF;
-  out[23] = (res[1] ?? 0) & 0xFF;
+  const res = body.reserved || [0];
+  out[23] = (res[0] ?? 0) & 0xFF;
   return out;
 }
 

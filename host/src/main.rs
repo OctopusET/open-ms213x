@@ -161,7 +161,9 @@ Valid keys and values:
   deinterlace      auto | bypass
                      Interlaced HDMI handling: hardware deinterlacer or raw pass-through
   rgb_limit        auto | off | on
-                     V2 full-to-limited RGB range conversion (0xF039[4], non-S chips only)
+                     Full-to-limited RGB range conversion (V2 0xF039[4], V3 0xF135[0])
+  low_latency      auto | genlock
+                     Single-buffer / output genlock sync within 1.5 Hz (1-frame lag)
 
 Note: 'serial' is read-only at runtime. Change it offline with 'ms213xtool image patch --serial'.
 
@@ -666,7 +668,7 @@ pub struct PatchArgs {
 pub enum ConfigCommand {
     /// Show current live RAM settings (all keys or one key).
     Get {
-        /// Optional key name (e.g. nosig_mode, raw_bypass_mode, aspect_mode, deinterlace, pu_brightness, pu_def, serial).
+        /// Optional key name (e.g. nosig_mode, raw_bypass_mode, aspect_mode, deinterlace, rgb_limit, low_latency, pu_brightness, pu_def, serial).
         key: Option<String>,
     },
 
@@ -1472,6 +1474,8 @@ mod tests {
             "deinterlace=bypass",
             "--set",
             "rgb_limit=off",
+            "--set",
+            "low_latency=genlock",
             "--edid",
             "edid.bin",
             "--profile",
@@ -1488,7 +1492,7 @@ mod tests {
                 assert_eq!(args.vid, Some(0x345F));
                 assert_eq!(args.pid, Some(0x2131));
                 assert_eq!(args.serial.as_deref(), Some("20260105"));
-                assert_eq!(args.set.len(), 11);
+                assert_eq!(args.set.len(), 12);
                 assert_eq!(args.set[0], ResolvedSetOp::Single(CfgKey::NosigMode, 1));
                 assert_eq!(args.set[1], ResolvedSetOp::Single(CfgKey::RawBypassMode, 3));
                 assert_eq!(args.set[7], ResolvedSetOp::PuDef([45, 55, 50, 60]));

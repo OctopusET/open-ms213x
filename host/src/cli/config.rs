@@ -59,7 +59,7 @@ fn resolve_get_key(name: &str) -> Result<ResolvedGetKey, CliError> {
         "pu_def" | "pu-def" => Ok(ResolvedGetKey::PuDef),
         "serial" | "serial_override" | "serial-override" => Ok(ResolvedGetKey::Serial),
         _ => Err(CliError::usage(format!(
-            "unknown config key '{name}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, deinterlace, rgb_limit, pu_def, serial)"
+            "unknown config key '{name}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, deinterlace, rgb_limit, low_latency, pu_def, serial)"
         ))),
     }
 }
@@ -79,7 +79,7 @@ pub(crate) fn resolve_set_op(key: &str, value: &str) -> Result<ResolvedSetOp, Cl
     }
     let k = CfgKey::parse_name(&lower).ok_or_else(|| {
         CliError::usage(format!(
-            "unknown writable config key '{key}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, deinterlace, rgb_limit, pu_def)"
+            "unknown writable config key '{key}' (valid keys: nosig_mode, raw_bypass_mode, sharpness, mjpeg_q_default, mjpeg_vehc_mode, spdif_out_mode, edid_mode, pu_brightness, pu_contrast, pu_hue, pu_saturation, aspect_mode, deinterlace, rgb_limit, low_latency, pu_def)"
         ))
     })?;
     let raw = k
@@ -1120,25 +1120,61 @@ mod tests {
     }
 
     #[test]
-    fn config_rgb_limit_v2_roundtrip_and_v3_rejection() {
-        use ms213xtool::proto::cfg::RgbLimitMode;
+    fn config_rgb_limit_and_low_latency_roundtrip_on_v2_and_v3() {
+        use ms213xtool::proto::cfg::{LowLatencyMode, RgbLimitMode};
 
         let mut v3_dev = open_fw_device(CAP_HDMI_TX | CAP_S_SERIES, false);
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let v3_err = run_with_device(
+        run_with_device(
             &mut v3_dev,
             ConfigCommand::Set {
                 key: "rgb_limit".into(),
-                value: "off".into(),
+                value: "on".into(),
             },
             false,
             &mut out,
             &mut err,
         )
-        .unwrap_err();
-        assert_eq!(v3_err.code, 1);
-        assert!(v3_err.message.contains("non-S (V2)"));
+        .unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("Set rgb_limit = on")
+        );
+
+        out.clear();
+        run_with_device(
+            &mut v3_dev,
+            ConfigCommand::Set {
+                key: "low_latency".into(),
+                value: "genlock".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("Set low_latency = genlock")
+        );
+
+        out.clear();
+        run_with_device(
+            &mut v3_dev,
+            ConfigCommand::Get {
+                key: Some("low_latency".into()),
+            },
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let v3_got: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v3_got["key"], "low_latency");
+        assert_eq!(v3_got["value"], "genlock");
 
         let mut v2_dev = open_fw_device(CAP_HDMI_TX | CAP_ASPECT_MODE, false);
         out.clear();
@@ -1162,6 +1198,19 @@ mod tests {
         out.clear();
         run_with_device(
             &mut v2_dev,
+            ConfigCommand::Set {
+                key: "low_latency".into(),
+                value: "genlock".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+
+        out.clear();
+        run_with_device(
+            &mut v2_dev,
             ConfigCommand::Get {
                 key: Some("rgb_limit".into()),
             },
@@ -1176,11 +1225,9 @@ mod tests {
 
         out.clear();
         run_with_device(&mut v2_dev, ConfigCommand::Diff, false, &mut out, &mut err).unwrap();
-        assert!(
-            String::from_utf8(out.clone())
-                .unwrap()
-                .contains("rgb_limit: off (default auto)")
-        );
+        let diff_txt = String::from_utf8(out.clone()).unwrap();
+        assert!(diff_txt.contains("rgb_limit: off (default auto)"));
+        assert!(diff_txt.contains("low_latency: genlock (default auto)"));
 
         out.clear();
         run_with_device(
@@ -1197,6 +1244,7 @@ mod tests {
         .unwrap();
         let parsed = MscfProfile::from_toml_str(&String::from_utf8(out).unwrap()).unwrap();
         assert_eq!(parsed.rgb_limit, Some(RgbLimitMode::Off));
+        assert_eq!(parsed.low_latency, Some(LowLatencyMode::Genlock));
     }
 
     #[test]

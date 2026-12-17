@@ -2039,7 +2039,24 @@ mod tests {
                 expected: "0 (auto), 1 (off), or 2 (on)",
             })
         );
-        for bad_key in (11u8..=18).chain([22u8, 23, 255]) {
+        for v in 0u8..=1 {
+            let ll_req = cfg_set_key_req(Framing::NumberedReport1, 22, v).unwrap();
+            assert_eq!(
+                ll_req,
+                [0x01, OP_OPEN_CFG, OPEN_CFG_SUB_SET_KEY, 22, v, 0, 0, 0, 0]
+            );
+            assert!(!is_strictly_readonly_report(&ll_req));
+            validate_xfer8_report(&ll_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+        }
+        assert_eq!(
+            cfg_set_key_req(Framing::NumberedReport1, 22, 2),
+            Err(ProtoError::InvalidOpenCfgValue {
+                key: "low_latency",
+                value: 2,
+                expected: "0 (auto) or 1 (genlock)",
+            })
+        );
+        for bad_key in (11u8..=18).chain([23u8, 24, 255]) {
             assert_eq!(
                 cfg_set_key_req(Framing::NumberedReport1, bad_key, 0),
                 Err(ProtoError::InvalidOpenCfgKey(bad_key))

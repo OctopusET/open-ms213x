@@ -179,7 +179,7 @@ function updateUI() {
   if (openCfg) {
     $('cfg-spdif_out_mode').disabled = !openCfg.caps.spdifOut || !writableOpen || state.busy;
     $('cfg-aspect_mode').disabled = !openCfg.caps.aspectMode || !writableOpen || state.busy;
-    $('cfg-rgb_limit').disabled = openCfg.caps.sSeries || !writableOpen || state.busy;
+    $('cfg-rgb_limit').disabled = !writableOpen || state.busy;
     $('btn-nvs-save').disabled = !openCfg.caps.flashSave || !writableOpen || state.busy;
     $('btn-nvs-reset').disabled = !openCfg.caps.flashSave || !writableOpen || state.busy;
   }

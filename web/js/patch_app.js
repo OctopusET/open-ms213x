@@ -123,7 +123,7 @@ function populatePatchForm(rep) {
     }
     $('p-spdif_out_mode').disabled = !rep.mscf.caps.spdifOut;
     $('p-aspect_mode').disabled = !rep.mscf.caps.aspectMode;
-    $('p-rgb_limit').disabled = rep.mscf.caps.sSeries;
+    $('p-rgb_limit').disabled = false;
   }
 }
 

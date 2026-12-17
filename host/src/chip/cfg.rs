@@ -18,8 +18,8 @@ use crate::proto::ProtoError;
 use crate::proto::audio::{MixerMonitorSource, MixerParam, MixerState};
 use crate::proto::cfg::{
     AspectMode, CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile,
-    MscfSource, NvsAction, NvsErr, NvsState, OsdLiveAction, RgbLimitMode, TestgenMode,
-    XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks, prepare_runtime_edid, validate_cfg_key_value,
+    MscfSource, NvsAction, NvsErr, NvsState, OsdLiveAction, TestgenMode, XRAM_EDID_STAGE_LEN,
+    edid_hold_ms_to_ticks, prepare_runtime_edid, validate_cfg_key_value,
 };
 use crate::proto::chip::ChipFamily;
 use crate::proto::edid::EdidSummary;
@@ -278,7 +278,7 @@ impl<T: Transport> Device<T> {
         Ok(applied)
     }
 
-    /// Set one volatile RAM policy key (`0..=10`, `19`, or `20`) via `0xA0 0x03` (`SET_KEY`).
+    /// Set one volatile RAM policy key (`0..=10`, `19..=22`) via `0xA0 0x03` (`SET_KEY`).
     pub fn set_cfg_key(&mut self, key_id: u8, val: u8) -> Result<u8, ChipError> {
         let key = validate_cfg_key_value(key_id, val)?;
         let info = self.require_open_cfg_writable()?;
@@ -290,11 +290,6 @@ impl<T: Transport> Device<T> {
         if key == CfgKey::AspectMode && val != 0 && !info.caps.aspect_mode {
             return Err(ChipError::OpenCfgUnsupportedFeature(
                 "aspect_mode=aspect requires CAP_ASPECT_MODE in firmware build",
-            ));
-        }
-        if key == CfgKey::RgbLimit && val != 0 && info.caps.s_series {
-            return Err(ChipError::OpenCfgUnsupportedFeature(
-                "rgb_limit is only supported on non-S (V2) firmware",
             ));
         }
         self.send_set_key_unchecked(key_id, val)
@@ -322,7 +317,7 @@ impl<T: Transport> Device<T> {
     }
 
     /// Validate `profile` locally, run the mandatory open-firmware pre-flight check, and apply
-    /// all runtime policy keys (`0..=10`, `19`, `20`) to volatile RAM via `0xA0 0x03`.
+    /// all runtime policy keys (`0..=10`, `19..=22`) to volatile RAM via `0xA0 0x03`.
     ///
     /// Header-only fields (`vid`, `pid`, `video_name`, `audio_name`, `serial`) are never sent
     /// over `0xA0` and are reported in `skipped_header_fields`.
@@ -341,15 +336,6 @@ impl<T: Transport> Device<T> {
         if profile.aspect_mode == Some(AspectMode::Aspect) && !info.caps.aspect_mode {
             return Err(ChipError::OpenCfgUnsupportedFeature(
                 "aspect_mode=aspect requires CAP_ASPECT_MODE in firmware build",
-            ));
-        }
-        if matches!(
-            profile.rgb_limit,
-            Some(RgbLimitMode::Off | RgbLimitMode::On)
-        ) && info.caps.s_series
-        {
-            return Err(ChipError::OpenCfgUnsupportedFeature(
-                "rgb_limit is only supported on non-S (V2) firmware",
             ));
         }
 
@@ -1027,7 +1013,7 @@ mod tests {
         prof.raw_bypass_mode = Some(3);
         let before_apply = dev.transport().tx_log().len();
         let rep = dev.apply_cfg_profile(&prof).unwrap();
-        assert_eq!(rep.applied.len(), 14);
+        assert_eq!(rep.applied.len(), 15);
         let sent_set_keys: Vec<u8> = dev.transport().tx_log()[before_apply..]
             .iter()
             .filter(|r| r[1] == OP_OPEN_CFG && r[2] == OPEN_CFG_SUB_SET_KEY)
@@ -1044,7 +1030,7 @@ mod tests {
         let def_prof = dev.read_live_cfg().unwrap().to_full_profile();
         let before_same = dev.transport().tx_log().len();
         let rep_same = dev.apply_cfg_profile(&def_prof).unwrap();
-        assert_eq!(rep_same.applied.len(), 14);
+        assert_eq!(rep_same.applied.len(), 15);
         let sent_same = dev.transport().tx_log()[before_same..]
             .iter()
             .filter(|r| r[1] == OP_OPEN_CFG && r[2] == OPEN_CFG_SUB_SET_KEY)

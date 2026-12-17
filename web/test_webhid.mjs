@@ -1085,6 +1085,8 @@ test('proto: CRC-16/CCITT-FALSE, xdataReadStride, decodeFlashSizeCompat, MSCF bo
     serial_override: '20260415',
     aspect_mode: 1,
     deinterlace: 1,
+    rgb_limit: 2,
+    low_latency: 1,
   });
   const decoded = decodeMscfBody(bodyBytes);
   assert.equal(decoded.nosig_mode, 1);
@@ -1092,6 +1094,8 @@ test('proto: CRC-16/CCITT-FALSE, xdataReadStride, decodeFlashSizeCompat, MSCF bo
   assert.equal(decoded.serial_override, '20260415');
   assert.equal(decoded.aspect_mode, 1);
   assert.equal(decoded.deinterlace, 1);
+  assert.equal(decoded.rgb_limit, 2);
+  assert.equal(decoded.low_latency, 1);
 });
 
 // =========================================================================
@@ -1744,6 +1748,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     'cfg-preset-summary',
     'sec-config',
     'cfg-rgb_limit',
+    'cfg-low_latency',
     'btn-nvs-save',
     'sec-mixer',
     'sec-edid',
@@ -1772,6 +1777,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     'sec-header',
     'sec-mscf',
     'p-rgb_limit',
+    'p-low_latency',
     'sec-edid-patch',
     'p-edid-source',
     'p-edid-name',
@@ -2238,7 +2244,7 @@ test('testgen (0xA0 0x09) and live OSD (0xA0 0x0A + RGBA->4bpp + Report 3/2 fall
   await assert.rejects(() => v2Dev.uploadLiveOsd(smallPayload, { pollDelayMs: 0 }), /CAP2_LIVE_OSD/);
 });
 
-test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + S-series guard, EDID, OSD, and checksums', async () => {
+test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + low_latency on V2 & V3, EDID, OSD, and checksums', async () => {
   const edidOrig = buildValidEdid256({ productCode: 0x2130, name: 'Orig EDID' });
   const edidRepl = buildValidEdid256({ productCode: 0x7777, name: 'Patched EDID' });
 
@@ -2281,7 +2287,8 @@ test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + S-series guard,
     pu_saturation: 62,
     aspect_mode: 1,
     deinterlace: 1,
-    rgb_limit: 2, // V2-only key 21 = on
+    rgb_limit: 2,
+    low_latency: 1,
     edid: edidRepl,
   });
 
@@ -2297,13 +2304,14 @@ test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + S-series guard,
   assert.equal(patchedV2.report.mscf.crcOk, true);
   assert.equal(patchedV2.report.mscf.body.serial_override, '20261215');
   assert.equal(patchedV2.report.mscf.body.rgb_limit, 2);
+  assert.equal(patchedV2.report.mscf.body.low_latency, 1);
   assert.equal(patchedV2.report.mscf.body.aspect_mode, 1);
   assert.equal(patchedV2.report.mscf.body.deinterlace, 1);
   const parsedEdid = parseEdid(patchedV2.bytes.subarray(HEADER_LEN + 0x1000, HEADER_LEN + 0x1100));
   assert.equal(parsedEdid.productCode, 0x7777);
   assert.equal(parsedEdid.monitorName, 'Patched EDID');
 
-  // 2. V3b image: patch header + MSCF + EDID + OSD slot 0; verify V3 mirror & S-series rgb_limit refusal
+  // 2. V3b image: patch header + MSCF + EDID + OSD slot 0; verify V3 mirror & V3 rgb_limit/low_latency
   const v3Caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_UVC_XU | CAP_FLASH_SAVE | CAP_S_SERIES | CAP_OSD;
   const v3Mscf = buildMscfBlob({
     targetId: TARGET_MS2131S,
@@ -2312,13 +2320,8 @@ test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + S-series guard,
     edidLen: 256,
   });
   const v3bImg = buildSyntheticImage({ v3: true, withOsd: true, mscf: v3Mscf });
-  // Refuse rgb_limit != 0 on S-series V3
-  await assert.rejects(
-    () => patchFirmwareImage(v3bImg, { rgb_limit: 1 }),
-    /only supported on non-S \(V2\) firmware/
-  );
 
-  // Also verify live setCfgKey(21, 1) succeeds on V2 and fails on V3 S-series
+  // Verify live setCfgKey(21, ...) and setCfgKey(22, ...) succeed on both V2 and V3 S-series
   const v2OpenMock = new MockHidDevice({
     vid: 0x345F,
     pid: 0x2130,
@@ -2328,7 +2331,10 @@ test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + S-series guard,
   });
   const v2OpenDev = await Ms213xDevice.openAndProbe(v2OpenMock);
   assert.equal(await v2OpenDev.setCfgKey(21, 1), 1);
-  assert.equal((await v2OpenDev.readLiveCfg()).rgb_limit, 1);
+  assert.equal(await v2OpenDev.setCfgKey(22, 1), 1);
+  const v2LiveAfter = await v2OpenDev.readLiveCfg();
+  assert.equal(v2LiveAfter.rgb_limit, 1);
+  assert.equal(v2LiveAfter.low_latency, 1);
 
   const v3OpenMock = new MockHidDevice({
     vid: 0x345F,
@@ -2337,14 +2343,19 @@ test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + S-series guard,
     openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps },
   });
   const v3OpenDev = await Ms213xDevice.openAndProbe(v3OpenMock);
-  await assert.rejects(() => v3OpenDev.setCfgKey(21, 2), /only supported on non-S \(V2\) firmware/);
+  assert.equal(await v3OpenDev.setCfgKey(21, 2), 2);
+  assert.equal(await v3OpenDev.setCfgKey(22, 1), 1);
+  const v3LiveAfter = await v3OpenDev.readLiveCfg();
+  assert.equal(v3LiveAfter.rgb_limit, 2);
+  assert.equal(v3LiveAfter.low_latency, 1);
 
   const newOsd = new Uint8Array(OSD_LOGO_RAW_LEN).fill(0xA5);
   const patchedV3b = await patchFirmwareImage(v3bImg, {
     video_name: 'MS2131S Custom',
     nosig_mode: 1,
     deinterlace: 1,
-    rgb_limit: 0,
+    rgb_limit: 1,
+    low_latency: 1,
     edid: edidRepl,
     osdSlot0: newOsd,
   });
@@ -2353,6 +2364,8 @@ test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + S-series guard,
   assert.equal(patchedV3b.osdPatched, true);
   assert.equal(patchedV3b.report.v3MirrorOk, true);
   assert.equal(patchedV3b.report.mscf.crcOk, true);
+  assert.equal(patchedV3b.report.mscf.body.rgb_limit, 1);
+  assert.equal(patchedV3b.report.mscf.body.low_latency, 1);
   assert.deepEqual(
     patchedV3b.bytes.subarray(OSD_SLOT0_OFFSET, OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN),
     newOsd
@@ -2648,7 +2661,7 @@ test('presets: definitions, cap filtering, diff summary, offline patch, and live
   });
   assert.equal(hsdaoh.edidPreset, null);
 
-  // Capability filtering: MS2131S (S-series + TX, no aspect_mode, no V2 rgb_limit)
+  // Capability filtering: MS2131S (S-series + TX, no aspect_mode, supports rgb_limit and low_latency)
   const capsS1Tx = {
     hdmiTx: true,
     spdifOut: true,
@@ -2662,13 +2675,14 @@ test('presets: definitions, cap filtering, diff summary, offline patch, and live
   const consoleTx = resolvePresetForCaps('console', capsS1Tx);
   assert.equal(consoleTx.cfgMap.sharpness, 0);
   assert.equal(consoleTx.cfgMap.edid_mode, 0);
+  assert.equal(consoleTx.cfgMap.rgb_limit, 0);
+  assert.equal(consoleTx.cfgMap.low_latency, 1);
   assert.equal('aspect_mode' in consoleTx.cfgMap, false);
-  assert.equal('rgb_limit' in consoleTx.cfgMap, false);
-  assert.deepEqual(consoleTx.skippedKeys.sort(), ['aspect_mode', 'rgb_limit']);
+  assert.deepEqual(consoleTx.skippedKeys, ['aspect_mode']);
   assert.equal(consoleTx.edidPreset, null);
   assert.ok(consoleTx.edidSkippedReason.includes('auto DDC'));
 
-  // Capability filtering: MS2130 (V2 non-TX, has aspect_mode + rgb_limit)
+  // Capability filtering: MS2130 (V2 non-TX, has aspect_mode + rgb_limit + low_latency)
   const capsV2NonTx = {
     hdmiTx: false,
     spdifOut: false,
@@ -2682,7 +2696,12 @@ test('presets: definitions, cap filtering, diff summary, offline patch, and live
   const consoleV2 = resolvePresetForCaps('console', capsV2NonTx);
   assert.equal(consoleV2.cfgMap.aspect_mode, 1);
   assert.equal(consoleV2.cfgMap.rgb_limit, 0);
+  assert.equal(consoleV2.cfgMap.low_latency, 1);
   assert.equal(consoleV2.edidPreset, '1080p60-2ch');
+
+  const defaultTx = resolvePresetForCaps('default', capsS1Tx);
+  assert.equal(defaultTx.cfgMap.low_latency, 0);
+  assert.equal(defaultTx.cfgMap.rgb_limit, 0);
 
   // Surround preset resolves 1080p60-5.1 on both TX and non-TX
   const surroundTx = resolvePresetForCaps('surround', capsS1Tx);

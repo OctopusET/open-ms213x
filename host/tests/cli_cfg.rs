@@ -8,9 +8,9 @@ use std::process::Command;
 
 use ms213xtool::proto::cfg::{
     AspectMode, CAP_ASPECT_MODE, CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES, CAP_SPDIF_OUT, CAP_UVC_XU,
-    DeinterlaceMode, MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_POLICY_OFFSET, MSCF_SCHEMA_VER, MscfBlob,
-    MscfBody, MscfCaps, MscfTarget, RgbLimitMode, TARGET_MS2131, TARGET_MS2131S,
-    V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN,
+    DeinterlaceMode, LowLatencyMode, MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_POLICY_OFFSET,
+    MSCF_SCHEMA_VER, MscfBlob, MscfBody, MscfCaps, MscfTarget, RgbLimitMode, TARGET_MS2131,
+    TARGET_MS2131S, V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN,
 };
 use ms213xtool::proto::edid::EDID_HEADER;
 use ms213xtool::proto::image::{
@@ -697,7 +697,7 @@ fn cli_patch_fw_aspect_mode_v2_roundtrip_and_v3_cap_rejection() {
 }
 
 #[test]
-fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
+fn cli_patch_fw_rgb_limit_and_low_latency_v2_v3_roundtrip() {
     let dir = tmp_dir("rgb_limit");
     let edid = make_edid_256(0x21, 0x57, 0x7002);
 
@@ -714,9 +714,9 @@ fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
         .args(["--json", "image", "patch"])
         .arg(&v2_in)
         .arg(&v2_out_off)
-        .args(["-s", "rgb_limit=off"])
+        .args(["-s", "rgb_limit=off", "-s", "low_latency=genlock"])
         .output()
-        .expect("run ms213x image patch -s rgb_limit=off");
+        .expect("run ms213x image patch -s rgb_limit=off -s low_latency=genlock");
     assert!(
         patch_v2.status.success(),
         "image patch -s rgb_limit=off failed: stderr={}",
@@ -724,14 +724,19 @@ fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
     );
     let patch_val: serde_json::Value = serde_json::from_slice(&patch_v2.stdout).unwrap();
     assert_eq!(patch_val["mscf"]["body"]["rgb_limit"], "off");
+    assert_eq!(patch_val["mscf"]["body"]["low_latency"], "genlock");
     assert_eq!(patch_val["changes"][0]["field"], "rgb_limit");
     assert_eq!(patch_val["changes"][0]["before"], "auto");
     assert_eq!(patch_val["changes"][0]["after"], "off");
+    assert_eq!(patch_val["changes"][1]["field"], "low_latency");
+    assert_eq!(patch_val["changes"][1]["after"], "genlock");
 
     let rep_off = parse_image(&std::fs::read(&v2_out_off).unwrap()).unwrap();
     assert!(rep_off.header_checksum_ok);
     assert!(rep_off.code_checksum_ok);
-    assert_eq!(rep_off.mscf.unwrap().body.rgb_limit, RgbLimitMode::Off);
+    let b_off = rep_off.mscf.unwrap().body;
+    assert_eq!(b_off.rgb_limit, RgbLimitMode::Off);
+    assert_eq!(b_off.low_latency, LowLatencyMode::Genlock);
 
     let inspect_v2 = Command::new(bin_path())
         .args(["image", "inspect"])
@@ -740,7 +745,7 @@ fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
         .expect("run ms213x image inspect");
     assert!(inspect_v2.status.success());
     let inspect_stdout = String::from_utf8(inspect_v2.stdout).unwrap();
-    assert!(inspect_stdout.contains("rgb_limit=off"));
+    assert!(inspect_stdout.contains("rgb_limit=off low_latency=genlock"));
 
     let patch_v2_on = Command::new(bin_path())
         .args(["image", "patch"])
@@ -758,22 +763,35 @@ fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
     assert_eq!(rep_on.mscf.unwrap().body.rgb_limit, RgbLimitMode::On);
 
     for mode in ["off", "on"] {
-        let reject_v3 = Command::new(bin_path())
+        let patch_v3 = Command::new(bin_path())
             .args(["image", "patch"])
             .arg(&v3_in)
             .arg(&v3_out)
-            .args(["-s", &format!("rgb_limit={mode}")])
+            .args([
+                "-s",
+                &format!("rgb_limit={mode}"),
+                "-s",
+                "low_latency=genlock",
+            ])
             .output()
-            .expect("run ms213x image patch -s rgb_limit on V3");
-        assert_eq!(reject_v3.status.code(), Some(1));
+            .expect("run ms213x image patch -s rgb_limit -s low_latency on V3");
         assert!(
-            String::from_utf8_lossy(&reject_v3.stderr).contains("non-S (V2)"),
-            "stderr={}",
-            String::from_utf8_lossy(&reject_v3.stderr)
+            patch_v3.status.success(),
+            "image patch rgb_limit={mode} on V3 failed: stderr={}",
+            String::from_utf8_lossy(&patch_v3.stderr)
         );
-        assert!(
-            !v3_out.exists(),
-            "output must not be created when patching rgb_limit={mode} on V3"
+        let rep_v3 = parse_image(&std::fs::read(&v3_out).unwrap()).unwrap();
+        assert!(rep_v3.header_checksum_ok);
+        assert!(rep_v3.code_checksum_ok);
+        let b3 = rep_v3.mscf.unwrap().body;
+        assert_eq!(b3.low_latency, LowLatencyMode::Genlock);
+        assert_eq!(
+            b3.rgb_limit,
+            if mode == "off" {
+                RgbLimitMode::Off
+            } else {
+                RgbLimitMode::On
+            }
         );
     }
 
@@ -782,6 +800,12 @@ fn cli_patch_fw_rgb_limit_v2_roundtrip_and_v3_rejection() {
         .output()
         .expect("run config set rgb_limit bogus");
     assert_eq!(bad_set.status.code(), Some(2));
+
+    let bad_ll = Command::new(bin_path())
+        .args(["config", "set", "low_latency", "bogus"])
+        .output()
+        .expect("run config set low_latency bogus");
+    assert_eq!(bad_ll.status.code(), Some(2));
 
     let bad_patch = Command::new(bin_path())
         .args(["image", "patch"])
