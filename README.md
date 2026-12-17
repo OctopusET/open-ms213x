@@ -9,19 +9,61 @@ Independent project unaffiliated with MacroSilicon (USB VID `0x345F` kept for co
 
 ## vs Stock Firmware
 
-- Bit-exact 1080p60 RGB24 capture on S-series chips via zero-framebuffer bypass.
-- Neutral color with sharpness off by default across YUY2, NV12, and MJPEG.
-- Live config, EDID, audio mixer, and splash updates over USB with optional flash save.
-- Reflash without unplugging, verified backup check before erase, and sector-only writes.
+- **Bit-exact 1080p60 RGB24** on S-series via zero-framebuffer bypass (stock distorts color, adds ringing, and caps 30 fps RGB24 internally at 720p).
+- **Neutral YUY2, NV12, and MJPEG** with sharpness off by default and working UVC brightness, contrast, hue, and saturation controls.
+- **Configurable no-signal handling**: color bars, black frame, hold last stream, custom flash OSD splash, or diagnostic HUD.
+- **Audio routing and 5.1**: live CJC8988 mixer (HDMI, mic, mix), UAC audio output on MS2131S, plus optional 5.1 surround (`ms2131s-6ch`) and SPDIF output.
+- **EDID passthrough and presets**: automatic 340 MHz sink EDID filtering on loop-out boards, built-in KVM/BIOS (`720x400@70`) and 1440p30 modes, and live or offline EDID overrides.
+- **Live USB control and safe flashing**: change settings without reflashing, save to flash on demand, and reflash without unplugging using verified backups and sector-only writes.
 
 1920x1080p60 Full-Range RGB input on MS2131S (4x nearest-neighbor crops, YUY2 decoded as Full-Range BT.709):
 
-| Test | HDMI Reference | Stock RGB24 | libre213x RGB24 | Stock YUY2 | libre213x YUY2 |
-|:---|:---:|:---:|:---:|:---:|:---:|
-| **Color Bars**<br>Top: ref / bot: cap | ![ref](docs/img/bars_ref.png)<br>`dE76 0.00` | ![stock rgb](docs/img/bars_stock_rgb.png)<br>`dE76 3.32` | ![libre rgb](docs/img/bars_libre_rgb.png)<br>`dE76 0.00` | ![stock yuy2](docs/img/bars_stock_yuy2.png)<br>`dE76 0.68` | ![libre yuy2](docs/img/bars_libre_yuy2.png)<br>`dE76 0.34` |
-| **Edge Ringing**<br>40 -> 215 step | ![ref](docs/img/edge_ref.png)<br>`0.0%` | ![stock rgb](docs/img/edge_stock_rgb.png)<br>`+22.9% / -22.3%` | ![libre rgb](docs/img/edge_libre_rgb.png)<br>`0.0%` | ![stock yuy2](docs/img/edge_stock_yuy2.png)<br>`+22.3% / -22.3%` | ![libre yuy2](docs/img/edge_libre_yuy2.png)<br>`0.0%` |
-| **1px Text**<br>4x zoom | ![ref](docs/img/text_ref.png)<br>`4:4:4` | ![stock rgb](docs/img/text_stock_rgb.png)<br>`halo + color err` | ![libre rgb](docs/img/text_libre_rgb.png)<br>`bit-exact 4:4:4` | ![stock yuy2](docs/img/text_stock_yuy2.png)<br>`halo + 4:2:2` | ![libre yuy2](docs/img/text_libre_yuy2.png)<br>`clean 4:2:2` |
-| **1px R/G**<br>4:4:4 vs 4:2:2 | ![ref](docs/img/rg_ref.png)<br>`mod 100.0%` | ![stock rgb](docs/img/rg_stock_rgb.png)<br>`mod 68.0%` | ![libre rgb](docs/img/rg_libre_rgb.png)<br>`mod 100.0%` | ![stock yuy2](docs/img/rg_stock_yuy2.png)<br>`mod 0.0%` | ![libre yuy2](docs/img/rg_libre_yuy2.png)<br>`mod 0.0%` |
+<table>
+<thead>
+<tr>
+<th align="left">Test</th>
+<th align="center">HDMI Ref</th>
+<th align="center">Stock RGB24</th>
+<th align="center">libre213x RGB24</th>
+<th align="center">Stock YUY2</th>
+<th align="center">libre213x YUY2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="left" valign="top"><b>Color bars</b><br><sub>top: ref<br>bot: cap</sub></td>
+<td align="center" valign="top"><img src="docs/img/bars_ref.png" width="124" alt="HDMI Ref color bars"><br><sub>dE76 0.00</sub></td>
+<td align="center" valign="top"><img src="docs/img/bars_stock_rgb.png" width="124" alt="Stock RGB24 color bars"><br><sub>dE76 3.32</sub></td>
+<td align="center" valign="top"><img src="docs/img/bars_libre_rgb.png" width="124" alt="libre213x RGB24 color bars"><br><sub>dE76 0.00</sub></td>
+<td align="center" valign="top"><img src="docs/img/bars_stock_yuy2.png" width="124" alt="Stock YUY2 color bars"><br><sub>dE76 0.68</sub></td>
+<td align="center" valign="top"><img src="docs/img/bars_libre_yuy2.png" width="124" alt="libre213x YUY2 color bars"><br><sub>dE76 0.34</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top"><b>Edge step</b><br><sub>40 -&gt; 215</sub></td>
+<td align="center" valign="top"><img src="docs/img/edge_ref.png" width="124" alt="HDMI Ref edge step"><br><sub>0.0%</sub></td>
+<td align="center" valign="top"><img src="docs/img/edge_stock_rgb.png" width="124" alt="Stock RGB24 edge step"><br><sub>+22.9% / -22.3%</sub></td>
+<td align="center" valign="top"><img src="docs/img/edge_libre_rgb.png" width="124" alt="libre213x RGB24 edge step"><br><sub>0.0%</sub></td>
+<td align="center" valign="top"><img src="docs/img/edge_stock_yuy2.png" width="124" alt="Stock YUY2 edge step"><br><sub>+22.3% / -22.3%</sub></td>
+<td align="center" valign="top"><img src="docs/img/edge_libre_yuy2.png" width="124" alt="libre213x YUY2 edge step"><br><sub>0.0%</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top"><b>1px text</b><br><sub>4x zoom</sub></td>
+<td align="center" valign="top"><img src="docs/img/text_ref.png" width="124" alt="HDMI Ref 1px text"><br><sub>4:4:4</sub></td>
+<td align="center" valign="top"><img src="docs/img/text_stock_rgb.png" width="124" alt="Stock RGB24 1px text"><br><sub>halo + color err</sub></td>
+<td align="center" valign="top"><img src="docs/img/text_libre_rgb.png" width="124" alt="libre213x RGB24 1px text"><br><sub>bit-exact 4:4:4</sub></td>
+<td align="center" valign="top"><img src="docs/img/text_stock_yuy2.png" width="124" alt="Stock YUY2 1px text"><br><sub>halo + 4:2:2</sub></td>
+<td align="center" valign="top"><img src="docs/img/text_libre_yuy2.png" width="124" alt="libre213x YUY2 1px text"><br><sub>clean 4:2:2</sub></td>
+</tr>
+<tr>
+<td align="left" valign="top"><b>1px R/G</b><br><sub>4:4:4 vs 4:2:2</sub></td>
+<td align="center" valign="top"><img src="docs/img/rg_ref.png" width="124" alt="HDMI Ref 1px R/G"><br><sub>mod 100.0%</sub></td>
+<td align="center" valign="top"><img src="docs/img/rg_stock_rgb.png" width="124" alt="Stock RGB24 1px R/G"><br><sub>mod 68.0%</sub></td>
+<td align="center" valign="top"><img src="docs/img/rg_libre_rgb.png" width="124" alt="libre213x RGB24 1px R/G"><br><sub>mod 100.0%</sub></td>
+<td align="center" valign="top"><img src="docs/img/rg_stock_yuy2.png" width="124" alt="Stock YUY2 1px R/G"><br><sub>mod 0.0%</sub></td>
+<td align="center" valign="top"><img src="docs/img/rg_libre_yuy2.png" width="124" alt="libre213x YUY2 1px R/G"><br><sub>mod 0.0%</sub></td>
+</tr>
+</tbody>
+</table>
 
 | MS2131S Mode (1080p) | Mean dE76 | Max RGB Err | 1px R/G Mod | Overshoot | Notes |
 |---|---:|---:|---:|---:|---|
@@ -34,25 +76,35 @@ Independent project unaffiliated with MacroSilicon (USB VID `0x345F` kept for co
 
 ## Build
 
-Host CLI (`cargo` on Linux, macOS, and Windows, plus `libudev` headers on Linux):
+### Host CLI
+
+Requires Rust (`cargo`), plus `libudev` development headers on Linux.
 
 ```sh
-cargo build --release --manifest-path host/Cargo.toml
 cargo install --path host
 ```
 
-Firmware and tests (`sdcc` >= 4.6.0 with `lib/huge`, `meson` >= 1.1, `ninja`, `python3`):
+### Firmware
+
+Requires `sdcc` >= 4.6.0 (built with `lib/huge`), `meson` >= 1.1, `ninja`, and `python3`.
 
 ```sh
 meson setup build && meson compile -C build && meson test -C build
+```
+
+To build firmware and tests without the Rust CLI:
+
+```sh
 meson setup build-fw -Dhost=disabled && meson compile -C build-fw && meson test -C build-fw
 ```
 
-Outputs are written to `build/artifacts/`. See [firmware/README.md](firmware/README.md) for targets and [meson_options.txt](meson_options.txt) for custom build options.
+Built images are written to `build/artifacts/`. See [firmware/README.md](firmware/README.md) for targets and [meson_options.txt](meson_options.txt) for options.
 
 ## Usage
 
-Install Linux udev rules for non-root access:
+For flashing, live configuration, and offline image patching without installing the CLI, use the web tools at https://libre213x.org (Chromium-based browsers).
+
+For the `ms213xtool` CLI on Linux, install the udev rules for non-root access:
 
 ```sh
 sudo install -Dm644 host/udev/71-libre213x.rules /etc/udev/rules.d/71-libre213x.rules && sudo udevadm control --reload && sudo udevadm trigger
@@ -85,7 +137,7 @@ Recovery from `345f:0001` or Mask ROM (hold SPI NOR pin 2 to GND while plugging 
 ms213xtool flash write --in-recovery --no-backup-check --reboot backup.bin
 ```
 
-Run `ms213xtool --help` or `ms213xtool <cmd> --help` for full options (`edid`, `osd`, `reg read/write`, `--port`, `--serial`, `--json`).
+Run `ms213xtool --help` or `ms213xtool <cmd> --help` for all commands and options.
 
 ## Docs
 

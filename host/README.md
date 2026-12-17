@@ -4,12 +4,11 @@ Rust CLI and library for MacroSilicon MS2130, MS2131, MS2130S, and MS2131S HDMI 
 
 ## Build
 
-Requires Rust (`cargo`), plus `libudev` development headers on Linux:
+Requires Rust (`cargo`), plus `libudev` development headers on Linux.
 
 ```sh
-cargo build --release --manifest-path host/Cargo.toml
-cargo test --manifest-path host/Cargo.toml
 cargo install --path host
+cargo test --manifest-path host/Cargo.toml
 ```
 
 Linux non-root udev rule:
@@ -28,4 +27,4 @@ ms213xtool flash write --backup backup.bin --reboot custom.bin
 ms213xtool config set nosig_mode hold_stream && ms213xtool config save
 ```
 
-Run `ms213xtool --help` or `ms213xtool <cmd> --help` for all commands (`list`, `doctor`, `image inspect`, `edid`, `mixer`, `osd`, `pattern`, `reg read/write`) and selector flags (`--port`, `--serial`, `--index`, `--json`).
+Run `ms213xtool --help` or `ms213xtool <cmd> --help` for all commands and options.
