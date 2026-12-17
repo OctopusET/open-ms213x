@@ -40,7 +40,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::incompatible_msrv
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run host unit and integration tests
         run: cargo test --locked
