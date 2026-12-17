@@ -16,7 +16,7 @@ use crate::proto::image::{
 pub use crate::proto::regs::{XRAM_EDID_STAGE, XRAM_EDID_STAGE_LEN};
 pub use crate::proto::wire::{
     CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2, CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, CFG_SUB_NVS_CMD,
-    CFG_SUB_OSD_CMD, CFG_SUB_TESTGEN,
+    CFG_SUB_OSD_CMD, CFG_SUB_TESTGEN, CFG_SUB_TX_CTRL,
 };
 
 pub const MSCF_MAGIC: [u8; 4] = *b"MSCF";
@@ -68,6 +68,7 @@ pub const CAP2_AUDIO_MIXER: u8 = 0x02;
 pub const CAP2_UAC_OUT: u8 = 0x04;
 pub const CAP2_TESTGEN: u8 = 0x08;
 pub const CAP2_LIVE_OSD: u8 = 0x10;
+pub const CAP2_TX_CTRL: u8 = 0x20;
 
 /// Compute CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, no reflect, xorout `0x0000`).
 pub fn crc16_ccitt_false(data: &[u8]) -> u16 {
@@ -229,6 +230,8 @@ pub struct MscfCaps2 {
     pub testgen: bool,
     #[serde(default)]
     pub live_osd: bool,
+    #[serde(default)]
+    pub tx_ctrl: bool,
 }
 
 impl MscfCaps2 {
@@ -240,6 +243,7 @@ impl MscfCaps2 {
             uac_out: (bits & CAP2_UAC_OUT) != 0,
             testgen: (bits & CAP2_TESTGEN) != 0,
             live_osd: (bits & CAP2_LIVE_OSD) != 0,
+            tx_ctrl: (bits & CAP2_TX_CTRL) != 0,
         }
     }
 
@@ -263,6 +267,9 @@ impl MscfCaps2 {
         }
         if self.live_osd {
             names.push("live_osd");
+        }
+        if self.tx_ctrl {
+            names.push("tx_ctrl");
         }
         names
     }
@@ -2912,6 +2919,658 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
     })
 }
 
+pub const TX_CAP_PAT_BLACK_HW: u8 = 0x11;
+pub const TX_CAP_PAT_MAX: u8 = 0x11;
+
+pub const TX_BLANK_OPT_MUTE_AUD: u8 = 0x01;
+pub const TX_BLANK_OPT_GCP_AVMUTE: u8 = 0x02;
+pub const TX_BLANK_OPT_P21_BTN: u8 = 0x04;
+
+pub const TX_AUD_F_MUTE: u8 = 0x01;
+pub const TX_AUD_F_LR_SWAP: u8 = 0x02;
+
+/// Privacy blanking scope (`both` is the safety default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TxBlankScope {
+    #[default]
+    Both,
+    Loopout,
+    Capture,
+    Off,
+}
+
+impl TxBlankScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Loopout => "loopout",
+            Self::Capture => "capture",
+            Self::Off => "off",
+        }
+    }
+}
+
+impl fmt::Display for TxBlankScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TxBlankScope {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "both" | "all" => Ok(Self::Both),
+            "loopout" | "loop_out" | "loopout_only" | "tx" | "hdmi" => Ok(Self::Loopout),
+            "capture" | "capture_only" | "usb" => Ok(Self::Capture),
+            "off" | "none" => Ok(Self::Off),
+            other => Err(format!(
+                "invalid privacy scope '{other}' (expected: both, loopout, capture, or off)"
+            )),
+        }
+    }
+}
+
+/// HDMI TX output signaling / color space override (`mode_flags[1:0]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TxOutMode {
+    #[default]
+    Auto = 0,
+    ForceRgb = 1,
+    ForceDvi = 2,
+    ForceHdmiRgb = 3,
+}
+
+impl TxOutMode {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Auto),
+            1 => Some(Self::ForceRgb),
+            2 => Some(Self::ForceDvi),
+            3 => Some(Self::ForceHdmiRgb),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ForceRgb => "rgb",
+            Self::ForceDvi => "dvi",
+            Self::ForceHdmiRgb => "hdmi_rgb",
+        }
+    }
+}
+
+impl fmt::Display for TxOutMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TxOutMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "auto" | "0" => Ok(Self::Auto),
+            "rgb" | "force_rgb" | "1" => Ok(Self::ForceRgb),
+            "force" | "dvi" | "force_dvi" | "2" => Ok(Self::ForceDvi),
+            "hdmi_rgb" | "force_hdmi_rgb" | "3" => Ok(Self::ForceHdmiRgb),
+            other => Err(format!(
+                "invalid TX output mode '{other}' (expected: auto, force/dvi, rgb, or hdmi-rgb)"
+            )),
+        }
+    }
+}
+
+/// HDMI TX HDR DRM InfoFrame forwarding policy (`mode_flags[2]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TxHdrMode {
+    #[default]
+    Auto = 0,
+    Strip = 1,
+}
+
+impl TxHdrMode {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Auto),
+            1 => Some(Self::Strip),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Strip => "strip",
+        }
+    }
+}
+
+impl fmt::Display for TxHdrMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TxHdrMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "pass" | "passthrough" | "0" => Ok(Self::Auto),
+            "strip" | "off" | "1" => Ok(Self::Strip),
+            other => Err(format!(
+                "invalid HDR mode '{other}' (expected: auto or strip)"
+            )),
+        }
+    }
+}
+
+/// HDMI TX VSIF InfoFrame policy (`mode_flags[4:3]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TxVsifMode {
+    #[default]
+    Auto = 0,
+    Passthrough = 1,
+    Strip = 2,
+}
+
+impl TxVsifMode {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Auto),
+            1 => Some(Self::Passthrough),
+            2 => Some(Self::Strip),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Passthrough => "passthrough",
+            Self::Strip => "strip",
+        }
+    }
+}
+
+impl fmt::Display for TxVsifMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TxVsifMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "0" => Ok(Self::Auto),
+            "passthrough" | "pass" | "1" => Ok(Self::Passthrough),
+            "strip" | "off" | "2" => Ok(Self::Strip),
+            other => Err(format!(
+                "invalid VSIF mode '{other}' (expected: auto, passthrough, or strip)"
+            )),
+        }
+    }
+}
+
+/// MS2131S HDMI TX audio source (`0xD28E[5:4]` + `0xD28D[2:1]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TxAudSrc {
+    #[default]
+    Hdmi = 0,
+    Mic = 1,
+    Line = 2,
+    I2s2 = 3,
+}
+
+impl TxAudSrc {
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Hdmi),
+            1 => Some(Self::Mic),
+            2 => Some(Self::Line),
+            3 => Some(Self::I2s2),
+            _ => None,
+        }
+    }
+
+    pub const fn to_raw(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hdmi => "hdmi",
+            Self::Mic => "mic",
+            Self::Line => "line",
+            Self::I2s2 => "i2s2",
+        }
+    }
+}
+
+impl fmt::Display for TxAudSrc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TxAudSrc {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "hdmi" | "0" => Ok(Self::Hdmi),
+            "mic" | "1" => Ok(Self::Mic),
+            "line" | "2" => Ok(Self::Line),
+            "i2s2" | "i2s" | "3" => Ok(Self::I2s2),
+            other => Err(format!(
+                "invalid TX audio source '{other}' (expected: hdmi, mic, line, or i2s2)"
+            )),
+        }
+    }
+}
+
+/// Parameter IDs for `0xA0 0x0C 0x01 <param_id> <val>` (`TX_ACT_SET_PARAM`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum TxParam {
+    TxBlankEn = 0,
+    BlankOpts = 1,
+    Avmute = 2,
+    OutMode = 3,
+    HdrMode = 4,
+    VsifMode = 5,
+    AudSrc = 6,
+    AudVol = 7,
+    AudFlags = 8,
+    AutoAvmute = 9,
+    CapPattern = 10,
+    CapBlankEn = 11,
+    Reset = 0xFF,
+}
+
+impl TxParam {
+    pub const fn id(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(Self::TxBlankEn),
+            1 => Some(Self::BlankOpts),
+            2 => Some(Self::Avmute),
+            3 => Some(Self::OutMode),
+            4 => Some(Self::HdrMode),
+            5 => Some(Self::VsifMode),
+            6 => Some(Self::AudSrc),
+            7 => Some(Self::AudVol),
+            8 => Some(Self::AudFlags),
+            9 => Some(Self::AutoAvmute),
+            10 => Some(Self::CapPattern),
+            11 => Some(Self::CapBlankEn),
+            0xFF => Some(Self::Reset),
+            _ => None,
+        }
+    }
+
+    pub const fn max_val(self) -> u8 {
+        match self {
+            Self::TxBlankEn
+            | Self::Avmute
+            | Self::HdrMode
+            | Self::AutoAvmute
+            | Self::CapBlankEn => 1,
+            Self::BlankOpts => 7,
+            Self::OutMode | Self::AudSrc | Self::AudFlags => 3,
+            Self::VsifMode => 2,
+            Self::AudVol => 255,
+            Self::CapPattern => TX_CAP_PAT_MAX,
+            Self::Reset => 0,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TxBlankEn => "tx_blank_en",
+            Self::BlankOpts => "blank_opts",
+            Self::Avmute => "avmute",
+            Self::OutMode => "out_mode",
+            Self::HdrMode => "hdr_mode",
+            Self::VsifMode => "vsif_mode",
+            Self::AudSrc => "aud_src",
+            Self::AudVol => "aud_vol",
+            Self::AudFlags => "aud_flags",
+            Self::AutoAvmute => "auto_avmute",
+            Self::CapPattern => "cap_pattern",
+            Self::CapBlankEn => "cap_blank_en",
+            Self::Reset => "reset",
+        }
+    }
+
+    pub fn validate_value(self, val: u8) -> Result<(), ProtoError> {
+        if val > self.max_val() {
+            return Err(ProtoError::InvalidOpenCfgValue {
+                key: self.name(),
+                value: val,
+                expected: match self {
+                    Self::Reset => "0",
+                    Self::TxBlankEn
+                    | Self::Avmute
+                    | Self::HdrMode
+                    | Self::AutoAvmute
+                    | Self::CapBlankEn => "0..=1",
+                    Self::VsifMode => "0..=2",
+                    Self::OutMode | Self::AudSrc | Self::AudFlags => "0..=3",
+                    Self::BlankOpts => "0..=7",
+                    Self::CapPattern => "0..=17 (0x00..=0x11)",
+                    Self::AudVol => "0..=255",
+                },
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Human-readable name for a hardware capture privacy test pattern index (`0x00..=0x11`).
+pub fn cap_pattern_name(hw_pat: u8) -> &'static str {
+    match hw_pat {
+        0x00 => "colorbar",
+        0x01 => "blue",
+        0x02 => "green",
+        0x03 => "red",
+        0x04 => "bars4",
+        0x05 => "bars5",
+        0x06 => "grid",
+        0x07 => "checker",
+        0x08 => "pattern8",
+        0x09 => "pattern9",
+        0x0A => "pattern10",
+        0x0B => "pattern11",
+        0x0C => "pattern12",
+        0x0D => "pattern13",
+        0x0E => "pattern14",
+        0x0F => "pattern15",
+        0x10 => "pattern16",
+        0x11 => "black",
+        _ => "unknown",
+    }
+}
+
+/// Parse a capture privacy hardware test pattern name or numeric index (`0..=17` / `0x00..=0x11`).
+pub fn parse_cap_pattern(raw: &str) -> Result<u8, String> {
+    let s = raw.trim().to_ascii_lowercase().replace('-', "_");
+    match s.as_str() {
+        "black" | "solid_black" => return Ok(TX_CAP_PAT_BLACK_HW),
+        "colorbar" | "colorbars" | "bars" => return Ok(0x00),
+        "blue" => return Ok(0x01),
+        "green" => return Ok(0x02),
+        "red" => return Ok(0x03),
+        "bars4" | "hbars" => return Ok(0x04),
+        "bars5" | "vbars" => return Ok(0x05),
+        "grid" => return Ok(0x06),
+        "checker" | "checkerboard" => return Ok(0x07),
+        _ => {}
+    }
+    let val = if let Some(rest) = s.strip_prefix("pattern") {
+        rest.parse::<u8>()
+    } else if let Some(hex) = s.strip_prefix("0x") {
+        u8::from_str_radix(hex, 16)
+    } else {
+        s.parse::<u8>()
+    }
+    .map_err(|_| {
+        format!(
+            "invalid capture pattern '{raw}' (valid: black, colorbar, blue, green, red, bars4, bars5, grid, checker, or 0..=17 / 0x00..=0x11)"
+        )
+    })?;
+    if val > TX_CAP_PAT_MAX {
+        return Err(format!(
+            "capture pattern {val} out of range (expected 0..=17 / 0x00..=0x11)"
+        ));
+    }
+    Ok(val)
+}
+
+/// Parse a solid RGB blanking color (`black`, `blue`, `red`, `green`, `white`, `gray`, `#RRGGBB`, `R,G,B`).
+pub fn parse_rgb_color(raw: &str) -> Result<[u8; 3], String> {
+    let s = raw.trim();
+    match s.to_ascii_lowercase().as_str() {
+        "black" => return Ok([0, 0, 0]),
+        "blue" => return Ok([0, 0, 255]),
+        "green" => return Ok([0, 255, 0]),
+        "red" => return Ok([255, 0, 0]),
+        "white" => return Ok([255, 255, 255]),
+        "gray" | "grey" => return Ok([128, 128, 128]),
+        "cyan" => return Ok([0, 255, 255]),
+        "magenta" => return Ok([255, 0, 255]),
+        "yellow" => return Ok([255, 255, 0]),
+        _ => {}
+    }
+    if s.contains(',') {
+        let parts: Vec<&str> = s.split(',').collect();
+        if parts.len() != 3 {
+            return Err(format!(
+                "invalid RGB triplet '{raw}' (expected R,G,B with values 0..=255)"
+            ));
+        }
+        let r = parts[0]
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("invalid red component in '{raw}'"))?;
+        let g = parts[1]
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("invalid green component in '{raw}'"))?;
+        let b = parts[2]
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("invalid blue component in '{raw}'"))?;
+        return Ok([r, g, b]);
+    }
+    let hex = s
+        .strip_prefix('#')
+        .or_else(|| s.strip_prefix("0x"))
+        .unwrap_or(s);
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let r = u8::from_str_radix(&hex[0..2], 16).unwrap();
+        let g = u8::from_str_radix(&hex[2..4], 16).unwrap();
+        let b = u8::from_str_radix(&hex[4..6], 16).unwrap();
+        return Ok([r, g, b]);
+    }
+    Err(format!(
+        "invalid color '{raw}' (expected: black, blue, red, green, white, gray, #RRGGBB, or R,G,B)"
+    ))
+}
+
+/// Atomic blank request for `0xA0 0x0C 0x02 <flags> <R> <G> <B>` (`TX_ACT_SET_BLANK`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TxBlankRequest {
+    pub tx_blank_en: bool,
+    pub cap_blank_en: bool,
+    pub rgb: Option<[u8; 3]>,
+    pub opts: Option<(bool, bool)>,
+}
+
+impl TxBlankRequest {
+    pub const fn to_flags(self) -> u8 {
+        let mut f = 0u8;
+        if self.tx_blank_en {
+            f |= 0x01;
+        }
+        if self.rgb.is_some() {
+            f |= 0x02;
+        }
+        if let Some((mute_aud, gcp_avmute)) = self.opts {
+            f |= 0x04;
+            if mute_aud {
+                f |= 0x08;
+            }
+            if gcp_avmute {
+                f |= 0x10;
+            }
+        }
+        if self.cap_blank_en {
+            f |= 0x20;
+        }
+        f
+    }
+}
+
+/// Decoded live HDMI TX loop-out and privacy control state (`0xA0 0x0C` GET pages 0 & 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TxCtrlState {
+    pub tx_blank_en: bool,
+    pub cap_blank_en: bool,
+    pub blank_mute_aud: bool,
+    pub blank_gcp_avmute: bool,
+    pub p21_btn_en: bool,
+    pub avmute_en: bool,
+    pub tx_active: bool,
+    pub tx_hpd: bool,
+    pub blank_rgb: [u8; 3],
+    pub out_mode: TxOutMode,
+    pub hdr_mode: TxHdrMode,
+    pub vsif_mode: TxVsifMode,
+    pub auto_avmute: bool,
+    pub tx_is_dvi: bool,
+    pub freeze_frame: bool,
+    pub aud_src: TxAudSrc,
+    pub aud_vol: u8,
+    pub aud_vol_db: Option<f32>,
+    pub tx_aud_mute: bool,
+    pub aud_lr_swap: bool,
+    pub cap_pattern: u8,
+    pub cap_pattern_name: String,
+}
+
+impl TxCtrlState {
+    pub fn from_pages(page0: [u8; 4], page1: [u8; 4]) -> Result<Self, ProtoError> {
+        let st = page0[0];
+        let mf = page1[0];
+        let out_mode = TxOutMode::from_raw(mf & 0x03).ok_or(ProtoError::InvalidOpenCfgValue {
+            key: "out_mode",
+            value: mf & 0x03,
+            expected: "0..=3",
+        })?;
+        let hdr_mode =
+            TxHdrMode::from_raw((mf >> 2) & 0x01).ok_or(ProtoError::InvalidOpenCfgValue {
+                key: "hdr_mode",
+                value: (mf >> 2) & 0x01,
+                expected: "0..=1",
+            })?;
+        let vsif_mode =
+            TxVsifMode::from_raw((mf >> 3) & 0x03).ok_or(ProtoError::InvalidOpenCfgValue {
+                key: "vsif_mode",
+                value: (mf >> 3) & 0x03,
+                expected: "0..=2",
+            })?;
+        let aud_src = TxAudSrc::from_raw(page1[1]).ok_or(ProtoError::InvalidOpenCfgValue {
+            key: "aud_src",
+            value: page1[1],
+            expected: "0..=3",
+        })?;
+        let aud_vol = page1[2];
+        let aud_vol_db = if aud_vol == 0 {
+            None
+        } else {
+            Some(-(f32::from(aud_vol)) * 0.5)
+        };
+        let af_pat = page1[3];
+        let cap_pattern = af_pat >> 3;
+        if cap_pattern > TX_CAP_PAT_MAX {
+            return Err(ProtoError::InvalidOpenCfgValue {
+                key: "cap_pattern",
+                value: cap_pattern,
+                expected: "0..=17 (0x00..=0x11)",
+            });
+        }
+        Ok(Self {
+            tx_blank_en: (st & 0x01) != 0,
+            blank_mute_aud: (st & 0x02) != 0,
+            blank_gcp_avmute: (st & 0x04) != 0,
+            p21_btn_en: (st & 0x08) != 0,
+            avmute_en: (st & 0x10) != 0,
+            tx_active: (st & 0x20) != 0,
+            tx_hpd: (st & 0x40) != 0,
+            cap_blank_en: (st & 0x80) != 0,
+            blank_rgb: [page0[1], page0[2], page0[3]],
+            out_mode,
+            hdr_mode,
+            vsif_mode,
+            auto_avmute: (mf & 0x20) != 0,
+            tx_is_dvi: (mf & 0x40) != 0,
+            freeze_frame: (mf & 0x80) != 0,
+            aud_src,
+            aud_vol,
+            aud_vol_db,
+            tx_aud_mute: (af_pat & TX_AUD_F_MUTE) != 0,
+            aud_lr_swap: (af_pat & TX_AUD_F_LR_SWAP) != 0,
+            cap_pattern,
+            cap_pattern_name: cap_pattern_name(cap_pattern).to_string(),
+        })
+    }
+
+    pub const fn privacy_scope(&self, has_hdmi_tx: bool) -> TxBlankScope {
+        if !has_hdmi_tx {
+            return if self.cap_blank_en {
+                TxBlankScope::Capture
+            } else {
+                TxBlankScope::Off
+            };
+        }
+        match (self.tx_blank_en, self.cap_blank_en) {
+            (true, true) => TxBlankScope::Both,
+            (true, false) => TxBlankScope::Loopout,
+            (false, true) => TxBlankScope::Capture,
+            (false, false) => TxBlankScope::Off,
+        }
+    }
+
+    /// Returns a loud, unmistakable warning string whenever partial privacy is active on a
+    /// dual-output (HDMI TX loop-out + USB capture) device.
+    pub fn partial_privacy_warning(&self, has_hdmi_tx: bool) -> Option<String> {
+        if !has_hdmi_tx {
+            return None;
+        }
+        if self.tx_blank_en && !self.cap_blank_en {
+            Some(
+                "WARNING: PARTIAL PRIVACY ACTIVE - HDMI loop-out is blanked, but USB CAPTURE IS STILL LIVE!"
+                    .to_string(),
+            )
+        } else if !self.tx_blank_en && self.cap_blank_en {
+            Some(
+                "WARNING: PARTIAL PRIVACY ACTIVE - USB capture is blanked, but HDMI LOOP-OUT IS STILL LIVE!"
+                    .to_string(),
+            )
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4159,5 +4818,68 @@ mod tests {
         assert_eq!(NvsErr::FlashSize.as_str(), "flash_size");
         assert_eq!(NvsErr::CodecBusy.as_str(), "codec_busy");
         assert_eq!(NvsErr::SpiFail.as_str(), "spi_fail");
+    }
+
+    #[test]
+    fn tx_ctrl_state_cap_pattern_rgb_and_partial_privacy_warnings() {
+        assert_eq!(CAP2_TX_CTRL, 0x20);
+        let c2 = MscfCaps2::from_bits(CAP2_COLD_RESET | CAP2_TX_CTRL);
+        assert!(c2.tx_ctrl);
+        assert_eq!(c2.labels(), vec!["cold_reset", "tx_ctrl"]);
+
+        assert_eq!(parse_cap_pattern("black").unwrap(), TX_CAP_PAT_BLACK_HW);
+        assert_eq!(parse_cap_pattern("colorbar").unwrap(), 0x00);
+        assert_eq!(parse_cap_pattern("checker").unwrap(), 0x07);
+        assert_eq!(parse_cap_pattern("0x11").unwrap(), 0x11);
+        assert_eq!(parse_cap_pattern("17").unwrap(), 0x11);
+        assert!(parse_cap_pattern("18").is_err());
+        assert_eq!(cap_pattern_name(0x11), "black");
+        assert_eq!(cap_pattern_name(0x00), "colorbar");
+
+        assert_eq!(parse_rgb_color("black").unwrap(), [0, 0, 0]);
+        assert_eq!(parse_rgb_color("blue").unwrap(), [0, 0, 255]);
+        assert_eq!(parse_rgb_color("#1234AB").unwrap(), [0x12, 0x34, 0xAB]);
+        assert_eq!(parse_rgb_color("10, 20, 30").unwrap(), [10, 20, 30]);
+        assert!(parse_rgb_color("notacolor").is_err());
+
+        // Default page0/page1: unblanked, cap_pattern = 0x11 (black)
+        let def = TxCtrlState::from_pages([0x0A, 0, 0, 0], [0x20, 0, 0, TX_CAP_PAT_BLACK_HW << 3])
+            .unwrap();
+        assert!(!def.tx_blank_en);
+        assert!(!def.cap_blank_en);
+        assert!(def.blank_mute_aud);
+        assert!(def.p21_btn_en);
+        assert!(def.auto_avmute);
+        assert_eq!(def.cap_pattern, TX_CAP_PAT_BLACK_HW);
+        assert_eq!(def.cap_pattern_name, "black");
+        assert_eq!(def.privacy_scope(true), TxBlankScope::Off);
+        assert!(def.partial_privacy_warning(true).is_none());
+
+        // Both blanked: no partial warning
+        let both =
+            TxCtrlState::from_pages([0x81, 0, 0, 0x40], [0x20, 0, 12, TX_CAP_PAT_BLACK_HW << 3])
+                .unwrap();
+        assert_eq!(both.privacy_scope(true), TxBlankScope::Both);
+        assert!(both.partial_privacy_warning(true).is_none());
+        assert_eq!(both.aud_vol_db, Some(-6.0));
+
+        // Loopout-only: warns USB capture is STILL LIVE
+        let lo = TxCtrlState::from_pages([0x01, 0, 0, 0], [0x20, 0, 0, 0]).unwrap();
+        assert_eq!(lo.privacy_scope(true), TxBlankScope::Loopout);
+        assert!(
+            lo.partial_privacy_warning(true)
+                .unwrap()
+                .contains("USB CAPTURE IS STILL LIVE")
+        );
+
+        // Capture-only: warns HDMI loop-out is STILL LIVE (only on HDMI TX boards)
+        let cap = TxCtrlState::from_pages([0x80, 0, 0, 0], [0x20, 0, 0, 0]).unwrap();
+        assert_eq!(cap.privacy_scope(true), TxBlankScope::Capture);
+        assert!(
+            cap.partial_privacy_warning(true)
+                .unwrap()
+                .contains("HDMI LOOP-OUT IS STILL LIVE")
+        );
+        assert!(cap.partial_privacy_warning(false).is_none());
     }
 }

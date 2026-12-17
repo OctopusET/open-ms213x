@@ -11,9 +11,10 @@ use crate::proto::audio::{
     MIXER_FLAG_UAC_OUT_ACTIVE, MixerCaptureSource, MixerMonitorSource, MixerParam, MixerState,
 };
 use crate::proto::cfg::{
-    CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_FLASH_SAVE, CAP_S_SERIES, CAP_SPDIF_OUT, CAP2_AUDIO_MIXER,
-    CAP2_LIVE_OSD, CAP2_TESTGEN, CAP2_UAC_OUT, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, NvsAction,
-    OsdLiveAction, TestgenMode, validate_cfg_key_value,
+    CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_FLASH_SAVE, CAP_HDMI_TX, CAP_S_SERIES, CAP_SPDIF_OUT,
+    CAP2_AUDIO_MIXER, CAP2_LIVE_OSD, CAP2_TESTGEN, CAP2_TX_CTRL, CAP2_UAC_OUT, MSCF_BODY_LEN,
+    MSCF_SCHEMA_VER, MscfBody, NvsAction, OsdLiveAction, TX_CAP_PAT_BLACK_HW, TestgenMode, TxParam,
+    TxVsifMode, validate_cfg_key_value,
 };
 use crate::proto::chip::{
     ChipFamily, ChipModel, is_hid_only_pid, is_s_series_pid, lookup_known_device,
@@ -28,15 +29,16 @@ use crate::proto::regs::{
 use crate::proto::wire::{
     BULK_CHUNK_MAX, BULK_REPORT_ID, BULK_REPORT_LEN, CFG_SUB_EDID_CMD, CFG_SUB_GET_INFO2,
     CFG_SUB_MIXER_GET, CFG_SUB_MIXER_SET, CFG_SUB_NVS_CMD, CFG_SUB_OSD_CMD, CFG_SUB_TESTGEN,
-    FEATURE_REPORT_LEN, FLASH_BURST_MAX, Framing, NVS_FLAG_ACTIVE_SEC, NVS_FLAG_FLASH_OK,
-    NVS_FLAG_HAS_SAVED, NVS_FLAG_MIXER_SAVED, OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET,
-    OP_ERASE_SECTOR, OP_FLASH_SIZE, OP_HID_ONLY_SET, OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8,
-    OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA, OP_WRITE_FLASH_1, OP_WRITE_FLASH_4,
-    OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT, OPEN_CFG_SUB_GET_INFO,
-    OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY, OSD_LIVE_REPORT2_ID,
-    OSD_LIVE_REPORT2_LEN, OSD_LIVE_STREAM_REPORT3_LEN, PAYLOAD_LEN, SECTOR_SIZE,
-    TESTGEN_FLAG_FORCE, classify_report_descriptor, is_sfr_readable, is_sfr_writable,
-    validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
+    CFG_SUB_TX_CTRL, FEATURE_REPORT_LEN, FLASH_BURST_MAX, Framing, NVS_FLAG_ACTIVE_SEC,
+    NVS_FLAG_FLASH_OK, NVS_FLAG_HAS_SAVED, NVS_FLAG_MIXER_SAVED, NVS_FLAG_TX_SAVED,
+    OP_BULK_FLASH_ARM, OP_ERASE_PENDING_GET, OP_ERASE_SECTOR, OP_FLASH_SIZE, OP_HID_ONLY_SET,
+    OP_OPEN_CFG, OP_READ_DATA, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OP_READ_SFR, OP_WRITE_DATA,
+    OP_WRITE_FLASH_1, OP_WRITE_FLASH_4, OP_WRITE_SFR, OPEN_CFG_ACK_MASK, OPEN_CFG_SUB_GET_DEFAULT,
+    OPEN_CFG_SUB_GET_INFO, OPEN_CFG_SUB_GET_LIVE, OPEN_CFG_SUB_RESET_RAM, OPEN_CFG_SUB_SET_KEY,
+    OSD_LIVE_REPORT2_ID, OSD_LIVE_REPORT2_LEN, OSD_LIVE_STREAM_REPORT3_LEN, PAYLOAD_LEN,
+    SECTOR_SIZE, TESTGEN_FLAG_FORCE, TX_ACT_GET, TX_ACT_SET_BLANK, TX_ACT_SET_PARAM,
+    classify_report_descriptor, is_sfr_readable, is_sfr_writable, validate_bulk_arm_report,
+    validate_flash_report, validate_xfer8_report,
 };
 
 use crate::hid::backend::{filter_candidates, select_single_device};
@@ -48,6 +50,79 @@ use crate::hid::usbfs::{normalize_feature_reply, validate_raw_device_feature};
 
 /// Poison byte filled into stale payload lanes (`d1..d3`) on 1-byte double-read windows.
 pub const DOUBLE_READ_POISON: u8 = 0xEE;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MockTxCtrl {
+    pub tx_blank_en: bool,
+    pub cap_blank_en: bool,
+    pub blank_opts: u8,
+    pub blank_rgb: [u8; 3],
+    pub avmute_en: bool,
+    pub tx_active: bool,
+    pub tx_hpd: bool,
+    pub mode_flags: u8,
+    pub tx_is_dvi: bool,
+    pub freeze_frame: bool,
+    pub aud_src: u8,
+    pub aud_vol: u8,
+    pub aud_flags: u8,
+    pub cap_pattern: u8,
+}
+
+impl Default for MockTxCtrl {
+    fn default() -> Self {
+        Self {
+            tx_blank_en: false,
+            cap_blank_en: false,
+            blank_opts: 0,
+            blank_rgb: [0, 0, 0],
+            avmute_en: false,
+            tx_active: false,
+            tx_hpd: false,
+            mode_flags: 0,
+            tx_is_dvi: false,
+            freeze_frame: false,
+            aud_src: 0,
+            aud_vol: 0,
+            aud_flags: 0,
+            cap_pattern: TX_CAP_PAT_BLACK_HW,
+        }
+    }
+}
+
+impl MockTxCtrl {
+    fn blank_status_byte(&self, has_hdmi_tx: bool) -> u8 {
+        let mut st = (self.blank_opts & 0x07) << 1;
+        if self.tx_blank_en {
+            st |= 0x01;
+        }
+        if self.avmute_en {
+            st |= 0x10;
+        }
+        if has_hdmi_tx {
+            if self.tx_active {
+                st |= 0x20;
+            }
+            if self.tx_hpd {
+                st |= 0x40;
+            }
+        }
+        if self.cap_blank_en {
+            st |= 0x80;
+        }
+        st
+    }
+
+    fn has_non_default_prefs(&self) -> bool {
+        self.blank_opts != 0
+            || self.blank_rgb != [0, 0, 0]
+            || self.mode_flags != 0
+            || self.aud_src != 0
+            || self.aud_vol != 0
+            || self.aud_flags != 0
+            || self.cap_pattern != TX_CAP_PAT_BLACK_HW
+    }
+}
 
 /// Optional open-firmware HID `0xA0` volatile RAM config responder state for `MockTransport`.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,8 +164,10 @@ pub struct MockOpenCfg {
     pub nvs_active_slot: u8,
     pub nvs_seq: u32,
     pub nvs_mixer_saved: bool,
+    pub nvs_tx_saved: bool,
     pub nvs_saved_body: Option<[u8; MSCF_BODY_LEN]>,
     pub nvs_saved_mixer: Option<MixerState>,
+    pub tx_ctrl: MockTxCtrl,
     pub nvs_active_source: bool,
     pub ram_override: bool,
     pub nvs_forced_last_err: Option<u8>,
@@ -151,8 +228,10 @@ impl MockOpenCfg {
             nvs_active_slot: 0xFF,
             nvs_seq: 0,
             nvs_mixer_saved: false,
+            nvs_tx_saved: false,
             nvs_saved_body: None,
             nvs_saved_mixer: None,
+            tx_ctrl: MockTxCtrl::default(),
             nvs_active_source: false,
             ram_override: false,
             nvs_forced_last_err: None,
@@ -190,6 +269,11 @@ impl MockOpenCfg {
 
     pub fn with_mixer(mut self, mixer: MixerState) -> Self {
         self.mixer = mixer;
+        self
+    }
+
+    pub fn with_tx_ctrl(mut self, tx_ctrl: MockTxCtrl) -> Self {
+        self.tx_ctrl = tx_ctrl;
         self
     }
 
@@ -259,6 +343,11 @@ impl MockOpenCfg {
             self.nvs_mixer_saved = false;
             self.nvs_saved_mixer = None;
         }
+        if (self.cap2_flags.unwrap_or(0) & CAP2_TX_CTRL) != 0
+            && (self.nvs_tx_saved || self.tx_ctrl.has_non_default_prefs())
+        {
+            self.nvs_tx_saved = true;
+        }
         self.nvs_active_source = true;
         self.ram_override = false;
         self.nvs_last_err = 0;
@@ -271,8 +360,20 @@ impl MockOpenCfg {
         self.nvs_active_slot = 0xFF;
         self.nvs_seq = 0;
         self.nvs_mixer_saved = false;
+        self.nvs_tx_saved = false;
         self.nvs_saved_body = None;
         self.nvs_saved_mixer = None;
+        let tx_act = self.tx_ctrl.tx_active;
+        let tx_hpd = self.tx_ctrl.tx_hpd;
+        let tx_dvi = self.tx_ctrl.tx_is_dvi;
+        let freeze = self.tx_ctrl.freeze_frame;
+        self.tx_ctrl = MockTxCtrl {
+            tx_active: tx_act,
+            tx_hpd,
+            tx_is_dvi: tx_dvi,
+            freeze_frame: freeze,
+            ..MockTxCtrl::default()
+        };
         self.live_body = self.default_body;
         self.edid_runtime_override = false;
         self.testgen_mode = 0;
@@ -304,6 +405,9 @@ impl MockOpenCfg {
         }
         if self.nvs_mixer_saved {
             flags |= NVS_FLAG_MIXER_SAVED;
+        }
+        if self.nvs_tx_saved {
+            flags |= NVS_FLAG_TX_SAVED;
         }
         flags
     }
@@ -1531,6 +1635,154 @@ impl Transport for MockTransport {
                                     p[7] = 1; // bad_key
                                 }
                             }
+                        }
+                    }
+                    CFG_SUB_TX_CTRL => {
+                        let act = p[2];
+                        let arg0 = p[3];
+                        let arg1 = p[4];
+                        let b5 = p[5];
+                        let b6 = p[6];
+                        let has_tx = (cfg.cap_flags & CAP_HDMI_TX) != 0;
+                        let is_s = (cfg.cap_flags & CAP_S_SERIES) != 0;
+                        p = [
+                            OP_OPEN_CFG,
+                            CFG_SUB_TX_CTRL | OPEN_CFG_ACK_MASK,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ];
+                        if (cfg.cap2_flags.unwrap_or(0) & CAP2_TX_CTRL) == 0 {
+                            p[7] = 3; // unsupported
+                        } else if act == TX_ACT_GET {
+                            p[2] = arg0;
+                            if arg0 == 0 {
+                                p[3] = cfg.tx_ctrl.blank_status_byte(has_tx);
+                                p[4] = cfg.tx_ctrl.blank_rgb[0];
+                                p[5] = cfg.tx_ctrl.blank_rgb[1];
+                                p[6] = cfg.tx_ctrl.blank_rgb[2];
+                            } else if arg0 == 1 {
+                                let mut mf = cfg.tx_ctrl.mode_flags & 0x3F;
+                                if has_tx && cfg.tx_ctrl.tx_is_dvi {
+                                    mf |= 0x40;
+                                }
+                                if cfg.tx_ctrl.freeze_frame {
+                                    mf |= 0x80;
+                                }
+                                p[3] = mf;
+                                p[4] = cfg.tx_ctrl.aud_src;
+                                p[5] = cfg.tx_ctrl.aud_vol;
+                                p[6] =
+                                    (cfg.tx_ctrl.aud_flags & 0x03) | (cfg.tx_ctrl.cap_pattern << 3);
+                            } else {
+                                p[7] = 2; // range
+                            }
+                        } else if cfg.recovery {
+                            p[7] = 4; // recovery
+                        } else if act == TX_ACT_SET_PARAM {
+                            p[2] = arg0;
+                            if arg0 == TxParam::Reset.id() {
+                                if arg1 != 0 {
+                                    p[7] = 2;
+                                } else {
+                                    let tx_act = cfg.tx_ctrl.tx_active;
+                                    let tx_hpd = cfg.tx_ctrl.tx_hpd;
+                                    let tx_dvi = cfg.tx_ctrl.tx_is_dvi;
+                                    let freeze = cfg.tx_ctrl.freeze_frame;
+                                    cfg.tx_ctrl = MockTxCtrl {
+                                        tx_active: tx_act,
+                                        tx_hpd,
+                                        tx_is_dvi: tx_dvi,
+                                        freeze_frame: freeze,
+                                        ..MockTxCtrl::default()
+                                    };
+                                }
+                            } else if let Some(param) = TxParam::from_id(arg0) {
+                                if arg1 > param.max_val() {
+                                    p[7] = 2;
+                                } else if (!has_tx
+                                    && !matches!(
+                                        param,
+                                        TxParam::BlankOpts
+                                            | TxParam::CapPattern
+                                            | TxParam::CapBlankEn
+                                    ))
+                                    || (has_tx
+                                        && !is_s
+                                        && (param == TxParam::AudSrc
+                                            || (param == TxParam::VsifMode
+                                                && arg1 == TxVsifMode::Passthrough.to_raw())))
+                                {
+                                    p[7] = 3;
+                                } else {
+                                    match param {
+                                        TxParam::TxBlankEn => cfg.tx_ctrl.tx_blank_en = arg1 != 0,
+                                        TxParam::BlankOpts => cfg.tx_ctrl.blank_opts = arg1,
+                                        TxParam::Avmute => cfg.tx_ctrl.avmute_en = arg1 != 0,
+                                        TxParam::OutMode => {
+                                            cfg.tx_ctrl.mode_flags =
+                                                (cfg.tx_ctrl.mode_flags & !0x03) | (arg1 & 0x03);
+                                        }
+                                        TxParam::HdrMode => {
+                                            cfg.tx_ctrl.mode_flags = (cfg.tx_ctrl.mode_flags
+                                                & !0x04)
+                                                | ((arg1 & 0x01) << 2);
+                                        }
+                                        TxParam::VsifMode => {
+                                            cfg.tx_ctrl.mode_flags = (cfg.tx_ctrl.mode_flags
+                                                & !0x18)
+                                                | ((arg1 & 0x03) << 3);
+                                        }
+                                        TxParam::AudSrc => cfg.tx_ctrl.aud_src = arg1,
+                                        TxParam::AudVol => cfg.tx_ctrl.aud_vol = arg1,
+                                        TxParam::AudFlags => cfg.tx_ctrl.aud_flags = arg1,
+                                        TxParam::AutoAvmute => {
+                                            cfg.tx_ctrl.mode_flags = (cfg.tx_ctrl.mode_flags
+                                                & !0x20)
+                                                | ((arg1 & 0x01) << 5);
+                                        }
+                                        TxParam::CapPattern => cfg.tx_ctrl.cap_pattern = arg1,
+                                        TxParam::CapBlankEn => cfg.tx_ctrl.cap_blank_en = arg1 != 0,
+                                        TxParam::Reset => unreachable!(),
+                                    }
+                                    p[3] = arg1;
+                                }
+                            } else {
+                                p[7] = 1; // bad_key
+                            }
+                        } else if act == TX_ACT_SET_BLANK {
+                            p[2] = TX_ACT_SET_BLANK;
+                            if (arg0 & 0xC0) != 0 {
+                                p[7] = 2;
+                            } else {
+                                let mut tx_en = (arg0 & 0x01) != 0;
+                                let cap_en = (arg0 & 0x20) != 0;
+                                if !has_tx && tx_en && !cap_en {
+                                    p[7] = 3;
+                                } else {
+                                    if !has_tx {
+                                        tx_en = false;
+                                    }
+                                    if (arg0 & 0x02) != 0 {
+                                        cfg.tx_ctrl.blank_rgb = [arg1, b5, b6];
+                                    }
+                                    if (arg0 & 0x04) != 0 {
+                                        cfg.tx_ctrl.blank_opts =
+                                            (cfg.tx_ctrl.blank_opts & !0x03) | ((arg0 >> 3) & 0x03);
+                                    }
+                                    cfg.tx_ctrl.tx_blank_en = tx_en;
+                                    cfg.tx_ctrl.cap_blank_en = cap_en;
+                                    p[3] = cfg.tx_ctrl.blank_status_byte(has_tx) & 0x8F;
+                                    p[4] = cfg.tx_ctrl.blank_rgb[0];
+                                    p[5] = cfg.tx_ctrl.blank_rgb[1];
+                                    p[6] = cfg.tx_ctrl.blank_rgb[2];
+                                }
+                            }
+                        } else {
+                            p[7] = 1;
                         }
                     }
                     other => {

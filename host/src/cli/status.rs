@@ -8,10 +8,10 @@ use serde::Serialize;
 
 use ms213xtool::chip::{ChipError, ChipInfo, Device, LiveStatus, TelemetrySnapshot};
 use ms213xtool::hid::{DeviceSelector, Transport, UnifiedTransport};
-use ms213xtool::proto::cfg::MscfSource;
+use ms213xtool::proto::cfg::{MscfSource, TxCtrlState};
 use ms213xtool::proto::chip::ChipFamily;
 
-use crate::{CliError, output};
+use crate::{CliError, cli::tx, output};
 
 pub const WATCH_DEFAULT_MS: u64 = 100;
 pub const WATCH_MIN_MS: u64 = 20;
@@ -27,6 +27,10 @@ pub struct StatusReport {
     pub telemetry: Option<TelemetrySnapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live: Option<LiveStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tx_ctrl: Option<TxCtrlState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy_warning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -105,6 +109,8 @@ pub fn collect_status_once<T: Transport>(
             info,
             telemetry: None,
             live: None,
+            tx_ctrl: None,
+            privacy_warning: None,
             note: Some(
                 "device is in 345f:0001 recovery mode, live HDMI/UVC/UAC telemetry is unavailable"
                     .into(),
@@ -114,6 +120,15 @@ pub fn collect_status_once<T: Transport>(
 
     let is_open = info.open_cfg.is_some();
     let mode = if is_open { "open" } else { "stock" };
+    let has_hdmi_tx = info.open_cfg.as_ref().is_some_and(|c| c.caps.hdmi_tx);
+    let tx_ctrl = if info.open_cfg2.is_some_and(|c| c.caps2.tx_ctrl) {
+        dev.read_tx_ctrl().ok()
+    } else {
+        None
+    };
+    let privacy_warning = tx_ctrl
+        .as_ref()
+        .and_then(|t| t.partial_privacy_warning(has_hdmi_tx));
 
     if full {
         match dev.read_telemetry_fast() {
@@ -133,6 +148,8 @@ pub fn collect_status_once<T: Transport>(
                 info,
                 telemetry: None,
                 live: Some(live),
+                tx_ctrl,
+                privacy_warning,
                 note: None,
             }),
             Err(ChipError::Unsupported(msg)) => Ok(StatusReport {
@@ -140,6 +157,8 @@ pub fn collect_status_once<T: Transport>(
                 info,
                 telemetry: None,
                 live: None,
+                tx_ctrl,
+                privacy_warning,
                 note: Some(msg.to_string()),
             }),
             Err(e) => Err(e.into()),
@@ -153,6 +172,8 @@ pub fn collect_status_once<T: Transport>(
                 info,
                 telemetry: Some(snap),
                 live: None,
+                tx_ctrl,
+                privacy_warning,
                 note: None,
             }),
             Err(ChipError::Unsupported(_)) => {
@@ -163,6 +184,8 @@ pub fn collect_status_once<T: Transport>(
                             info,
                             telemetry: None,
                             live: Some(live),
+                            tx_ctrl,
+                            privacy_warning,
                             note: None,
                         }),
                         Err(ChipError::Unsupported(msg)) => Ok(StatusReport {
@@ -170,6 +193,8 @@ pub fn collect_status_once<T: Transport>(
                             info,
                             telemetry: None,
                             live: None,
+                            tx_ctrl,
+                            privacy_warning,
                             note: Some(msg.to_string()),
                         }),
                         Err(e) => Err(e.into()),
@@ -180,6 +205,8 @@ pub fn collect_status_once<T: Transport>(
                         info,
                         telemetry: None,
                         live: None,
+                        tx_ctrl,
+                        privacy_warning,
                         note: Some(
                             "open-firmware 0x1F20 telemetry mirror is not present, pass --full for raw hardware registers"
                                 .into(),
@@ -198,6 +225,8 @@ pub fn collect_status_once<T: Transport>(
                 info,
                 telemetry: None,
                 live: Some(live),
+                tx_ctrl,
+                privacy_warning,
                 note: None,
             }),
             Err(ChipError::Unsupported(msg)) => Ok(StatusReport {
@@ -205,6 +234,8 @@ pub fn collect_status_once<T: Transport>(
                 info,
                 telemetry: None,
                 live: None,
+                tx_ctrl,
+                privacy_warning,
                 note: Some(msg.to_string()),
             }),
             Err(e) => Err(e.into()),
@@ -221,8 +252,26 @@ pub fn collect_status_once<T: Transport>(
         info,
         telemetry: None,
         live: None,
+        tx_ctrl,
+        privacy_warning,
         note: Some(note.into()),
     })
+}
+
+pub fn format_human_privacy_section(rep: &StatusReport) -> String {
+    let mut out = String::new();
+    let has_hdmi_tx = rep.info.open_cfg.as_ref().is_some_and(|c| c.caps.hdmi_tx);
+    if let Some(ref st) = rep.tx_ctrl {
+        out.push_str(&format!(
+            "Privacy/TX:   {}\n",
+            tx::format_tx_compact_line(st, has_hdmi_tx)
+        ));
+    }
+    if let Some(ref warn) = rep.privacy_warning {
+        out.push_str(&tx::format_privacy_warning_banner(warn));
+        out.push('\n');
+    }
+    out
 }
 
 fn print_human_status(rep: &StatusReport, include_info: bool) {
@@ -241,6 +290,10 @@ fn print_human_status(rep: &StatusReport, include_info: bool) {
         output::print_live_status(live);
     } else if let Some(ref note) = rep.note {
         println!("Mode:         {} ({note})", rep.mode);
+    }
+    let priv_sec = format_human_privacy_section(rep);
+    if !priv_sec.is_empty() {
+        print!("{priv_sec}");
     }
 }
 
@@ -620,5 +673,93 @@ mod tests {
             tm.mirror.signal_present = false;
         }
         assert_ne!(status_change_key(&rep4).unwrap(), k1);
+    }
+
+    #[test]
+    fn status_emits_persistent_partial_privacy_warning_in_human_and_json() {
+        use ms213xtool::proto::cfg::{CAP2_TX_CTRL, TxBlankRequest};
+
+        let cfg = MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            6,
+            &MscfBody::default(),
+        )
+        .with_cap2(CAP2_TX_CTRL);
+        let mut dev =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg)).unwrap();
+
+        // Unblanked -> no warning
+        let rep0 = collect_status_once(&mut dev, false, false, false).unwrap();
+        assert!(rep0.tx_ctrl.is_some());
+        assert!(rep0.privacy_warning.is_none());
+        let json0: serde_json::Value =
+            serde_json::from_str(&format_status_json(&rep0, false).unwrap()).unwrap();
+        assert!(json0.get("privacy_warning").is_none());
+
+        // Loopout-only -> loud warning in both human & JSON (and changes status_change_key for status -w!)
+        dev.set_tx_blank(&TxBlankRequest {
+            tx_blank_en: true,
+            cap_blank_en: false,
+            rgb: None,
+            opts: None,
+        })
+        .unwrap();
+        let rep_lo = collect_status_once(&mut dev, false, false, true).unwrap();
+        assert!(
+            rep_lo
+                .privacy_warning
+                .as_deref()
+                .unwrap()
+                .contains("USB CAPTURE IS STILL LIVE")
+        );
+        let sec_lo = format_human_privacy_section(&rep_lo);
+        assert!(sec_lo.contains("USB CAPTURE IS STILL LIVE"));
+        assert!(
+            sec_lo
+                .contains("======================================================================")
+        );
+        let json_lo: serde_json::Value =
+            serde_json::from_str(&format_status_json(&rep_lo, true).unwrap()).unwrap();
+        assert!(
+            json_lo["privacy_warning"]
+                .as_str()
+                .unwrap()
+                .contains("USB CAPTURE IS STILL LIVE")
+        );
+        assert_ne!(
+            status_change_key(&rep_lo).unwrap(),
+            status_change_key(&rep0).unwrap()
+        );
+
+        // Capture-only -> loud warning for HDMI loop-out still live
+        dev.set_tx_blank(&TxBlankRequest {
+            tx_blank_en: false,
+            cap_blank_en: true,
+            rgb: None,
+            opts: None,
+        })
+        .unwrap();
+        let rep_cap = collect_status_once(&mut dev, false, false, true).unwrap();
+        assert!(
+            rep_cap
+                .privacy_warning
+                .as_deref()
+                .unwrap()
+                .contains("HDMI LOOP-OUT IS STILL LIVE")
+        );
+        assert!(format_human_privacy_section(&rep_cap).contains("HDMI LOOP-OUT IS STILL LIVE"));
+
+        // Both blanked -> warning clears cleanly
+        dev.set_tx_blank(&TxBlankRequest {
+            tx_blank_en: true,
+            cap_blank_en: true,
+            rgb: None,
+            opts: None,
+        })
+        .unwrap();
+        let rep_both = collect_status_once(&mut dev, false, false, false).unwrap();
+        assert!(rep_both.privacy_warning.is_none());
     }
 }

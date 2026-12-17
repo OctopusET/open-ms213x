@@ -14,7 +14,7 @@ pub use backend::{
     enumerate_devices_filtered,
 };
 pub use lock::{DEVICE_LOCK_TIMEOUT, DeviceLock, device_lock_key, resolve_lock_dir};
-pub use mock::{MockBackend, MockHandle, MockOpenCfg, MockTransport};
+pub use mock::{MockBackend, MockHandle, MockOpenCfg, MockTransport, MockTxCtrl};
 pub use transport::{
     DeviceBackend, DeviceInfo, DeviceSelector, Transport, TransportError, TransportKind,
     phys_port_prefix,

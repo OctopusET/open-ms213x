@@ -255,6 +255,38 @@ Examples:
   ms213xtool pattern avsync --force   Measure OBS/PipeWire A/V sync offset with flash+beep
   ms213xtool pattern off              Disable test pattern";
 
+const TX_AFTER_HELP: &str = "\
+Hardware HDMI TX loop-out and privacy blanking control (open firmware, 0% CPU overhead).
+Privacy blank defaults to --scope both (blanks BOTH HDMI loop-out and USB capture).
+Partial privacy scopes (--scope loopout or --scope capture) emit a persistent warning banner.
+Transient blank/AVMUTE states are never saved to NVS; preferences persist via 'config save'.
+
+Examples:
+  ms213xtool tx                                    Show live TX and privacy control state
+  ms213xtool tx blank                              Blank BOTH loop-out and USB capture (safe default)
+  ms213xtool tx blank #000040 --mute-audio         Blank both with custom RGB and audio mute
+  ms213xtool tx blank --cap-pattern colorbar       Blank both using HW colorbar on USB capture
+  ms213xtool tx blank --scope loopout              Blank HDMI loop-out only (USB capture stays LIVE!)
+  ms213xtool tx blank off                          Unblank both outputs
+  ms213xtool tx audio-src mic                      Replace HDMI loop-out audio with 3.5 mm mic (MS2131S)
+  ms213xtool tx audio-vol -6dB                     Attenuate HDMI TX audio by 6 dB
+  ms213xtool tx avmute on                          Send HDMI GCP Set_AVMUTE packet
+  ms213xtool tx hdr strip                          Strip HDR DRM InfoFrame on loop-out
+  ms213xtool tx dvi force                          Force DVI (no audio/InfoFrames) on loop-out
+  ms213xtool tx reset                              Reset TX/privacy settings to defaults";
+
+const TX_BLANK_AFTER_HELP: &str = "\
+Safety default: --scope both blanks BOTH HDMI loop-out and USB capture atomically.
+Colors: black, blue, red, green, white, gray, #RRGGBB, or R,G,B (pass 'off' to unblank).
+Capture patterns (--cap-pattern): black (default, 0x11), colorbar (0x00), blue (0x01),
+green (0x02), red (0x03), bars4 (0x04), bars5 (0x05), grid (0x06), checker (0x07), or 0..=17.
+
+Examples:
+  ms213xtool tx blank                                Blank both outputs (default black)
+  ms213xtool tx blank blue --cap-pattern black       Blue loop-out + black USB capture
+  ms213xtool tx blank --scope capture                Blank USB capture only (HDMI loop-out stays LIVE!)
+  ms213xtool tx blank off                            Unblank both outputs";
+
 const REG_AFTER_HELP: &str = "\
 Low-level chip memory and register access for debugging.
 
@@ -477,6 +509,16 @@ pub enum Command {
         /// Override live HDMI input (by default pattern displays on no-signal only).
         #[arg(short = 'f', long)]
         force: bool,
+    },
+
+    /// HDMI TX loop-out and privacy blanking control (0% CPU hardware control).
+    #[command(after_help = TX_AFTER_HELP)]
+    Tx {
+        #[command(flatten)]
+        device: DeviceArgs,
+
+        #[command(subcommand)]
+        action: Option<TxCommand>,
     },
 
     /// [debug] Read or write raw chip registers (reg write is dry-run by default).
@@ -842,6 +884,112 @@ pub enum OsdCommand {
 
     /// Clear the live SDRAM OSD banner and restore default no-signal behavior.
     Clear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TxScopeArg {
+    /// Blank BOTH HDMI loop-out and USB capture (safety default).
+    Both,
+    /// Blank ONLY HDMI loop-out (WARNING: USB capture stays LIVE!).
+    #[value(alias = "loopout-only")]
+    Loopout,
+    /// Blank ONLY USB capture (WARNING: HDMI loop-out stays LIVE!).
+    #[value(alias = "capture-only")]
+    Capture,
+    /// Unblank both outputs.
+    Off,
+}
+
+#[derive(Debug, Subcommand, Clone, PartialEq, Eq)]
+pub enum TxCommand {
+    /// Show live HDMI TX loop-out and privacy control state (default, read-only).
+    Status,
+
+    /// Blank or unblank HDMI loop-out and/or USB capture (default: --scope both).
+    #[command(after_help = TX_BLANK_AFTER_HELP)]
+    Blank {
+        /// Optional solid RGB color (black, blue, #RRGGBB, R,G,B) or 'off' to unblank.
+        color: Option<String>,
+
+        /// Privacy scope: both (default), loopout, capture, or off.
+        #[arg(long, value_enum)]
+        scope: Option<TxScopeArg>,
+
+        /// Hardware test pattern for USB capture blanking (black [0x11], colorbar [0x00], checker, 0..=17).
+        #[arg(long, value_name = "PAT")]
+        cap_pattern: Option<String>,
+
+        /// Mute audio while privacy blank is active.
+        #[arg(long, conflicts_with = "no_mute_audio")]
+        mute_audio: bool,
+
+        /// Do not mute audio while privacy blank is active.
+        #[arg(long, conflicts_with = "mute_audio")]
+        no_mute_audio: bool,
+
+        /// Also send HDMI GCP Set_AVMUTE during TX blanking.
+        #[arg(long, conflicts_with = "no_gcp_avmute")]
+        gcp_avmute: bool,
+
+        /// Do not send HDMI GCP Set_AVMUTE during TX blanking.
+        #[arg(long, conflicts_with = "gcp_avmute")]
+        no_gcp_avmute: bool,
+
+        /// Enable or disable hardware P2.1 privacy button toggle (on/off).
+        #[arg(long, value_name = "ON|OFF")]
+        button: Option<String>,
+    },
+
+    /// Select MS2131S HDMI TX loop-out audio source (hdmi, mic, line, i2s2).
+    AudioSrc {
+        /// Audio source: hdmi, mic, line, or i2s2.
+        src: String,
+    },
+
+    /// Adjust HDMI TX audio attenuation, mute, or L/R channel swap.
+    AudioVol {
+        /// Attenuation: bypass/0, 0..=255, or -XdB (e.g. -6dB, -12.5dB; 0.5 dB/step).
+        vol: Option<String>,
+
+        /// Mute or unmute HDMI TX audio (on/off).
+        #[arg(long, value_name = "ON|OFF")]
+        mute: Option<String>,
+
+        /// Swap left/right HDMI TX audio channels (on/off).
+        #[arg(long, value_name = "ON|OFF")]
+        swap_lr: Option<String>,
+    },
+
+    /// Control manual HDMI GCP AVMUTE and automatic transition AVMUTE.
+    Avmute {
+        /// Manual GCP AVMUTE state (on/off).
+        state: Option<String>,
+
+        /// Auto-AVMUTE on mode transition (on/off).
+        #[arg(long, value_name = "ON|OFF")]
+        auto: Option<String>,
+    },
+
+    /// Control HDMI TX HDR DRM InfoFrame forwarding (auto or strip).
+    Hdr {
+        /// HDR DRM InfoFrame mode: auto or strip.
+        mode: String,
+    },
+
+    /// Control HDMI TX Vendor-Specific InfoFrame policy (auto, passthrough, or strip).
+    Vsif {
+        /// VSIF mode: auto, passthrough (S-series), or strip.
+        mode: String,
+    },
+
+    /// Force HDMI TX output signaling / color space (auto, force/dvi, rgb, or hdmi-rgb).
+    Dvi {
+        /// Output mode: auto, force (DVI), rgb, or hdmi-rgb.
+        mode: String,
+    },
+
+    /// Reset all HDMI TX and privacy settings to defaults (volatile RAM).
+    Reset,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1361,6 +1509,9 @@ fn run(cli: Cli) -> Result<u8, CliError> {
             };
             cli::testgen::run(&device.to_selector(), action, cli.json).map(|()| 0)
         }
+        Command::Tx { device, action } => {
+            cli::tx::run(&device.to_selector(), action, cli.json).map(|()| 0)
+        }
         Command::Reg { device, action } => match action {
             RegCommand::Read { space, addr, len } => {
                 cli::read::run(&device.to_selector(), space, addr, len, cli.json).map(|()| 0)
@@ -1409,7 +1560,7 @@ mod tests {
     use ms213xtool::proto::cfg::CfgKey;
 
     #[test]
-    fn clap_command_tree_has_no_conflicts_and_exact_12_top_commands() {
+    fn clap_command_tree_has_no_conflicts_and_exact_13_top_commands() {
         let cmd = Cli::command();
         cmd.clone().debug_assert();
 
@@ -1418,7 +1569,7 @@ mod tests {
             names,
             vec![
                 "list", "status", "watch", "doctor", "flash", "image", "config", "edid", "mixer",
-                "osd", "pattern", "reg",
+                "osd", "pattern", "tx", "reg",
             ]
         );
 
@@ -1432,6 +1583,49 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["ms213xtool", "edid", "upload", "my.edid"]).is_err());
+
+        // Verify `tx` subcommand parsing and scope aliases
+        let tx_def = Cli::try_parse_from(["ms213xtool", "tx"]).unwrap();
+        assert!(matches!(tx_def.command, Command::Tx { action: None, .. }));
+
+        let tx_blank = Cli::try_parse_from([
+            "ms213xtool",
+            "tx",
+            "blank",
+            "#000040",
+            "--scope",
+            "loopout-only",
+            "--cap-pattern",
+            "colorbar",
+            "--mute-audio",
+            "--gcp-avmute",
+        ])
+        .unwrap();
+        assert!(matches!(
+            tx_blank.command,
+            Command::Tx {
+                action: Some(TxCommand::Blank {
+                    scope: Some(TxScopeArg::Loopout),
+                    mute_audio: true,
+                    gcp_avmute: true,
+                    ..
+                }),
+                ..
+            }
+        ));
+
+        let tx_cap =
+            Cli::try_parse_from(["ms213xtool", "tx", "blank", "--scope", "capture-only"]).unwrap();
+        assert!(matches!(
+            tx_cap.command,
+            Command::Tx {
+                action: Some(TxCommand::Blank {
+                    scope: Some(TxScopeArg::Capture),
+                    ..
+                }),
+                ..
+            }
+        ));
     }
 
     #[test]

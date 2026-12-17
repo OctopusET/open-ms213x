@@ -18,8 +18,9 @@ use crate::proto::ProtoError;
 use crate::proto::audio::{MixerMonitorSource, MixerParam, MixerState};
 use crate::proto::cfg::{
     AspectMode, CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile,
-    MscfSource, NvsAction, NvsErr, NvsState, OsdLiveAction, TestgenMode, XRAM_EDID_STAGE_LEN,
-    edid_hold_ms_to_ticks, prepare_runtime_edid, validate_cfg_key_value,
+    MscfSource, NvsAction, NvsErr, NvsState, OsdLiveAction, TestgenMode, TxBlankRequest,
+    TxCtrlState, TxParam, TxVsifMode, XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks,
+    prepare_runtime_edid, validate_cfg_key_value,
 };
 use crate::proto::chip::ChipFamily;
 use crate::proto::edid::EdidSummary;
@@ -30,10 +31,12 @@ use crate::proto::wire::{
     OpenCfgInfo, OpenCfgInfo2, OsdLiveState, TestgenState, cfg_edid_cmd_req, cfg_get_default_req,
     cfg_get_info_req, cfg_get_info2_req, cfg_get_live_req, cfg_mixer_get_req, cfg_mixer_set_req,
     cfg_nvs_cmd_req, cfg_osd_cmd_req, cfg_reset_ram_req, cfg_set_key_req, cfg_testgen_get_req,
-    cfg_testgen_set_req, decode_cfg_edid_cmd, decode_cfg_get_default, decode_cfg_get_info,
-    decode_cfg_get_info2, decode_cfg_get_live, decode_cfg_mixer_get, decode_cfg_mixer_set,
-    decode_cfg_nvs_cmd, decode_cfg_osd_cmd, decode_cfg_reset_ram, decode_cfg_set_key,
-    decode_cfg_testgen, encode_edid_stage_write_report, reply_payload,
+    cfg_testgen_set_req, cfg_tx_get_req, cfg_tx_set_blank_req, cfg_tx_set_param_req,
+    decode_cfg_edid_cmd, decode_cfg_get_default, decode_cfg_get_info, decode_cfg_get_info2,
+    decode_cfg_get_live, decode_cfg_mixer_get, decode_cfg_mixer_set, decode_cfg_nvs_cmd,
+    decode_cfg_osd_cmd, decode_cfg_reset_ram, decode_cfg_set_key, decode_cfg_testgen,
+    decode_cfg_tx_get, decode_cfg_tx_set_blank, decode_cfg_tx_set_param,
+    encode_edid_stage_write_report, reply_payload,
 };
 
 use crate::chip::device::Device;
@@ -827,6 +830,96 @@ impl<T: Transport> Device<T> {
     pub fn reset_saved_nvs(&mut self) -> Result<NvsStatus, ChipError> {
         self.run_nvs_op(NvsAction::Reset, "reset")
     }
+
+    fn require_tx_ctrl_caps(
+        &mut self,
+        writable: bool,
+    ) -> Result<(OpenCfgInfo, OpenCfgInfo2), ChipError> {
+        let info = if writable {
+            self.require_open_cfg_writable()?
+        } else {
+            self.require_open_cfg_readable()?
+        };
+        let info2 = self
+            .info
+            .open_cfg2
+            .ok_or(ChipError::OpenCfgUnsupportedFeature(
+                "TX/privacy control requires open firmware advertising CAP2_TX_CTRL via 0xA0 0x06",
+            ))?;
+        if !info2.caps2.tx_ctrl {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "TX/privacy control requires open firmware advertising CAP2_TX_CTRL",
+            ));
+        }
+        Ok((info, info2))
+    }
+
+    /// Read live HDMI TX loop-out and privacy control state via `0xA0 0x0C 0x00` (pages 0 & 1).
+    pub fn read_tx_ctrl(&mut self) -> Result<TxCtrlState, ChipError> {
+        let _ = self.require_tx_ctrl_caps(false)?;
+        let framing = self.info.framing;
+        let req0 = cfg_tx_get_req(framing, 0)?;
+        let rep0 = self.transport.xfer8(&req0)?;
+        let page0 = decode_cfg_tx_get(0, &reply_payload(&rep0))?;
+
+        let req1 = cfg_tx_get_req(framing, 1)?;
+        let rep1 = self.transport.xfer8(&req1)?;
+        let page1 = decode_cfg_tx_get(1, &reply_payload(&rep1))?;
+
+        Ok(TxCtrlState::from_pages(page0, page1)?)
+    }
+
+    /// Set one HDMI TX / privacy parameter via `0xA0 0x0C 0x01 <param_id> <val>`.
+    pub fn set_tx_param(&mut self, param: TxParam, val: u8) -> Result<u8, ChipError> {
+        param.validate_value(val)?;
+        let (info, _) = self.require_tx_ctrl_caps(true)?;
+        if !info.caps.hdmi_tx
+            && !matches!(
+                param,
+                TxParam::BlankOpts | TxParam::CapPattern | TxParam::CapBlankEn | TxParam::Reset
+            )
+        {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "HDMI loop-out parameter requires HDMI TX hardware (CAP_HDMI_TX)",
+            ));
+        }
+        if info.caps.hdmi_tx && !info.caps.s_series {
+            if param == TxParam::AudSrc {
+                return Err(ChipError::OpenCfgUnsupportedFeature(
+                    "TX audio source replacement requires MS2131S S-series hardware",
+                ));
+            }
+            if param == TxParam::VsifMode && val == TxVsifMode::Passthrough.to_raw() {
+                return Err(ChipError::OpenCfgUnsupportedFeature(
+                    "raw VSIF passthrough requires S-series hardware",
+                ));
+            }
+        }
+        let req = cfg_tx_set_param_req(self.info.framing, param, val)?;
+        let rep = self.transport.xfer8(&req)?;
+        Ok(decode_cfg_tx_set_param(param, &reply_payload(&rep))?)
+    }
+
+    /// Atomically apply privacy blanking (scope, optional RGB color, optional mute/GCP options)
+    /// via a single `0xA0 0x0C 0x02` (`TX_ACT_SET_BLANK`) HID transaction.
+    pub fn set_tx_blank(&mut self, req: &TxBlankRequest) -> Result<TxCtrlState, ChipError> {
+        let (info, _) = self.require_tx_ctrl_caps(true)?;
+        if !info.caps.hdmi_tx && req.tx_blank_en && !req.cap_blank_en {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "loopout-only blanking requires HDMI TX hardware (CAP_HDMI_TX)",
+            ));
+        }
+        let wire_req = cfg_tx_set_blank_req(self.info.framing, req);
+        let rep = self.transport.xfer8(&wire_req)?;
+        let _ = decode_cfg_tx_set_blank(&reply_payload(&rep))?;
+        self.read_tx_ctrl()
+    }
+
+    /// Reset HDMI TX / privacy settings back to defaults via `0xA0 0x0C 0x01 0xFF 0x00`.
+    pub fn reset_tx_ctrl(&mut self) -> Result<TxCtrlState, ChipError> {
+        let _ = self.set_tx_param(TxParam::Reset, 0)?;
+        self.read_tx_ctrl()
+    }
 }
 
 #[cfg(test)]
@@ -1042,5 +1135,48 @@ mod tests {
             dev.probe_open_cfg().unwrap().unwrap().cfg_source,
             MscfSource::RamOverride
         );
+    }
+
+    #[test]
+    fn tx_ctrl_atomic_blank_nvs_persistence_and_transient_exclusion() {
+        use crate::proto::cfg::{CAP2_TX_CTRL, TX_CAP_PAT_BLACK_HW, TxAudSrc};
+        let caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES;
+        let mut dev = make_nvs_dev(caps, CAP2_AUDIO_MIXER | CAP2_TX_CTRL);
+
+        let st0 = dev.read_tx_ctrl().unwrap();
+        assert!(!st0.tx_blank_en);
+        assert!(!st0.cap_blank_en);
+        assert_eq!(st0.cap_pattern, TX_CAP_PAT_BLACK_HW);
+
+        dev.set_tx_param(TxParam::CapPattern, 0x06).unwrap();
+        dev.set_tx_param(TxParam::AudSrc, TxAudSrc::Mic.to_raw())
+            .unwrap();
+        dev.set_tx_param(TxParam::AudVol, 20).unwrap();
+        let b = dev
+            .set_tx_blank(&TxBlankRequest {
+                tx_blank_en: true,
+                cap_blank_en: true,
+                rgb: Some([0x10, 0x20, 0x30]),
+                opts: Some((true, true)),
+            })
+            .unwrap();
+        assert!(b.tx_blank_en);
+        assert!(b.cap_blank_en);
+        assert_eq!(b.blank_rgb, [0x10, 0x20, 0x30]);
+        assert_eq!(b.cap_pattern, 0x06);
+        assert_eq!(b.aud_src, TxAudSrc::Mic);
+
+        let saved = dev.save_cfg_nvs().unwrap();
+        assert!(saved.has_saved);
+        assert!(saved.tx_saved);
+
+        let rst = dev.reset_saved_nvs().unwrap();
+        assert!(!rst.has_saved);
+        assert!(!rst.tx_saved);
+        let st_rst = dev.read_tx_ctrl().unwrap();
+        assert_eq!(st_rst.cap_pattern, TX_CAP_PAT_BLACK_HW);
+        assert_eq!(st_rst.aud_src, TxAudSrc::Hdmi);
+        assert!(!st_rst.tx_blank_en);
+        assert!(!st_rst.cap_blank_en);
     }
 }

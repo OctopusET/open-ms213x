@@ -15,7 +15,8 @@ use crate::proto::ProtoError;
 use crate::proto::audio::MixerParam;
 use crate::proto::cfg::{
     CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MscfCaps, MscfCaps2, MscfSource, MscfTarget,
-    NvsAction, NvsErr, NvsState, OsdLiveAction, TestgenMode, validate_cfg_key_value,
+    NvsAction, NvsErr, NvsState, OsdLiveAction, TestgenMode, TxBlankRequest, TxParam,
+    validate_cfg_key_value,
 };
 use crate::proto::chip::{ChipFamily, is_s_series_pid};
 use crate::proto::image::OSD_LOGO_RAW_LEN;
@@ -97,12 +98,19 @@ pub const OPEN_CFG_SUB_OSD_CMD: u8 = 0x0A;
 pub const CFG_SUB_OSD_CMD: u8 = OPEN_CFG_SUB_OSD_CMD;
 pub const OPEN_CFG_SUB_NVS_CMD: u8 = 0x0B;
 pub const CFG_SUB_NVS_CMD: u8 = OPEN_CFG_SUB_NVS_CMD;
+pub const OPEN_CFG_SUB_TX_CTRL: u8 = 0x0C;
+pub const CFG_SUB_TX_CTRL: u8 = OPEN_CFG_SUB_TX_CTRL;
 pub const OPEN_CFG_ACK_MASK: u8 = 0x80;
+
+pub const TX_ACT_GET: u8 = 0x00;
+pub const TX_ACT_SET_PARAM: u8 = 0x01;
+pub const TX_ACT_SET_BLANK: u8 = 0x02;
 
 pub const NVS_FLAG_HAS_SAVED: u8 = 0x01;
 pub const NVS_FLAG_FLASH_OK: u8 = 0x02;
 pub const NVS_FLAG_ACTIVE_SEC: u8 = 0x04;
 pub const NVS_FLAG_MIXER_SAVED: u8 = 0x08;
+pub const NVS_FLAG_TX_SAVED: u8 = 0x10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
@@ -182,6 +190,8 @@ pub struct NvsStatus {
     pub flash_ok: bool,
     pub active_sector: u8,
     pub mixer_saved: bool,
+    #[serde(default)]
+    pub tx_saved: bool,
     pub active_slot: u8,
     pub seq_lo: u8,
 }
@@ -482,7 +492,8 @@ pub const fn is_strictly_readonly_report(report: &[u8; FEATURE_REPORT_LEN]) -> b
             | OPEN_CFG_SUB_GET_DEFAULT
             | OPEN_CFG_SUB_GET_INFO2
             | OPEN_CFG_SUB_MIXER_GET => true,
-            OPEN_CFG_SUB_TESTGEN | OPEN_CFG_SUB_OSD_CMD | OPEN_CFG_SUB_NVS_CMD => report[3] == 0x00,
+            OPEN_CFG_SUB_TESTGEN | OPEN_CFG_SUB_OSD_CMD | OPEN_CFG_SUB_NVS_CMD
+            | OPEN_CFG_SUB_TX_CTRL => report[3] == 0x00,
             _ => false,
         };
     }
@@ -569,6 +580,34 @@ pub fn validate_readonly_report(
                     });
                 }
             }
+            OPEN_CFG_SUB_TX_CTRL => match report[3] {
+                TX_ACT_GET => {
+                    if report[4] > 1 {
+                        return Err(ProtoError::InvalidOpenCfgOffset(report[4]));
+                    }
+                }
+                TX_ACT_SET_PARAM => {
+                    let param = TxParam::from_id(report[4])
+                        .ok_or(ProtoError::InvalidOpenCfgKey(report[4]))?;
+                    param.validate_value(report[5])?;
+                }
+                TX_ACT_SET_BLANK => {
+                    if (report[4] & 0xC0) != 0 {
+                        return Err(ProtoError::InvalidOpenCfgValue {
+                            key: "tx_blank_flags",
+                            value: report[4],
+                            expected: "bits [7:6] must be 0",
+                        });
+                    }
+                }
+                other => {
+                    return Err(ProtoError::InvalidOpenCfgValue {
+                        key: "tx_ctrl_action",
+                        value: other,
+                        expected: "0 (get), 1 (set_param), or 2 (set_blank)",
+                    });
+                }
+            },
             other => return Err(ProtoError::ForbiddenOpenCfgSub(other)),
         }
     }
@@ -1251,6 +1290,63 @@ pub const fn cfg_nvs_cmd_req(framing: Framing, action: NvsAction) -> [u8; FEATUR
     ]
 }
 
+pub fn cfg_tx_get_req(framing: Framing, page: u8) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    if page > 1 {
+        return Err(ProtoError::InvalidOpenCfgOffset(page));
+    }
+    Ok([
+        framing.report_id(),
+        OP_OPEN_CFG,
+        CFG_SUB_TX_CTRL,
+        TX_ACT_GET,
+        page,
+        0,
+        0,
+        0,
+        0,
+    ])
+}
+
+pub fn cfg_tx_set_param_req(
+    framing: Framing,
+    param: TxParam,
+    val: u8,
+) -> Result<[u8; FEATURE_REPORT_LEN], ProtoError> {
+    param.validate_value(val)?;
+    Ok([
+        framing.report_id(),
+        OP_OPEN_CFG,
+        CFG_SUB_TX_CTRL,
+        TX_ACT_SET_PARAM,
+        param.id(),
+        val,
+        0,
+        0,
+        0,
+    ])
+}
+
+pub const fn cfg_tx_set_blank_req(
+    framing: Framing,
+    req: &TxBlankRequest,
+) -> [u8; FEATURE_REPORT_LEN] {
+    let rgb = match req.rgb {
+        Some(c) => c,
+        None => [0, 0, 0],
+    };
+    [
+        framing.report_id(),
+        OP_OPEN_CFG,
+        CFG_SUB_TX_CTRL,
+        TX_ACT_SET_BLANK,
+        req.to_flags(),
+        rgb[0],
+        rgb[1],
+        rgb[2],
+        0,
+    ]
+}
+
 pub const fn cold_reset_report() -> [u8; FEATURE_REPORT_LEN] {
     [
         Framing::NumberedReport1.report_id(),
@@ -1493,9 +1589,48 @@ pub fn decode_cfg_nvs_cmd(payload: &[u8; PAYLOAD_LEN]) -> Result<NvsStatus, Prot
         flash_ok: (flags & NVS_FLAG_FLASH_OK) != 0,
         active_sector: u8::from((flags & NVS_FLAG_ACTIVE_SEC) != 0),
         mixer_saved: (flags & NVS_FLAG_MIXER_SAVED) != 0,
+        tx_saved: (flags & NVS_FLAG_TX_SAVED) != 0,
         active_slot: payload[5],
         seq_lo: payload[6],
     })
+}
+
+/// Decode `0xA0 0x0C` (`TX_CTRL` GET) reply `[0xA0, 0x8C, page, b0, b1, b2, b3, err]`.
+pub fn decode_cfg_tx_get(
+    expected_page: u8,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<[u8; 4], ProtoError> {
+    decode_cfg_chunk(CFG_SUB_TX_CTRL, expected_page, payload)
+}
+
+/// Decode `0xA0 0x0C` (`TX_CTRL` SET_PARAM) reply `[0xA0, 0x8C, param_id, applied_val, 0, 0, 0, err]`.
+pub fn decode_cfg_tx_set_param(
+    expected_param: TxParam,
+    payload: &[u8; PAYLOAD_LEN],
+) -> Result<u8, ProtoError> {
+    let ack = CFG_SUB_TX_CTRL | OPEN_CFG_ACK_MASK;
+    let exp_id = expected_param.id();
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack || payload[2] != exp_id {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X} {:02X}", OP_OPEN_CFG, ack, exp_id),
+            actual: format!("{:02X} {:02X} {:02X}", payload[0], payload[1], payload[2]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    Ok(payload[3])
+}
+
+/// Decode `0xA0 0x0C` (`TX_CTRL` SET_BLANK) reply `[0xA0, 0x8C, 0x02, blank_st, R, G, B, err]`.
+pub fn decode_cfg_tx_set_blank(payload: &[u8; PAYLOAD_LEN]) -> Result<(u8, [u8; 3]), ProtoError> {
+    let ack = CFG_SUB_TX_CTRL | OPEN_CFG_ACK_MASK;
+    if payload[0] != OP_OPEN_CFG || payload[1] != ack || payload[2] != TX_ACT_SET_BLANK {
+        return Err(ProtoError::ReplyEchoMismatch {
+            expected: format!("{:02X} {:02X} {:02X}", OP_OPEN_CFG, ack, TX_ACT_SET_BLANK),
+            actual: format!("{:02X} {:02X} {:02X}", payload[0], payload[1], payload[2]),
+        });
+    }
+    OpenCfgErr::from_code(payload[7])?;
+    Ok((payload[3], [payload[4], payload[5], payload[6]]))
 }
 
 /// Number of valid data bytes returned by `0xB5` (`READ_DATA`) at XDATA `addr`.
@@ -2173,13 +2308,71 @@ mod tests {
             None
         );
 
-        for forbidden_sub in [0x0Cu8, 0xFF] {
+        for forbidden_sub in [0x0Du8, 0xFF] {
             let bad = [0x01, OP_OPEN_CFG, forbidden_sub, 0, 0, 0, 0, 0, 0];
             assert_eq!(
                 validate_xfer8_report(&bad, 0x345F, 0x2133, Framing::NumberedReport1),
                 Err(ProtoError::ForbiddenOpenCfgSub(forbidden_sub))
             );
         }
+
+        // 0xA0 0x0C TX/Privacy control wire codec & read-only classification
+        let tx_get0 = cfg_tx_get_req(Framing::NumberedReport1, 0).unwrap();
+        assert_eq!(
+            tx_get0,
+            [0x01, OP_OPEN_CFG, CFG_SUB_TX_CTRL, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(is_strictly_readonly_report(&tx_get0));
+        validate_xfer8_report(&tx_get0, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+        assert!(cfg_tx_get_req(Framing::NumberedReport1, 2).is_err());
+
+        let tx_setp =
+            cfg_tx_set_param_req(Framing::NumberedReport1, TxParam::CapPattern, 0x04).unwrap();
+        assert_eq!(
+            tx_setp,
+            [0x01, OP_OPEN_CFG, CFG_SUB_TX_CTRL, 1, 10, 4, 0, 0, 0]
+        );
+        assert!(!is_strictly_readonly_report(&tx_setp));
+        validate_xfer8_report(&tx_setp, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+
+        let tx_blank = cfg_tx_set_blank_req(
+            Framing::NumberedReport1,
+            &TxBlankRequest {
+                tx_blank_en: true,
+                cap_blank_en: true,
+                rgb: Some([0x10, 0x20, 0x30]),
+                opts: Some((true, false)),
+            },
+        );
+        assert_eq!(
+            tx_blank,
+            [
+                0x01,
+                OP_OPEN_CFG,
+                CFG_SUB_TX_CTRL,
+                2,
+                0x2F,
+                0x10,
+                0x20,
+                0x30,
+                0
+            ]
+        );
+        assert!(!is_strictly_readonly_report(&tx_blank));
+        validate_xfer8_report(&tx_blank, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
+
+        assert_eq!(
+            decode_cfg_tx_get(0, &[0xA0, 0x8C, 0, 0x81, 1, 2, 3, 0]).unwrap(),
+            [0x81, 1, 2, 3]
+        );
+        assert_eq!(
+            decode_cfg_tx_set_param(TxParam::CapPattern, &[0xA0, 0x8C, 10, 4, 0, 0, 0, 0]).unwrap(),
+            4
+        );
+        assert_eq!(
+            decode_cfg_tx_set_blank(&[0xA0, 0x8C, 2, 0x83, 0x10, 0x20, 0x30, 0]).unwrap(),
+            (0x83, [0x10, 0x20, 0x30])
+        );
 
         let nvs_status_req = cfg_nvs_cmd_req(Framing::NumberedReport1, NvsAction::Status);
         assert_eq!(

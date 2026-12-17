@@ -658,13 +658,16 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
                     },
                 )?;
             } else {
+                let extras = match (nvs.mixer_saved, nvs.tx_saved) {
+                    (true, true) => ", mixer, and TX settings",
+                    (true, false) => " and mixer",
+                    (false, true) => " and TX settings",
+                    (false, false) => "",
+                };
                 writeln!(
                     out,
-                    "Saved live config{} to SPI flash NVS (sector={}, slot={}, seq_lo={}).",
-                    if nvs.mixer_saved { " and mixer" } else { "" },
-                    nvs.active_sector,
-                    nvs.active_slot,
-                    nvs.seq_lo
+                    "Saved live config{extras} to SPI flash NVS (sector={}, slot={}, seq_lo={}).",
+                    nvs.active_sector, nvs.active_slot, nvs.seq_lo
                 )?;
             }
         }
