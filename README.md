@@ -1,7 +1,6 @@
 # libre213x
 
-Open-source 8051 firmware and host CLI (`ms213xtool`) for MacroSilicon MS2130,
-MS2131, MS2130S, and MS2131S HDMI capture devices.
+Open-source firmware and CLI (`ms213xtool`) for MacroSilicon MS213x HDMI capture cards (MS2130, MS2131, MS2130S, MS2131S).
 
 Browser flasher, config, and patcher: https://libre213x.org
 
@@ -14,6 +13,8 @@ Independent project unaffiliated with MacroSilicon (USB VID `0x345F` kept for co
 - Neutral color with sharpness off by default across YUY2, NV12, and MJPEG.
 - Live config, EDID, audio mixer, and splash updates over USB with optional flash save.
 - Reflash without unplugging, verified backup check before erase, and sector-only writes.
+
+![MS2131S Capture Comparison](docs/comparison.png)
 
 | MS2131S Mode (1080p) | Mean dE76 | Max RGB Err | 1px R/G Mod | Overshoot | Notes |
 |---|---:|---:|---:|---:|---|
