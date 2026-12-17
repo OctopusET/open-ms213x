@@ -906,7 +906,8 @@ fn probe_hdmi_tx_drm_forwarding_ms2131_and_ms2131s() -> Result<(), EmuError> {
             c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[tx_act_addr] == 1
         });
         let hdr_on = WaitCond::new(move |c, _| c.x[hdr_val_addr] == 1 && (c.x[0xFB0E] & 0x04) != 0);
-        let hdr_off = WaitCond::new(move |c, _| c.x[hdr_val_addr] == 0 && (c.x[0xFB0E] & 0x04) == 0);
+        let hdr_off =
+            WaitCond::new(move |c, _| c.x[hdr_val_addr] == 0 && (c.x[0xFB0E] & 0x04) == 0);
 
         let mut opts = if banked {
             ProfileOptions::v3(4)
@@ -949,20 +950,37 @@ fn probe_hdmi_tx_drm_forwarding_ms2131_and_ms2131s() -> Result<(), EmuError> {
         assert_eq!(x_hlg[0xFB0E] & 0x64, 0x64, "{target}: HLG FB0E[2] not set");
 
         let x_exp = &res.snapshot("sdr_expired")?.x[..];
-        assert_eq!(x_exp[0xFB0E] & 0x64, 0x60, "{target}: expired FB0E[2] not cleared");
+        assert_eq!(
+            x_exp[0xFB0E] & 0x64,
+            0x60,
+            "{target}: expired FB0E[2] not cleared"
+        );
 
         let drm_ifs: Vec<_> = m
             .tx_infoframes
             .iter()
             .filter(|(t, _, _, _)| *t == 0x87)
             .collect();
-        assert_eq!(drm_ifs.len(), 2, "{target}: expected 2 TX DRM packets (PQ + HLG), got {}", drm_ifs.len());
+        assert_eq!(
+            drm_ifs.len(),
+            2,
+            "{target}: expected 2 TX DRM packets (PQ + HLG), got {}",
+            drm_ifs.len()
+        );
         assert_eq!(drm_ifs[0].1, 0x01);
         assert_eq!(drm_ifs[0].2, 0x1A);
-        assert_eq!(&drm_ifs[0].3[1..27], &pq_pb[..], "{target}: PQ DRM payload mismatch");
+        assert_eq!(
+            &drm_ifs[0].3[1..27],
+            &pq_pb[..],
+            "{target}: PQ DRM payload mismatch"
+        );
         assert_eq!(drm_ifs[1].1, 0x01);
         assert_eq!(drm_ifs[1].2, 0x1A);
-        assert_eq!(&drm_ifs[1].3[1..27], &hlg_pb[..], "{target}: HLG DRM payload mismatch");
+        assert_eq!(
+            &drm_ifs[1].3[1..27],
+            &hlg_pb[..],
+            "{target}: HLG DRM payload mismatch"
+        );
 
         println!(
             "PROBE6 {target}: DRM TX forwarding PQ(0xFB0E=0x{:02X}) -> HLG -> 500ms expire(0xFB0E=0x{:02X}) OK",

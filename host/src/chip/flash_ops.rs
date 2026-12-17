@@ -608,7 +608,10 @@ impl<T: Transport> Device<T> {
             let first_len = (first_end - first_start).min(BULK_CHUNK_MAX);
             let mut bulk_ok = false;
             if self
-                .bulk_write_chunk(first_start as u32, &data[first_start..first_start + first_len])
+                .bulk_write_chunk(
+                    first_start as u32,
+                    &data[first_start..first_start + first_len],
+                )
                 .is_ok()
             {
                 let chk_len = first_len.min(8);

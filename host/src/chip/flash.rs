@@ -392,8 +392,8 @@ impl<T: Transport> Device<T> {
     ) -> Result<(Vec<u8>, FlashReadMethod, Vec<String>), ChipError> {
         let (bytes1, method1, mut warnings) =
             self.read_flash_checked(offset, len, |done, total| progress("Reading", done, total))?;
-        let (bytes2, _method2, warnings2) = self
-            .read_flash_checked(offset, len, |done, total| {
+        let (bytes2, _method2, warnings2) =
+            self.read_flash_checked(offset, len, |done, total| {
                 progress("Verifying backup", done, total);
             })?;
         for w in warnings2 {
