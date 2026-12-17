@@ -37,11 +37,13 @@ MS2131S 1080p60 Full-Range RGB input, 2x nearest-neighbor crops (color bars show
 
 See [video-pipeline.md](video-pipeline.md) for full register and path details.
 
-## 2. Silent Color-Matrix Changes Across Stock Batches (MS2130 / MS2131)
+## 2. Silent Color-Matrix Changes, DVI Color Tint, and Missing Quantization Handling
 
-Different production batches of stock MS2130 and MS2131 firmware silently changed YUV matrix coefficients (for example, FCC/BT.601 vs BT.709), quantization range, and contrast curves while keeping the same USB VID/PID (`345f:2130` / `345f:2131`). This breaks external calibration LUTs (such as HyperHDR) and causes inconsistent brightness, clipped highlights, or elevated black levels across cards.
+- **Batch-to-batch YUV matrix drift**: Different production batches of stock MS2130 and MS2131 firmware silently changed YUV matrix coefficients (for example, FCC/BT.601 vs BT.709), quantization range, and contrast curves while keeping the same USB VID/PID (`345f:2130` / `345f:2131`). This breaks external calibration LUTs (such as HyperHDR) and causes inconsistent brightness, clipped highlights, or elevated black levels across cards.
+- **DVI / BIOS stale color space (greenish capture, reddish loop-out)**: When a BIOS or DVI source sends a DVI signal without an AVI InfoFrame, older stock V2 firmware still reads stale YCbCr/RGB `Y` bits from the HDMI receiver (`0xE3A4[6:5]`) instead of forcing RGB. If the prior source used YCbCr, DVI RGB is decoded as YCbCr and shows a green or pink/red tint.
+- **Ignored AVI quantization range (`Q` / `YQ`)**: Stock V2 capture ignores the HDMI AVI InfoFrame quantization bits, so limited-range RGB sources (consoles, set-top boxes) produce washed-out or crushed levels with no firmware override.
 
-`libre213x` uses a single documented color pipeline across all four chips (MS2130, MS2131, MS2130S, MS2131S) with working UVC brightness, contrast, hue, and saturation controls and configurable RGB quantization handling (`rgb_limit`).
+`libre213x` uses a single documented color pipeline across all four chips (MS2130, MS2131, MS2130S, MS2131S), forces RGB whenever the receiver is in DVI mode, applies AVI RGB quantization range with a configurable `rgb_limit` override (`auto`, `full`, `limited`), and provides working UVC brightness, contrast, hue, and saturation controls.
 
 ## 3. Fake 1440p30 Upscaling on V2 (MS2130 / MS2131)
 
@@ -60,6 +62,7 @@ Stock MS2130 and MS2131 firmware cannot fit two 2560x1440 YUY2 frames (`7.03 MiB
 
 - **Windows 11 24H2/25H2 Code 10**: Older stock MS2130/MS2131 firmware fails to start under newer Windows UVC drivers (`Code 10` / `0xC01F0000`).
 - **Impossible USB 2.0 modes**: Some stock V2 builds advertise `3840x2160@18` YUY2 even on USB 2.0 High-Speed ports (where actual throughput drops to ~2.7 fps).
+- **S-series UVC commit HPD wedge**: On stock MS2131S firmware, committing a UVC stream (`VS_COMMIT`) without immediately draining bulk video URBs blocks the main loop waiting for the first frame transfer, starving the EDID/HPD task and holding HDMI RX HPD low until a host consumes video frames. `libre213x` keeps the main loop non-blocking so HDMI RX, EDID/HPD, and HID remain responsive regardless of host streaming state.
 
 `libre213x` builds spec-compliant UVC 1.0 and UAC 1.0 descriptors per USB speed (SuperSpeed vs High-Speed) advertising only achievable modes, with high-rate S-series modes (`1080p240`/`1440p144`/`4K60` MJPEG, `2560x1440@50`/`4K30` YUY2, `1080p120`/`1440p60` NV12, `2560x1440@30`/`1080p60` RGB24).
 
@@ -84,6 +87,6 @@ Stock firmware contains several protocol traps that can brick hardware, wipe fac
 - **Report 0 flash corruption on stock S-series**: Sending unnumbered Report 0 (`wValue != 0x0301`) to stock MS2130S/MS2131S or recovery PID `345f:0001` jumps into `flash_write(0)` and overwrites sector 0. `libre213x` firmware STALLs malformed HID reports, and both `ms213xtool` and WebHID permanently forbid Report 0 on S-series and recovery PIDs.
 - **SPI hang on fresh-boot stock MS2130S**: Stock MS2130S boots with `SPIM_CFG = 0x10` (SPI master disabled). Issuing SPI read opcodes directly wedges EP0 until replug. `ms213xtool` and WebHID run a strictly read-only preflight check (`PIN_MUX` and `SPIM_CFG`) before any SPI opcode.
 - **Unshifted Report 1 on stock V2 recovery**: Stock V2 `345f:0001` clobbers byte 0 on `0xF5`/`0xF7` replies. `ms213xtool` and WebHID auto-detect this and use atomic `0xE7` + Report 1 reads instead.
-- **Chip erase wipes V2 serials and requires replug**: Vendor flashers commonly issue chip erase (wiping the per-unit V2 serial at `0x00FC40`) and require physical replug. `libre213x` permanently bans chip-erase opcodes (`0xFE`/`0xFF`), verifies backups with two consecutive reads, erases only required 4 KiB sectors (`0xFB`), writes sector 0 (`3C C3` header) last, performs full SHA-256 readback verification, and cold-reboots via Mask ROM without unplugging.
+- **Chip erase wipes V2 serials and requires replug**: Vendor flashers commonly issue chip erase (wiping the per-unit V2 serial at `0x00FC40`) and require physical replug. `libre213x` permanently bans chip-erase opcodes (`0xFE`/`0xFF`), enforces silicon family and `MSCF` target ID matching before erasing (preventing cross-flashing between MS2131 and MS2131S boards with incompatible `P0.5`/`P0.6` GND straps), verifies backups with two consecutive reads, erases only required 4 KiB sectors (`0xFB`), writes sector 0 (`3C C3` header) last, performs full SHA-256 readback verification, and cold-reboots via Mask ROM without unplugging.
 
 See [usb-hid-flash.md](usb-hid-flash.md) for protocol and recovery details.
