@@ -140,6 +140,11 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Checkout repository for changelog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
       - name: Download firmware release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -158,10 +163,11 @@ jobs:
         with:
           subject-path: release-assets/*
 
-      - name: Determine release flags
+      - name: Determine release flags and changelog
         id: meta
         env:
           TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           if [[ "$TAG" == *-* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
@@ -169,34 +175,57 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
+          PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES="$(git log --no-merges --pretty='- %s' "${PREV_TAG}..${TAG}" | grep -vE '^- Bump version to ' || true)"
+          else
+            CHANGES="$(git log --no-merges -n 20 --pretty='- %s' "$TAG" | grep -vE '^- Bump version to ' || true)"
+          fi
+
+          {
+            echo "Flash these images in a browser at https://libre213x.org or with the \`ms213xtool\` host CLI built from this repository (see README.md)."
+            echo "Back up SPI flash before flashing."
+            echo ""
+            if [ -n "$CHANGES" ]; then
+              echo "### Changes"
+              echo ""
+              echo "$CHANGES"
+              echo ""
+            fi
+            cat <<'EOF'
+          ### Firmware images
+
+          | Image | Chip | USB ID | Flash | Features |
+          |---|---|---|---|---|
+          | `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2/MJPEG (up to 2560x1440@30), UVC XU, runtime config/EDID/nosig, reflash without unplugging |
+          | `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2/MJPEG (up to 2560x1440@30), HDMI TX (HDR10 loop-out), SPDIF, UVC XU, runtime config/EDID/nosig |
+          | `ms2130s.bin` | MS2130S | 345f:2132 | V3b | YUY2, MJPEG, NV12, RGB24 (1080p60/1440p30), 4-alt UAC (incl. 48k/24b), UVC XU, V3b OSD, testgen |
+          | `ms2131s.bin` | MS2131S | 345f:2133 | V3b | YUY2, MJPEG, NV12, RGB24 (1080p60/1440p30), 4-alt UAC, HDMI TX (HDR10 loop-out), SPDIF, UAC OUT, mixer, OSD |
+          | `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b | 5.1 surround 16-bit UAC IN Alt 1 + 6ch EDID, HDMI TX (HDR10 loop-out), UVC XU, V3b OSD, CJC8988 |
+          | `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a | No-signal diagnostic HUD overlay, 4-alt UAC, HDMI TX (HDR10 loop-out), UAC OUT (CJC8988), mixer, testgen |
+
+          Customize boot defaults, EDID, splash image, or USB names offline at https://libre213x.org/patch.html
+          or with `ms213xtool image patch`, or build custom feature combinations from source with
+          `meson setup -Dchip=<chip> ...` (see `meson_options.txt`).
+
+          ### Other assets
+          EOF
+            echo ""
+            echo "- \`libre213x-${TAG}-firmware.tar.xz\` and \`MANIFEST.json\`"
+            echo "- \`SHA256SUMS\` and build provenance attestations"
+            echo "- Build the \`ms213xtool\` host CLI from source with \`cargo\` or \`meson\` (see README.md)"
+            if [ -n "$PREV_TAG" ]; then
+              echo ""
+              echo "**Full Changelog**: https://github.com/${REPO}/compare/${PREV_TAG}...${TAG}"
+            fi
+          } > release-notes.md
+          cat release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
-          generate_release_notes: true
+          generate_release_notes: false
           fail_on_unmatched_files: true
           files: release-assets/*
-          body: |
-            Flash these images in a browser at https://libre213x.org or with the `ms213xtool` host CLI built from this repository (see README.md).
-            Back up SPI flash before flashing.
-
-            ### Firmware images
-
-            | Image | Chip | USB ID | Flash | Features |
-            |---|---|---|---|---|
-            | `ms2130.bin` | MS2130 | 345f:2130 | V2 | YUY2/MJPEG (up to 2560x1440@30), UVC XU, runtime config/EDID/nosig, reflash without unplugging |
-            | `ms2131.bin` | MS2131 | 345f:2131 | V2 | YUY2/MJPEG (up to 2560x1440@30), HDMI TX, SPDIF, UVC XU, runtime config/EDID/nosig, reflash without unplugging |
-            | `ms2130s.bin` | MS2130S | 345f:2132 | V3b | YUY2, MJPEG, NV12, RGB24, UVC XU, V3b OSD splash, testgen, live OSD |
-            | `ms2131s.bin` | MS2131S | 345f:2133 | V3b | YUY2, MJPEG, NV12, RGB24, HDMI TX, SPDIF, UVC XU, V3b OSD splash, UAC OUT (CJC8988), mixer, testgen, live OSD |
-            | `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b | 5.1 surround 16-bit UAC IN Alt 1 + 6ch EDID, UVC XU, V3b OSD splash, HDMI TX, CJC8988 |
-            | `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a | No-signal diagnostic HUD overlay, UVC XU, UAC OUT (CJC8988), HDMI TX, mixer, testgen |
-
-            Customize boot defaults, EDID, splash image, or USB names offline at https://libre213x.org/patch.html
-            or with `ms213xtool image patch`, or build custom feature combinations from source with
-            `meson setup -Dchip=<chip> ...` (see `meson_options.txt`).
-
-            ### Other assets
-
-            - `libre213x-${{ github.ref_name }}-firmware.tar.xz` and `MANIFEST.json`
-            - `SHA256SUMS` and build provenance attestations
-            - Build the `ms213xtool` host CLI from source with `cargo` or `meson` (see README.md)
+          body_path: release-notes.md
