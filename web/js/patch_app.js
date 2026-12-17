@@ -14,6 +14,12 @@ import {
   patchEdidMonitorName,
 } from './edid.js';
 import {
+  computePresetDiff,
+  findUseCasePreset,
+  formatPresetPreview,
+  resolvePresetForCaps,
+} from './presets.js';
+import {
   ContainerKind,
   HEADER_LEN,
   OSD_SLOT0_PADDED_END,
@@ -170,6 +176,12 @@ function updateUI() {
   }
 
   $('sec-inspect').hidden = !rep;
+  $('sec-presets').disabled = !canPatch;
+  const presetSel = $('p-preset');
+  const btnPreset = $('btn-preset-apply');
+  if (btnPreset) {
+    btnPreset.disabled = !canPatch || !(presetSel && presetSel.value);
+  }
   $('sec-header').disabled = !canPatch;
   $('sec-mscf').disabled = !canPatch;
   $('sec-edid-patch').disabled = !canPatch;
@@ -291,6 +303,10 @@ async function loadBinBytes(bytes, filename) {
   if ($('p-edid-name')) $('p-edid-name').value = '';
   $('p-edid-status').textContent = 'Keep embedded EDID';
   $('p-osd-status').textContent = 'Keep existing splash';
+  if ($('p-preset')) $('p-preset').value = '';
+  if ($('p-preset-summary')) {
+    $('p-preset-summary').textContent = 'Select a use-case preset to configure boot defaults and EDID in one click.';
+  }
 
   try {
     const rep = await parseImage(state.bytes);
@@ -374,6 +390,58 @@ async function handleEdidFile(file) {
     logLine(`Invalid EDID ${file.name}: ${err.message}`);
     updateUI();
   }
+}
+
+function updatePresetPreview() {
+  const sel = $('p-preset');
+  const summaryEl = $('p-preset-summary');
+  if (!sel || !summaryEl) return;
+  const preset = findUseCasePreset(sel.value);
+  if (!preset) {
+    summaryEl.textContent = 'Select a use-case preset to configure boot defaults and EDID in one click.';
+    updateUI();
+    return;
+  }
+  const caps = state.report && state.report.mscf ? state.report.mscf.caps : null;
+  summaryEl.textContent = formatPresetPreview(preset, caps);
+  updateUI();
+}
+
+function handlePresetApply() {
+  if (!state.report || !state.report.mscf) return;
+  const sel = $('p-preset');
+  if (!sel || !sel.value) return;
+  const caps = state.report.mscf.caps;
+  const resolved = resolvePresetForCaps(sel.value, caps);
+
+  const currentCfg = {};
+  for (const key of CFG_KEYS) {
+    const el = $(`p-${key.name}`);
+    if (el) currentCfg[key.name] = parseInt(el.value, 10);
+  }
+  const currentEdidSource = $('p-edid-source') ? $('p-edid-source').value : 'embedded';
+  const diff = computePresetDiff(currentCfg, resolved, {
+    currentEdidSource,
+    includeEdid: true,
+  });
+
+  for (const entry of resolved.cfgEntries) {
+    const el = $(`p-${entry.key.name}`);
+    if (el) el.value = String(entry.value);
+  }
+
+  state.uploadedEdidBytes = null;
+  if ($('p-edid-file')) $('p-edid-file').value = '';
+  if ($('p-edid-name')) $('p-edid-name').value = '';
+  if ($('p-edid-source')) $('p-edid-source').value = resolved.edidPreset || 'embedded';
+  rebuildPatchEdid();
+
+  const summaryEl = $('p-preset-summary');
+  if (summaryEl) {
+    summaryEl.textContent = `Applied ${resolved.preset.label}: ${diff.summaryText}. Click Patch & Download .bin to save.`;
+  }
+  logLine(`Applied preset "${resolved.preset.id}": ${diff.summaryText}`);
+  updateUI();
 }
 
 async function handlePatchDownload() {
@@ -483,6 +551,8 @@ function init() {
     $('p-osd-status').textContent = 'Keep existing splash';
     updateUI();
   });
+  $('p-preset').addEventListener('change', updatePresetPreview);
+  $('btn-preset-apply').addEventListener('click', handlePresetApply);
   $('btn-patch').addEventListener('click', handlePatchDownload);
   updateUI();
   initReleases();
@@ -496,3 +566,12 @@ if (typeof document !== 'undefined') {
     init();
   }
 }
+
+export {
+  handleEdidFile,
+  handlePresetApply,
+  loadBinBytes,
+  rebuildPatchEdid,
+  state,
+  updatePresetPreview,
+};

@@ -125,6 +125,28 @@ import {
 } from './js/edid.js';
 
 import {
+  USE_CASE_PRESETS,
+  computePresetDiff,
+  findUseCasePreset,
+  formatPresetPreview,
+  resolvePresetForCaps,
+} from './js/presets.js';
+
+import {
+  handleConnect as configHandleConnect,
+  handlePresetApply as configHandlePresetApply,
+  state as configState,
+  updatePresetPreview as configUpdatePresetPreview,
+} from './js/config_app.js';
+
+import {
+  handleEdidFile as patchHandleEdidFile,
+  handlePresetApply as patchHandlePresetApply,
+  loadBinBytes as patchLoadBinBytes,
+  state as patchState,
+} from './js/patch_app.js';
+
+import {
   ContainerKind,
   FLASH_SERIAL_OFFSET_V2,
   FLASH_SERIAL_OFFSET_V3,
@@ -1676,7 +1698,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
   }
 
   // No browser brand names or user-facing "WebHID" strings in UI JS files
-  for (const rel of ['js/app.js', 'js/config_app.js', 'js/patch_app.js', 'js/flasher.js', 'js/webhid.js', 'js/edid.js']) {
+  for (const rel of ['js/app.js', 'js/config_app.js', 'js/patch_app.js', 'js/flasher.js', 'js/webhid.js', 'js/edid.js', 'js/presets.js']) {
     const src = fs.readFileSync(path.join(webDir, rel), 'utf8');
     assert.equal(/\b(chrome|edge|firefox|safari)\b/i.test(src), false, `${rel} must not mention browser brands`);
     // Check all single/double/template string literals (excluding import paths like './webhid.js')
@@ -1715,6 +1737,11 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     'btn-connect',
     'live-status',
     'auto-refresh',
+    'sec-presets',
+    'cfg-preset',
+    'cfg-preset-edid',
+    'btn-preset-apply',
+    'cfg-preset-summary',
     'sec-config',
     'cfg-rgb_limit',
     'btn-nvs-save',
@@ -1738,6 +1765,10 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
   for (const id of [
     'bin-input',
     'sec-inspect',
+    'sec-presets',
+    'p-preset',
+    'btn-preset-apply',
+    'p-preset-summary',
     'sec-header',
     'sec-mscf',
     'p-rgb_limit',
@@ -1754,6 +1785,10 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
   ]) {
     assert.ok(patchHtml.includes(`id="${id}"`), `patch.html missing id="${id}"`);
   }
+  for (const p of USE_CASE_PRESETS) {
+    assert.ok(configHtml.includes(`value="${p.id}"`), `config.html missing preset option ${p.id}`);
+    assert.ok(patchHtml.includes(`value="${p.id}"`), `patch.html missing preset option ${p.id}`);
+  }
 
   // Strict 7-bit ASCII check across all web files
   for (const rel of [
@@ -1763,6 +1798,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     'patch.html',
     'js/proto.js',
     'js/edid.js',
+    'js/presets.js',
     'js/image.js',
     'js/webhid.js',
     'js/flasher.js',
@@ -2585,4 +2621,506 @@ test('flasher: loadReleaseIndex parses multi-release INDEX.json and falls back t
 
   const none = await loadReleaseIndex({ fetchImpl: async () => ({ ok: false, status: 404 }) });
   assert.equal(none, null);
+});
+
+test('presets: definitions, cap filtering, diff summary, offline patch, and live apply', async () => {
+  assert.equal(USE_CASE_PRESETS.length, 6);
+  const ids = USE_CASE_PRESETS.map((p) => p.id);
+  assert.deepEqual(ids, ['hyperhdr', 'console', 'kvm', 'surround', 'hsdaoh', 'default']);
+
+  assert.equal(findUseCasePreset('HSDAOH').id, 'hsdaoh');
+  assert.equal(findUseCasePreset('  kvm ').id, 'kvm');
+  assert.equal(findUseCasePreset('nonexistent'), null);
+  assert.throws(() => resolvePresetForCaps('nonexistent'), /Unknown preset/);
+
+  // hsdaoh must match host/src/proto/cfg.rs CONFIG_PRESETS["hsdaoh"] exactly
+  const hsdaoh = resolvePresetForCaps('hsdaoh');
+  assert.deepEqual(hsdaoh.cfgMap, {
+    nosig_mode: 1,
+    raw_bypass_mode: 3,
+    sharpness: 0,
+    edid_mode: 1,
+    pu_brightness: 50,
+    pu_contrast: 50,
+    pu_hue: 50,
+    pu_saturation: 50,
+    deinterlace: 1,
+  });
+  assert.equal(hsdaoh.edidPreset, null);
+
+  // Capability filtering: MS2131S (S-series + TX, no aspect_mode, no V2 rgb_limit)
+  const capsS1Tx = {
+    hdmiTx: true,
+    spdifOut: true,
+    extCodec: true,
+    uvcXu: false,
+    flashSave: true,
+    sSeries: true,
+    osd: true,
+    aspectMode: false,
+  };
+  const consoleTx = resolvePresetForCaps('console', capsS1Tx);
+  assert.equal(consoleTx.cfgMap.sharpness, 0);
+  assert.equal(consoleTx.cfgMap.edid_mode, 0);
+  assert.equal('aspect_mode' in consoleTx.cfgMap, false);
+  assert.equal('rgb_limit' in consoleTx.cfgMap, false);
+  assert.deepEqual(consoleTx.skippedKeys.sort(), ['aspect_mode', 'rgb_limit']);
+  assert.equal(consoleTx.edidPreset, null);
+  assert.ok(consoleTx.edidSkippedReason.includes('auto DDC'));
+
+  // Capability filtering: MS2130 (V2 non-TX, has aspect_mode + rgb_limit)
+  const capsV2NonTx = {
+    hdmiTx: false,
+    spdifOut: false,
+    extCodec: false,
+    uvcXu: false,
+    flashSave: true,
+    sSeries: false,
+    osd: false,
+    aspectMode: true,
+  };
+  const consoleV2 = resolvePresetForCaps('console', capsV2NonTx);
+  assert.equal(consoleV2.cfgMap.aspect_mode, 1);
+  assert.equal(consoleV2.cfgMap.rgb_limit, 0);
+  assert.equal(consoleV2.edidPreset, '1080p60-2ch');
+
+  // Surround preset resolves 1080p60-5.1 on both TX and non-TX
+  const surroundTx = resolvePresetForCaps('surround', capsS1Tx);
+  assert.equal(surroundTx.cfgMap.edid_mode, 0);
+  assert.equal(surroundTx.edidPreset, '1080p60-5.1');
+
+  // Preview and diff summary
+  const kvmPreview = formatPresetPreview('kvm', capsV2NonTx);
+  assert.ok(kvmPreview.includes('nosig_mode=hold_stream'));
+  assert.ok(kvmPreview.includes('edid_mode=fallback'));
+  assert.ok(kvmPreview.includes('edid=1080p60-2ch'));
+
+  const kvmRes = resolvePresetForCaps('kvm', capsV2NonTx);
+  const diff1 = computePresetDiff(
+    {
+      nosig_mode: 0,
+      raw_bypass_mode: 0,
+      sharpness: 1,
+      mjpeg_q_default: 0,
+      mjpeg_vehc_mode: 0,
+      edid_mode: 0,
+      pu_brightness: 50,
+      pu_contrast: 50,
+      pu_hue: 50,
+      pu_saturation: 50,
+      aspect_mode: 0,
+      deinterlace: 0,
+      rgb_limit: 0,
+    },
+    kvmRes,
+    { currentEdidSource: 'embedded', includeEdid: true }
+  );
+  assert.ok(diff1.summaryText.includes('nosig_mode: colorbar -> hold_stream'));
+  assert.ok(diff1.summaryText.includes('sharpness: true -> false'));
+  assert.ok(diff1.summaryText.includes('edid_mode: auto -> fallback'));
+  assert.ok(diff1.summaryText.includes('aspect_mode: stretch -> aspect'));
+  assert.ok(diff1.summaryText.includes('edid: embedded -> 1080p60-2ch'));
+
+  const diffSame = computePresetDiff(kvmRes.cfgMap, kvmRes, {
+    currentEdidSource: '1080p60-2ch',
+    includeEdid: true,
+  });
+  assert.equal(diffSame.changes.length, 0);
+  assert.equal(diffSame.summaryText, 'already matches preset');
+
+  // End-to-end offline patchFirmwareImage with KVM preset on V2 MS2130
+  const baseEdid = getEdidPresetBytes('1080p60-2ch');
+  const v2Img = buildSyntheticImage({
+    v3: false,
+    codeLen: 0x3000,
+    mscf: buildMscfBlob({
+      targetId: TARGET_MS2130,
+      capFlags: CAP_UVC_XU | CAP_FLASH_SAVE | CAP_ASPECT_MODE,
+      edidAddr: 0x2000,
+    }),
+    edid: { codeOff: 0x2000, bytes: baseEdid },
+  });
+  const kvmPatch = await patchFirmwareImage(v2Img, {
+    ...kvmRes.cfgMap,
+    edid: getEdidPresetBytes(kvmRes.edidPreset),
+  });
+  assert.equal(kvmPatch.report.headerChecksumOk, true);
+  assert.equal(kvmPatch.report.codeChecksumOk, true);
+  assert.equal(kvmPatch.report.mscf.crcOk, true);
+  assert.equal(kvmPatch.report.mscf.body.nosig_mode, 1);
+  assert.equal(kvmPatch.report.mscf.body.edid_mode, 1);
+  assert.equal(kvmPatch.report.mscf.body.aspect_mode, 1);
+  assert.equal(kvmPatch.report.mscf.body.sharpness, 0);
+  assert.equal(kvmPatch.report.mscf.body.deinterlace, 0);
+
+  // End-to-end offline patchFirmwareImage with Surround preset on V3b MS2131S
+  const v3Img = buildSyntheticImage({
+    v3: true,
+    v3bOsd: true,
+    mscf: buildMscfBlob({
+      targetId: TARGET_MS2131S,
+      capFlags: CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES | CAP_OSD,
+      edidAddr: 0x2000,
+    }),
+    edid: { codeOff: 0x2000, bytes: baseEdid },
+  });
+  const surrPatch = await patchFirmwareImage(v3Img, {
+    ...surroundTx.cfgMap,
+    edid: getEdidPresetBytes(surroundTx.edidPreset),
+  });
+  assert.equal(surrPatch.report.headerChecksumOk, true);
+  assert.equal(surrPatch.report.codeChecksumOk, true);
+  assert.equal(surrPatch.report.mscf.crcOk, true);
+  assert.equal(surrPatch.report.edids[0].summary.cta861.audioDescriptors[0].maxChannels, 6);
+
+  // End-to-end live apply on mock MS2131S device (hsdaoh + surround runtime EDID)
+  const v3Caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES;
+  const mockDev = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, fwMajor: 0, fwMinor: 7 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET, fwPatch: 0 },
+  });
+  const dev = await Ms213xDevice.openAndProbe(mockDev);
+  const hsdaohLive = resolvePresetForCaps('hsdaoh', dev.info.openCfg.caps);
+  for (const entry of hsdaohLive.cfgEntries) {
+    await dev.setCfgKey(entry.key.id, entry.value);
+  }
+  const liveAfterHsdaoh = await dev.readLiveCfg();
+  assert.equal(liveAfterHsdaoh.nosig_mode, 1);
+  assert.equal(liveAfterHsdaoh.raw_bypass_mode, 3);
+  assert.equal(liveAfterHsdaoh.sharpness, 0);
+  assert.equal(liveAfterHsdaoh.edid_mode, 1);
+  assert.equal(liveAfterHsdaoh.deinterlace, 1);
+
+  const surroundLive = resolvePresetForCaps('surround', dev.info.openCfg.caps);
+  for (const entry of surroundLive.cfgEntries) {
+    await dev.setCfgKey(entry.key.id, entry.value);
+  }
+  await dev.uploadRuntimeEdid(getEdidPresetBytes(surroundLive.edidPreset), 300);
+  const liveAfterSurr = await dev.readLiveCfg();
+  assert.equal(liveAfterSurr.raw_bypass_mode, 0);
+  assert.equal(liveAfterSurr.edid_mode, 0);
+  const activeEdid = await dev.readActiveEdid();
+  assert.equal(activeEdid.found, true);
+  assert.equal(activeEdid.summary.cta861.audioDescriptors[0].maxChannels, 6);
+});
+
+function withMockDom(initialValues, fn) {
+  const prevDoc = globalThis.document;
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const elems = new Map();
+  const makeEl = (id) => ({
+    id,
+    value: '',
+    checked: false,
+    disabled: false,
+    hidden: false,
+    textContent: '',
+    scrollTop: 0,
+    scrollHeight: 0,
+    options: [],
+    children: [],
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+  });
+  for (const [id, init] of Object.entries(initialValues || {})) {
+    const el = makeEl(id);
+    Object.assign(el, init);
+    elems.set(id, el);
+  }
+  const getEl = (id) => {
+    if (!elems.has(id)) elems.set(id, makeEl(id));
+    return elems.get(id);
+  };
+  globalThis.document = {
+    getElementById: getEl,
+    querySelectorAll: () => [],
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+  };
+  const setNavigator = (nav) => {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: nav,
+      configurable: true,
+      writable: true,
+    });
+  };
+  return Promise.resolve()
+    .then(() => fn({ getEl, elems, setNavigator }))
+    .finally(() => {
+      globalThis.document = prevDoc;
+      if (prevNavDesc) {
+        Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+      } else {
+        delete globalThis.navigator;
+      }
+    });
+}
+
+test('presets: edge cases for resolvePresetForCaps, formatPresetPreview, and computePresetDiff', () => {
+  // Missing / invalid preset errors
+  assert.throws(() => resolvePresetForCaps(null), /Missing preset/);
+  assert.throws(() => resolvePresetForCaps(''), /Missing preset/);
+  assert.throws(
+    () => resolvePresetForCaps({ id: 'bad', cfg: { nosig_mode: 9 } }),
+    /Invalid value 9 for nosig_mode/
+  );
+  assert.throws(
+    () => resolvePresetForCaps({ id: 'bad-edid', cfg: { nosig_mode: 0 }, edidPreset: 'nope' }),
+    /unknown EDID preset/
+  );
+
+  // All 6 built-in presets resolve cleanly with caps=null
+  for (const p of USE_CASE_PRESETS) {
+    const r = resolvePresetForCaps(p.id, null);
+    assert.equal(r.preset.id, p.id);
+    assert.equal(r.skippedKeys.length, 0);
+    assert.equal(r.edidSkippedReason, null);
+  }
+
+  // formatPresetPreview: non-50 PU values + missing PU key + TX edidSkippedReason
+  const customPuPreview = formatPresetPreview({
+    id: 'custom-pu',
+    description: 'Custom PU test',
+    cfg: {
+      nosig_mode: 0,
+      pu_brightness: 60,
+      pu_contrast: 45,
+      pu_hue: 50,
+    },
+    edidPreset: null,
+  });
+  assert.ok(customPuPreview.includes('pu=60/45/50/-'));
+
+  const consoleTxPreview = formatPresetPreview('console', {
+    hdmiTx: true,
+    spdifOut: true,
+    extCodec: true,
+    uvcXu: false,
+    flashSave: true,
+    sSeries: true,
+    osd: true,
+    aspectMode: false,
+  });
+  assert.ok(consoleTxPreview.includes('edid=auto (loop-out TX uses auto DDC)'));
+
+  const hyperPreview = formatPresetPreview('hyperhdr', null);
+  assert.ok(hyperPreview.includes('pu=50'));
+  assert.equal(hyperPreview.includes('edid='), false);
+
+  // computePresetDiff edge cases: null/undefined/NaN currentCfg, includeEdid=false, null edidPreset
+  const kvmRes = resolvePresetForCaps('kvm', null);
+  const diffFromNull = computePresetDiff(null, kvmRes, {
+    currentEdidSource: null,
+    includeEdid: true,
+  });
+  assert.ok(diffFromNull.summaryText.includes('nosig_mode: (unset) -> hold_stream'));
+  assert.ok(diffFromNull.summaryText.includes('edid: embedded -> 1080p60-2ch'));
+
+  const diffWithNaN = computePresetDiff(
+    { ...kvmRes.cfgMap, pu_brightness: Number.NaN },
+    kvmRes,
+    { currentEdidSource: '1080p60-2ch', includeEdid: true }
+  );
+  assert.equal(diffWithNaN.changes.length, 1);
+  assert.equal(diffWithNaN.changes[0].field, 'pu_brightness');
+  assert.equal(diffWithNaN.changes[0].before, '(unset)');
+  assert.equal(diffWithNaN.changes[0].after, '50');
+
+  const diffNoEdid = computePresetDiff(kvmRes.cfgMap, kvmRes, {
+    currentEdidSource: 'embedded',
+    includeEdid: false,
+  });
+  assert.equal(diffNoEdid.summaryText, 'already matches preset');
+
+  const hyperRes = resolvePresetForCaps('hyperhdr', null);
+  const diffNullEdid = computePresetDiff(hyperRes.cfgMap, hyperRes, {
+    currentEdidSource: '1080p60-2ch',
+    includeEdid: true,
+  });
+  assert.equal(diffNullEdid.summaryText, 'already matches preset');
+});
+
+test('patch_app: handlePresetApply resets EDID source, name, and uploaded file deterministically', async () => {
+  const baseEdid = getEdidPresetBytes('1080p60-2ch');
+  const v2Img = buildSyntheticImage({
+    v3: false,
+    codeLen: 0x3000,
+    mscf: buildMscfBlob({
+      targetId: TARGET_MS2130,
+      capFlags: CAP_UVC_XU | CAP_FLASH_SAVE | CAP_ASPECT_MODE,
+      edidCodeAddr: 0x2000,
+    }),
+  });
+  v2Img.set(baseEdid, HEADER_LEN + 0x2000);
+
+  const v3Img = buildSyntheticImage({
+    v3: true,
+    withOsd: true,
+    mscf: buildMscfBlob({
+      targetId: TARGET_MS2131S,
+      capFlags: CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES | CAP_OSD,
+      edidCodeAddr: 0x2000,
+    }),
+  });
+  v3Img.set(baseEdid, HEADER_LEN + 0x2000);
+
+  await withMockDom({}, async ({ getEl }) => {
+    await patchLoadBinBytes(v2Img, 'ms2130.bin');
+    assert.equal(getEl('p-edid-source').value, 'embedded');
+    assert.equal(getEl('p-edid-name').value, 'MS2131 Open');
+
+    // 1. Apply kvm preset -> sets p-edid-source to 1080p60-2ch and stages preset EDID
+    getEl('p-preset').value = 'kvm';
+    patchHandlePresetApply();
+    assert.equal(getEl('p-edid-source').value, '1080p60-2ch');
+    assert.equal(getEl('p-edid-name').value, '');
+    assert.ok(patchState.edidBytes instanceof Uint8Array);
+    assert.equal(getEl('btn-edid-clear').disabled, false);
+
+    // 2. Switch to hyperhdr (edidPreset: null) -> must reset EDID source/name/bytes back to embedded
+    getEl('p-preset').value = 'hyperhdr';
+    patchHandlePresetApply();
+    assert.equal(getEl('p-edid-source').value, 'embedded');
+    assert.equal(getEl('p-edid-name').value, '');
+    assert.equal(patchState.uploadedEdidBytes, null);
+    assert.equal(getEl('p-edid-file').value, '');
+    assert.equal(patchState.edidBytes, null);
+    assert.equal(patchState.edidError, null);
+    assert.equal(getEl('btn-edid-clear').disabled, true);
+    assert.equal(getEl('p-nosig_mode').value, '0');
+    assert.equal(getEl('p-edid_mode').value, '0');
+
+    // 3. Stage uploaded EDID file with custom monitor name, then apply default (edidPreset: null)
+    const customEdid = patchEdidMonitorName(baseEdid, 'UploadedMon');
+    getEl('p-edid-file').value = 'custom.edid';
+    await patchHandleEdidFile({
+      name: 'custom.edid',
+      arrayBuffer: async () => customEdid.buffer.slice(0),
+    });
+    assert.ok(patchState.uploadedEdidBytes instanceof Uint8Array);
+    assert.equal(getEl('p-edid-name').value, 'UploadedMon');
+
+    getEl('p-preset').value = 'default';
+    patchHandlePresetApply();
+    assert.equal(getEl('p-edid-source').value, 'embedded');
+    assert.equal(getEl('p-edid-name').value, '');
+    assert.equal(patchState.uploadedEdidBytes, null);
+    assert.equal(getEl('p-edid-file').value, '');
+    assert.equal(patchState.edidBytes, null);
+    assert.equal(getEl('p-aspect_mode').value, '0');
+
+    // 4. Switch to surround then hsdaoh -> deterministic reset again
+    getEl('p-preset').value = 'surround';
+    patchHandlePresetApply();
+    assert.equal(getEl('p-edid-source').value, '1080p60-5.1');
+    assert.ok(patchState.edidBytes instanceof Uint8Array);
+
+    getEl('p-preset').value = 'hsdaoh';
+    patchHandlePresetApply();
+    assert.equal(getEl('p-edid-source').value, 'embedded');
+    assert.equal(getEl('p-edid-name').value, '');
+    assert.equal(patchState.edidBytes, null);
+    assert.equal(getEl('p-raw_bypass_mode').value, '3');
+    assert.equal(getEl('p-deinterlace').value, '1');
+
+    // 5. On TX image (MS2131S), console has edidPreset: null -> switching from kvm to console resets EDID
+    await patchLoadBinBytes(v3Img, 'ms2131s.bin');
+    getEl('p-preset').value = 'kvm';
+    patchHandlePresetApply();
+    assert.equal(getEl('p-edid-source').value, '1080p60-2ch');
+    assert.ok(patchState.edidBytes instanceof Uint8Array);
+
+    getEl('p-preset').value = 'console';
+    patchHandlePresetApply();
+    assert.equal(getEl('p-edid-source').value, 'embedded');
+    assert.equal(getEl('p-edid-name').value, '');
+    assert.equal(patchState.edidBytes, null);
+    assert.equal(getEl('btn-edid-clear').disabled, true);
+  });
+});
+
+test('config_app: handleConnect syncs cfg-preset-edid and handlePresetApply updates RAM and EDID', async () => {
+  const v2Caps = CAP_UVC_XU | CAP_FLASH_SAVE | CAP_ASPECT_MODE;
+  const v3Caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES;
+
+  const v2Mock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2130,
+    family: ChipFamily.V2,
+    numbered: false,
+    openCfg: { targetId: TARGET_MS2130, capFlags: v2Caps, fwMajor: 0, fwMinor: 7 },
+    defaultEdid: getEdidPresetBytes('1080p60-2ch'),
+  });
+  const v3Mock = new MockHidDevice({
+    vid: 0x345F,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, fwMajor: 0, fwMinor: 7 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET, fwPatch: 0 },
+    defaultEdid: getEdidPresetBytes('1080p60-2ch'),
+  });
+
+  let nextHid = v2Mock;
+  await withMockDom(
+    {
+      'cfg-preset': { value: 'console' },
+      'edid-source': { value: 'active' },
+      'edid-hold-ms': { value: '300' },
+      'mix-monitor': {
+        value: '0',
+        options: [{ value: '0' }, { value: '1' }, { value: '2' }, { value: '3' }],
+      },
+    },
+    async ({ getEl, setNavigator }) => {
+      setNavigator({
+        hid: {
+          requestDevice: async () => [nextHid],
+        },
+      });
+      configState.device = null;
+      configState.busy = false;
+
+      // Connect non-TX V2 device while 'console' is selected -> cfg-preset-edid must become checked and enabled
+      await configHandleConnect();
+      assert.equal(getEl('cfg-preset-edid').checked, true);
+      assert.equal(getEl('cfg-preset-edid').disabled, false);
+
+      // Uncheck cfg-preset-edid and apply console -> skips EDID upload
+      getEl('cfg-preset-edid').checked = false;
+      await configHandlePresetApply();
+      assert.equal(v2Mock.edidCmdLog.length, 0);
+      assert.equal((await configState.device.readLiveCfg()).aspect_mode, 1);
+
+      // Re-sync checkbox and apply console -> uploads 1080p60-2ch runtime EDID
+      configUpdatePresetPreview({ syncEdidCheckbox: true });
+      assert.equal(getEl('cfg-preset-edid').checked, true);
+      await configHandlePresetApply();
+      assert.equal(v2Mock.edidCmdLog.length, 1);
+      assert.equal(getEl('edid-source').value, '1080p60-2ch');
+
+      // Reconnect to TX V3 device while 'console' is still selected -> cfg-preset-edid must uncheck and disable
+      nextHid = v3Mock;
+      await configHandleConnect();
+      assert.equal(getEl('cfg-preset-edid').checked, false);
+      assert.equal(getEl('cfg-preset-edid').disabled, true);
+
+      // Switch to surround on TX V3 -> cfg-preset-edid checks & enables, apply uploads 1080p60-5.1
+      getEl('cfg-preset').value = 'surround';
+      configUpdatePresetPreview({ syncEdidCheckbox: true });
+      assert.equal(getEl('cfg-preset-edid').checked, true);
+      assert.equal(getEl('cfg-preset-edid').disabled, false);
+      await configHandlePresetApply();
+      assert.equal(v3Mock.edidCmdLog.length, 1);
+      const active = await configState.device.readActiveEdid();
+      assert.equal(active.summary.cta861.audioDescriptors[0].maxChannels, 6);
+
+      await configState.device.close();
+      configState.device = null;
+    }
+  );
 });

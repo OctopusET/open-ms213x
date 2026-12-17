@@ -25,6 +25,24 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
   <div id="inspect-summary"></div>
 </fieldset>
 
+<fieldset id="sec-presets" disabled>
+  <legend>Quick Presets</legend>
+  <p>
+    <label for="p-preset">Use case:</label>
+    <select id="p-preset">
+      <option value="">-- select preset --</option>
+      <option value="hyperhdr">HyperHDR (HDR10 loop-out)</option>
+      <option value="console">Console Gaming (1080p60 RGB24)</option>
+      <option value="kvm">KVM / BIOS</option>
+      <option value="surround">5.1 Surround (6ch LPCM)</option>
+      <option value="hsdaoh">hsdaoh Raw (Bit-Exact Data)</option>
+      <option value="default">Default (Open Firmware)</option>
+    </select>
+    <button id="btn-preset-apply" type="button" disabled>Apply Preset</button>
+  </p>
+  <p id="p-preset-summary">Select a use-case preset to configure boot defaults and EDID in one click.</p>
+</fieldset>
+
 <fieldset id="sec-header" disabled>
   <legend>USB Header &amp; Serial</legend>
   <p>

@@ -17,6 +17,12 @@ import {
   patchEdidMonitorName,
 } from './edid.js';
 import {
+  computePresetDiff,
+  findUseCasePreset,
+  formatPresetPreview,
+  resolvePresetForCaps,
+} from './presets.js';
+import {
   Ms213xDevice,
   WEBHID_FILTERS,
   isWebHidSupported,
@@ -28,7 +34,13 @@ import {
   logLine,
   triggerDownload,
 } from './ui_common.js';
-export { decodeImageFileToOsd4bpp };
+export {
+  decodeImageFileToOsd4bpp,
+  handleConnect,
+  handlePresetApply,
+  state,
+  updatePresetPreview,
+};
 
 const $ = (id) => document.getElementById(id);
 
@@ -142,6 +154,24 @@ function updateUI() {
 
   $('btn-refresh-status').disabled = !hasDev || !openCfg || state.busy;
   $('auto-refresh').disabled = !hasDev || !openCfg;
+
+  // Quick Presets section
+  const secPresets = $('sec-presets');
+  if (secPresets) {
+    secPresets.disabled = !writableOpen || state.busy;
+    const presetSel = $('cfg-preset');
+    const presetId = presetSel ? presetSel.value : '';
+    const preset = findUseCasePreset(presetId);
+    const resolved = preset ? resolvePresetForCaps(preset, openCfg ? openCfg.caps : null) : null;
+    const edidCb = $('cfg-preset-edid');
+    if (edidCb) {
+      edidCb.disabled = !writableOpen || state.busy || !(resolved && resolved.edidPreset);
+    }
+    const btnPreset = $('btn-preset-apply');
+    if (btnPreset) {
+      btnPreset.disabled = !writableOpen || state.busy || !preset;
+    }
+  }
 
   // Config section
   const secCfg = $('sec-config');
@@ -333,6 +363,76 @@ async function handleConnect() {
     rebuildStagedEdid();
     logLine(`Connected: ${formatDeviceLine(dev, { includeSource: true })} [framing=${dev.info.framing}]`);
     await refreshAllSections();
+    updatePresetPreview({ syncEdidCheckbox: true });
+  });
+}
+
+function updatePresetPreview({ syncEdidCheckbox = false } = {}) {
+  const sel = $('cfg-preset');
+  const summaryEl = $('cfg-preset-summary');
+  const edidCb = $('cfg-preset-edid');
+  if (!sel || !summaryEl) return;
+  const preset = findUseCasePreset(sel.value);
+  if (!preset) {
+    if (edidCb && syncEdidCheckbox) edidCb.checked = false;
+    summaryEl.textContent = 'Select a use-case preset to apply live RAM settings in one click.';
+    updateUI();
+    return;
+  }
+  const caps = state.device && state.device.info.openCfg ? state.device.info.openCfg.caps : null;
+  const resolved = resolvePresetForCaps(preset, caps);
+  if (edidCb && syncEdidCheckbox) {
+    edidCb.checked = Boolean(resolved.edidPreset);
+  }
+  summaryEl.textContent = formatPresetPreview(preset, caps);
+  updateUI();
+}
+
+async function handlePresetApply() {
+  if (!state.device || !state.device.info.openCfg) return;
+  const sel = $('cfg-preset');
+  if (!sel || !sel.value) return;
+  await withBusy(async () => {
+    const caps = state.device.info.openCfg.caps;
+    const resolved = resolvePresetForCaps(sel.value, caps);
+    const edidCb = $('cfg-preset-edid');
+    const includeEdid = Boolean(resolved.edidPreset && edidCb && edidCb.checked);
+    const currentEdidSource = $('edid-source') ? $('edid-source').value : 'active';
+    const diff = computePresetDiff(state.liveCfg, resolved, {
+      currentEdidSource,
+      includeEdid,
+    });
+
+    let updatedKeys = 0;
+    for (const entry of resolved.cfgEntries) {
+      if (state.liveCfg && state.liveCfg[entry.key.name] === entry.value) continue;
+      await state.device.setCfgKey(entry.key.id, entry.value);
+      updatedKeys++;
+    }
+    const fresh = await state.device.readLiveCfg();
+    populateCfgForm(fresh);
+
+    let edidNote = '';
+    if (includeEdid) {
+      const presetBytes = getEdidPresetBytes(resolved.edidPreset);
+      const holdMs = parseInt($('edid-hold-ms').value, 10);
+      const res = await state.device.uploadRuntimeEdid(presetBytes, holdMs);
+      state.lastEdidRaw = presetBytes.slice();
+      state.uploadedEdidBytes = null;
+      if ($('edid-file')) $('edid-file').value = '';
+      if ($('edid-source')) $('edid-source').value = resolved.edidPreset;
+      if ($('edid-name')) $('edid-name').value = res.summary.monitorName || '';
+      $('edid-summary').textContent = formatEdidSummary(res.summary);
+      edidNote = `, EDID=${resolved.edidPreset} (hold=${res.holdTicks * 10}ms)`;
+    }
+
+    rebuildStagedEdid();
+    const summaryEl = $('cfg-preset-summary');
+    if (summaryEl) {
+      summaryEl.textContent =
+        `Applied ${resolved.preset.label} (RAM only, click Save NVS to persist): ${diff.summaryText}`;
+    }
+    logLine(`Applied preset "${resolved.preset.id}" (${updatedKeys} key(s) updated${edidNote}): ${diff.summaryText}`);
   });
 }
 
@@ -642,6 +742,8 @@ function init() {
     }
   });
 
+  safeBind('cfg-preset', 'change', () => updatePresetPreview({ syncEdidCheckbox: true }));
+  safeBind('btn-preset-apply', 'click', handlePresetApply);
   safeBind('btn-cfg-apply', 'click', handleCfgApply);
   safeBind('btn-cfg-reset-ram', 'click', handleCfgResetRam);
   safeBind('btn-nvs-save', 'click', handleNvsSave);
