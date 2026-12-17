@@ -527,9 +527,9 @@ Present on MS2131 and MS2131S with identical addresses across both generations.
 | `0xFB06` | `REG_TX_SW_RST` | `[2:1]` TX audio software reset |
 | `0xFB07` | `REG_TX_AVMUTE` | Bit 1 video mute, bit 2 audio mute (`0x00` unmuted) |
 | `0xFB08` | `REG_TX_VID_FMT` | `[7:6]` color space, `[2:0]` color depth |
-| `0xFB09..0xFB0B` | `REG_TX_PKT_VER/TYPE/LEN` | InfoFrame version, type (`0x81` VSIF, `0x82` AVI, `0x84` Audio, no DRM `0x87` slot), length |
+| `0xFB09..0xFB0B` | `REG_TX_PKT_VER/TYPE/LEN` | InfoFrame version, type (`0x81` VSIF, `0x82` AVI, `0x84` Audio, `0x87` DRM), length |
 | `0xFB0D` | `REG_TX_PKT_DATA` | W. InfoFrame checksum + payload FIFO write port |
-| `0xFB0E` | `REG_TX_PKT_CTRL` | Bit 6 AVI send enable, bit 5 Audio InfoFrame send enable |
+| `0xFB0E` | `REG_TX_PKT_CTRL` | Bit 6 AVI send enable, bit 5 Audio InfoFrame send enable, bit 2 DRM (`0x87`) periodic send enable |
 | `0xFB0F` | `REG_TX_PKT_CFG` | Bit 0 VSIF send enable |
 | `0xFB30` | `REG_TX_AUD_CFG` | Bit 0: `1` = SPDIF, `0` = I2S |
 | `0xFB31` | `REG_TX_AUD_RATE` | Bit 7 enable, `[6:0]` one-hot rate (`0x01` 192k, `0x02` 96k, `0x04` 44.1/48k, `0x08` 176.4k, `0x10` 88.2k, `0x40` 32k) |

@@ -24,6 +24,8 @@
 #define INFO_TYPE_VSIF          0x81U
 #define INFO_TYPE_AVI           0x82U
 #define INFO_TYPE_AUDIO         0x84U
+#define INFO_TYPE_DRM           0x87U
+#define TX_PKT_CTRL_DRM         0x04U
 
 __xdata struct sink_edid_caps sink_caps;
 __xdata uint8_t tx_active;
@@ -172,6 +174,26 @@ static void tx_send_vsif(void) MS_SAMEBANK
                  : (uint8_t)(rx_info.structure_3d << 4);
     tx_send_infoframe(INFO_TYPE_VSIF, 1U, 27U);
     XBYTE[REG_TX_PKT_CFG] |= 0x01U;
+}
+
+static void tx_send_drm(void) MS_SAMEBANK
+{
+    uint8_t i;
+
+    XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~TX_PKT_CTRL_DRM;
+    if (rx_hdr_valid == 0U)
+        return;
+    for (i = 0U; i < 26U; i++)
+        tx_if_buf[i] = rx_hdr_pkt[i];
+    tx_send_infoframe(INFO_TYPE_DRM, 1U, 26U);
+    XBYTE[REG_TX_PKT_CTRL] |= TX_PKT_CTRL_DRM;
+}
+
+void hdmi_tx_sync_drm(void)
+{
+    if (tx_active == 0U || (XBYTE[REG_TX_DVI_MODE] & 0x01U) != 0U)
+        return;
+    tx_send_drm();
 }
 
 static const __code struct reg8_op tx_stop_seq[] = {
@@ -373,8 +395,9 @@ void hdmi_tx_apply(void)
         tx_send_avi(tx_cs, clamped);
         tx_send_audio();
         tx_send_vsif();
+        tx_send_drm();
     } else {
-        XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x60U;
+        XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x64U;
         XBYTE[REG_TX_PKT_CFG]  &= (uint8_t)~0x01U;
     }
 

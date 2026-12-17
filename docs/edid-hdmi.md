@@ -102,7 +102,7 @@ Under default `PDEC_CTRL` (`0xE300 = 0x00009000`), the DWC packet decoder automa
 
 **Stale hardware latch**: `0xE4C0..0xE4DC` stay latched until unplug even after a source returns to SDR. Firmware verifies `(0x87 + 0x01 + 0x1A + sum(PB0..PB26)) & 0xFF == 0`, sets `rx_hdr_valid = 1`, and expires it after 50 ticks (500 ms) without a DRM IRQ (or 150 ms after an AVI change without DRM). Always gate host HDR display on `TelemetryMirror.hdr_valid` (`0x1F24[7]`).
 
-**No DRM TX slot**: HDMI TX (`0xFB09..0xFB0F`) provides packet slots only for VSIF (`0x81`), AVI (`0x82`), and Audio (`0x84`). Downstream CTA-861 colorimetry (`0x05`) and HDR static metadata (`0x06`) EDID blocks and AVI BT.2020 colorimetry pass through intact when `edid_mode` is `auto`.
+**Loop-out DRM TX forwarding**: HDMI TX (`0xFB09..0xFB0F`) has an independent per-frame DRM InfoFrame (`0x87`) slot enabled by `REG_TX_PKT_CTRL` (`0xFB0E`) bit 2 (`0x04`), separate from AVI (`0xFB0E[6]`), Audio (`0xFB0E[5]`), and VSIF (`0xFB0F[0]`). On MS2131/MS2131S, `hdmi_tx.c` forwards validated 26-byte DRM InfoFrames (`0x87`, version 1) to the loop-out sink on mode apply and live HDR/SDR transitions, and clears `0xFB0E[2]` when HDR expires. Downstream CTA-861 colorimetry (`0x05`) and HDR static metadata (`0x06`) EDID blocks and AVI BT.2020 colorimetry pass through intact when `edid_mode` is `auto`.
 
 ### Controlling HDR and EDID Modes
 
@@ -128,7 +128,7 @@ With `SERM_MODE[1:0] = 1`, firmware writes `0x17=0x0006`, `0x0E=0x018C`, `0x09=0
 
 ### TX Shell (`0xFB02..0xFB70`) and V2 Idle Workaround
 
-While holding `0xFD01[1:0] = 0`, firmware configures DVI/HDMI mode (`0xFB03[0]`), color space and depth (`0xFB08`), and one-hot audio rate (`0xFB31[6:0]`: `0x01`=192k, `0x02`=96k, `0x04`=44.1/48k, `0x08`=176.4k, `0x10`=88.2k, `0x40`=32k). It then releases reset, writes AVI (`0x82`), Audio (`0x84`), and VSIF (`0x81`, 4K/3D) packets via `0xFB09..0xFB0D`, and clears AVMUTE (`0xFB07 &= ~0x06`).
+While holding `0xFD01[1:0] = 0`, firmware configures DVI/HDMI mode (`0xFB03[0]`), color space and depth (`0xFB08`), and one-hot audio rate (`0xFB31[6:0]`: `0x01`=192k, `0x02`=96k, `0x04`=44.1/48k, `0x08`=176.4k, `0x10`=88.2k, `0x40`=32k). It then releases reset, writes AVI (`0x82`), Audio (`0x84`), VSIF (`0x81`, 4K/3D), and HDR10/HLG DRM (`0x87`, via `0xFB0E[2]`) packets via `0xFB09..0xFB0D`, and clears AVMUTE (`0xFB07 &= ~0x06`).
 
 On non-S V2 MS2131, stopping UVC powers off FracPLL (`0xD140`), which stalls the TX shell clock. After TX unmute, if `0xD140[2:0]` is off and `0xF00E[0] == 0`, firmware pulses FracPLL on for 10 ms (`spin2(10)`) and restores idle state so TX latches cleanly.
 

@@ -972,10 +972,23 @@ static void rx_read_drm_infoframe(void) MS_SAMEBANK
     if (sum != 0U)
         return;
 
+#if MS_HAS_HDMI_TX
+    {
+        uint8_t drm_chg = (rx_hdr_valid == 0U || rx_xcmp_ne(rx_hdr_pkt, rx_hdr_tmp, 26U) != 0U)
+                        ? 1U : 0U;
+        rx_xcopy(rx_hdr_pkt, rx_hdr_tmp, 26U);
+        rx_hdr_eotf = rx_hdr_pkt[0];
+        rx_hdr_valid = 1U;
+        rx_hdr_ticks = 0U;
+        if (drm_chg != 0U)
+            hdmi_tx_sync_drm();
+    }
+#else
     rx_xcopy(rx_hdr_pkt, rx_hdr_tmp, 26U);
     rx_hdr_eotf = rx_hdr_pkt[0];
     rx_hdr_valid = 1U;
     rx_hdr_ticks = 0U;
+#endif
 }
 
 static void copy_tmp_to_rx_info(void) MS_SAMEBANK
@@ -1435,8 +1448,12 @@ static void rx_step_locked(void) MS_SAMEBANK
     }
     if (drm_evt == 0U && rx_hdr_valid != 0U) {
         rx_hdr_ticks++;
-        if (rx_hdr_ticks >= 50U)
+        if (rx_hdr_ticks >= 50U) {
             rx_hdr_clear();
+#if MS_HAS_HDMI_TX
+            hdmi_tx_sync_drm();
+#endif
+        }
     }
     rx_dc_tmp = hdmi_rx_read_color_depth(rx_info.color_space);
     if (rx_dc_tmp != rx_info.color_depth) {

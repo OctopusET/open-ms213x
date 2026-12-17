@@ -70,7 +70,7 @@ Stock MS2130 and MS2131 firmware cannot fit two 2560x1440 YUY2 frames (`7.03 MiB
 
 When a TV or monitor is attached to HDMI loop-out on stock MS2131/MS2131S boards, stock dynamic EDID generation strips sink capabilities such as CTA-861 HDR metadata, and provides no way to inspect or override the active EDID without patching a vendor binary.
 
-`libre213x` reads the downstream sink EDID via DDC and filters only what exceeds the 340 MHz HDMI 1.4b TMDS limit (clamping `Max_TMDS_Clock`, dropping HF-VSDB and unsupported VRR/FreeSync VSDBs, remapping 4K50/60 to 4:2:0, and widening narrow `< 110 px` CTA DTD horizontal blanking for reliable RX lock). CTA-861 extended data blocks including Colorimetry (`0x05`, BT.2020), HDR Static Metadata (`0x06`, HDR10/HLG), HDR Dynamic Metadata (`0x07`), and HDMI 1.4b Deep Color bits are preserved verbatim. Both live RAM and offline flash EDID overrides are supported via `ms213xtool` and https://libre213x.org.
+`libre213x` reads the downstream sink EDID via DDC and filters only what exceeds the 340 MHz HDMI 1.4b TMDS limit (clamping `Max_TMDS_Clock`, dropping HF-VSDB and unsupported VRR/FreeSync VSDBs, remapping 4K50/60 to 4:2:0, and widening narrow `< 110 px` CTA DTD horizontal blanking for reliable RX lock). CTA-861 extended data blocks including Colorimetry (`0x05`, BT.2020), HDR Static Metadata (`0x06`, HDR10/HLG), HDR Dynamic Metadata (`0x07`), and HDMI 1.4b Deep Color bits are preserved verbatim, and validated HDR10/HLG DRM InfoFrames (`0x87`) are forwarded to the loop-out TX via its dedicated `0xFB0E[2]` packet slot. Both live RAM and offline flash EDID overrides are supported via `ms213xtool` and https://libre213x.org.
 
 See [edid-hdmi.md](edid-hdmi.md) for the exact filter rules.
 
