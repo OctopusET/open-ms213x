@@ -14,7 +14,14 @@ Independent project unaffiliated with MacroSilicon (USB VID `0x345F` kept for co
 - Live config, EDID, audio mixer, and splash updates over USB with optional flash save.
 - Reflash without unplugging, verified backup check before erase, and sector-only writes.
 
-![MS2131S Capture Comparison](docs/comparison.png)
+1920x1080p60 Full-Range RGB input on MS2131S (4x nearest-neighbor crops, YUY2 decoded as Full-Range BT.709):
+
+| Test | HDMI Reference | Stock RGB24 | libre213x RGB24 | Stock YUY2 | libre213x YUY2 |
+|:---|:---:|:---:|:---:|:---:|:---:|
+| **Color Bars**<br>Top: ref / bot: cap | ![ref](docs/img/bars_ref.png)<br>`dE76 0.00` | ![stock rgb](docs/img/bars_stock_rgb.png)<br>`dE76 3.32` | ![libre rgb](docs/img/bars_libre_rgb.png)<br>`dE76 0.00` | ![stock yuy2](docs/img/bars_stock_yuy2.png)<br>`dE76 0.68` | ![libre yuy2](docs/img/bars_libre_yuy2.png)<br>`dE76 0.34` |
+| **Edge Ringing**<br>40 -> 215 step | ![ref](docs/img/edge_ref.png)<br>`0.0%` | ![stock rgb](docs/img/edge_stock_rgb.png)<br>`+22.9% / -22.3%` | ![libre rgb](docs/img/edge_libre_rgb.png)<br>`0.0%` | ![stock yuy2](docs/img/edge_stock_yuy2.png)<br>`+22.3% / -22.3%` | ![libre yuy2](docs/img/edge_libre_yuy2.png)<br>`0.0%` |
+| **1px Text**<br>4x zoom | ![ref](docs/img/text_ref.png)<br>`4:4:4` | ![stock rgb](docs/img/text_stock_rgb.png)<br>`halo + color err` | ![libre rgb](docs/img/text_libre_rgb.png)<br>`bit-exact 4:4:4` | ![stock yuy2](docs/img/text_stock_yuy2.png)<br>`halo + 4:2:2` | ![libre yuy2](docs/img/text_libre_yuy2.png)<br>`clean 4:2:2` |
+| **1px R/G**<br>4:4:4 vs 4:2:2 | ![ref](docs/img/rg_ref.png)<br>`mod 100.0%` | ![stock rgb](docs/img/rg_stock_rgb.png)<br>`mod 68.0%` | ![libre rgb](docs/img/rg_libre_rgb.png)<br>`mod 100.0%` | ![stock yuy2](docs/img/rg_stock_yuy2.png)<br>`mod 0.0%` | ![libre yuy2](docs/img/rg_libre_yuy2.png)<br>`mod 0.0%` |
 
 | MS2131S Mode (1080p) | Mean dE76 | Max RGB Err | 1px R/G Mod | Overshoot | Notes |
 |---|---:|---:|---:|---:|---|
