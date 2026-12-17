@@ -16,13 +16,13 @@ Browser flasher, config, and patcher: https://libre213x.org
 - Live USB controls for config, EDID, audio mixer, and splash with optional flash save, plus 5.1 surround and UAC output on MS2131S.
 - Reflash without unplugging, verified backup check before erase, and sector-only writes.
 
-MS2131S 1080p60 RGB input, 4x crops (color bars: top ref, bottom capture):
+MS2131S 1080p60 RGB input, 2x crops (color bars: top ref, bottom capture):
 
 | Test | HDMI<br>Ref | Stock<br>RGB24 | libre213x<br>RGB24 | Stock<br>YUY2 | libre213x<br>YUY2 |
 |:---|:---:|:---:|:---:|:---:|:---:|
 | **Color bars**<br><sub>ref / cap</sub> | ![ref](docs/img/bars_ref.png)<br><sub>dE76 0.00</sub> | ![stock rgb](docs/img/bars_stock_rgb.png)<br><sub>dE76 3.32</sub> | ![libre rgb](docs/img/bars_libre_rgb.png)<br><sub>dE76 0.00</sub> | ![stock yuy2](docs/img/bars_stock_yuy2.png)<br><sub>dE76 0.68</sub> | ![libre yuy2](docs/img/bars_libre_yuy2.png)<br><sub>dE76 0.34</sub> |
 | **Edge step**<br><sub>40 -> 215</sub> | ![ref](docs/img/edge_ref.png)<br><sub>0.0%</sub> | ![stock rgb](docs/img/edge_stock_rgb.png)<br><sub>+22.9 / -22.3%</sub> | ![libre rgb](docs/img/edge_libre_rgb.png)<br><sub>0.0%</sub> | ![stock yuy2](docs/img/edge_stock_yuy2.png)<br><sub>+22.3 / -22.3%</sub> | ![libre yuy2](docs/img/edge_libre_yuy2.png)<br><sub>0.0%</sub> |
-| **1px text**<br><sub>4x zoom</sub> | ![ref](docs/img/text_ref.png)<br><sub>4:4:4</sub> | ![stock rgb](docs/img/text_stock_rgb.png)<br><sub>halo + color</sub> | ![libre rgb](docs/img/text_libre_rgb.png)<br><sub>bit-exact</sub> | ![stock yuy2](docs/img/text_stock_yuy2.png)<br><sub>halo + 4:2:2</sub> | ![libre yuy2](docs/img/text_libre_yuy2.png)<br><sub>clean 4:2:2</sub> |
+| **1px text**<br><sub>2x zoom</sub> | ![ref](docs/img/text_ref.png)<br><sub>4:4:4</sub> | ![stock rgb](docs/img/text_stock_rgb.png)<br><sub>halo + color</sub> | ![libre rgb](docs/img/text_libre_rgb.png)<br><sub>bit-exact</sub> | ![stock yuy2](docs/img/text_stock_yuy2.png)<br><sub>halo + 4:2:2</sub> | ![libre yuy2](docs/img/text_libre_yuy2.png)<br><sub>clean 4:2:2</sub> |
 | **1px R/G**<br><sub>4:4:4 / 4:2:2</sub> | ![ref](docs/img/rg_ref.png)<br><sub>100.0%</sub> | ![stock rgb](docs/img/rg_stock_rgb.png)<br><sub>68.0%</sub> | ![libre rgb](docs/img/rg_libre_rgb.png)<br><sub>100.0%</sub> | ![stock yuy2](docs/img/rg_stock_yuy2.png)<br><sub>0.0%</sub> | ![libre yuy2](docs/img/rg_libre_yuy2.png)<br><sub>0.0%</sub> |
 
 | MS2131S Mode (1080p) | Mean dE76 | Max RGB Err | 1px R/G Mod | Overshoot | Notes |
