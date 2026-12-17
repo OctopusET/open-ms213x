@@ -109,7 +109,7 @@ enum uvc_frame_limits {
     UVC_SS_FRAMES_YUY2  = 7,
     UVC_SS_FRAMES_MJPEG = 8,
     UVC_SS_FRAMES_NV12  = 7,
-    UVC_SS_FRAMES_RGB24 = 5,
+    UVC_SS_FRAMES_RGB24 = 6,
 #else
     UVC_MAX_FRAMES      = 6,
     UVC_SS_FRAMES_YUY2  = 6,

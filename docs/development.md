@@ -130,7 +130,7 @@ The built-in 8051 test runner (`build/ms213x-test`) exposes nine verification mo
 | `m2` | V2 HDMI RX, PHY IREG, EDID, telemetry, preemption |
 | `m3` | V2 MJPEG, scaler, UAC/ACR/AUPLL, HDMI TX/DDC |
 | `m4` | Cross-target stress (lock, format switches, zlen bursts, hotplug, loop EDID, 4-vector IRQ HID) |
-| `m5` | V3 banked core, banking IRQ fault injection, negative Report-0 flash safety, 2-stage scaler, NV12/RGB24, 3-alt UAC, V3b OSD |
+| `m5` | V3 banked core, banking IRQ fault injection, negative Report-0 flash safety, 2-stage scaler, NV12/RGB24, 4-alt UAC, V3b OSD |
 | `cfg` | `MSCF` patching, `0xA0` config/NVS, raw bypass, UVC XU |
 | `flash` | USB reflashing, `0xFC` recovery, `P2.1` cold-boot, NVS rollover and power-cut |
 | `codec` | MS2131 (`--v2`, `P2.1`) and MS2131S (`P0.6`) CJC8988 bit-banged I2C and mic-jack debounce |

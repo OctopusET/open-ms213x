@@ -744,14 +744,14 @@ fn stress_s_usb_hotplug(
     };
     let ep0_end: u32 = ep0_base + if v3 { 0x0800 } else { 0x0400 };
     let exp_ss_cfg: usize = if v3 {
-        1494 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 }
+        1573 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 }
     } else if has_xu {
         776
     } else {
         750
     };
     let exp_hs_cfg: usize = if v3 {
-        1150 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 }
+        1193 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 }
     } else if has_xu {
         708
     } else {

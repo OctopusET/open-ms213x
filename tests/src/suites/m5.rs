@@ -44,8 +44,8 @@ fn detect_m5_variant(code: &[u8], syms: &BTreeMap<String, u32>) -> M5Variant {
         num_if: if has_uac_out { 6 } else { 5 },
         ep0_base,
         ep0_end: ep0_base + 0x0800,
-        ss_cfg_len: 1494 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 },
-        hs_cfg_len: 1150 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 },
+        ss_cfg_len: 1573 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 },
+        hs_cfg_len: 1193 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 },
     }
 }
 
@@ -533,7 +533,7 @@ fn check2_boot_descriptors_and_hid_speeds(
     ];
 
     for (label, cfg, exp_len, exp_vs_len) in [
-        ("SS", ss_cfg, var.ss_cfg_len as u16, 1147u16),
+        ("SS", ss_cfg, var.ss_cfg_len as u16, 1177u16),
         ("HS", hs_cfg, var.hs_cfg_len as u16, 833u16),
     ] {
         let tlvs = parse_tlv(cfg)?;
@@ -593,7 +593,7 @@ fn check2_boot_descriptors_and_hid_speeds(
             [
                 (1, 7, 16, guid_yuy2),
                 (3, 7, 12, guid_nv12),
-                (4, 5, 24, guid_rgb24),
+                (4, 6, 24, guid_rgb24),
             ]
         } else {
             [
@@ -630,8 +630,8 @@ fn check2_boot_descriptors_and_hid_speeds(
         type UncompGroup = (u32, u32, u32, Vec<(u32, u32)>, Vec<(u32, u32)>);
         let uncomp_groups: Vec<UncompGroup> = if label == "SS" {
             ensure(
-                uncomp_frames.len() == 19,
-                "SS expected 19 uncompressed frames",
+                uncomp_frames.len() == 20,
+                "SS expected 20 uncompressed frames",
             )?;
             let mjpg_frames: Vec<&&[u8]> = if1
                 .iter()
@@ -699,7 +699,17 @@ fn check2_boot_descriptors_and_hid_speeds(
                         (30, 30),
                     ],
                 ),
-                (24, 3, 1, base_dims.to_vec(), vec![(30, 60); 5]),
+                (
+                    24,
+                    3,
+                    1,
+                    {
+                        let mut rgb_dims = base_dims.to_vec();
+                        rgb_dims.push((2560, 1440));
+                        rgb_dims
+                    },
+                    vec![(30, 60), (30, 60), (30, 60), (30, 60), (30, 60), (30, 30)],
+                ),
             ]
         } else {
             ensure(
@@ -751,7 +761,7 @@ fn check2_boot_descriptors_and_hid_speeds(
             .ok_or_else(|| EmuError::Assertion(format!("{label} missing IF 3")))?;
         let as_alts: Vec<u8> = if3.iter().filter(|d| d[1] == 0x04).map(|d| d[3]).collect();
         ensure(
-            as_alts == [0, 1, 2, 3],
+            as_alts == [0, 1, 2, 3, 4],
             format!("{label} UAC alts={as_alts:?}"),
         )?;
         let ep82: Vec<&&[u8]> = if3
@@ -760,7 +770,7 @@ fn check2_boot_descriptors_and_hid_speeds(
             .collect();
         let ep82_mps: Vec<u16> = ep82.iter().map(|d| r16(d, 4)).collect();
         ensure(
-            ep82_mps == [576, 192, 576] && ep82.iter().all(|d| d[3] == 0x0D),
+            ep82_mps == [576, 192, 576, 288] && ep82.iter().all(|d| d[3] == 0x0D),
             format!("{label} EP 0x82 mps={ep82_mps:?}"),
         )?;
         let if2 = by_if
@@ -793,7 +803,7 @@ fn check2_boot_descriptors_and_hid_speeds(
     println!(
         "PASS M5 Check 2 ({target} boot + descriptors + unified 54B HID): \
 FC={exp_fc} T0=0x{exp_t0:04X} SPIM_CFG=0x{:02X} EP9=0xE400 \
-SS={}B HS={}B 4fmts(7/8/7/5) 3uac_alts HID=54B(SS/HS/FS) serial=OK",
+SS={}B HS={}B 4fmts(7/8/7/6) 4uac_alts HID=54B(SS/HS/FS) serial=OK",
         sfr[0xC7], var.ss_cfg_len, var.hs_cfg_len
     );
     Ok(())
@@ -2439,7 +2449,13 @@ fn check7_uac_3alts_and_tx_or_isolation(
         HostStep::ep5_nrdy(0x3000, 0),
         HostStep::wait(50_000),
         HostStep::snapshot("alt3"),
-        HostStep::control_in("alt4_bad", set_if_req(3, 4)),
+        HostStep::control_in("alt0_c", set_if_req(3, 0)),
+        HostStep::control_in("alt4", set_if_req(3, 4)),
+        HostStep::wait(80_000),
+        HostStep::ep5_nrdy(0x3400, 0),
+        HostStep::wait(50_000),
+        HostStep::snapshot("alt4"),
+        HostStep::control_in("alt5_bad", set_if_req(3, 5)),
         HostStep::control_in(
             "halt_ep82",
             [0x02, 0x03, 0x00, 0x00, 0x82, 0x00, 0x00, 0x00],
@@ -2470,8 +2486,8 @@ fn check7_uac_3alts_and_tx_or_isolation(
     let m = &res.model;
 
     ensure(
-        res.first("alt4_bad")?.outcome.is_stall(),
-        "alt4_bad did not STALL",
+        res.first("alt5_bad")?.outcome.is_stall(),
+        "alt5_bad did not STALL",
     )?;
     ensure(
         res.first("halt_ep82")?.outcome.is_stall()
@@ -2544,6 +2560,18 @@ fn check7_uac_3alts_and_tx_or_isolation(
     )?;
     ensure(r16(xa3, 0xF706) == 576, "Alt 3 F706 != 576")?;
 
+    let xa4 = &res.snapshot("alt4")?.x[..];
+    ensure(
+        &xa4[0xF025..0xF028] == b"\x40\x71\x02" && &xa4[0xF084..0xF087] == b"\x40\x71\x02",
+        "Alt 4 clocks",
+    )?;
+    ensure(
+        (xa4[0xF0B0] & 0x59) == 0x19
+            && (xa4[0xD2A2], xa4[0xD2A4], xa4[0xD2A6]) == (0x09, 0x09, 0x09),
+        "Alt 4 F0B0/D2Ax",
+    )?;
+    ensure(r16(xa4, 0xF706) == 288, "Alt 4 F706 != 288")?;
+
     let ep5_flags_addr = sym_addr(syms, "_dwc")? + 5 * 8 + 4;
     let xalt0 = &res.snapshot("alt0")?.x[..];
     ensure(
@@ -2563,12 +2591,12 @@ fn check7_uac_3alts_and_tx_or_isolation(
     )?;
     let ep5_cfgs: Vec<_> = m.ep5_cmds.iter().filter(|c| c.op == 1).collect();
     ensure(
-        ep5_cfgs.len() == 5,
-        format!("S expected 5 EP5 SETEPCONFIG cmds, got {}", ep5_cfgs.len()),
+        ep5_cfgs.len() == 6,
+        format!("S expected 6 EP5 SETEPCONFIG cmds, got {}", ep5_cfgs.len()),
     )?;
     let cfg_mps: Vec<u32> = ep5_cfgs.iter().map(|c| (c.par0 >> 3) & 0x7FF).collect();
     ensure(
-        cfg_mps == [192, 576, 192, 576, 576],
+        cfg_mps == [192, 576, 192, 576, 288, 576],
         format!("S EP5 mps={cfg_mps:?}"),
     )?;
     ensure(
@@ -2583,17 +2611,17 @@ fn check7_uac_3alts_and_tx_or_isolation(
     let pend_ic = res.snapshot("alt1_pend_nrdy")?.ic;
     let starts_before = ep5_starts.iter().filter(|c| c.ic <= pend_ic).count();
     ensure(
-        starts_before == 5,
+        starts_before == 6,
         format!("S duplicate EP5 STARTTRANSFER while END_TRANSFER_PENDING: {starts_before}"),
     )?;
     let ep5_ok: Vec<_> = ep5_starts.iter().filter(|c| c.status == 0).collect();
-    ensure(ep5_ok.len() == 4, format!("ep5_ok len {}", ep5_ok.len()))?;
+    ensure(ep5_ok.len() == 5, format!("ep5_ok len {}", ep5_ok.len()))?;
     let ok_sz: Vec<u32> = ep5_ok
         .iter()
         .map(|c| get_le32(&c.trb0, 8) & 0xFF_FFFF)
         .collect();
     ensure(
-        ok_sz == [576, 192, 576, 576],
+        ok_sz == [576, 192, 576, 288, 576],
         format!("ep5_ok sz={ok_sz:?}"),
     )?;
     for c_ok in &ep5_ok {

@@ -158,6 +158,8 @@ static uint8_t vs_max_frame(uint8_t speed, uint8_t fmt) MS_NONBANKED
             return UVC_SS_FRAMES_YUY2;
         if (fmt == UVC_FMT_NV12)
             return UVC_SS_FRAMES_NV12;
+        if (fmt == UVC_FMT_RGB24)
+            return UVC_SS_FRAMES_RGB24;
     }
 #else
     if (fmt == UVC_FMT_MJPEG)
@@ -262,7 +264,8 @@ static uint8_t vs_default_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONB
         if (fmt == UVC_FMT_YUY2) {
             if (frame == 6U) return IV_IDX_50;
             if (frame == 7U) return IV_IDX_30;
-        } else if (fmt == UVC_FMT_NV12 && frame == 7U) {
+        } else if ((fmt == UVC_FMT_NV12 && frame == 7U)
+                   || (fmt == UVC_FMT_RGB24 && frame == 6U)) {
             return IV_IDX_30;
         }
         return (fmt != UVC_FMT_MJPEG && frame == 1U) ? IV_IDX_30 : IV_IDX_60;
@@ -302,6 +305,8 @@ static uint8_t vs_min_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKE
             if (frame == 7U) return IV_IDX_30;
             return IV_IDX_60;
         }
+        if (fmt == UVC_FMT_RGB24 && frame == 6U)
+            return IV_IDX_30;
         return IV_IDX_60;
     }
     if (fmt == UVC_FMT_MJPEG)
@@ -383,6 +388,11 @@ static void vs_snap_interval_tmp(uint8_t speed, uint8_t fmt, uint8_t frame) MS_N
                 idx = (iv32 < 7812U) ? IV_IDX_60 : IV_IDX_30;
                 goto done;
             } else if (frame == 7U) {
+                idx = IV_IDX_30;
+                goto done;
+            }
+        } else if (fmt == UVC_FMT_RGB24) {
+            if (frame == 6U) {
                 idx = IV_IDX_30;
                 goto done;
             }

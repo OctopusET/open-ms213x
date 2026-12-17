@@ -81,10 +81,11 @@ static const __code struct aud_alt_profile aud_s_alt_tbl[1] = {
 #endif
 };
 #else
-static const __code struct aud_alt_profile aud_s_alt_tbl[3] = {
+static const __code struct aud_alt_profile aud_s_alt_tbl[4] = {
     { 96000UL, 0x10U, 0x09U, 0U }, /* Alt 1: 96 kHz / 24-bit / 2 ch */
     { 48000UL, 0x00U, 0x09U, 0U }, /* Alt 2: 48 kHz / 16-bit / 2 ch */
     { 48000UL, 0x40U, 0x00U, 1U }, /* Alt 3: 48 kHz / 16-bit / 6 ch */
+    { 48000UL, 0x10U, 0x09U, 0U }, /* Alt 4: 48 kHz / 24-bit / 2 ch */
 };
 #endif
 
@@ -105,7 +106,7 @@ void audio_s_apply_alt(void)
 #if MS_UAC_6CH
     p = &aud_s_alt_tbl[0];
 #else
-    p = &aud_s_alt_tbl[(alt == 1U) ? 0U : ((alt == 2U) ? 1U : 2U)];
+    p = &aud_s_alt_tbl[(alt <= 4U) ? (uint8_t)(alt - 1U) : 1U];
 #endif
     audio_s_rate_set(p->rate_hz);
     XBYTE[REG_AUD_CTRL]       = (XBYTE[REG_AUD_CTRL] & 0x0FU) | p->ctrl_hi;

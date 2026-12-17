@@ -439,11 +439,16 @@ def _build_config_desc(
 
     alts = cfg["uac_alts"]
     if uac_48k_only:
-        alt48 = dict(alts[1])
+        alt48 = dict(
+            next(
+                a for a in alts
+                if a["channels"] == 2 and a["bit_res"] == 16 and a["rate_hz"] == 48000
+            )
+        )
         alt48["alt"] = 1
         alts = [alt48]
     elif uac_6ch:
-        alt6 = dict(alts[-1])
+        alt6 = dict(next(a for a in alts if a["channels"] == 6))
         alt6["alt"] = 1
         if uac_6ch_24bit:
             alt6["subframe_sz"] = 3
@@ -683,7 +688,7 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
     v2_frames = spec["uvc_frames"]["v2"]
     v3_16 = [f"    {w * h * 2}UL" for w, h in v3_frames]
     v3_nv12 = [f"    {w * h * 3 // 2}UL" for w, h in v3_frames[:7]]
-    v3_rgb24 = [f"    {w * h * 3}UL" for w, h in v3_frames[:5]]
+    v3_rgb24 = [f"    {w * h * 3}UL" for w, h in v3_frames[:6]]
     v2_16 = [f"    {w * h * 2}UL" for w, h in v2_frames]
 
     uvc_lines = [

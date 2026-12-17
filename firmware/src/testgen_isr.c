@@ -93,6 +93,8 @@ static void tg_rearm_slot(uint8_t slot) MS_NONBANKED
             tg_af[1] = 4U;
 #endif
 #if !MS_UAC_6CH
+        else if (pkt_len == 288U)
+            tg_af[1] = 5U;
         else if (alt_aud == 1U)
             tg_af[1] = 3U;
 #endif

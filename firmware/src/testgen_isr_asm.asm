@@ -546,7 +546,7 @@ _tg_fill_and_trb_asm::
 00010$:
 	mov	dptr, #_tg_sine24
 	mov	r7, #0x00
-	cjne	r6, #0x03, 00020$
+	cjne	r6, #0x03, 00015$
 00011$:
 	; Mode 3: 96 kHz / 24-bit / 2ch (48 pairs x 12 B).
 	lcall	00070$
@@ -564,6 +564,29 @@ _tg_fill_and_trb_asm::
 	mov	_REGB_D3, a
 	inc	r7
 	cjne	r7, #48, 00011$
+	ljmp	00085$
+
+00015$:
+	cjne	r6, #0x05, 00020$
+00016$:
+	; Mode 5: 48 kHz / 24-bit / 2ch (24 pairs x 12 B).
+	lcall	00070$
+	mov	_REGB_D0, #0x00
+	mov	_REGB_D1, #0x00
+	mov	_REGB_D2, a
+	mov	_REGB_D3, #0x00
+	mov	_REGB_D0, #0x00
+	mov	_REGB_D1, a
+	mov	_REGB_D2, #0x00
+	mov	_REGB_D3, #0x00
+	inc	r7
+	lcall	00070$
+	mov	_REGB_D0, a
+	mov	_REGB_D1, #0x00
+	mov	_REGB_D2, #0x00
+	mov	_REGB_D3, a
+	inc	r7
+	cjne	r7, #48, 00016$
 	ljmp	00085$
 
 00020$:

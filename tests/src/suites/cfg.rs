@@ -2331,12 +2331,12 @@ fn check_uvc_xu(
     let hs_cfg = res_hs.first_bytes("cfg")?;
     let hs_osc = res_hs.first_bytes("osc")?;
     let uac_6ch = v3 && is_v3_uac_6ch_cfg(hs_cfg);
-    let ss_trim = if uac_6ch { 98 } else { 0 };
-    let hs_trim = if uac_6ch { 86 } else { 0 };
+    let ss_trim = if uac_6ch { 147 } else { 0 };
+    let hs_trim = if uac_6ch { 129 } else { 0 };
     let ss_out = if has_uac_out { 90 } else { 0 };
     let hs_out = if has_uac_out { 84 } else { 0 };
-    let exp_ss_len: usize = if v3 { 1520 - ss_trim + ss_out } else { 776 };
-    let exp_hs_len: usize = if v3 { 1176 - hs_trim + hs_out } else { 708 };
+    let exp_ss_len: usize = if v3 { 1599 - ss_trim + ss_out } else { 776 };
+    let exp_hs_len: usize = if v3 { 1219 - hs_trim + hs_out } else { 708 };
     let exp_ss_hid: usize = exp_ss_len - 22;
     let exp_hs_hid: usize = exp_hs_len - 16;
     audit_xu_cfg_descriptor(

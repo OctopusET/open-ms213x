@@ -152,6 +152,7 @@ On MS2131S (enabled by default in `ms2131s` / `ms2131s-hud`, or via `-Duac_out=t
 | S-series (default) | Alt 1: 96 kHz, 24-bit, 2ch | 576 B | `0x19` | `0x09` | `1` (31S) / `2` (30S) |
 | S-series (default) | Alt 2: 48 kHz, 16-bit, 2ch | 192 B | `0x09` | `0x09` | `1` (31S) / `2` (30S) |
 | S-series (default) | Alt 3: 48 kHz, 16-bit, 6ch (5.1) | 576 B | `0x49` | `0x00` | `2` (HDMI RX direct) |
+| S-series (default) | Alt 4: 48 kHz, 24-bit, 2ch | 288 B | `0x19` | `0x09` | `1` (31S) / `2` (30S) |
 | S-series `-Duac_6ch=true` | Alt 1 only: 48 kHz, 16-bit, 6ch (5.1) | 576 B | `0x49` | `0x00` | `2` (HDMI RX direct) |
 | S-series `-Duac_6ch_24bit=true` | Alt 1 only: 48 kHz, 24-bit, 6ch (5.1) | 864 B | `0x59` | `0x00` | `2` (HDMI RX direct) |
 
@@ -167,7 +168,7 @@ ms213xtool reg write --apply xdata 0xF0BA 0x32
 
 **Windows (`usbaudio.sys`)**: Windows latches Alt 1 only (use `-6ch` builds) and caches endpoint format by VID, PID, and serial. Setting `MS_UAC_6CH=1` bumps `bcdDevice` (`0x3101`/`0x2101` vs `0x3100`/`0x2100`) and increments the last ASCII digit of the USB serial mod 10 (skipped when `serial_override` is explicitly set) so a replug or `--reboot` enumerates a fresh 6ch endpoint. Capture with WASAPI rather than DirectShow (`dshow` forces 2ch).
 
-**Linux**: Default 3-alt S-series images already stream 6ch on Alt 3, but the fallback EDID advertises 2ch LPCM until a 6ch EDID is loaded (volatile until replug) or a `-6ch` image is flashed:
+**Linux**: Default 4-alt S-series images already stream 6ch on Alt 3, but the fallback EDID advertises 2ch LPCM until a 6ch EDID is loaded (volatile until replug) or a `-6ch` image is flashed:
 
 ```sh
 ms213xtool edid write 6ch.edid

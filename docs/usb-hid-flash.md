@@ -51,7 +51,7 @@ Additional EP7 rules:
 Normal mode exposes 5 composite interfaces under IAD `EF/02/01`, expanding to 6 when `MS_UAC_OUT=1` (`ms2131s`, `ms2131s-hud`, or `-Duac_out=true`).
 
 - **IF 0 (VC) + IF 1 (VS, Bulk IN `0x83`)**: `IT(1) -> PU(2) -> [optional XU(4)] -> OT(3)`.
-  - Formats (`bFormatIndex`): `1` YUY2 (V2: 6 frames `<= 2560x1440@30`, V3 SS: 7 frames `<= 4K30/25`), `2` MJPEG (V2: 6 `<= 2560x1440@30`, V3 SS: 8 `<= 1080p240 / 1440p144 / DCI 4K60`), `3` NV12 (V3: 7 `<= 1080p120 / 1440p60 / 4K30`), `4` RGB24 (V3: 5 `<= 1080p60`).
+  - Formats (`bFormatIndex`): `1` YUY2 (V2: 6 frames `<= 2560x1440@30`, V3 SS: 7 frames `<= 4K30/25`), `2` MJPEG (V2: 6 `<= 2560x1440@30`, V3 SS: 8 `<= 1080p240 / 1440p144 / DCI 4K60`), `3` NV12 (V3: 7 `<= 1080p120 / 1440p60 / 4K30`), `4` RGB24 (V3: 6 `<= 2560x1440@30 / 1080p60`).
   - `PU(2)`: Brightness (`0x02`), Contrast (`0x03`), Hue (`0x06`), and Saturation (`0x07`) on `0..100` (default 50), Sharpness (`0x08`) on `0..1`, and V2-only Backlight Compensation (`0x01`, `0..1`, `bmControls = [0x1F, 0x01]`) mapped to `cfg_live.aspect_mode`.
 - **IF 2 (AC) + IF 3 (AS IN, Sync Iso IN `0x82`, `bmAttributes = 0x0D`)**: `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)` (see [audio.md](audio.md)). With `MS_UAC_OUT=1`, **IF 4 (AS OUT, Adaptive Iso OUT `0x02`, `bmAttributes = 0x09`)** adds headphone DAC playback via `FU(5, Master Mute)`.
 - **IF 4 (or IF 5 with `MS_UAC_OUT=1`) (HID, Intr IN `0x84`)**: Vendor command channel.

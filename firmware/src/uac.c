@@ -38,9 +38,12 @@ uint16_t uac_alt_pkt_len(uint8_t alt) MS_NONBANKED
     (void)alt;
     return 576U;
 #else
-    /* Alt 1: 96k/24b/2ch (576 B), Alt 2: 48k/16b/2ch (192 B), Alt 3: 48k/16b/6ch (576 B). */
+    /* Alt 1: 96k/24b/2ch (576 B), Alt 2: 48k/16b/2ch (192 B),
+     * Alt 3: 48k/16b/6ch (576 B), Alt 4: 48k/24b/2ch (288 B). */
     if (alt == 1U || alt == 3U)
         return 576U;
+    if (alt == 4U)
+        return 288U;
     return 192U;
 #endif
 #else
@@ -108,7 +111,7 @@ void uac_on_set_interface(uint8_t alt) MS_NONBANKED
         return;
     }
 #else
-    if (alt > 3U) {
+    if (alt > 4U) {
         dwc.ep0_stall = 1U;
         return;
     }
