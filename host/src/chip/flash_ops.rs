@@ -606,22 +606,25 @@ impl<T: Transport> Device<T> {
         if can_bulk {
             let (first_start, first_end) = segments[0];
             let first_len = (first_end - first_start).min(BULK_CHUNK_MAX);
+            let first_chunk = &data[first_start..first_start + first_len];
+            let witness_rel = first_chunk.iter().position(|&b| b != 0xFF);
             let mut bulk_ok = false;
-            if self
-                .bulk_write_chunk(
-                    first_start as u32,
-                    &data[first_start..first_start + first_len],
-                )
-                .is_ok()
-            {
-                let chk_len = first_len.min(8);
-                if let Ok(check8) = self.read_flash_8_unchecked(first_start as u32) {
-                    if check8[..chk_len] == data[first_start..first_start + chk_len] {
-                        bulk_ok = true;
+            if let Some(rel) = witness_rel {
+                if self
+                    .bulk_write_chunk(first_start as u32, first_chunk)
+                    .is_ok()
+                {
+                    let chk_len = first_len.min(8);
+                    let w_rel = rel.min(first_len - chk_len);
+                    let w_ofs = first_start + w_rel;
+                    if let Ok(check8) = self.read_flash_8_unchecked(w_ofs as u32) {
+                        if check8[..chk_len] == data[w_ofs..w_ofs + chk_len] {
+                            bulk_ok = true;
+                        }
                     }
+                } else {
+                    let _ = self.disarm_bulk_read();
                 }
-            } else {
-                let _ = self.disarm_bulk_read();
             }
 
             if bulk_ok {
@@ -665,8 +668,9 @@ impl<T: Transport> Device<T> {
                     "Report 3 bulk write probe failed",
                 ));
             }
-            // Re-erase probed sector if failed bulk probe left any non-0xFF bytes before fallback.
-            if self.read_flash_8_unchecked(first_start as u32)? != [0xFFu8; 8] {
+            // Unconditionally re-erase the probed sector before fallback so partial bulk
+            // programming past the first 8 bytes can never corrupt subsequent writes.
+            if witness_rel.is_some() {
                 self.erase_sector_4k(first_start as u32)?;
             }
         }
@@ -1512,7 +1516,15 @@ where
                     continue;
                 }
             }
-            if !on_target_port {
+            // On non-Linux hosts, Hidraw normal-mode nodes lack hid_phys/usb_port metadata
+            // while Usbfs recovery nodes only provide target_usb_port. Do not reject a newly
+            // appeared Hidraw candidate solely for missing port tags (pre-existing siblings
+            // are already filtered out via excluded_paths).
+            let hidraw_no_port_meta = n.transport_kind == TransportKind::Hidraw
+                && n.hid_phys.is_none()
+                && n.usb_port.is_none()
+                && target_phys_prefix.is_none();
+            if !on_target_port && !hidraw_no_port_meta {
                 continue;
             }
 

@@ -28,6 +28,7 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   device: null,
+  disconnectedDevice: null,
   busy: false,
   imageBytes: null,
   imageName: null,
@@ -341,13 +342,14 @@ async function handleFlash() {
   updateUI();
 
   try {
-    checkTargetIdMatch(state.imageInfo, state.device.info, false);
+    const dev = state.device;
+    checkTargetIdMatch(state.imageInfo, dev.info, false);
 
-    if (!state.device.isRecoveryMode()) {
-      if (state.backupKey !== chipKey(state.device.info)) {
+    if (!dev.isRecoveryMode()) {
+      if (state.backupKey !== chipKey(dev.info)) {
         try {
           logLine('Backing up full SPI flash before entering recovery...');
-          await runAutoBackup(state.device);
+          await runAutoBackup(dev);
         } catch (err) {
           if (err.code === 'SPI_GATED') {
             logLine('SPI gated in normal mode, backup will run in recovery mode.');
@@ -357,7 +359,7 @@ async function handleFlash() {
         }
       }
 
-      await enterRecovery(state.device, { onLog: logLine });
+      await enterRecovery(dev, { onLog: logLine });
       state.device = null;
       state.awaitingRecoveryReconnect = true;
       state.pendingFlashAfterRecovery = true;
@@ -365,29 +367,38 @@ async function handleFlash() {
       return;
     }
 
-    await runRecoveryFlash(state.device);
+    await runRecoveryFlash(dev);
   } catch (err) {
     logLine(`Flash failed: ${err.message}`);
     state.pendingFlashAfterRecovery = false;
   } finally {
     state.busy = false;
+    if (state.device && state.disconnectedDevice === state.device.transport.device) {
+      state.device = null;
+      state.disconnectedDevice = null;
+    }
     updateUI();
   }
 }
 
 async function handleBackupOnly() {
-  if (!state.device || state.busy) return;
+  const dev = state.device;
+  if (!dev || state.busy) return;
   state.busy = true;
   setProgress(0, 100);
   updateUI();
 
   try {
-    await runAutoBackup(state.device);
+    await runAutoBackup(dev);
     setProgress(100, 100);
   } catch (err) {
     logLine(`Backup failed: ${err.message}`);
   } finally {
     state.busy = false;
+    if (state.device && state.disconnectedDevice === state.device.transport.device) {
+      state.device = null;
+      state.disconnectedDevice = null;
+    }
     updateUI();
   }
 }
@@ -395,11 +406,15 @@ async function handleBackupOnly() {
 function init() {
   if (isWebHidSupported()) {
     navigator.hid.addEventListener('disconnect', (ev) => {
-      if (state.device && ev.device === state.device.transport.device && !state.busy) {
+      if (state.device && ev.device === state.device.transport.device) {
         logLine(`Device disconnected (${toHex(ev.device.vendorId, 4)}:${toHex(ev.device.productId, 4)}).`);
-        state.device = null;
-        state.pendingFlashAfterRecovery = false;
-        updateUI();
+        if (state.busy) {
+          state.disconnectedDevice = ev.device;
+        } else {
+          state.device = null;
+          state.pendingFlashAfterRecovery = false;
+          updateUI();
+        }
       }
     });
   }

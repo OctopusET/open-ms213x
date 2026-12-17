@@ -23,6 +23,7 @@ import {
   ContainerKind,
   HEADER_LEN,
   OSD_SLOT0_PADDED_END,
+  V3_BANKED_CODE_LEN,
   parseImage,
   patchFirmwareImage,
 } from './image.js';
@@ -138,7 +139,7 @@ function updateUI() {
   );
   const canOsd = Boolean(
     canPatch &&
-    rep.containerKind === ContainerKind.V3B_BANKED_OSD &&
+    rep.codeLen === V3_BANKED_CODE_LEN &&
     state.bytes &&
     state.bytes.length >= OSD_SLOT0_PADDED_END
   );

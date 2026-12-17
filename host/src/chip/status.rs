@@ -103,12 +103,23 @@ impl<T: Transport> Device<T> {
 
         let edid_gate = self.read_xdata_u8(REG_EDID_GATE).unwrap_or(0);
 
-        if self.info.model.has_loop_out() || self.info.open_cfg.is_some() {
-            let scan_len = if self.info.model.has_loop_out() {
-                usize::from(EDID_XDATA_SCAN_END - EDID_XDATA_SCAN_START)
-            } else {
-                256
-            };
+        // On open-firmware devices (including loop-out models), read the 256 B active
+        // shadow at XRAM_EDID_SHADOW (0x2000) first so stale runtime staging bytes at
+        // 0x2100 never shadow the active EDID.
+        if self.info.open_cfg.is_some() {
+            let shadow = self.read_xdata(EDID_XDATA_SCAN_START, 256)?;
+            if let Some(best) = scan_edids(&shadow).into_iter().max_by_key(|m| m.raw.len()) {
+                return Ok(EdidReadResult::Found {
+                    source: "xdata_ram".into(),
+                    xdata_offset: EDID_XDATA_SCAN_START + best.offset as u16,
+                    summary: best.summary,
+                    raw: best.raw,
+                });
+            }
+        }
+
+        if self.info.model.has_loop_out() {
+            let scan_len = usize::from(EDID_XDATA_SCAN_END - EDID_XDATA_SCAN_START);
             let ram = self.read_xdata(EDID_XDATA_SCAN_START, scan_len)?;
             let matches = scan_edids(&ram);
             if let Some(best) = matches.into_iter().max_by_key(|m| m.raw.len()) {

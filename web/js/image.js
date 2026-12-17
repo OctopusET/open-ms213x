@@ -990,9 +990,9 @@ export async function patchFirmwareImage(bytes, opts = {}) {
     if (osdRaw.length !== OSD_LOGO_RAW_LEN) {
       throw new Error(`OSD slot 0 bitmap must be exactly ${OSD_LOGO_RAW_LEN} bytes (got ${osdRaw.length})`);
     }
-    if (before.containerKind !== ContainerKind.V3B_BANKED_OSD || data.length < OSD_SLOT0_PADDED_END) {
+    if (!isV3 || data.length < OSD_SLOT0_PADDED_END) {
       throw new Error(
-        `OSD slot 0 patching requires a V3b+OSD container (>= ${OSD_SLOT0_PADDED_END} B), got ${before.containerKind} (${data.length} B)`
+        `OSD slot 0 patching requires a V3 banked image (>= ${OSD_SLOT0_PADDED_END} B), got ${before.containerKind} (${data.length} B)`
       );
     }
   }

@@ -48,6 +48,7 @@ const state = {
   device: null,
   busy: false,
   autoTimer: null,
+  refreshing: false,
   liveCfg: null,
   lastEdidRaw: null,
   uploadedEdidBytes: null,
@@ -58,9 +59,16 @@ const state = {
 function parseHexOrDec(str, maxVal) {
   const trimmed = String(str || '').trim();
   if (!trimmed) throw new Error('Missing numeric value');
-  const val = /^0x[0-9a-f]+$/i.test(trimmed)
-    ? parseInt(trimmed.slice(2), 16)
-    : (/^[0-9]+$/.test(trimmed) ? parseInt(trimmed, 10) : parseInt(trimmed, 16));
+  let val;
+  if (/^0x[0-9a-f]+$/i.test(trimmed)) {
+    val = parseInt(trimmed.slice(2), 16);
+  } else if (/^[0-9]+$/.test(trimmed)) {
+    val = parseInt(trimmed, 10);
+  } else if (/^[0-9a-f]+$/i.test(trimmed)) {
+    val = parseInt(trimmed, 16);
+  } else {
+    throw new Error(`Invalid numeric value: ${str}`);
+  }
   if (!Number.isInteger(val) || val < 0 || val > maxVal) {
     throw new Error(`Value out of range (0..0x${toHex(maxVal, 2)}): ${str}`);
   }
@@ -251,11 +259,14 @@ function populateMixerForm(mix) {
 }
 
 async function refreshTelemetry(quiet = false) {
-  if (!state.device || !state.device.info.openCfg) return;
+  const dev = state.device;
+  if (!dev || !dev.info.openCfg) return;
   try {
-    const snap = await state.device.readTelemetry();
+    const snap = await dev.readTelemetry();
+    if (state.device !== dev) return;
     $('live-status').textContent = formatTelemetryLine(snap);
   } catch (err) {
+    if (state.device !== dev) return;
     $('live-status').textContent = err.message;
     if (!quiet) logLine(`Telemetry read failed: ${err.message}`);
   }
@@ -389,11 +400,12 @@ function updatePresetPreview({ syncEdidCheckbox = false } = {}) {
 }
 
 async function handlePresetApply() {
-  if (!state.device || !state.device.info.openCfg) return;
+  const dev = state.device;
+  if (!dev || !dev.info.openCfg) return;
   const sel = $('cfg-preset');
   if (!sel || !sel.value) return;
   await withBusy(async () => {
-    const caps = state.device.info.openCfg.caps;
+    const caps = dev.info.openCfg.caps;
     const resolved = resolvePresetForCaps(sel.value, caps);
     const edidCb = $('cfg-preset-edid');
     const includeEdid = Boolean(resolved.edidPreset && edidCb && edidCb.checked);
@@ -406,17 +418,17 @@ async function handlePresetApply() {
     let updatedKeys = 0;
     for (const entry of resolved.cfgEntries) {
       if (state.liveCfg && state.liveCfg[entry.key.name] === entry.value) continue;
-      await state.device.setCfgKey(entry.key.id, entry.value);
+      await dev.setCfgKey(entry.key.id, entry.value);
       updatedKeys++;
     }
-    const fresh = await state.device.readLiveCfg();
+    const fresh = await dev.readLiveCfg();
     populateCfgForm(fresh);
 
     let edidNote = '';
     if (includeEdid) {
       const presetBytes = getEdidPresetBytes(resolved.edidPreset);
       const holdMs = parseInt($('edid-hold-ms').value, 10);
-      const res = await state.device.uploadRuntimeEdid(presetBytes, holdMs);
+      const res = await dev.uploadRuntimeEdid(presetBytes, holdMs);
       state.lastEdidRaw = presetBytes.slice();
       state.uploadedEdidBytes = null;
       if ($('edid-file')) $('edid-file').value = '';
@@ -437,9 +449,10 @@ async function handlePresetApply() {
 }
 
 async function handleCfgApply() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
-    const openCfg = state.device.info.openCfg;
+    const openCfg = dev.info.openCfg;
     let changed = 0;
     for (const key of CFG_KEYS) {
       if (key.capRequired && !openCfg.caps[key.capRequired]) continue;
@@ -448,39 +461,42 @@ async function handleCfgApply() {
       if (!el) continue;
       const val = parseInt(el.value, 10);
       if (state.liveCfg && state.liveCfg[key.name] === val) continue;
-      await state.device.setCfgKey(key.id, val);
+      await dev.setCfgKey(key.id, val);
       changed++;
     }
-    const fresh = await state.device.readLiveCfg();
+    const fresh = await dev.readLiveCfg();
     populateCfgForm(fresh);
     logLine(`Applied config (${changed} updated).`);
   });
 }
 
 async function handleCfgResetRam() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
-    await state.device.resetRamCfg();
-    const fresh = await state.device.readLiveCfg();
+    await dev.resetRamCfg();
+    const fresh = await dev.readLiveCfg();
     populateCfgForm(fresh);
     logLine('RAM config reset to defaults.');
   });
 }
 
 async function handleNvsSave() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
-    const st = await state.device.saveCfgNvs();
+    const st = await dev.saveCfgNvs();
     $('nvs-status').textContent = `NVS: saved (sec=${st.activeSector}, slot=${st.activeSlot}, seq=${st.seqLo})`;
     logLine(`Saved NVS (sector=${st.activeSector}, slot=${st.activeSlot}, seq=${st.seqLo}).`);
   });
 }
 
 async function handleNvsReset() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
-    const st = await state.device.resetSavedNvs();
-    const fresh = await state.device.readLiveCfg();
+    const st = await dev.resetSavedNvs();
+    const fresh = await dev.readLiveCfg();
     populateCfgForm(fresh);
     $('nvs-status').textContent = `NVS: empty (flash_ok=${st.flashOk})`;
     logLine('Reset NVS to defaults.');
@@ -488,7 +504,8 @@ async function handleNvsReset() {
 }
 
 async function handleMixerApply() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
     const pairs = [
       [MixerParam.CAPTURE, parseInt($('mix-capture').value, 10)],
@@ -501,19 +518,20 @@ async function handleMixerApply() {
       [MixerParam.HP_MUTE, $('mix-hp-mute').checked ? 1 : 0],
     ];
     for (const [paramId, val] of pairs) {
-      await state.device.setMixerParam(paramId, val);
+      await dev.setMixerParam(paramId, val);
     }
-    const fresh = await state.device.readMixer();
+    const fresh = await dev.readMixer();
     populateMixerForm(fresh);
     logLine('Audio mixer updated.');
   });
 }
 
 async function handleMixerReset() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
-    await state.device.resetMixer();
-    const fresh = await state.device.readMixer();
+    await dev.resetMixer();
+    const fresh = await dev.readMixer();
     populateMixerForm(fresh);
     logLine('Audio mixer reset to defaults.');
   });
@@ -572,9 +590,10 @@ function rebuildStagedEdid() {
 }
 
 async function handleEdidRead() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
-    const res = await state.device.readActiveEdid();
+    const res = await dev.readActiveEdid();
     if (!res.found) {
       state.lastEdidRaw = null;
       $('edid-summary').textContent = res.reason;
@@ -595,10 +614,11 @@ async function handleEdidRead() {
 }
 
 async function handleEdidUpload() {
-  if (!state.device || !state.stagedEdidBytes) return;
+  const dev = state.device;
+  if (!dev || !state.stagedEdidBytes) return;
   await withBusy(async () => {
     const holdMs = parseInt($('edid-hold-ms').value, 10);
-    const res = await state.device.uploadRuntimeEdid(state.stagedEdidBytes, holdMs);
+    const res = await dev.uploadRuntimeEdid(state.stagedEdidBytes, holdMs);
     state.lastEdidRaw = state.stagedEdidBytes.slice();
     const text = formatEdidSummary(res.summary);
     $('edid-summary').textContent = text;
@@ -607,58 +627,64 @@ async function handleEdidUpload() {
 }
 
 async function handleEdidRestore() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
     const holdMs = parseInt($('edid-hold-ms').value, 10);
-    const res = await state.device.restoreRuntimeEdid(holdMs);
+    const res = await dev.restoreRuntimeEdid(holdMs);
     logLine(`Restored default EDID (HPD hold=${res.holdTicks * 10}ms).`);
   });
 }
 
 async function handleEdidHpd() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
     const holdMs = parseInt($('edid-hold-ms').value, 10);
-    const res = await state.device.pulseHpd(holdMs);
+    const res = await dev.pulseHpd(holdMs);
     logLine(`Pulsed HDMI RX HPD (hold=${res.holdTicks * 10}ms).`);
   });
 }
 
 async function handleTestgenSet() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
     const mode = parseInt($('tg-mode').value, 10);
     const force = $('tg-force').checked;
-    const res = await state.device.setTestgen(mode, force);
+    const res = await dev.setTestgen(mode, force);
     $('tg-status').textContent = `active=${res.active} mode=${res.modeName}`;
     logLine(`Pattern set: mode=${res.modeName}, force=${res.force}, active=${res.active}`);
   });
 }
 
 async function handleOsdUpload() {
-  if (!state.device || !state.stagedOsdFile) return;
+  const dev = state.device;
+  if (!dev || !state.stagedOsdFile) return;
   await withBusy(async () => {
     const fit = $('osd-fit').value;
     const dither = $('osd-dither').checked;
     const force = $('osd-force').checked;
     const { raw4bpp, desc } = await decodeImageFileToOsd4bpp(state.stagedOsdFile, { fit, dither });
-    const res = await state.device.uploadLiveOsd(raw4bpp, { force });
+    const res = await dev.uploadLiveOsd(raw4bpp, { force });
     $('osd-status').textContent = `valid=${res.valid} force=${res.force} (${res.method})`;
     logLine(`Uploaded live OSD (${desc}, ${res.bytesUploaded} B via ${res.method}, force=${res.force}).`);
   });
 }
 
 async function handleOsdClear() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
-    const res = await state.device.clearLiveOsd();
+    const res = await dev.clearLiveOsd();
     $('osd-status').textContent = `valid=${res.valid} force=${res.force}`;
     logLine('Cleared live OSD.');
   });
 }
 
 async function handleRawXdataRead() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
     const addr = parseHexOrDec($('raw-xdata-addr').value, 0xFFFF);
     const len = parseInt($('raw-xdata-len').value, 10);
@@ -666,37 +692,40 @@ async function handleRawXdataRead() {
       throw new Error('Length must be 1..64');
     }
     const data = addr < 0x0100
-      ? await state.device.readIdata(addr, len)
-      : await state.device.readData(addr, len);
+      ? await dev.readIdata(addr, len)
+      : await dev.readData(addr, len);
     logLine(`READ ${addr < 0x0100 ? 'IDATA' : 'XDATA'} 0x${toHex(addr, 4)}[${len}]: ${bytesToHex(data)}`);
   });
 }
 
 async function handleRawXdataWrite() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
     const addr = parseHexOrDec($('raw-xdata-addr').value, 0xFFFF);
     const val = parseHexOrDec($('raw-xdata-val').value, 0xFF);
-    await state.device.writeData(addr, val);
+    await dev.writeData(addr, val);
     logLine(`WRITE XDATA 0x${toHex(addr, 4)} = 0x${toHex(val, 2)}`);
   });
 }
 
 async function handleRawSfrRead() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
     const sfr = parseHexOrDec($('raw-sfr-addr').value, 0xFF);
-    const val = await state.device.readSfr(sfr);
+    const val = await dev.readSfr(sfr);
     logLine(`READ SFR 0x${toHex(sfr, 2)} = 0x${toHex(val, 2)}`);
   });
 }
 
 async function handleRawSfrWrite() {
-  if (!state.device) return;
+  const dev = state.device;
+  if (!dev) return;
   await withBusy(async () => {
     const sfr = parseHexOrDec($('raw-sfr-addr').value, 0xFF);
     const val = parseHexOrDec($('raw-sfr-val').value, 0xFF);
-    await state.device.writeSfr(sfr, val);
+    await dev.writeSfr(sfr, val);
     logLine(`WRITE SFR 0x${toHex(sfr, 2)} = 0x${toHex(val, 2)}`);
   });
 }
@@ -732,8 +761,11 @@ function init() {
     if (ev.target.checked) {
       if (state.autoTimer === null) {
         state.autoTimer = setInterval(() => {
-          if (!state.busy && state.device && state.device.info.openCfg) {
-            refreshTelemetry(true);
+          if (!state.busy && !state.refreshing && state.device && state.device.info.openCfg) {
+            state.refreshing = true;
+            refreshTelemetry(true).finally(() => {
+              state.refreshing = false;
+            });
           }
         }, 1000);
       }
@@ -751,8 +783,9 @@ function init() {
 
   safeBind('btn-mixer-apply', 'click', handleMixerApply);
   safeBind('btn-mixer-refresh', 'click', () => withBusy(async () => {
-    if (!state.device) return;
-    populateMixerForm(await state.device.readMixer());
+    const dev = state.device;
+    if (!dev) return;
+    populateMixerForm(await dev.readMixer());
     logLine('Refreshed audio mixer.');
   }));
   safeBind('btn-mixer-reset', 'click', handleMixerReset);

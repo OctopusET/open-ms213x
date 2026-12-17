@@ -2467,9 +2467,19 @@ pub fn validate_replacement_edid(edid: &[u8]) -> Result<EdidSummary, ProtoError>
             "EDID base block (bytes 0..128) checksum invalid",
         ));
     }
-    if !block_checksum_valid(&edid[128..256]) {
+    if edid[126] > 1 {
+        return Err(ProtoError::InvalidEdid(
+            "replacement EDID supports at most 1 extension block (256 bytes max)",
+        ));
+    }
+    if edid[126] == 1 && !block_checksum_valid(&edid[128..256]) {
         return Err(ProtoError::InvalidEdid(
             "EDID CTA-861 extension block (bytes 128..256) checksum invalid",
+        ));
+    }
+    if edid[126] == 0 && edid[128..256].iter().any(|&b| b != 0) {
+        return Err(ProtoError::InvalidEdid(
+            "EDID declares 0 extension blocks but bytes 128..256 are non-zero",
         ));
     }
     parse_edid(edid)

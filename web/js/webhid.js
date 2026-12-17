@@ -375,7 +375,14 @@ export class WebHidTransport {
       await this.device.sendFeatureReport(this.reportId, arm);
       try {
         const dv = await this.device.receiveFeatureReport(BULK_REPORT_ID);
-        const raw = extractFeaturePayload(dv, BULK_REPORT_ID, this.report3PayloadLen);
+        let raw;
+        if (dv.byteLength === verifiedLen + 1 && dv.getUint8(0) === BULK_REPORT_ID) {
+          raw = new Uint8Array(dv.buffer, dv.byteOffset + 1, verifiedLen).slice();
+        } else if (dv.byteLength === verifiedLen) {
+          raw = new Uint8Array(dv.buffer, dv.byteOffset, verifiedLen).slice();
+        } else {
+          raw = extractFeaturePayload(dv, BULK_REPORT_ID, this.report3PayloadLen);
+        }
         return raw.slice(0, verifiedLen);
       } catch (err) {
         await this._disarmBulkUnlocked();
@@ -402,6 +409,39 @@ export class WebHidTransport {
       await this.device.sendFeatureReport(this.reportId, arm);
       try {
         await this.device.sendFeatureReport(BULK_REPORT_ID, wirePayload);
+      } catch (err) {
+        await this._disarmBulkUnlocked();
+        throw err;
+      }
+    });
+  }
+
+  // Atomic 0xE7 arm + SET_REPORT(2/3) bulk flash write.
+  async bulkWriteReport(reportId, offset, chunk, family = null) {
+    if (reportId === BULK_REPORT_ID) {
+      return this.bulkWriteFlashChunk(offset, chunk, family);
+    }
+    if (this.framing !== Framing.NUMBERED_REPORT1) {
+      throw new Error('Bulk Report 2/3 requires numbered Report 1 framing');
+    }
+    if (reportId !== BULK_REPORT2_ID) {
+      throw new Error(`Unsupported bulk report ID ${reportId}`);
+    }
+    if (!this.hasReport2) {
+      throw new Error('Device does not expose Report ID 2');
+    }
+    if (!chunk || chunk.length === 0 || chunk.length > BULK_REPORT2_PAYLOAD_LEN) {
+      throw new Error(`Report 2 chunk must be 1..${BULK_REPORT2_PAYLOAD_LEN} bytes`);
+    }
+    const arm = encodeBulkFlashArm(offset, chunk.length);
+    validateFlashReport(this.reportId, arm, this.vid, this.pid, this.framing, family);
+    const pkt = new Uint8Array(BULK_REPORT2_PAYLOAD_LEN);
+    pkt.fill(0xFF);
+    pkt.set(chunk, 0);
+    return this._enqueue(async () => {
+      await this.device.sendFeatureReport(this.reportId, arm);
+      try {
+        await this.device.sendFeatureReport(BULK_REPORT2_ID, pkt);
       } catch (err) {
         await this._disarmBulkUnlocked();
         throw err;
@@ -837,12 +877,7 @@ export class Ms213xDevice {
   async bulkArm(offset, len, { writeData = null, reportId = BULK_REPORT_ID } = {}) {
     await this.checkSpiReady();
     if (writeData !== null) {
-      if (reportId === BULK_REPORT_ID) {
-        return this.transport.bulkWriteFlashChunk(offset, writeData, this.info.family);
-      }
-      const arm = encodeBulkFlashArm(offset, writeData.length);
-      await this.transport.sendFlashCmd(arm, this.info.family);
-      return this.transport.sendBulkReport(reportId, writeData);
+      return this.transport.bulkWriteReport(reportId, offset, writeData, this.info.family);
     }
     return this.transport.bulkReadFlashChunk(offset, len);
   }

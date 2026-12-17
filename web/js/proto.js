@@ -2047,8 +2047,15 @@ export function validateReplacementEdid(edid) {
   if (!edidBlockChecksumValid(bytes.subarray(0, 128))) {
     throw new Error('EDID base block (bytes 0..128) checksum invalid');
   }
-  if (!edidBlockChecksumValid(bytes.subarray(128, 256))) {
+  const extCount = bytes[126];
+  if (extCount > 1) {
+    throw new Error('Replacement EDID supports at most 1 extension block (256 bytes max)');
+  }
+  if (extCount === 1 && !edidBlockChecksumValid(bytes.subarray(128, 256))) {
     throw new Error('EDID CTA-861 extension block (bytes 128..256) checksum invalid');
+  }
+  if (extCount === 0 && bytes.subarray(128, 256).some((b) => b !== 0)) {
+    throw new Error('EDID declares 0 extension blocks but bytes 128..256 are non-zero');
   }
   return parseEdid(bytes);
 }

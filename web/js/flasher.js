@@ -346,19 +346,28 @@ export async function writeFlashData(
   if (canBulk) {
     const [firstStart, firstEnd] = segments[0];
     const firstLen = Math.min(firstEnd - firstStart, BULK_CHUNK_MAX);
-    let bulkOk = false;
-    try {
-      await device.bulkWriteFlashChunkUnchecked(
-        firstStart,
-        data.subarray(firstStart, firstStart + firstLen)
-      );
-      const chkLen = Math.min(firstLen, 8);
-      const check8 = await device.readFlash8Unchecked(firstStart);
-      if (bytesEqual(check8, data.subarray(firstStart, firstStart + chkLen), chkLen)) {
-        bulkOk = true;
+    const firstChunk = data.subarray(firstStart, firstStart + firstLen);
+    let witnessRel = -1;
+    for (let i = 0; i < firstLen; i++) {
+      if (firstChunk[i] !== 0xFF) {
+        witnessRel = i;
+        break;
       }
-    } catch {
-      await device.disarmBulkRead().catch(() => {});
+    }
+    let bulkOk = false;
+    if (witnessRel >= 0) {
+      try {
+        await device.bulkWriteFlashChunkUnchecked(firstStart, firstChunk);
+        const chkLen = Math.min(firstLen, 8);
+        const wRel = Math.min(witnessRel, firstLen - chkLen);
+        const wOfs = firstStart + wRel;
+        const check8 = await device.readFlash8Unchecked(wOfs);
+        if (bytesEqual(check8, data.subarray(wOfs, wOfs + chkLen), chkLen)) {
+          bulkOk = true;
+        }
+      } catch {
+        await device.disarmBulkRead().catch(() => {});
+      }
     }
 
     if (bulkOk) {
@@ -390,8 +399,7 @@ export async function writeFlashData(
       throw new Error('Report 3 bulk write probe failed');
     }
     log('Report 3 bulk write probe failed, falling back to 0x34 4-byte write...');
-    const head8 = await device.readFlash8Unchecked(firstStart);
-    if (!allFF(head8)) {
+    if (witnessRel >= 0) {
       await device.eraseSector(firstStart);
     }
   }

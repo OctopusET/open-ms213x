@@ -158,7 +158,9 @@ impl<T: Transport> Device<T> {
                 self.info.open_cfg = parsed;
                 Ok(parsed)
             }
-            Err(TransportError::Hid(_)) | Err(TransportError::ShortTransfer { .. }) => {
+            Err(TransportError::Hid(_))
+            | Err(TransportError::Usb(_))
+            | Err(TransportError::ShortTransfer { .. }) => {
                 // Stock firmware may STALL EP0 on an unrecognized vendor opcode; treat as non-open.
                 self.info.open_cfg = None;
                 Ok(None)
