@@ -1110,7 +1110,9 @@ static const __code struct reg8_op nosig_in_seq[] = {
 
 static void rx_enter_nosig(void) MS_SAMEBANK
 {
+#if !MS_IS_S_SERIES
     uint8_t cap_active = 0U;
+#endif
 
     if (rx_state == RX_ST_LOCKED)
         tm_lock_loss_cnt++;
@@ -1130,11 +1132,18 @@ static void rx_enter_nosig(void) MS_SAMEBANK
     hdmi_tx_stop();
 #endif
 
+#if !MS_IS_S_SERIES
     if (uvc_want_stream() != 0U)
         cap_active = video_capture_pause();
+#endif
 
     /* Reset input staging registers to non-UHD RGB progressive colorbar defaults. */
     reg_apply_seq(nosig_in_seq, REG_SEQ_LEN(nosig_in_seq));
+#if MS_IS_S_SERIES
+    XBYTE[REG_SYS_F008]   &= (uint8_t)~0x04U;
+    XBYTE[REG_PIXCLK_DIV] &= (uint8_t)~0x04U;
+    pll_s_enable(5U, 0U);
+#endif
 
     hdmi_rx_sync_data_enable(0U);
     ceavid_bit1_apply(0U);
@@ -1145,14 +1154,19 @@ static void rx_enter_nosig(void) MS_SAMEBANK
 
     video_reset_in_timing_1080p();
     in_vfreq_x100 = 6000U;
+#if MS_IS_S_SERIES
+    if (video_running != 0U) {
+        frame_rate_apply();
+    } else {
+        scaler_window_apply();
+        vehc_range_apply();
+    }
+#else
     scaler_window_apply();
-#if !MS_IS_S_SERIES
     out_timing_apply(&out_timing);
-#endif
     vehc_range_apply();
     if (cap_active != 0U)
         video_capture_resume();
-#if !MS_IS_S_SERIES
     else if ((XBYTE[REG_SYS_F004] & 0x01U) != 0U)
         XBYTE[REG_OTG_STROBE] |= 0x01U;
 #endif
@@ -1162,20 +1176,28 @@ static void rx_enter_nosig(void) MS_SAMEBANK
 
 static void rx_apply_video_stage(void) MS_SAMEBANK
 {
+#if !MS_IS_S_SERIES
     uint8_t cap_active = video_capture_pause();
+#endif
 
     hdmirx_video_config();
     input_colour_format_apply(&rx_info, &meas_timing);
     in_vfreq_x100 = (in_timing.vfreq >= VFREQ_MIN_X100) ? in_timing.vfreq : VFREQ_MIN_X100;
+#if MS_IS_S_SERIES
+    if (video_running != 0U) {
+        frame_rate_apply();
+    } else {
+        scaler_window_apply();
+        frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
+        vehc_range_apply();
+    }
+#else
     scaler_window_apply();
-#if !MS_IS_S_SERIES
     out_timing_apply(&out_timing);
-#endif
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
     vehc_range_apply();
     if (cap_active != 0U)
         video_capture_resume();
-#if !MS_IS_S_SERIES
     else if ((XBYTE[REG_SYS_F004] & 0x01U) != 0U)
         XBYTE[REG_OTG_STROBE] |= 0x01U;
 #endif

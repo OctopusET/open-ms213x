@@ -258,6 +258,8 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
     } else {
         XBYTE[REG_S_IN_WIN] = (XBYTE[REG_S_IN_WIN] | 0x08U) & (uint8_t)~0x20U;
         XBYTE[REG_CAPTURE_CTL] &= (uint8_t)~0x10U;
+        XBYTE[REG_PIXCLK_DIV] &= (uint8_t)~0x04U;
+        pll_s_enable(5U, 0U);
     }
 }
 
@@ -318,6 +320,8 @@ void out_timing_apply(const __xdata struct video_timing *t)
         /* NV12 appends vactive/2 UV lines + 7-line active tail (matches silicon). */
         otg_vt = (uint16_t)(t->vtotal + (t->vactive >> 1));
         ve = (uint16_t)(vs + ((t->vactive * 3U) >> 1) + 7U);
+        if (otg_vt < (uint16_t)(ve + 4U))
+            otg_vt = (uint16_t)(ve + 4U);
     } else {
         otg_vt = t->vtotal;
         ve = (uint16_t)(vs + t->vactive);
@@ -625,6 +629,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
         XBYTE[REG_CAPTURE_CTL] |= 0x10U;
     } else {
         XBYTE[REG_CAPTURE_CTL] &= (uint8_t)~0x10U;
+        XBYTE[REG_PIXCLK_DIV] &= (uint8_t)~0x04U;
+        pll_s_enable(5U, 0U);
     }
 
     EA = 0;
@@ -640,8 +646,16 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     XBYTE[REG_RX_BLOCK]     |= 0x01U;
     XBYTE[REG_CAP_HOLD_F050] &= (uint8_t)~0x01U;
 
-    /* Re-program OTG/scaler with clocks and resets up so stop->restart latches cleanly. */
+    /* Re-program OTG/scaler/VEHC/PU with clocks and resets up so stop->restart latches cleanly. */
     scaler_window_apply();
+#if !MS_DEMO_HOOKS
+    if ((XBYTE[XRAM_PATH_MODE] & 0x40U) != 0U)
+        s_direct_mjpeg_vtotal_adjust();
+#endif
+    XBYTE[REG_PIC_F6B5] &= (uint8_t)~0x02U;
+    XBYTE[REG_PIC_F6B4]  = 0x7AU;
+    vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
+    vehc_range_apply();
     if ((XBYTE[XRAM_PATH_MODE] & 0x0CU) != 0U) {
         EA = 0;
         XBYTE[REG_SYS_F004] |= 0x10U;

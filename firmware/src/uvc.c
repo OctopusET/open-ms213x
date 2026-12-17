@@ -266,12 +266,13 @@ static uint8_t vs_default_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONB
     if (speed == USB_SPEED_SUPER) {
         if (fmt == UVC_FMT_YUY2) {
             if (frame == 7U) return IV_IDX_50;
-            if (frame == 8U) return IV_IDX_30;
+            if (frame == 8U) return IV_IDX_25;
         } else if ((fmt == UVC_FMT_NV12 && frame == 8U)
                    || (fmt == UVC_FMT_RGB24 && frame == 7U)) {
             return IV_IDX_30;
         }
-        return (fmt != UVC_FMT_MJPEG && frame == 1U) ? IV_IDX_30 : IV_IDX_60;
+        return ((fmt == UVC_FMT_YUY2 || fmt == UVC_FMT_NV12) && frame == 1U)
+             ? IV_IDX_30 : IV_IDX_60;
     }
     if (fmt == UVC_FMT_MJPEG)
         return IV_IDX_60;
@@ -295,7 +296,7 @@ static uint8_t vs_min_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKE
     if (speed == USB_SPEED_SUPER) {
         if (fmt == UVC_FMT_YUY2) {
             if (frame == 7U) return IV_IDX_50;
-            if (frame == 8U) return IV_IDX_30;
+            if (frame == 8U) return IV_IDX_25;
             return IV_IDX_60;
         }
         if (fmt == UVC_FMT_MJPEG) {
@@ -369,7 +370,7 @@ static void vs_snap_interval_tmp(uint8_t speed, uint8_t fmt, uint8_t frame) MS_N
                 goto done;
             }
             if (frame == 8U) {
-                idx = (iv32 <= 11458U) ? IV_IDX_30 : IV_IDX_25;
+                idx = IV_IDX_25;
                 goto done;
             }
         } else if (fmt == UVC_FMT_MJPEG) {
@@ -1097,6 +1098,8 @@ void uvc_vs_setup(void) MS_NONBANKED
         put_le32_x(&uvc_reply[4],
                    vs_iv_tbl[(req == UVC_GET_MIN) ? vs_min_idx(dwc.speed, fmt, frame)
                                                   : vs_max_idx(dwc.speed, fmt, frame)]);
+        put_le16_x(&uvc_reply[14],
+                   (fmt == UVC_FMT_MJPEG && req == UVC_GET_MAX) ? 10000U : 0U);
         goto reply_probe;
     }
 

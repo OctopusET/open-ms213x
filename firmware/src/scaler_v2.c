@@ -128,7 +128,7 @@ static void scaler_compute_win(void) MS_SAMEBANK
         budget = PIXEL_BUDGET_210M;
     } else {
         max_w = OTG_WIN_MAX_W;
-        max_h = OTG_WIN_MAX_H;
+        max_h = 1200U;
         wr_lim = 17000U;
         budget = PIXEL_BUDGET;
     }
@@ -139,6 +139,9 @@ static void scaler_compute_win(void) MS_SAMEBANK
     sc_win_h = (sc_src_h < sc_disp_h) ? sc_src_h : sc_disp_h;
     if (sc_win_h > max_h)
         sc_win_h = max_h;
+    if (video_is_hi_res() == 0U
+        && ((uint16_t)(uint8_t)(sc_win_w >> 3) * (uint8_t)(sc_win_h >> 3)) > 32768U)
+        sc_win_h = OTG_WIN_MAX_H;
 
     /* Pre-scaler hardware drops pixels past x=2048 whenever shrinking horizontally. */
     if (sc_src_w > sc_win_w && sc_win_w > SC_SHRINK_MAX_W)
@@ -242,7 +245,7 @@ void scaler_window_apply(void)
     uint16_t pitch;
 
     in_vfreq_x100 = in_timing.vfreq;
-    if (prog == 0U)
+    if (prog == 0U && cfg_live.deinterlace == 0U)
         in_vfreq_x100 >>= 1;
     sc_src_w   = in_timing.hactive;
     sc_src_h   = in_timing.vactive;
@@ -264,7 +267,7 @@ void scaler_window_apply(void)
     }
     pitch = (out_timing.hactive > OTG_WIN_MAX_W)
           ? (uint16_t)(out_timing.hactive >> 1)
-          : 960U;
+          : ((sc_win_h > OTG_WIN_MAX_H) ? (uint16_t)(sc_win_w >> 1) : 960U);
     video_frc_win_apply(sb, pitch);
 
     rx_interlace_set((prog == 0U && cfg_live.deinterlace == 0U) ? 1U : 0U);

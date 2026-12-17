@@ -71,8 +71,8 @@
     },
     {
       "id": "VIDEO_MODE_640X360P60",
-      "polarity": 7, "htotal": 800, "vtotal": 375, "hactive": 640, "vactive": 360,
-      "pixclk": 1800, "vfreq": 6000, "hoffset": 80, "voffset": 10, "hsw": 32, "vsw": 3
+      "polarity": 7, "htotal": 800, "vtotal": 385, "hactive": 640, "vactive": 360,
+      "pixclk": 1848, "vfreq": 6000, "hoffset": 80, "voffset": 10, "hsw": 32, "vsw": 3
     },
     {
       "id": "VIDEO_MODE_160X120P60",

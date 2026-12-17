@@ -44,7 +44,7 @@ fn detect_m5_variant(code: &[u8], syms: &BTreeMap<String, u32>) -> M5Variant {
         num_if: if has_uac_out { 6 } else { 5 },
         ep0_base,
         ep0_end: ep0_base + 0x0800,
-        ss_cfg_len: 1725 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 },
+        ss_cfg_len: 1721 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 },
         hs_cfg_len: 1345 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 },
     }
 }
@@ -616,7 +616,7 @@ fn check2_boot_descriptors_and_hid_speeds(
     ];
 
     for (label, cfg, exp_len, exp_vs_len) in [
-        ("SS", ss_cfg, var.ss_cfg_len as u16, 1329u16),
+        ("SS", ss_cfg, var.ss_cfg_len as u16, 1325u16),
         ("HS", hs_cfg, var.hs_cfg_len as u16, 985u16),
     ] {
         let tlvs = parse_tlv(cfg)?;
@@ -766,7 +766,7 @@ fn check2_boot_descriptors_and_hid_speeds(
                         (30, 60),
                         (30, 60),
                         (30, 50),
-                        (25, 30),
+                        (25, 25),
                     ],
                 ),
                 (
@@ -1929,8 +1929,8 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
             && r16(xy360, 0xF628) == 360
             && r16(xy360, 0xF597) == 320
             && r16(xy360, 0xF638) == 800
-            && r16(xy360, 0xF63A) == 375
-            && (decode_s_pll3_10k(xy360) - 1800).abs() <= 5,
+            && r16(xy360, 0xF63A) == 385
+            && (decode_s_pll3_10k(xy360) - 1848).abs() <= 5,
         "yuy2_360p geometry/timing mismatch",
     )?;
 
@@ -1939,8 +1939,8 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
         r16_be(xm360, 0xFE0C) == 640
             && r16(xm360, 0xFE21) == 640
             && r16(xm360, 0xFE23) == 360
-            && r16(xm360, 0xF638) == 1777
-            && r16(xm360, 0xF63A) == 375
+            && r16(xm360, 0xF638) == 1731
+            && r16(xm360, 0xF63A) == 385
             && (decode_s_pll3_10k(xm360) - 4000).abs() <= 5,
         format!(
             "mjpg_360p mismatch: enc={}x{} ht={} pll3={}",
@@ -1973,7 +1973,7 @@ fn check6_video_scaler_mjpeg_nv12_rgb24(
             && r16(xnv360, 0xFE97) == 160
             && r16(xnv360, 0xF624) == 640
             && r16(xnv360, 0xF628) == 360
-            && r16(xnv360, 0xF63A) == 375 + 180,
+            && r16(xnv360, 0xF63A) == 385 + 180,
         "nv12_360p geometry/timing mismatch",
     )?;
 
@@ -2098,7 +2098,7 @@ fn check6b_highres_highfps_modes(
 
     let modes: [(&str, u8, u8, u32); 14] = [
         ("yuy2_1440p50", 1, 7, 200000),
-        ("yuy2_4k30", 1, 8, 333333),
+        ("yuy2_4k30", 1, 8, 400000),
         ("nv12_1080p120", 3, 1, 83333),
         ("nv12_1440p60", 3, 7, 166666),
         ("nv12_4k30", 3, 8, 333333),
@@ -2180,18 +2180,19 @@ fn check6b_highres_highfps_modes(
             x[0xF5A4] == 0x12 && x[0xF5BF] == 0x00 && x[0xF5B5] == 0x80 && x[0xF5B6] == 0xF0,
             tag,
         )?;
-        ensure(x[0xF5BE] == 0x78 && r24(x, 0xF584) == 0x0FD1FF, tag)?;
+        ensure(x[0xF5BE] == 0x78 && r24(x, 0xF584) == 0x1517FF, tag)?;
         ensure(
             (x[0xF58E] & 0x22) == 0x22 && (x[0xF582] & 0x80) == 0x80,
             tag,
         )?;
         ensure(
-            r16(x, 0xF610) == 1920 && r16(x, 0xF614) == 1920 && r16(x, 0xF616) == 1080,
+            r16(x, 0xF610) == 1920 && r16(x, 0xF614) == 1920 && r16(x, 0xF616) == 1440,
             tag,
         )?;
-        ensure(r16(x, 0xF622) == 1920 && r16(x, 0xF626) == 1080, tag)?;
+        ensure(r16(x, 0xF622) == 1920 && r16(x, 0xF626) == 1440, tag)?;
         ensure(r16(x, 0xF624) == dst_w && r16(x, 0xF628) == dst_h, tag)?;
-        ensure(x[0xF632] == 0x80 && x[0xF633] == 0x80, tag)?;
+        let exp_vmode = if dst_h == 1440 { 0x82 } else { 0x80 };
+        ensure(x[0xF632] == 0x80 && x[0xF633] == exp_vmode, tag)?;
         ensure(r16(x, 0xF638) == otg_ht && r16(x, 0xF63A) == otg_vt, tag)?;
         let want_10k = i64::from(otg_ht) * i64::from(otg_vt) * fps / 10000;
         ensure(
@@ -2218,7 +2219,7 @@ fn check6b_highres_highfps_modes(
             96u16,
         ),
         ("nv12_1440p60", 1280, 1440, 320, 1500, 2220, 60, 10, 100),
-        ("nv12_4k30", 1920, 2160, 480, 2180, 3330, 30, 10, 100),
+        ("nv12_4k30", 1920, 2160, 480, 2180, 3333, 30, 10, 100),
     ] {
         let x = &res.snapshot(tag)?.x[..];
         ensure(
@@ -2252,8 +2253,9 @@ fn check6b_highres_highfps_modes(
             tag,
         )?;
         ensure(r16(x, 0xF597) == stride && r16(x, 0xFE97) == stride, tag)?;
+        let exp_win_h = if tag == "nv12_1440p60" { 1440 } else { 1080 };
         ensure(
-            r16(x, 0xF610) == 1920 && r16(x, 0xF614) == half_w && r16(x, 0xF616) == 1080,
+            r16(x, 0xF610) == 1920 && r16(x, 0xF614) == half_w && r16(x, 0xF616) == exp_win_h,
             tag,
         )?;
         ensure(
@@ -2588,8 +2590,8 @@ fn check6b_highres_highfps_modes(
     ensure(
         xbg[0xF5A4] == 0x12
             && xbg[0xF5BF] == 0x00
-            && xbg[0xF5BE] == 0x78
-            && r24(xbg, 0xF584) == 0x0A8BFF,
+            && xbg[0xF5BE] == 0xB4
+            && r24(xbg, 0xF584) == 0x17BAFF,
         "bgr3_1080p60 F580",
     )?;
     ensure(
@@ -2597,15 +2599,15 @@ fn check6b_highres_highfps_modes(
         "bgr3_1080p60 F58E/82",
     )?;
     ensure(
-        r16(xbg, 0xF610) == 1920 && r16(xbg, 0xF614) == 1280 && r16(xbg, 0xF616) == 720,
+        r16(xbg, 0xF610) == 1920 && r16(xbg, 0xF614) == 1920 && r16(xbg, 0xF616) == 1080,
         "bgr3_1080p60 sc1",
     )?;
     ensure(
-        r16(xbg, 0xF622) == 1280 && r16(xbg, 0xF624) == 1920 && r16(xbg, 0xF628) == 1080,
+        r16(xbg, 0xF622) == 1920 && r16(xbg, 0xF624) == 1920 && r16(xbg, 0xF628) == 1080,
         "bgr3_1080p60 sc2",
     )?;
     ensure(
-        r16(xbg, 0xF597) == 960 && (decode_s_pll3_10k(xbg) - 14850).abs() <= 5,
+        r16(xbg, 0xF597) == 1440 && (decode_s_pll3_10k(xbg) - 14850).abs() <= 5,
         "bgr3_1080p60 stride/PLL3",
     )?;
 

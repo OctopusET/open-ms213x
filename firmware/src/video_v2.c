@@ -613,9 +613,17 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     XBYTE[REG_RX_BLOCK]     |= 0x01U;
     XBYTE[REG_CAP_HOLD_F050] &= (uint8_t)~0x01U;
 
-    /* Re-program OTG/scaler with clocks and resets up so stop->restart latches cleanly. */
+    /* Re-program OTG/scaler/VEHC/PU/borders with clocks and resets up so stop->restart latches cleanly. */
     scaler_window_apply();
     out_timing_apply(&out_timing);
+    XBYTE[REG_PIC_F6B5] &= (uint8_t)~0x02U;
+    XBYTE[REG_PIC_F6B4]  = 0x7AU;
+    XBYTE[REG_OTG_BORDER_Y]    = 0x10U;
+    XBYTE[REG_OTG_BORDER_CB]   = 0x80U;
+    XBYTE[REG_OTG_BORDER_CR]   = 0x80U;
+    XBYTE[REG_OTG_BORDER_CTRL] = 0x02U;
+    vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
+    vehc_range_apply();
 
     video_v2_path_resume(1U);
 

@@ -15,6 +15,9 @@ uint16_t scale_ratio_q12(uint16_t a, uint16_t b);
 #endif
 void scaler_window_apply(void);
 void frame_rate_apply(void);
+#if MS_IS_S_SERIES && !MS_DEMO_HOOKS
+void s_direct_mjpeg_vtotal_adjust(void);
+#endif
 #if MS_IS_S_SERIES && MS_DEMO_HOOKS
 struct demo_scaler_win {
     uint16_t win_w;

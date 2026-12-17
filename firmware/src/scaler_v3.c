@@ -219,8 +219,12 @@ static uint8_t s_lowlat_close(void) MS_SAMEBANK
 
 static uint8_t s_pick_vf_mode(uint8_t hi_mode, uint8_t lo_mode) MS_SAMEBANK
 {
-    uint16_t tol = (cfg_live.low_latency != 0U && (in_timing.polarity & 1U) != 0U)
-                 ? 150U : 90U;
+    uint16_t tol;
+
+    if (cfg_live.low_latency != 0U && (in_timing.polarity & 1U) != 0U)
+        tol = 150U;
+    else
+        tol = (hi_mode == 0x02U) ? 0U : 90U;
 
     /* Avoid single-buffer line-chase on >65 Hz inputs or 0x48 MJPEG decimation. */
     if ((hi_mode == 0x48U || (hi_mode == 0x02U && sc_in_vf > 6500U))
@@ -346,21 +350,49 @@ static void scaler_apply_state(void) MS_SAMEBANK
     sc_win_w = (sc1_in_w < sc2_out_w) ? sc1_in_w : sc2_out_w;
     sc_win_h = (sc_src_h < sc_dst_h) ? sc_src_h : sc_dst_h;
 
-    if (cur_format == UVC_FMT_YUY2 || cur_format == UVC_FMT_NV12
-        || (cur_format == UVC_FMT_MJPEG && (sc_path_mode & 0x40U) == 0U)) {
-        if (sc_win_w > OTG_WIN_MAX_W)
-            sc_win_w = OTG_WIN_MAX_W;
-        if (sc_win_h > OTG_WIN_MAX_H)
-            sc_win_h = OTG_WIN_MAX_H;
-    } else if (OVERLAY_AND_INACTIVE(cur_format == UVC_FMT_RGB24 && sc_path_mode != 0x20U)) {
-        /* 3 B/px RGB24 fits 1M-word (4 MB) SDRAM window up to 1280x720. */
-        if (sc_win_w > 1280U)
-            sc_win_w = 1280U;
-        if (sc_win_h > 720U)
-            sc_win_h = 720U;
-    } else if (cur_format == UVC_FMT_MJPEG) {
-        if (sc_win_w > OTG_WIN_MAX_W)
-            sc_win_w = OTG_WIN_MAX_W;
+    {
+        uint16_t max_w = 0U;
+        uint16_t max_h = 0U;
+        uint16_t max_px64 = 0U;
+
+        if (cur_format == UVC_FMT_NV12) {
+            /* Dual-buffer NV12 Y window is 0x0A0000 words (2,621,440 px = 40,960 * 64). */
+            max_w = OTG_WIN_MAX_W;
+            max_h = 1440U;
+            max_px64 = 40960U;
+        } else if (OVERLAY_AND_INACTIVE(cur_format == UVC_FMT_RGB24 && sc_path_mode != 0x20U)) {
+            if (sc_path_mode == 0x01U) {
+                /* Dual-buffer RGB24 (4 MiB per half): fits up to 1280x720. */
+                max_w = 1280U;
+                max_h = 720U;
+            } else {
+                /* Single-buffer RGB24 (8 MiB = 2M words): fits 1920x1080 and 1600x1200. */
+                max_w = OTG_WIN_MAX_W;
+                max_h = 1200U;
+                max_px64 = 32768U;
+            }
+        } else if (cur_format == UVC_FMT_YUY2
+                   || (cur_format == UVC_FMT_MJPEG && (sc_path_mode & 0x60U) == 0U)) {
+            if ((sc_path_mode & 0x02U) != 0U) {
+                /* Single-buffer YUY2 (8 MiB = 2M words): fits native 2560x1440. */
+                max_w = 2560U;
+                max_h = 1440U;
+            } else {
+                /* Dual-buffer YUY2/MJPEG (4 MiB = 1M words): fits 1920x1080 and 1600x1200. */
+                max_w = OTG_WIN_MAX_W;
+                max_h = 1200U;
+                max_px64 = 32768U;
+            }
+        }
+        if (max_w != 0U) {
+            if (sc_win_w > max_w)
+                sc_win_w = max_w;
+            if (sc_win_h > max_h)
+                sc_win_h = max_h;
+            if (max_px64 != 0U
+                && ((uint16_t)(uint8_t)(sc_win_w >> 3) * (uint8_t)(sc_win_h >> 3)) > max_px64)
+                sc_win_h = OTG_WIN_MAX_H;
+        }
     }
 #if MS_HAS_OVERLAY
     if (overlay_active() != 0U) {
@@ -420,8 +452,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
         XBYTE[REG_RX_F5B6]    = 0xF0U;
         ratio = (cur_format == UVC_FMT_RGB24) ? (uint16_t)((sc_win_w >> 1) * 3U) : sc_win_w;
         XBYTE[REG_RX_F5BE] = (uint8_t)((ratio + 15U) >> 4);
-        ratio = (cur_format == UVC_FMT_RGB24) ? (uint16_t)(sc_win_h * 3U) : (uint16_t)(sc_win_h << 1);
-        sw_e1_ov = (((uint32_t)sc_win_w * (uint32_t)ratio) + 3UL) >> 2;
+        sw_e1_ov = (uint32_t)sc_stride * (uint32_t)sc_win_h;
         if (sw_e1_ov > 0UL)
             sw_e1_ov -= 1UL;
         sw_e1_ov &= 0x1FFFFFUL;
@@ -594,7 +625,7 @@ static uint16_t s_div_1m(uint16_t d) MS_SAMEBANK
     return (uint16_t)(1000000UL / (uint32_t)d);
 }
 
-static void s_direct_mjpeg_vtotal_adjust(void) MS_SAMEBANK
+void s_direct_mjpeg_vtotal_adjust(void)
 {
     uint16_t delay_lines;
     uint16_t min_h;
@@ -644,7 +675,7 @@ static void s_direct_mjpeg_vtotal_adjust(void) MS_SAMEBANK
 void scaler_window_apply(void)
 {
     in_vfreq_x100 = in_timing.vfreq;
-    if ((in_timing.polarity & 1U) == 0U)
+    if ((in_timing.polarity & 1U) == 0U && cfg_live.deinterlace == 0U)
         in_vfreq_x100 >>= 1;
     sc_src_w   = in_timing.hactive;
     sc_src_h   = in_timing.vactive;
@@ -707,11 +738,14 @@ void scaler_demo_retarget(uint16_t w, uint16_t h)
 }
 #endif
 
-static void s_calc_pclk_10k(uint16_t vt, uint8_t fps) MS_SAMEBANK
+static void s_calc_pclk_10k_x100(uint16_t vt, uint16_t vf_x100) MS_SAMEBANK
 {
-    sc_num32 = (uint32_t)out_timing.htotal * (uint32_t)vt;
-    sc_num32 *= (uint32_t)fps;
-    sc_den32 = sc_num32 / 10000UL;
+    uint32_t px = (uint32_t)out_timing.htotal * (uint32_t)vt;
+    uint32_t q = px / 100UL;
+    uint8_t r = (uint8_t)(px - q * 100UL);
+
+    sc_num32 = q * (uint32_t)vf_x100 + (((uint32_t)r * (uint32_t)vf_x100) / 100UL);
+    sc_den32 = (sc_num32 + 5000UL) / 10000UL;
 }
 
 void frame_rate_apply(void)
@@ -719,7 +753,7 @@ void frame_rate_apply(void)
     uint8_t idx;
     uint8_t active = (XBYTE[REG_SYS_F004] & 0x01U) ? 1U : 0U;
     uint16_t otg_vt;
-    uint8_t pll_fps;
+    uint16_t pll_vf;
     uint8_t pm;
 
     if (active != 0U)
@@ -729,8 +763,6 @@ void frame_rate_apply(void)
         ? uvc_frame_mode_idx[cur_frame - 1U]
         : VIDEO_MODE_1080P_IDX;
     copy_timing_code(&out_timing, &video_modes[idx]);
-    vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
-    vehc_range_apply();
 
     if (stream_fps == 0U)
         stream_fps = 30U;
@@ -740,8 +772,10 @@ void frame_rate_apply(void)
         out_timing.vtotal = (uint16_t)(out_timing.vactive + 45U);
     out_timing.vfreq = (uint16_t)stream_fps * 100U;
 
-    /* Configure scaler & XBYTE[0x1F00] PATH_MODE before OTG so NV12/direct-MJPEG rules apply. */
+    /* Configure scaler & XBYTE[0x1F00] PATH_MODE before VEHC/OTG so bypass/NV12 rules apply. */
     scaler_window_apply();
+    vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
+    vehc_range_apply();
     pm = XBYTE[XRAM_PATH_MODE];
 #if !MS_DEMO_HOOKS
     if ((pm & 0x40U) != 0U)
@@ -749,21 +783,26 @@ void frame_rate_apply(void)
 #endif
 
     /* Dual-pixel modes (0xF007[6]=1) divide PLL3 internally by 2, so PLL3 always uses full
-     * out_timing.htotal; scaled/high-fps MJPEG (PATH_MODE & 0x40) genlocks OTG to input rate
-     * while 0xF141..0xF153 paces USB output. */
-    otg_vt = ((pm & 0x10U) != 0U)
-           ? (uint16_t)(out_timing.vtotal + (out_timing.vactive >> 1))
-           : out_timing.vtotal;
-    if (cur_format == UVC_FMT_MJPEG && (pm & 0x40U) != 0U) {
-        pll_fps = (signal_present != 0U && in_vfreq_x100 >= 2000U)
-                ? (uint8_t)((in_vfreq_x100 + 50U) / 100U)
-                : ((stream_fps > 60U) ? 60U : stream_fps);
-        if (pll_fps == 0U)
-            pll_fps = 60U;
+     * out_timing.htotal; scaled/high-fps MJPEG (PATH_MODE & 0x40) genlocks OTG to exact
+     * 0.01 Hz input rate while 0xF141..0xF153 paces USB output. */
+    if ((pm & 0x10U) != 0U) {
+        uint16_t min_vt = (uint16_t)(out_timing.voffset + ((out_timing.vactive * 3U) >> 1) + 11U);
+        otg_vt = (uint16_t)(out_timing.vtotal + (out_timing.vactive >> 1));
+        if (otg_vt < min_vt)
+            otg_vt = min_vt;
     } else {
-        pll_fps = stream_fps;
+        otg_vt = out_timing.vtotal;
     }
-    s_calc_pclk_10k(otg_vt, pll_fps);
+    if (cur_format == UVC_FMT_MJPEG && (pm & 0x40U) != 0U) {
+        pll_vf = (signal_present != 0U && in_vfreq_x100 >= 2000U)
+               ? in_vfreq_x100
+               : ((stream_fps > 60U) ? 6000U : (uint16_t)stream_fps * 100U);
+        if (pll_vf == 0U)
+            pll_vf = 6000U;
+    } else {
+        pll_vf = (uint16_t)stream_fps * 100U;
+    }
+    s_calc_pclk_10k_x100(otg_vt, pll_vf);
 #if MS_DEMO_HOOKS
     if (sc_den32 > MS_DEMO_PIXCLK_CAP_10K)
         sc_den32 = MS_DEMO_PIXCLK_CAP_10K;
@@ -784,7 +823,7 @@ void frame_rate_apply(void)
             sc_den32 = 4000UL;
         } else if ((pm & 0x40U) != 0U) {
             out_timing.htotal <<= 1;
-            s_calc_pclk_10k(out_timing.vtotal, pll_fps);
+            s_calc_pclk_10k_x100(out_timing.vtotal, pll_vf);
         }
     }
     if (sc_den32 < 400UL)

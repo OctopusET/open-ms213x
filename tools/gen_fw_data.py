@@ -378,8 +378,9 @@ def _build_config_desc(
             for fps in fps_list:
                 vs_formats += _u32le(iv_map[str(fps)])
 
-        # VS_COLORFORMAT (BT.709)
-        vs_formats += bytes((0x06, 0x24, 0x0D, 0x01, 0x01, 0x01))
+        # VS_COLORFORMAT (BT.709 for YUV/MJPEG, matrix=0 unspecified for RGB24)
+        mat = 0x00 if fentry["name"] == "RGB24" else 0x01
+        vs_formats += bytes((0x06, 0x24, 0x0D, 0x01, 0x01, mat))
 
     n_fmts = len(cfg["formats"])
     vs_hdr_len = 13 + n_fmts

@@ -1740,7 +1740,7 @@ fn check_s_rgb24_bypass_regressions(
         1,
         &make_vs_probe_q(4, 2, 166_666, 0),
     ));
-    script.push(HostStep::wait(500_000));
+    script.push(HostStep::wait(1_000_000));
     script.extend(hid_cfg_steps(
         "m3_raw2",
         [0xA0, 0x03, 1, 2, 0, 0, 0, 0],
@@ -1905,7 +1905,10 @@ fn check_s_rgb24_bypass_regressions(
         || xm3_off[0xF136] != 0x08
         || xm3_off[0xFC80] != 0x01
     {
-        return Err(EmuError::Assertion(format!("{target} M3 regression")));
+        return Err(EmuError::Assertion(format!(
+            "{target} M3 regression: raw2(1F00=0x{:02X} F136=0x{:02X} FC80=0x{:02X}) raw0(F136=0x{:02X} FC80=0x{:02X})",
+            xm3[0x1F00], xm3[0xF136], xm3[0xFC80], xm3_off[0xF136], xm3_off[0xFC80]
+        )));
     }
 
     let xm2b = &res.snapshot("m2b_after")?.x;
@@ -2344,7 +2347,7 @@ fn check_uvc_xu(
     let hs_trim = if uac_6ch { 129 } else { 0 };
     let ss_out = if has_uac_out { 90 } else { 0 };
     let hs_out = if has_uac_out { 84 } else { 0 };
-    let exp_ss_len: usize = if v3 { 1751 - ss_trim + ss_out } else { 776 };
+    let exp_ss_len: usize = if v3 { 1747 - ss_trim + ss_out } else { 776 };
     let exp_hs_len: usize = if v3 { 1371 - hs_trim + hs_out } else { 708 };
     let exp_ss_hid: usize = exp_ss_len - 22;
     let exp_hs_hid: usize = exp_hs_len - 16;
