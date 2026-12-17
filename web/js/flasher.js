@@ -652,6 +652,69 @@ export async function loadLocalManifest({
   };
 }
 
+// Multi-release index loader (./releases/INDEX.json staged by GitHub Pages).
+// Falls back to single-release ./releases/MANIFEST.json when INDEX.json is absent.
+export async function loadReleaseIndex({
+  indexUrl = './releases/INDEX.json',
+  fallbackManifestUrl = './releases/MANIFEST.json',
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (typeof fetchImpl !== 'function') return null;
+
+  let resp = null;
+  try {
+    resp = await fetchImpl(indexUrl, { cache: 'no-cache' });
+  } catch {
+    resp = null;
+  }
+
+  if (resp && resp.ok) {
+    const data = await resp.json();
+    if (data && Array.isArray(data.releases) && data.releases.length > 0) {
+      const releases = [];
+      for (const r of data.releases) {
+        if (
+          !r ||
+          typeof r.tag !== 'string' ||
+          !/^[A-Za-z0-9._-]+$/.test(r.tag) ||
+          typeof r.manifest !== 'string' ||
+          typeof r.base !== 'string'
+        ) {
+          continue;
+        }
+        releases.push({
+          tag: r.tag,
+          publishedAt: typeof r.published_at === 'string' ? r.published_at : null,
+          manifestUrl: r.manifest.startsWith('./') || r.manifest.startsWith('/') ? r.manifest : `./${r.manifest}`,
+          baseUrl: r.base.startsWith('./') || r.base.startsWith('/') ? r.base : `./${r.base}`,
+          manifest: null,
+        });
+      }
+      if (releases.length > 0) {
+        return {
+          latest: typeof data.latest === 'string' ? data.latest : releases[0].tag,
+          releases,
+        };
+      }
+    }
+  }
+
+  const single = await loadLocalManifest({ url: fallbackManifestUrl, fetchImpl });
+  if (!single || single.variants.length === 0) return null;
+  return {
+    latest: single.tag,
+    releases: [
+      {
+        tag: single.tag,
+        publishedAt: null,
+        manifestUrl: fallbackManifestUrl,
+        baseUrl: './releases',
+        manifest: single,
+      },
+    ],
+  };
+}
+
 const CANONICAL_CHIP_SLUGS = new Set(['ms2130', 'ms2131', 'ms2130s', 'ms2131s']);
 
 export function detectChipSlug(chipInfo) {

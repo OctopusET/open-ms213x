@@ -15,8 +15,9 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 <h1>libre213x patcher</h1>
 <p><a href="index.html">Home</a> | <a href="flash.html">Flasher</a> | <a href="config.html">Config</a> | <b>Patcher</b> | <a href="https://github.com/libre213x/libre213x/releases">Releases</a> | <a href="https://github.com/libre213x/libre213x">GitHub</a></p>
 <hr>
-<p>Edit a libre213x .bin file offline (boot defaults, USB IDs/names, embedded EDID, splash image) and download the modified .bin to flash later.</p>
-<p><input id="bin-input" type="file" accept=".bin"> <span id="bin-status">No image loaded</span></p>
+<p>Edit a libre213x .bin offline and download a patched file.</p>
+<p id="release-row" hidden><label for="release-version">Release:</label> <select id="release-version" disabled></select> <label for="release-select">Image:</label> <select id="release-select" disabled></select> <span id="release-status"></span></p>
+<p><label for="bin-input">Or local .bin:</label> <input id="bin-input" type="file" accept=".bin"> <span id="bin-status">No image loaded</span></p>
 <p id="fw-warning" hidden></p>
 
 <fieldset id="sec-inspect" hidden>

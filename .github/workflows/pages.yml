@@ -36,17 +36,68 @@ jobs:
           cp web/CNAME web/index.html web/flash.html web/config.html web/patch.html _site/
           cp -r web/js _site/js
 
-      - name: Download latest release firmware assets (optional)
+      - name: Download published release firmware assets (optional)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release download --pattern '*.bin' --pattern 'MANIFEST.json' --dir _site/releases --clobber; then
-            ls -la _site/releases
-          else
-            echo "No published GitHub release assets found; skipping _site/releases/"
-            rmdir _site/releases 2>/dev/null || true
-          fi
+          python3 - <<'PY'
+          import json, os, shutil, subprocess, sys
+          from pathlib import Path
+
+          out_root = Path("_site/releases")
+          out_root.mkdir(parents=True, exist_ok=True)
+          proc = subprocess.run(
+              ["gh", "release", "list", "--exclude-drafts", "--limit", "25",
+               "--json", "tagName,publishedAt"],
+              capture_output=True, text=True, check=False,
+          )
+          if proc.returncode != 0 or not proc.stdout.strip():
+              print("No published GitHub releases found; skipping _site/releases/")
+              shutil.rmtree(out_root, ignore_errors=True)
+              sys.exit(0)
+
+          rels = json.loads(proc.stdout)
+          indexed = []
+          for r in rels:
+              tag = r.get("tagName") or ""
+              if not tag or "/" in tag or ".." in tag:
+                  continue
+              dest = out_root / tag
+              dest.mkdir(parents=True, exist_ok=True)
+              dl = subprocess.run(
+                  ["gh", "release", "download", tag,
+                   "--pattern", "*.bin", "--pattern", "MANIFEST.json",
+                   "--dir", str(dest), "--clobber"],
+                  capture_output=True, text=True, check=False,
+              )
+              mf = dest / "MANIFEST.json"
+              if dl.returncode != 0 or not mf.is_file():
+                  shutil.rmtree(dest, ignore_errors=True)
+                  continue
+              indexed.append({
+                  "tag": tag,
+                  "published_at": r.get("publishedAt"),
+                  "manifest": f"releases/{tag}/MANIFEST.json",
+                  "base": f"releases/{tag}",
+              })
+
+          if not indexed:
+              print("No releases with MANIFEST.json found; skipping _site/releases/")
+              shutil.rmtree(out_root, ignore_errors=True)
+              sys.exit(0)
+
+          latest_tag = indexed[0]["tag"]
+          latest_dir = out_root / latest_tag
+          for p in latest_dir.iterdir():
+              if p.is_file():
+                  shutil.copy2(p, out_root / p.name)
+
+          index_doc = {"latest": latest_tag, "releases": indexed}
+          (out_root / "INDEX.json").write_text(json.dumps(index_doc, indent=2) + "\n")
+          print(f"Staged {len(indexed)} releases (latest={latest_tag})")
+          PY
+          ls -la _site/releases 2>/dev/null || true
 
       - name: Setup Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6

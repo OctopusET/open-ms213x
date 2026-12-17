@@ -22,6 +22,11 @@ import {
   parseImage,
   patchFirmwareImage,
 } from './image.js';
+import {
+  downloadAndVerifyReleaseVariant,
+  loadLocalManifest,
+  loadReleaseIndex,
+} from './flasher.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -29,6 +34,10 @@ const state = {
   bytes: null,
   filename: null,
   report: null,
+  releaseIndex: null,
+  selectedRelease: null,
+  manifest: null,
+  loadingRelease: false,
   embeddedEdidBytes: null,
   embeddedEdidName: '',
   uploadedEdidBytes: null,
@@ -152,16 +161,26 @@ function updateUI() {
     state.bytes.length >= OSD_SLOT0_PADDED_END
   );
 
+  const relRow = $('release-row');
+  const relVer = $('release-version');
+  const relSelect = $('release-select');
+  if (relRow && relVer && relSelect) {
+    const hasReleases = Boolean(state.releaseIndex && state.releaseIndex.releases.length > 0);
+    relRow.hidden = !hasReleases;
+    relVer.disabled = !hasReleases || state.loadingRelease;
+    relSelect.disabled = !hasReleases || !state.manifest || state.loadingRelease;
+  }
+
   const fwWarn = $('fw-warning');
   if (fwWarn) {
     fwWarn.textContent = '';
     let warnMsg = '';
     if (rep && (!rep.headerChecksumOk || !rep.codeChecksumOk)) {
-      warnMsg = 'Firmware header or code checksum failed. Refusing to patch this image.';
+      warnMsg = 'Header or code checksum failed. Cannot patch this image.';
     } else if (rep && !rep.mscf) {
-      warnMsg = 'Loaded .bin is not a libre213x firmware image (no MSCF config block). Offline patching only supports libre213x .bin files.';
+      warnMsg = 'Not a libre213x image (no MSCF block). Patcher only supports libre213x .bin files.';
     } else if (rep && !rep.mscf.crcOk) {
-      warnMsg = 'MSCF config block CRC failed. Refusing to patch this image.';
+      warnMsg = 'MSCF CRC failed. Cannot patch this image.';
     }
     if (warnMsg) {
       const b = document.createElement('b');
@@ -303,10 +322,9 @@ async function decodeOsdFile(file, { fit, dither }) {
   }
 }
 
-async function handleBinLoad(file) {
-  if (!file) return;
-  state.bytes = new Uint8Array(await file.arrayBuffer());
-  state.filename = file.name;
+async function loadBinBytes(bytes, filename) {
+  state.bytes = bytes;
+  state.filename = filename;
   state.report = null;
   state.embeddedEdidBytes = null;
   state.embeddedEdidName = '';
@@ -331,16 +349,123 @@ async function handleBinLoad(file) {
       if ($('p-edid-name')) $('p-edid-name').value = state.embeddedEdidName;
     }
     const chip = rep.mscf ? rep.mscf.targetName : rep.containerKind;
-    $('bin-status').textContent = `${file.name} (${chip}, ${rep.fileSize} B)`;
+    $('bin-status').textContent = `${filename} (${chip}, ${rep.fileSize} B)`;
     renderInspectSummary(rep);
     populatePatchForm(rep);
     rebuildPatchEdid();
-    logLine(`Loaded ${file.name}: ${rep.containerKind}, ${rep.fileSize} B, SHA-256=${rep.fullSha256}`);
+    logLine(`Loaded ${filename}: ${rep.containerKind}, ${rep.fileSize} B, SHA-256=${rep.fullSha256}`);
   } catch (err) {
     $('bin-status').textContent = `Parse failed: ${err.message}`;
-    logLine(`Failed to parse ${file.name}: ${err.message}`);
+    logLine(`Failed to parse ${filename}: ${err.message}`);
   }
   updateUI();
+}
+
+async function handleBinLoad(file) {
+  if (!file) return;
+  const relSelect = $('release-select');
+  if (relSelect) relSelect.value = '';
+  const relStatus = $('release-status');
+  if (relStatus && state.selectedRelease) relStatus.textContent = 'local file';
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  await loadBinBytes(bytes, file.name);
+}
+
+function populateVariantSelect(manifest) {
+  const relSelect = $('release-select');
+  if (!relSelect) return;
+  relSelect.textContent = '';
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = '-- select image --';
+  relSelect.appendChild(placeholder);
+  if (!manifest) return;
+  for (const v of manifest.variants) {
+    const opt = document.createElement('option');
+    opt.value = v.file;
+    opt.textContent = `${v.file} (${v.size ? `${v.size} B` : v.variant})`;
+    relSelect.appendChild(opt);
+  }
+}
+
+async function selectReleaseEntry(entry) {
+  const relStatus = $('release-status');
+  state.selectedRelease = entry;
+  state.manifest = null;
+  populateVariantSelect(null);
+  if (!entry) {
+    if (relStatus) relStatus.textContent = '';
+    updateUI();
+    return;
+  }
+  state.loadingRelease = true;
+  if (relStatus) relStatus.textContent = `loading ${entry.tag}...`;
+  updateUI();
+  try {
+    const manifest = entry.manifest || await loadLocalManifest({ url: entry.manifestUrl });
+    if (!manifest || manifest.variants.length === 0) {
+      throw new Error(`No variants in ${entry.tag}`);
+    }
+    entry.manifest = manifest;
+    state.manifest = manifest;
+    populateVariantSelect(manifest);
+    if (relStatus) relStatus.textContent = `${manifest.variants.length} images`;
+    logLine(`Loaded release ${entry.tag} (${manifest.variants.length} images).`);
+  } catch (err) {
+    if (relStatus) relStatus.textContent = 'manifest unavailable';
+    logLine(`Release manifest load failed (${entry.tag}): ${err.message}`);
+  } finally {
+    state.loadingRelease = false;
+    updateUI();
+  }
+}
+
+async function loadReleaseVariant(variant) {
+  if (!variant || !state.selectedRelease) return;
+  const relStatus = $('release-status');
+  state.loadingRelease = true;
+  if (relStatus) relStatus.textContent = `loading ${variant.file}...`;
+  updateUI();
+  try {
+    const res = await downloadAndVerifyReleaseVariant(variant, {
+      baseUrl: state.selectedRelease.baseUrl,
+    });
+    if ($('bin-input')) $('bin-input').value = '';
+    if (relStatus) relStatus.textContent = `SHA-256 OK (${state.selectedRelease.tag})`;
+    await loadBinBytes(res.bytes, variant.file);
+  } catch (err) {
+    if (relStatus) relStatus.textContent = 'load failed';
+    logLine(`Release load failed (${state.selectedRelease.tag}/${variant.file}): ${err.message}`);
+  } finally {
+    state.loadingRelease = false;
+    updateUI();
+  }
+}
+
+async function initReleases() {
+  const relVer = $('release-version');
+  try {
+    const idx = await loadReleaseIndex();
+    if (!idx || idx.releases.length === 0) {
+      updateUI();
+      return;
+    }
+    state.releaseIndex = idx;
+    if (relVer) {
+      relVer.textContent = '';
+      for (const r of idx.releases) {
+        const opt = document.createElement('option');
+        opt.value = r.tag;
+        opt.textContent = r.tag === idx.latest ? `${r.tag} (latest)` : r.tag;
+        relVer.appendChild(opt);
+      }
+      relVer.value = idx.releases[0].tag;
+    }
+    await selectReleaseEntry(idx.releases[0]);
+  } catch (err) {
+    logLine(`Release index unavailable: ${err.message}`);
+    updateUI();
+  }
 }
 
 async function handleEdidFile(file) {
@@ -413,6 +538,24 @@ async function handlePatchDownload() {
 }
 
 function init() {
+  const relVer = $('release-version');
+  if (relVer) {
+    relVer.addEventListener('change', (ev) => {
+      const tag = ev.target.value;
+      if (!state.releaseIndex) return;
+      const entry = state.releaseIndex.releases.find((r) => r.tag === tag) || null;
+      selectReleaseEntry(entry);
+    });
+  }
+  const relSelect = $('release-select');
+  if (relSelect) {
+    relSelect.addEventListener('change', (ev) => {
+      const file = ev.target.value;
+      if (!file || !state.manifest) return;
+      const v = state.manifest.variants.find((x) => x.file === file);
+      if (v) loadReleaseVariant(v);
+    });
+  }
   $('bin-input').addEventListener('change', (ev) => {
     const file = ev.target.files && ev.target.files[0];
     if (file) handleBinLoad(file);
@@ -459,6 +602,7 @@ function init() {
   });
   $('btn-patch').addEventListener('click', handlePatchDownload);
   updateUI();
+  initReleases();
   logLine('Ready.');
 }
 

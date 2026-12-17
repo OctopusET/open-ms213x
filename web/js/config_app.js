@@ -156,7 +156,7 @@ function updateUI() {
     if (dev && dev.info.family === ChipFamily.V1) {
       warnMsg = 'MS2109/V1 devices are not supported by libre213x.';
     } else if (dev && !openCfg) {
-      warnMsg = 'Connected device is not running libre213x firmware. Live config, audio mixer, EDID write, test patterns, and OSD require libre213x firmware (flash it on the Flasher page). Only Read Active EDID and Raw XDATA / SFR work on stock firmware.';
+      warnMsg = 'Stock firmware detected. Flash libre213x first for live settings (only Read Active EDID and Raw XDATA / SFR work on stock).';
     } else if (dev && (dev.isRecoveryMode() || openCfg.cfgSource === 'recovery')) {
       warnMsg = 'Device is in 345f:0001 recovery mode. Reboot to normal mode to change live settings.';
     }

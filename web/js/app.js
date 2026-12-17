@@ -16,8 +16,8 @@ import {
   enterRecovery,
   flashImage,
   loadLocalManifest,
+  loadReleaseIndex,
   rebootAfterFlash,
-  selectMatchingVariant,
 } from './flasher.js';
 
 const $ = (id) => document.getElementById(id);
@@ -30,6 +30,8 @@ const state = {
   imageInfo: null,
   imageError: null,
   imageSource: null, // 'local' | 'release' | null
+  releaseIndex: null,
+  selectedRelease: null,
   manifest: null,
   loadingRelease: false,
   awaitingRecoveryReconnect: false,
@@ -109,15 +111,13 @@ function updateUI() {
   btnConnect.disabled = state.busy;
   $('file-input').disabled = state.busy;
   const relRow = $('release-row');
+  const relVer = $('release-version');
   const relSelect = $('release-select');
-  if (relRow && relSelect) {
-    if (state.manifest && state.manifest.variants.length > 0) {
-      relRow.hidden = false;
-      relSelect.disabled = state.busy || state.loadingRelease;
-    } else {
-      relRow.hidden = true;
-      relSelect.disabled = true;
-    }
+  if (relRow && relVer && relSelect) {
+    const hasReleases = Boolean(state.releaseIndex && state.releaseIndex.releases.length > 0);
+    relRow.hidden = !hasReleases;
+    relVer.disabled = !hasReleases || state.busy || state.loadingRelease;
+    relSelect.disabled = !hasReleases || !state.manifest || state.busy || state.loadingRelease;
   }
 
   if (!state.device) {
@@ -160,7 +160,7 @@ function updateUI() {
       fwWarn.appendChild(b);
       fwWarn.appendChild(
         document.createTextNode(
-          'Loaded .bin is not libre213x firmware (no MSCF config block). This is expected if restoring a stock backup.'
+          'Not a libre213x image (no MSCF block). Fine if restoring a stock backup.'
         )
       );
       fwWarn.hidden = false;
@@ -254,12 +254,6 @@ async function handleConnect() {
         `Connected: ${formatDeviceLine(dev)} [chip_id=${dev.info.chipId.primaryHex}, framing=${dev.info.framing}]`
       );
       updateUI();
-      if (state.manifest && state.imageSource !== 'local' && !state.pendingFlashAfterRecovery) {
-        const matched = selectMatchingVariant(state.manifest, dev.info);
-        if (matched) {
-          await loadReleaseVariant(matched, true);
-        }
-      }
     } catch (err) {
       logLine(`Connection failed: ${err.message}`);
       state.pendingFlashAfterRecovery = false;
@@ -290,8 +284,8 @@ async function handleConnect() {
   }
 }
 
-async function loadReleaseVariant(variant, autoSelected = false) {
-  if (!variant) return;
+async function loadReleaseVariant(variant) {
+  if (!variant || !state.selectedRelease) return;
   const relSelect = $('release-select');
   const relStatus = $('release-status');
   if (relSelect) relSelect.value = variant.file;
@@ -300,16 +294,18 @@ async function loadReleaseVariant(variant, autoSelected = false) {
   updateUI();
 
   try {
-    const res = await downloadAndVerifyReleaseVariant(variant);
+    const res = await downloadAndVerifyReleaseVariant(variant, {
+      baseUrl: state.selectedRelease.baseUrl,
+    });
     state.imageBytes = res.bytes;
     state.imageName = variant.file;
     state.imageInfo = res.info;
     state.imageError = null;
     state.imageSource = 'release';
     state.pendingFlashAfterRecovery = false;
-    if (relStatus) relStatus.textContent = `SHA-256 verified (${state.manifest.tag})`;
+    if (relStatus) relStatus.textContent = `SHA-256 OK (${state.selectedRelease.tag})`;
     logLine(
-      `${autoSelected ? 'Auto-selected' : 'Selected'} release ${variant.file} (${state.manifest.tag}): ${res.info.size} B, SHA-256 verified (${res.sha256})`
+      `Loaded release ${state.selectedRelease.tag}/${variant.file}: ${res.info.size} B, SHA-256 verified (${res.sha256})`
     );
   } catch (err) {
     state.imageBytes = null;
@@ -318,42 +314,94 @@ async function loadReleaseVariant(variant, autoSelected = false) {
     state.imageError = err.message;
     state.imageSource = 'release';
     if (relStatus) relStatus.textContent = 'verify failed';
-    logLine(`Release load failed (${variant.file}): ${err.message}`);
+    logLine(`Release load failed (${state.selectedRelease.tag}/${variant.file}): ${err.message}`);
   } finally {
     state.loadingRelease = false;
     updateUI();
   }
 }
 
-async function initManifest() {
+function populateVariantSelect(manifest) {
   const relSelect = $('release-select');
+  if (!relSelect) return;
+  relSelect.textContent = '';
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = '-- select image --';
+  relSelect.appendChild(placeholder);
+  if (!manifest) return;
+  for (const v of manifest.variants) {
+    const opt = document.createElement('option');
+    opt.value = v.file;
+    opt.textContent = `${v.file} (${v.size ? `${v.size} B` : v.variant})`;
+    relSelect.appendChild(opt);
+  }
+}
+
+async function selectReleaseEntry(entry, clearLoaded = true) {
   const relStatus = $('release-status');
+  state.selectedRelease = entry;
+  state.manifest = null;
+  if (clearLoaded && state.imageSource === 'release') {
+    state.imageBytes = null;
+    state.imageName = null;
+    state.imageInfo = null;
+    state.imageError = null;
+    state.imageSource = null;
+    state.pendingFlashAfterRecovery = false;
+  }
+  populateVariantSelect(null);
+  if (!entry) {
+    if (relStatus) relStatus.textContent = '';
+    updateUI();
+    return;
+  }
+  state.loadingRelease = true;
+  if (relStatus) relStatus.textContent = `loading ${entry.tag}...`;
+  updateUI();
   try {
-    const manifest = await loadLocalManifest();
+    const manifest = entry.manifest || await loadLocalManifest({ url: entry.manifestUrl });
     if (!manifest || manifest.variants.length === 0) {
+      throw new Error(`No variants in ${entry.tag}`);
+    }
+    entry.manifest = manifest;
+    state.manifest = manifest;
+    populateVariantSelect(manifest);
+    if (relStatus) relStatus.textContent = `${manifest.variants.length} images`;
+    logLine(`Loaded release ${entry.tag} (${manifest.variants.length} images).`);
+  } catch (err) {
+    if (relStatus) relStatus.textContent = 'manifest unavailable';
+    logLine(`Release manifest load failed (${entry.tag}): ${err.message}`);
+  } finally {
+    state.loadingRelease = false;
+    updateUI();
+  }
+}
+
+async function initReleases() {
+  const relVer = $('release-version');
+  try {
+    const idx = await loadReleaseIndex();
+    if (!idx || idx.releases.length === 0) {
       updateUI();
       return;
     }
-    state.manifest = manifest;
-    if (relSelect) {
-      relSelect.textContent = '';
-      const placeholder = document.createElement('option');
-      placeholder.value = '';
-      placeholder.textContent = `-- select release (${manifest.tag}) --`;
-      relSelect.appendChild(placeholder);
-      for (const v of manifest.variants) {
+    state.releaseIndex = idx;
+    if (relVer) {
+      relVer.textContent = '';
+      for (const r of idx.releases) {
         const opt = document.createElement('option');
-        opt.value = v.file;
-        opt.textContent = `${v.file} (${v.size ? `${v.size} B` : v.variant})`;
-        relSelect.appendChild(opt);
+        opt.value = r.tag;
+        opt.textContent = r.tag === idx.latest ? `${r.tag} (latest)` : r.tag;
+        relVer.appendChild(opt);
       }
+      relVer.value = idx.releases[0].tag;
     }
-    if (relStatus) relStatus.textContent = `${manifest.tag}`;
-    logLine(`Loaded release manifest ${manifest.tag} (${manifest.variants.length} variants).`);
+    await selectReleaseEntry(idx.releases[0], false);
   } catch (err) {
-    logLine(`Release manifest unavailable: ${err.message}`);
+    logLine(`Release index unavailable: ${err.message}`);
+    updateUI();
   }
-  updateUI();
 }
 
 async function handleFileChange(file) {
@@ -461,18 +509,38 @@ function init() {
     const file = ev.target.files && ev.target.files[0];
     if (file) handleFileChange(file);
   });
+  const relVer = $('release-version');
+  if (relVer) {
+    relVer.addEventListener('change', (ev) => {
+      const tag = ev.target.value;
+      if (!state.releaseIndex) return;
+      const entry = state.releaseIndex.releases.find((r) => r.tag === tag) || null;
+      selectReleaseEntry(entry, true);
+    });
+  }
   const relSelect = $('release-select');
   if (relSelect) {
     relSelect.addEventListener('change', (ev) => {
       const file = ev.target.value;
-      if (!file || !state.manifest) return;
+      if (!file) {
+        if (state.imageSource === 'release') {
+          state.imageBytes = null;
+          state.imageName = null;
+          state.imageInfo = null;
+          state.imageError = null;
+          state.imageSource = null;
+          updateUI();
+        }
+        return;
+      }
+      if (!state.manifest) return;
       const v = state.manifest.variants.find((x) => x.file === file);
-      if (v) loadReleaseVariant(v, false);
+      if (v) loadReleaseVariant(v);
     });
   }
 
   updateUI();
-  initManifest();
+  initReleases();
   if (isWebHidSupported()) {
     logLine('Ready.');
   }

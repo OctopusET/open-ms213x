@@ -15,9 +15,9 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 <h1>libre213x flasher</h1>
 <p><a href="index.html">Home</a> | <b>Flasher</b> | <a href="config.html">Config</a> | <a href="patch.html">Patcher</a> | <a href="https://github.com/libre213x/libre213x/releases">Releases</a> | <a href="https://github.com/libre213x/libre213x">GitHub</a></p>
 <hr>
-<p>Back up or flash firmware .bin images over USB. Works on stock or libre213x firmware and saves a backup before erasing.</p>
+<p>Back up or flash firmware over USB. Works on stock and libre213x.</p>
 <p><button id="btn-connect" type="button">Connect</button> <span id="device-status">Not connected</span></p>
-<p id="release-row" hidden><label for="release-select">Release:</label> <select id="release-select" disabled></select> <span id="release-status"></span></p>
+<p id="release-row" hidden><label for="release-version">Release:</label> <select id="release-version" disabled></select> <label for="release-select">Image:</label> <select id="release-select" disabled></select> <span id="release-status"></span></p>
 <p><input id="file-input" type="file" accept=".bin"> <span id="image-status"></span></p>
 <p id="fw-warning" hidden></p>
 <p><button id="btn-flash" type="button" disabled>Flash</button> <button id="btn-backup" type="button" disabled>Backup only</button></p>

@@ -164,6 +164,7 @@ import {
   enterRecovery,
   flashImage,
   loadLocalManifest,
+  loadReleaseIndex,
   rebootAfterFlash,
   selectMatchingVariant,
 } from './js/flasher.js';
@@ -1606,26 +1607,38 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     assert.ok(styleLines.length <= 5, `${name} inline <style> exceeds 5 lines (${styleLines.length})`);
   }
 
-  // Concise 1-sentence descriptions right under <hr> on all 3 tool pages
+  // Concise descriptions right under <hr> on all 3 tool pages (no laundry-list slop)
   for (const [name, html, expectedDesc] of [
     [
       'flash.html',
       flashHtml,
-      '<hr>\n<p>Back up or flash firmware .bin images over USB. Works on stock or libre213x firmware and saves a backup before erasing.</p>',
+      '<hr>\n<p>Back up or flash firmware over USB. Works on stock and libre213x.</p>',
     ],
     [
       'config.html',
       configHtml,
-      '<hr>\n<p>Change live settings, audio mixer, EDID, test patterns, and OSD on a device running libre213x firmware. Raw register read/write also works on stock firmware.</p>',
+      '<hr>\n<p>Live device settings. Requires libre213x firmware (raw registers work on stock).</p>',
     ],
     [
       'patch.html',
       patchHtml,
-      '<hr>\n<p>Edit a libre213x .bin file offline (boot defaults, USB IDs/names, embedded EDID, splash image) and download the modified .bin to flash later.</p>',
+      '<hr>\n<p>Edit a libre213x .bin offline and download a patched file.</p>',
     ],
   ]) {
     assert.ok(html.includes(expectedDesc), `${name} missing concise description right under <hr>`);
+    assert.ok(html.includes('id="fw-warning"'), `${name} missing non-libre213x warning slot`);
   }
+
+  // Multi-release + manual image selectors on flash.html and patch.html (no auto-select on connect)
+  for (const [name, html] of [
+    ['flash.html', flashHtml],
+    ['patch.html', patchHtml],
+  ]) {
+    assert.ok(html.includes('id="release-version"'), `${name} missing release-version selector`);
+    assert.ok(html.includes('id="release-select"'), `${name} missing release-select selector`);
+  }
+  const appJs = fs.readFileSync(path.join(webDir, 'js', 'app.js'), 'utf8');
+  assert.equal(appJs.includes('selectMatchingVariant'), false, 'app.js must not auto-select release image on connect');
 
   // Unified nav bar on tool pages
   for (const [name, html, boldLabel] of [
@@ -2481,4 +2494,48 @@ test('edid builder: presets, patchEdidMonitorName, buildCustomEdid, and edid-dec
   assert.equal(patched.report.edids[0].summary.cta861.audioDescriptors[0].maxChannels, 6);
   assert.equal(patched.report.edids[0].summary.cta861.ycbcr444, false);
   assertEdidDecodeCheck(patched.report.edids[0].raw, 'baked custom EDID in firmware');
+});
+
+test('flasher: loadReleaseIndex parses multi-release INDEX.json and falls back to MANIFEST.json', async () => {
+  const fakeIndex = {
+    latest: 'v0.6.1',
+    releases: [
+      { tag: 'v0.6.1', published_at: '2026-12-17T06:00:00Z', manifest: 'releases/v0.6.1/MANIFEST.json', base: 'releases/v0.6.1' },
+      { tag: 'v0.6.0', published_at: '2026-12-16T00:00:00Z', manifest: 'releases/v0.6.0/MANIFEST.json', base: 'releases/v0.6.0' },
+      { tag: '../bad', manifest: 'releases/bad/MANIFEST.json', base: 'releases/bad' },
+    ],
+  };
+  const idx = await loadReleaseIndex({
+    fetchImpl: async (url) => {
+      if (url === './releases/INDEX.json') {
+        return { ok: true, status: 200, json: async () => fakeIndex };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+  assert.equal(idx.latest, 'v0.6.1');
+  assert.equal(idx.releases.length, 2);
+  assert.equal(idx.releases[0].tag, 'v0.6.1');
+  assert.equal(idx.releases[0].manifestUrl, './releases/v0.6.1/MANIFEST.json');
+  assert.equal(idx.releases[1].baseUrl, './releases/v0.6.0');
+
+  const fakeManifest = {
+    project: 'libre213x',
+    tag: 'v0.5.4',
+    variants: [{ variant: 'ms2130s', file: 'ms2130s.bin', size: 116736, sha256: 'a'.repeat(64) }],
+  };
+  const fb = await loadReleaseIndex({
+    fetchImpl: async (url) => {
+      if (url === './releases/MANIFEST.json') {
+        return { ok: true, status: 200, json: async () => fakeManifest };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+  assert.equal(fb.latest, 'v0.5.4');
+  assert.equal(fb.releases.length, 1);
+  assert.equal(fb.releases[0].manifest.variants[0].file, 'ms2130s.bin');
+
+  const none = await loadReleaseIndex({ fetchImpl: async () => ({ ok: false, status: 404 }) });
+  assert.equal(none, null);
 });
