@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use libre213x_tests::EmuError;
 use libre213x_tests::fixtures::{
-    BaseEdidParams, build_base_edid_block0, edid_fix_checksum, gd, get_le32, hdmi_mode,
-    load_edid_ref, make_default_synth_v2_flash, make_vs_probe_q, r16, run_edid_decode_check,
+    BaseEdidParams, build_base_edid_block0, edid_fix_checksum, gd, get_le32, hdmi_mode, hid_set,
+    load_edid_ref, make_default_synth_v2_flash, make_vs_probe_q, r16, r24, run_edid_decode_check,
     set_if_req, uvc_set,
 };
 use libre213x_tests::fwtool::map::parse_map_symbols_file;
@@ -987,5 +987,468 @@ fn probe_hdmi_tx_drm_forwarding_ms2131_and_ms2131s() -> Result<(), EmuError> {
             x_pq[0xFB0E], x_exp[0xFB0E]
         );
     }
+    Ok(())
+}
+
+fn decode_s_pll3_hz(x: &[u8]) -> f64 {
+    let nint = f64::from(x[0xD1C8]);
+    let frac = f64::from(
+        u32::from(x[0xD1C9]) | (u32::from(x[0xD1CA]) << 8) | (u32::from(x[0xD1CB]) << 16),
+    );
+    let sel = x[0xD1C5] & 0x07;
+    let div = match sel {
+        0 => 2.0,
+        1 => 4.0,
+        2 => 8.0,
+        _ => 16.0,
+    };
+    24_000_000.0 * (nint + frac / 1_048_576.0) / div
+}
+
+#[test]
+fn probe_critfix_resolution_clamps_and_360p_otg() -> Result<(), EmuError> {
+    // 1) V3 (ms2131s): native 1080p RGB24 (30/60), native 1440p YUY2/NV12, native 1600x1200 UXGA,
+    //    and 640x360 NV12 OTG margin (ve + 4 <= otg_vt).
+    {
+        let (code, flash, syms, _) = load_target("ms2131s", true);
+        let sig_addr = sym(&syms, "_signal_present");
+        let rx_st_addr = sym(&syms, "_rx_state");
+        let vrun_addr = sym(&syms, "_video_running");
+        let vs_dirty_addr = sym(&syms, "_vs_dirty");
+        let is_locked = WaitCond::new(move |c, _| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4);
+        let is_unplugged = WaitCond::new(move |c, _| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+        let is_restarted = WaitCond::new(move |c, _| {
+            c.x[vrun_addr] == 1 && c.x[vs_dirty_addr] == 0 && (c.x[0xFCB9] & 1) == 0
+        });
+
+        let script = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::ep7_in(500_000),
+            // 1080p60 -> 1080p30 RGB24 (buffered 0x02, must not clamp to 720p)
+            HostStep::hdmi_mode("1080p60_rgb", false),
+            HostStep::hdmi_wait_cond("lock_1080", is_locked.clone(), 3_000_000),
+            step_uvc_set("c_rgb_1080p30", 2, 0, 1, &make_vs_probe_q(4, 1, 333_333, 0)),
+            HostStep::hdmi_wait_cond("w_rgb_1080p30", is_restarted.clone(), 2_500_000),
+            HostStep::snapshot("v3_rgb_1080p30"),
+            // 1080p60 -> 640x360 NV12 (must satisfy ve + 4 <= otg_vt)
+            step_uvc_set("c_nv12_360", 2, 0, 1, &make_vs_probe_q(3, 6, 166_666, 0)),
+            HostStep::hdmi_wait_cond("w_nv12_360", is_restarted.clone(), 2_500_000),
+            HostStep::snapshot("v3_nv12_360"),
+            // 4k60_y420 -> 1080p60 RGB24 (buffered 0x02, native 1920x1080)
+            HostStep::hdmi_unplug(),
+            HostStep::hdmi_wait_cond("u1", is_unplugged.clone(), 1_500_000),
+            HostStep::hdmi_mode("4k60_y420", false),
+            HostStep::hdmi_wait_cond("lock_4k", is_locked.clone(), 3_000_000),
+            step_uvc_set("c_rgb_1080p60", 2, 0, 1, &make_vs_probe_q(4, 1, 166_666, 0)),
+            HostStep::hdmi_wait_cond("w_rgb_1080p60", is_restarted.clone(), 2_500_000),
+            HostStep::snapshot("v3_rgb_1080p60"),
+            // 1440p60_rgb -> 1440p50 YUY2 & 1440p60 NV12 (zero hidden downscale)
+            HostStep::hdmi_unplug(),
+            HostStep::hdmi_wait_cond("u2", is_unplugged.clone(), 1_500_000),
+            HostStep::hdmi_mode("1440p60_rgb", false),
+            HostStep::hdmi_wait_cond("lock_1440", is_locked.clone(), 3_000_000),
+            step_uvc_set(
+                "c_yuy2_1440p50",
+                2,
+                0,
+                1,
+                &make_vs_probe_q(1, 7, 200_000, 0),
+            ),
+            HostStep::hdmi_wait_cond("w_yuy2_1440p50", is_restarted.clone(), 2_500_000),
+            HostStep::snapshot("v3_yuy2_1440p50"),
+            step_uvc_set(
+                "c_nv12_1440p60",
+                2,
+                0,
+                1,
+                &make_vs_probe_q(3, 7, 166_666, 0),
+            ),
+            HostStep::hdmi_wait_cond("w_nv12_1440p60", is_restarted.clone(), 2_500_000),
+            HostStep::snapshot("v3_nv12_1440p60"),
+            // 1600x1200p60_rgb -> 1600x1200p60 YUY2 (native UXGA, no 1080 clamp)
+            HostStep::hdmi_unplug(),
+            HostStep::hdmi_wait_cond("u3", is_unplugged, 1_500_000),
+            HostStep::hdmi_mode("1600x1200p60_rgb", false),
+            HostStep::hdmi_wait_cond("lock_uxga", is_locked, 3_000_000),
+            step_uvc_set("c_uxga_v3", 2, 0, 1, &make_vs_probe_q(1, 4, 166_666, 0)),
+            HostStep::hdmi_wait_cond("w_uxga_v3", is_restarted, 2_500_000),
+            HostStep::snapshot("v3_uxga"),
+        ];
+        let mut opts = ProfileOptions::v3(4);
+        opts.max_insns = Some(35_000_000);
+        let res = run_profile(&code, &flash, script, opts)?;
+
+        for tag in ["v3_rgb_1080p30", "v3_rgb_1080p60"] {
+            let x = &res.snapshot(tag)?.x[..];
+            assert_eq!(x[0x1F00], 0x02, "{tag}: expected 0x02 buffered RGB24");
+            assert_eq!(r16(x, 0xF614), 1920, "{tag}: sc1_out_w");
+            assert_eq!(r16(x, 0xF616), 1080, "{tag}: sc1_out_h");
+            assert_eq!(r16(x, 0xF597), 1440, "{tag}: stride");
+            assert_eq!(x[0xF5BE], 0xB4, "{tag}: F5BE");
+            assert_eq!(r24(x, 0xF584), 0x17BAFF, "{tag}: sw_e1_ov");
+        }
+
+        let x360 = &res.snapshot("v3_nv12_360")?.x[..];
+        let otg_vt = r16(x360, 0xF63A);
+        let ve = r16(x360, 0xF646);
+        assert!(
+            ve + 4 <= otg_vt,
+            "v3_nv12_360 OTG overflow: ve={ve} otg_vt={otg_vt}"
+        );
+
+        let xy1440 = &res.snapshot("v3_yuy2_1440p50")?.x[..];
+        assert_eq!(xy1440[0x1F00], 0x02, "v3_yuy2_1440p50 path");
+        assert_eq!(r16(xy1440, 0xF614), 2560, "v3_yuy2_1440p50 native w");
+        assert_eq!(r16(xy1440, 0xF616), 1440, "v3_yuy2_1440p50 native h");
+        assert_eq!(xy1440[0xF632], 0x82, "v3_yuy2_1440p50 sc2 h bypass");
+        assert_eq!(xy1440[0xF633], 0x82, "v3_yuy2_1440p50 sc2 v bypass");
+
+        let xnv1440 = &res.snapshot("v3_nv12_1440p60")?.x[..];
+        assert_eq!(xnv1440[0x1F00], 0x10, "v3_nv12_1440p60 path");
+        assert_eq!(r16(xnv1440, 0xF614), 1280, "v3_nv12_1440p60 half w");
+        assert_eq!(r16(xnv1440, 0xF616), 1440, "v3_nv12_1440p60 native h");
+
+        let xux = &res.snapshot("v3_uxga")?.x[..];
+        assert_eq!(r16(xux, 0xF614), 1600, "v3_uxga native w");
+        assert_eq!(r16(xux, 0xF616), 1200, "v3_uxga native h");
+    }
+
+    // 2) V2 (ms2131): native 1600x1200 UXGA with dynamic pitch (1600 >> 1 = 800).
+    {
+        let (code, flash, syms, _) = load_target("ms2131", false);
+        let sig_addr = sym(&syms, "_signal_present");
+        let rx_st_addr = sym(&syms, "_rx_state");
+        let vrun_addr = sym(&syms, "_video_running");
+        let vs_dirty_addr = sym(&syms, "_vs_dirty");
+        let is_locked = WaitCond::new(move |c, _| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4);
+        let is_restarted =
+            WaitCond::new(move |c, _| c.x[vrun_addr] == 1 && c.x[vs_dirty_addr] == 0);
+
+        let script = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::ep7_in(500_000),
+            HostStep::hdmi_mode("1600x1200p60_rgb", false),
+            HostStep::hdmi_wait_cond("lock_uxga_v2", is_locked, 3_000_000),
+            step_uvc_set("c_uxga_v2", 2, 0, 1, &make_vs_probe_q(1, 4, 166_666, 0)),
+            HostStep::hdmi_wait_cond("w_uxga_v2", is_restarted, 2_500_000),
+            HostStep::snapshot("v2_uxga"),
+        ];
+        let mut opts = ProfileOptions::v2(4);
+        opts.max_insns = Some(15_000_000);
+        let res = run_profile(&code, &flash, script, opts)?;
+        let x = &res.snapshot("v2_uxga")?.x[..];
+        assert_eq!(r16(x, 0xF606), 1600, "v2_uxga REG_OUT_WIDTH");
+        assert_eq!(r16(x, 0xF60E), 1200, "v2_uxga REG_OUT_HEIGHT");
+        assert_eq!(r16(x, 0xF597), 800, "v2_uxga dynamic pitch 1600>>1");
+    }
+    Ok(())
+}
+
+#[test]
+fn probe_critfix_5994hz_timing_and_s_uvc_stop_tx_preserve() -> Result<(), EmuError> {
+    let (code, flash, syms, _) = load_target("ms2131s", true);
+    let sig_addr = sym(&syms, "_signal_present");
+    let rx_st_addr = sym(&syms, "_rx_state");
+    let tx_act_addr = sym(&syms, "_tx_active");
+    let vrun_addr = sym(&syms, "_video_running");
+    let vs_dirty_addr = sym(&syms, "_vs_dirty");
+    let is_locked_tx = WaitCond::new(move |c, _| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[tx_act_addr] == 1
+    });
+    let is_restarted = WaitCond::new(move |c, _| {
+        c.x[vrun_addr] == 1 && c.x[vs_dirty_addr] == 0 && (c.x[0xFCB9] & 1) == 0
+    });
+    let is_stopped = WaitCond::new(move |c, _| c.x[vrun_addr] == 0);
+
+    let script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::sink_hpd(true, None),
+        HostStep::ep7_in(500_000),
+        HostStep::hdmi_mode("1080p5994_rgb", false),
+        HostStep::hdmi_wait_cond("lock_5994", is_locked_tx, 3_500_000),
+        // 59.94 Hz input -> 60.00 Hz YUY2: must use dual-buffer 0x01 (not single-buffer 0x02)
+        step_uvc_set("c_yuy2_60", 2, 0, 1, &make_vs_probe_q(1, 1, 166_666, 0)),
+        HostStep::hdmi_wait_cond("w_yuy2_60", is_restarted.clone(), 2_500_000),
+        HostStep::snapshot("yuy2_5994_to_60"),
+        // 59.94 Hz input -> 1440p60 MJPEG (0x40 scaled path): PLL3 must match 59.94 Hz within 200 ppm
+        step_uvc_set(
+            "c_mjpg_1440p60",
+            2,
+            0,
+            1,
+            &make_vs_probe_q(2, 7, 166_666, 0),
+        ),
+        HostStep::hdmi_wait_cond("w_mjpg_1440p60", is_restarted, 2_500_000),
+        HostStep::snapshot("mjpg_5994_0x40"),
+        // Stop UVC stream: REG_USB_RST_CTL[5] (0x20) and tx_active must remain set!
+        HostStep::control_in("vs_stop", [0x02, 0x01, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00]),
+        HostStep::hdmi_wait_cond("w_stopped", is_stopped, 1_500_000),
+        HostStep::snapshot("after_uvc_stop"),
+    ];
+    let mut opts = ProfileOptions::v3(4);
+    opts.max_insns = Some(25_000_000);
+    let res = run_profile(&code, &flash, script, opts)?;
+
+    let xy = &res.snapshot("yuy2_5994_to_60")?.x[..];
+    assert_eq!(
+        xy[0x1F00], 0x01,
+        "59.94 Hz -> 60 Hz YUY2 must select dual-buffer 0x01, got 0x{:02X}",
+        xy[0x1F00]
+    );
+
+    let xm = &res.snapshot("mjpg_5994_0x40")?.x[..];
+    assert_ne!(
+        xm[0x1F00] & 0x40,
+        0,
+        "1080p120 MJPEG expected 0x40 path, got 0x{:02X}",
+        xm[0x1F00]
+    );
+    let otg_ht = f64::from(r16(xm, 0xF638));
+    let otg_vt = f64::from(r16(xm, 0xF63A));
+    let want_hz = otg_ht * otg_vt * 59.94;
+    let got_hz = decode_s_pll3_hz(xm);
+    let ppm = ((got_hz - want_hz).abs() / want_hz) * 1_000_000.0;
+    assert!(
+        ppm < 200.0,
+        "0x40 MJPEG 59.94 Hz PLL3 error {ppm:.1} ppm >= 200 ppm (got={got_hz:.0}, want={want_hz:.0})"
+    );
+
+    let xstop = &res.snapshot("after_uvc_stop")?.x[..];
+    assert_eq!(xstop[tx_act_addr], 1, "tx_active cleared on UVC stop");
+    assert_eq!(
+        xstop[0xF00B] & 0x20,
+        0x20,
+        "REG_USB_RST_CTL[5] cleared on UVC stop (0xF00B=0x{:02X})",
+        xstop[0xF00B]
+    );
+    Ok(())
+}
+
+#[test]
+fn probe_critfix_tx_vic_audio_mute_hdcp_aksv_and_spi_fallback() -> Result<(), EmuError> {
+    // 1) HDMI TX AVI forwards VIC 93 (4K24) and VIC 64 (1080p100) intact on both V2 and V3.
+    let hdmi_sink_edid = load_edid_ref(Some(&repo_root().join("firmware")))?;
+    for (target, banked) in [("ms2131", false), ("ms2131s", true)] {
+        let (code, flash, syms, _) = load_target(target, banked);
+        let sig_addr = sym(&syms, "_signal_present");
+        let rx_st_addr = sym(&syms, "_rx_state");
+        let tx_act_addr = sym(&syms, "_tx_active");
+        let is_locked_tx = WaitCond::new(move |c, _| {
+            c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[tx_act_addr] == 1
+        });
+        for vic in [93u8, 64u8] {
+            let avi_word = (u32::from(vic) << 24) | 0x0008_A800u32;
+            let vic_updated = WaitCond::new(move |_, m| {
+                m.tx_last_if
+                    .get(&0x82)
+                    .is_some_and(|(_, _, pb)| pb.len() > 4 && pb[4] == vic)
+            });
+            let script = vec![
+                HostStep::control_in("dev", gd(1, 0, 18, 0)),
+                HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+                HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+                HostStep::sink_hpd(true, Some(hdmi_sink_edid.clone())),
+                HostStep::hdmi_mode("1080p60_rgb", false),
+                HostStep::hdmi_wait_cond("locked", is_locked_tx.clone(), 3_500_000),
+                HostStep::poke_xram_slice(0xE3A4, avi_word.to_le_bytes().to_vec()),
+                HostStep::poke_xram_slice(0xEF80, 0x0100_0000u32.to_le_bytes().to_vec()),
+                HostStep::hdmi_wait_cond("vic_tx", vic_updated, 2_000_000),
+                HostStep::snapshot("after_vic"),
+            ];
+            let mut opts = if banked {
+                ProfileOptions::v3(4)
+            } else {
+                ProfileOptions::v2(4)
+            };
+            opts.max_insns = Some(12_000_000);
+            let res = run_profile(&code, &flash, script, opts)?;
+            let avi_pb = &res.model.tx_last_if[&0x82].2[1..];
+            assert_eq!(
+                avi_pb[3], vic,
+                "{target}: AVI VIC {vic} corrupted to {}",
+                avi_pb[3]
+            );
+        }
+    }
+
+    // 2) ms2131s: MS_UAC_OUT does not defeat UAC capture mute, and Non-PCM/HBR mutes UAC.
+    {
+        let (code, flash, syms, _) = load_target("ms2131s", true);
+        let sig_addr = sym(&syms, "_signal_present");
+        let rx_st_addr = sym(&syms, "_rx_state");
+        let avm_addr = sym(&syms, "_av_muted");
+        let non_pcm_addr = sym(&syms, "_aud_non_pcm");
+        let is_unmuted = WaitCond::new(move |c, _| {
+            c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[avm_addr] == 0
+        });
+        let script = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::hdmi_mode("1080p60_rgb", false),
+            HostStep::hdmi_wait_cond("locked_unmuted", is_unmuted, 4_000_000),
+            HostStep::control_in("in_alt2", set_if_req(3, 2)),
+            HostStep::control_in("out_alt1", set_if_req(4, 1)),
+            HostStep::wait(300_000),
+            HostStep::snapshot("both_unmuted"),
+            // Mute UAC capture FU (entity 2, IF 2) while UAC OUT playback stays active
+            HostStep::control_out(
+                "cap_mute_on",
+                [0x21, 0x01, 0x00, 0x01, 0x02, 0x02, 0x01, 0x00],
+                vec![1],
+            ),
+            HostStep::wait(300_000),
+            HostStep::snapshot("cap_muted_out_active"),
+            // Unmute capture, then inject HBR packet bit (RX_PKT_AUD_STS = 0x20)
+            HostStep::control_out(
+                "cap_mute_off",
+                [0x21, 0x01, 0x00, 0x01, 0x02, 0x02, 0x01, 0x00],
+                vec![0],
+            ),
+            HostStep::wait(250_000),
+            HostStep::poke_xram_slice(0xE364, 0x0000_00A0u32.to_le_bytes().to_vec()),
+            HostStep::wait(300_000),
+            HostStep::snapshot("hbr_muted"),
+            // Clear HBR, inject AIF0 CT=2 (AC-3, 0x21)
+            HostStep::poke_xram_slice(0xE364, 0x0000_0080u32.to_le_bytes().to_vec()),
+            HostStep::poke_xram_slice(0xE3C8, 0x0000_0021u32.to_le_bytes().to_vec()),
+            HostStep::wait(300_000),
+            HostStep::snapshot("aif_nonpcm_muted"),
+            // Restore PCM (CT=1, 0x11)
+            HostStep::poke_xram_slice(0xE3C8, 0x0000_0011u32.to_le_bytes().to_vec()),
+            HostStep::wait(300_000),
+            HostStep::snapshot("pcm_restored"),
+        ];
+        let mut opts = ProfileOptions::v3(4);
+        opts.max_insns = Some(20_000_000);
+        let res = run_profile(&code, &flash, script, opts)?;
+
+        let x_both = &res.snapshot("both_unmuted")?.x[..];
+        assert_eq!(x_both[0xF0B0] & 0x04, 0x00, "capture should be unmuted");
+        assert_eq!(x_both[0xD09D], 0x00, "playback should be unmuted");
+
+        let x_cm = &res.snapshot("cap_muted_out_active")?.x[..];
+        assert_eq!(
+            x_cm[0xF0B0] & 0x04,
+            0x04,
+            "MS_UAC_OUT defeated UAC capture mute!"
+        );
+        assert_eq!(x_cm[0xD09D], 0x00, "playback should remain unmuted");
+
+        let x_hbr = &res.snapshot("hbr_muted")?.x[..];
+        assert_eq!(x_hbr[non_pcm_addr], 1, "HBR not detected");
+        assert_eq!(x_hbr[0xF0B0] & 0x04, 0x04, "HBR did not mute UAC");
+
+        let x_aif = &res.snapshot("aif_nonpcm_muted")?.x[..];
+        assert_eq!(x_aif[non_pcm_addr], 1, "AIF0 CT>1 not detected");
+        assert_eq!(x_aif[0xF0B0] & 0x04, 0x04, "AIF0 CT>1 did not mute UAC");
+
+        let x_pcm = &res.snapshot("pcm_restored")?.x[..];
+        assert_eq!(
+            x_pcm[non_pcm_addr], 0,
+            "PCM restore did not clear aud_non_pcm"
+        );
+        assert_eq!(x_pcm[0xF0B0] & 0x04, 0x00, "PCM restore did not unmute UAC");
+    }
+
+    // 3) ms2131s-hud: transient RX_IRQ_LINK_AKSV probe without RX_HDCP_STS[9] decays cleanly.
+    {
+        let (code, flash, syms, _) = load_target("ms2131s-hud", true);
+        let sig_addr = sym(&syms, "_signal_present");
+        let rx_st_addr = sym(&syms, "_rx_state");
+        let hdcp_addr = sym(&syms, "_rx_hdcp_status");
+        let hud_act_addr = sym(&syms, "_hud_active");
+        let is_locked = WaitCond::new(move |c, _| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4);
+        let aksv_seen = WaitCond::new(move |c, _| (c.x[hdcp_addr] & 0x01) != 0);
+        let aksv_cleared = WaitCond::new(move |c, _| c.x[hdcp_addr] == 0 && c.x[hud_act_addr] == 0);
+        let script = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::hdmi_mode("1080p60_rgb", false),
+            HostStep::hdmi_wait_cond("locked", is_locked, 3_500_000),
+            // Inject AKSV IRQ bit 25 with RX_HDCP_STS[9] == 0 (probe failed, clear video)
+            HostStep::poke_xram_slice(0xE0FC, 0u32.to_le_bytes().to_vec()),
+            HostStep::poke_xram_slice(0xEFE0, (1u32 << 25).to_le_bytes().to_vec()),
+            HostStep::hdmi_wait_cond("aksv_seen", aksv_seen, 1_500_000),
+            HostStep::hdmi_wait_cond("aksv_decayed", aksv_cleared, 10_000_000),
+            HostStep::snapshot("after_aksv_decay"),
+        ];
+        let mut opts = ProfileOptions::v3(4);
+        opts.max_insns = Some(20_000_000);
+        let res = run_profile(&code, &flash, script, opts)?;
+        let x = &res.snapshot("after_aksv_decay")?.x[..];
+        assert_eq!(x[hdcp_addr], 0, "rx_hdcp_status stayed wedged");
+        assert_eq!(x[hud_act_addr], 0, "HUD stayed wedged after AKSV decay");
+    }
+
+    // 4) ms2131s: spi_erase_sector_cur refuses 64K fallback over OSD/NVS (0x018000) and
+    //    preserves spi_alo.
+    {
+        let (code, mut flash, syms, _) = load_target("ms2131s", true);
+        if flash.len() < 0x02_0000 {
+            flash.resize(0x02_0000, 0xFF);
+        }
+        // Mark OSD slot 0 sentinel at 0x01A000..0x01A010 so any accidental 64K wipe is caught.
+        let osd_sentinel = [0x5Au8; 16];
+        flash[0x01_A000..0x01_A010].copy_from_slice(&osd_sentinel);
+        let spi_alo_addr = sym(&syms, "_spi_alo");
+        let (fc_s, fc_d) = hid_set(0x0301, 5, &[1, 0xFC, 0x01, 0, 0, 0, 0, 0, 0]);
+        let (fb_s, fb_d) = hid_set(0x0301, 0, &[1, 0xFB, 0x01, 0x80, 0x00, 0, 0, 0, 0]);
+        let script = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_out("fc_enter", fc_s, fc_d),
+            HostStep::wait_reenum(2),
+            HostStep::control_in("dev_r", gd(1, 0, 18, 0)),
+            HostStep::control_in(
+                "set_addr_r",
+                [0x00, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00],
+            ),
+            HostStep::control_in(
+                "set_cfg_r",
+                [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+            ),
+            HostStep::disable_erase(vec![0x20]),
+            HostStep::control_out("fb_osd_nvs", fb_s, fb_d),
+            HostStep::wait(100_000),
+            HostStep::snapshot("after_fb"),
+        ];
+        let mut opts = ProfileOptions::v3(4);
+        opts.cfg.writable_flash = true;
+        opts.cfg.reenum_flag_addr = Some(0x3F02);
+        opts.x3f02_canary = false;
+        opts.check_forbidden_spi = false;
+        opts.check_pin_mux = false;
+        opts.max_insns = Some(30_000_000);
+        let res = run_profile(&code, &flash, script, opts)?;
+        let x = &res.snapshot("after_fb")?.x[..];
+        assert_eq!(
+            r16(x, spi_alo_addr),
+            0x8000,
+            "spi_erase_sector_cur clobbered spi_alo (got 0x{:04X})",
+            r16(x, spi_alo_addr)
+        );
+        assert_eq!(
+            &res.model.flash[0x01_A000..0x01_A010],
+            &osd_sentinel,
+            "spi_erase_sector_cur wiped OSD/NVS via 64K fallback!"
+        );
+        assert!(
+            !res.model
+                .spi_ops
+                .iter()
+                .any(|&(op, _)| op == 0x52 || op == 0xD8),
+            "unexpected 32K/64K erase emitted for protected 0x018000 sector"
+        );
+    }
+
     Ok(())
 }
