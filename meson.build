@@ -540,7 +540,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'osd':           ['osd'],
     'hud':           ['hud', 'hdmi_tx'],
     'scaler_v3':     ['osd', 'hud', 'xu'],
-    'video_v3':      ['osd', 'hud', 'xu'],
+    'video_v3':      ['hdmi_tx', 'osd', 'hud', 'xu'],
     'testgen':       ['osd', 'hud', 'xu'],
     'testgen_isr':   ['xu', 'uac_6ch', 'uac_6ch_24bit'],
     'hdmi_tx':       ['hdmi_tx', 'cpu_mhz'],
