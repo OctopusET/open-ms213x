@@ -156,6 +156,8 @@ def build_edid_bytes(spec: dict[str, Any], uac_6ch: bool) -> bytes:
     blk1 = bytearray((0x02, cta["revision"], dtd_ofs, cta["flags"]))
     blk1 += dbc
     blk1 += _build_dtd(cta["dtd_1440p60"])
+    if "dtd_1440p30" in cta:
+        blk1 += _build_dtd(cta["dtd_1440p30"])
     if len(blk1) > 127:
         raise ValueError(f"CTA-861 block overflow: {len(blk1)} > 127")
     blk1 += bytes(127 - len(blk1))

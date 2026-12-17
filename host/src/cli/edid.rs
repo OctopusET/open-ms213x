@@ -206,11 +206,11 @@ mod tests {
     }
 
     #[test]
-    fn edid_presets_json_and_human_table_list_all_five() {
+    fn edid_presets_json_and_human_table_list_all_six() {
         let json_text = format_presets_json().unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap();
         let arr = parsed.as_array().expect("JSON array");
-        assert_eq!(arr.len(), 5);
+        assert_eq!(arr.len(), 6);
 
         let names: Vec<&str> = arr
             .iter()
@@ -222,6 +222,7 @@ mod tests {
                 "1080p60-2ch",
                 "1080p60-5.1",
                 "1440p60-2ch",
+                "1440p30-2ch",
                 "4k30-2ch",
                 "fosdem-1080p60",
             ]

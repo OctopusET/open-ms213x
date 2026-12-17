@@ -2336,7 +2336,8 @@ function assertEdidDecodeCheck(edidBytes, label) {
 }
 
 test('edid builder: presets, patchEdidMonitorName, buildCustomEdid, and edid-decode --check', async () => {
-  assert.equal(EDID_PRESETS.length, 5);
+  assert.equal(EDID_PRESETS.length, 6);
+  assert.equal(findEdidPreset('1440p30-2ch').name, '1440p30-2ch');
   assert.equal(findEdidPreset('1080p60-6ch').name, '1080p60-5.1');
   assert.equal(findEdidPreset('FOSDEM-1080P60').name, 'fosdem-1080p60');
   assert.equal(findEdidPreset('unknown-preset'), null);
@@ -2448,6 +2449,16 @@ test('edid builder: presets, patchEdidMonitorName, buildCustomEdid, and edid-dec
       expect: { w: 1920, h: 1080, ch: 2, ycbcr: false },
     },
     {
+      label: '1440p30 + 720x400@70 KVM 2ch YCbCr',
+      opts: { monitorName: 'QHD30 KVM', preferredMode: '2560x1440@30', modes: ['2560x1440@30', '720x400@70'], audioChannels: 2, ycbcr: true },
+      expect: { w: 2560, h: 1440, ch: 2, ycbcr: true, vga70: true },
+    },
+    {
+      label: '1440p30 + 1080p60 + 720x400@70 2ch RGB-only',
+      opts: { monitorName: 'QHD30+FHD', preferredMode: '2560x1440@30', modes: ['2560x1440@30', '1920x1080@60', '720x400@70'], audioChannels: 2, ycbcr: false },
+      expect: { w: 2560, h: 1440, ch: 2, ycbcr: false, vga70: true },
+    },
+    {
       label: '720p60 + 480p60 6ch RGB-only max-13-name',
       opts: { monitorName: '1234567890123', preferredMode: '1280x720@60', modes: ['1280x720@60', '720x480@60'], audioChannels: 6, ycbcr: false },
       expect: { w: 1280, h: 720, ch: 6, ycbcr: false },
@@ -2470,6 +2481,9 @@ test('edid builder: presets, patchEdidMonitorName, buildCustomEdid, and edid-dec
     assert.equal(sum.cta861.audioDescriptors[0].maxChannels, tc.expect.ch, tc.label);
     assert.equal(sum.cta861.ycbcr444, tc.expect.ycbcr, tc.label);
     assert.equal(sum.cta861.ycbcr422, tc.expect.ycbcr, tc.label);
+    if (tc.expect.vga70) {
+      assert.equal(built[35] & 0x80, 0x80, `${tc.label}: missing 720x400@70 established timing bit`);
+    }
     assertEdidDecodeCheck(built, tc.label);
   }
 

@@ -830,9 +830,10 @@ fn cli_edid_presets_patch_preset_and_status_watch_bounds() {
     let presets_json: serde_json::Value =
         serde_json::from_slice(&presets_out.stdout).expect("valid JSON");
     let arr = presets_json.as_array().expect("JSON array");
-    assert_eq!(arr.len(), 5);
-    assert_eq!(arr[4]["name"], "fosdem-1080p60");
-    assert_eq!(arr[4]["size_bytes"], 256);
+    assert_eq!(arr.len(), 6);
+    assert_eq!(arr[3]["name"], "1440p30-2ch");
+    assert_eq!(arr[5]["name"], "fosdem-1080p60");
+    assert_eq!(arr[5]["size_bytes"], 256);
 
     let bad_preset = Command::new(bin_path())
         .args(["edid", "write", "--preset", "bogus"])

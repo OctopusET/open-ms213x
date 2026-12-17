@@ -1080,6 +1080,7 @@ struct EdidCtaSpec {
     hdmi14_vsdb: Vec<u8>,
     extra_data_blocks: Vec<Vec<u8>>,
     dtd_1440p60: EdidDtdSpec,
+    dtd_1440p30: Option<EdidDtdSpec>,
 }
 
 fn push_dtd(out: &mut Vec<u8>, d: &EdidDtdSpec) {
@@ -1216,6 +1217,9 @@ pub fn load_edid_ref(fw_dir: Option<&Path>) -> Result<Vec<u8>, EmuError> {
     blk1.extend_from_slice(&[0x02, cta.revision, (4 + dbc.len()) as u8, cta.flags]);
     blk1.extend_from_slice(&dbc);
     push_dtd(&mut blk1, &cta.dtd_1440p60);
+    if let Some(ref d30) = cta.dtd_1440p30 {
+        push_dtd(&mut blk1, d30);
+    }
     blk1.resize(127, 0x00);
     blk1.push(edid_checksum(&blk1));
 
