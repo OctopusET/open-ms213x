@@ -197,6 +197,7 @@ ms213xtool doctor
 # Device info + safe live telemetry (reads 64 B 0x1F20..0x1F5F mirror on open FW, static info on stock/recovery)
 ms213xtool status
 ms213xtool status -w 100 --json
+ms213xtool status --changes --json
 
 # Full MMIO dump (refused during active capture unless --force, warns if -w < 200 ms on stock)
 ms213xtool status --full

@@ -36,10 +36,11 @@ Shows chip/firmware/USB/capabilities info on open, stock, and 345f:0001 recovery
 Includes lightweight live telemetry on open firmware. Pass --full for raw hardware registers.
 
 Examples:
-  ms213xtool status              One-shot device info and live telemetry
-  ms213xtool status -w           Refresh every 100 ms
-  ms213xtool status -w 250       Refresh every 250 ms
-  ms213xtool status --full       Full low-level register dump (when not capturing)";
+  ms213xtool status                    One-shot device info and live telemetry
+  ms213xtool status -w                 Refresh every 100 ms
+  ms213xtool status -w 250             Refresh every 250 ms
+  ms213xtool status --changes --json   Stream one NDJSON line per state change
+  ms213xtool status --full             Full low-level register dump (when not capturing)";
 
 const FLASH_AFTER_HELP: &str = "\
 Examples:
@@ -350,6 +351,10 @@ pub enum Command {
             value_parser = parse_watch_ms_arg
         )]
         watch: Option<u64>,
+
+        /// Poll and output only on initial sample and when status changes (implies --watch 100).
+        #[arg(long)]
+        changes: bool,
 
         /// Read all low-level HDMI, audio, scaler, PLL, MJPEG, TX, and OSD registers (refused while capturing unless --force).
         #[arg(long)]
@@ -1060,9 +1065,11 @@ fn run(cli: Cli) -> Result<u8, CliError> {
         Command::Status {
             device,
             watch,
+            changes,
             full,
             force,
-        } => cli::status::run(&device.to_selector(), watch, full, force, cli.json).map(|()| 0),
+        } => cli::status::run(&device.to_selector(), watch, changes, full, force, cli.json)
+            .map(|()| 0),
         Command::Doctor { device } => cli::doctor::run(&device.to_selector(), cli.json),
         Command::Flash { device, action } => match action {
             FlashCommand::Dump {
@@ -1757,6 +1764,34 @@ mod tests {
             def.command,
             Command::Status {
                 watch: None,
+                changes: false,
+                full: false,
+                force: false,
+                ..
+            }
+        ));
+
+        let changes_json =
+            Cli::try_parse_from(["ms213xtool", "status", "--changes", "--json"]).unwrap();
+        assert!(changes_json.json);
+        assert!(matches!(
+            changes_json.command,
+            Command::Status {
+                watch: None,
+                changes: true,
+                full: false,
+                force: false,
+                ..
+            }
+        ));
+
+        let changes_watch =
+            Cli::try_parse_from(["ms213xtool", "status", "-w", "250", "--changes"]).unwrap();
+        assert!(matches!(
+            changes_watch.command,
+            Command::Status {
+                watch: Some(250),
+                changes: true,
                 full: false,
                 force: false,
                 ..

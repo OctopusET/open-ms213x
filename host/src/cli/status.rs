@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use std::io::{self, Write};
 use std::thread;
 use std::time::Duration;
 
@@ -243,14 +244,79 @@ fn print_human_status(rep: &StatusReport, include_info: bool) {
     }
 }
 
+fn strip_volatile_json_fields(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::Object(map) => {
+            for key in [
+                "seq",
+                "vsync_cnt",
+                "vsync_fps_last",
+                "acr_cts",
+                "frame_bytes_v2",
+                "raw_xdata",
+            ] {
+                map.remove(key);
+            }
+            for v in map.values_mut() {
+                strip_volatile_json_fields(v);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for v in items {
+                strip_volatile_json_fields(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn status_change_key(rep: &StatusReport) -> Result<String, CliError> {
+    let mut norm = rep.clone();
+    if let Some(ref mut snap) = norm.telemetry {
+        snap.mirror.seq = 0;
+        snap.mirror.vsync_cnt = 0;
+        snap.mirror.vsync_fps_last = 0;
+        if let Some(ref mut ext) = snap.ext {
+            ext.acr_cts = 0;
+            if !snap.mirror.signal_present {
+                ext.tmds_clk_10k = 0;
+            }
+        }
+    }
+    if norm.live.is_some() {
+        let mut val = serde_json::to_value(&norm)
+            .map_err(|e| CliError::operational(format!("JSON serialization failed: {e}")))?;
+        strip_volatile_json_fields(&mut val);
+        return serde_json::to_string(&val)
+            .map_err(|e| CliError::operational(format!("JSON serialization failed: {e}")));
+    }
+    serde_json::to_string(&norm)
+        .map_err(|e| CliError::operational(format!("JSON serialization failed: {e}")))
+}
+
+fn write_line_flushed(line: &str) -> Result<bool, CliError> {
+    let mut out = io::stdout().lock();
+    match writeln!(out, "{line}").and_then(|()| out.flush()) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(CliError::operational(format!("stdout write failed: {e}"))),
+    }
+}
+
 pub fn run(
     selector: &DeviceSelector,
     watch_ms: Option<u64>,
+    changes_only: bool,
     full: bool,
     force: bool,
     json: bool,
 ) -> Result<(), CliError> {
-    validate_watch_interval(watch_ms)?;
+    let effective_watch_ms = match (watch_ms, changes_only) {
+        (Some(ms), _) => Some(ms),
+        (None, true) => Some(WATCH_DEFAULT_MS),
+        (None, false) => None,
+    };
+    validate_watch_interval(effective_watch_ms)?;
 
     let transport = UnifiedTransport::open(selector)?;
     let mut dev = Device::probe(transport)?;
@@ -258,32 +324,49 @@ pub fn run(
     let recovery = is_recovery_mode(dev.info());
     let is_stock_fw = dev.info().open_cfg.is_none();
 
-    if !recovery && let Some(msg) = watch_interval_warning(watch_ms, is_stock_fw) {
+    if !recovery && let Some(msg) = watch_interval_warning(effective_watch_ms, is_stock_fw) {
         eprintln!("warning: {msg}");
     }
 
     let mut first = true;
+    let mut last_key: Option<String> = None;
     loop {
-        let rep = collect_status_once(&mut dev, full, force, watch_ms.is_some())?;
+        let rep = collect_status_once(&mut dev, full, force, effective_watch_ms.is_some())?;
         let has_live = rep.telemetry.is_some() || rep.live.is_some();
 
-        if json {
-            let formatted = format_status_json(&rep, watch_ms.is_some())?;
-            println!("{formatted}");
+        let should_emit = if changes_only {
+            let key = status_change_key(&rep)?;
+            let changed = last_key.as_deref() != Some(key.as_str());
+            if changed {
+                last_key = Some(key);
+            }
+            changed
         } else {
-            print_human_status(&rep, first);
+            true
+        };
+
+        if should_emit {
+            if !first && !json && !write_line_flushed("---")? {
+                break;
+            }
+            if json {
+                let formatted = format_status_json(&rep, effective_watch_ms.is_some())?;
+                if !write_line_flushed(&formatted)? {
+                    break;
+                }
+            } else {
+                print_human_status(&rep, first);
+                let _ = io::stdout().flush();
+            }
+            first = false;
         }
 
-        let Some(ms) = watch_ms else {
+        let Some(ms) = effective_watch_ms else {
             break;
         };
         if !has_live {
             break;
         }
-        if !json {
-            println!("---");
-        }
-        first = false;
         thread::sleep(Duration::from_millis(ms));
     }
 
@@ -485,5 +568,55 @@ mod tests {
         let v1_full = collect_status_once(&mut v1_dev, true, false, false).unwrap();
         assert_eq!(v1_full.mode, "stock");
         assert!(v1_full.live.is_none());
+    }
+
+    #[test]
+    fn status_change_key_ignores_volatile_counters_and_detects_real_changes() {
+        let mut tr = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(MockOpenCfg::new(
+            TARGET_MS2131S,
+            CAP_HDMI_TX | CAP_S_SERIES,
+            0,
+            6,
+            &MscfBody::default(),
+        ));
+        let mut raw_tm = [0u8; XRAM_TELEMETRY_LEN];
+        raw_tm[0..2].copy_from_slice(&TELEMETRY_MAGIC);
+        raw_tm[2] = TELEMETRY_VER;
+        raw_tm[3] = 1; // seq
+        raw_tm[4] = 0x0B; // signal_present | hdmi_flag | video_running
+        raw_tm[6..8].copy_from_slice(&1920u16.to_le_bytes());
+        raw_tm[8..10].copy_from_slice(&1080u16.to_le_bytes());
+        raw_tm[27] = 60; // vsync_fps_last
+        raw_tm[28..32].copy_from_slice(&100u32.to_le_bytes()); // vsync_cnt
+        let base = XRAM_TELEMETRY_BASE as usize;
+        tr.xdata_mut()[base..base + XRAM_TELEMETRY_LEN].copy_from_slice(&raw_tm);
+        let mut dev = Device::probe(tr).unwrap();
+
+        let rep1 = collect_status_once(&mut dev, false, false, true).unwrap();
+        let k1 = status_change_key(&rep1).unwrap();
+
+        // Advance volatile counters (seq, vsync_cnt, vsync_fps_last) -> same key
+        let mut rep2 = rep1.clone();
+        if let Some(ref mut tm) = rep2.telemetry {
+            tm.mirror.seq = 99;
+            tm.mirror.vsync_cnt = 50_000;
+            tm.mirror.vsync_fps_last = 59;
+        }
+        assert_eq!(status_change_key(&rep2).unwrap(), k1);
+
+        // Real signal resolution change -> different key
+        let mut rep3 = rep2.clone();
+        if let Some(ref mut tm) = rep3.telemetry {
+            tm.mirror.in_hactive = 1280;
+            tm.mirror.in_vactive = 720;
+        }
+        assert_ne!(status_change_key(&rep3).unwrap(), k1);
+
+        // Signal loss -> different key
+        let mut rep4 = rep2.clone();
+        if let Some(ref mut tm) = rep4.telemetry {
+            tm.mirror.signal_present = false;
+        }
+        assert_ne!(status_change_key(&rep4).unwrap(), k1);
     }
 }
