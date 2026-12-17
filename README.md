@@ -1,5 +1,8 @@
 # libre213x
 
+[![CI](https://github.com/libre213x/libre213x/actions/workflows/ci.yml/badge.svg)](https://github.com/libre213x/libre213x/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/libre213x/libre213x)](https://github.com/libre213x/libre213x/releases)
+
 Open-source firmware and CLI (`ms213xtool`) for MacroSilicon MS213x HDMI capture cards (MS2130, MS2131, MS2130S, MS2131S).
 
 Browser flasher, config, and patcher: https://libre213x.org
