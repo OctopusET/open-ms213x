@@ -9,14 +9,13 @@ Independent project unaffiliated with MacroSilicon (USB VID `0x345F` kept for co
 
 ## vs Stock Firmware
 
-- **Bit-exact 1080p60 RGB24** on S-series via zero-framebuffer bypass (stock distorts color, adds ringing, and caps 30 fps RGB24 internally at 720p).
-- **Neutral YUY2, NV12, and MJPEG** with sharpness off by default and working UVC brightness, contrast, hue, and saturation controls.
-- **Configurable no-signal handling**: color bars, black frame, hold last stream, custom flash OSD splash, or diagnostic HUD.
-- **Audio routing and 5.1**: live CJC8988 mixer (HDMI, mic, mix), UAC audio output on MS2131S, plus optional 5.1 surround (`ms2131s-6ch`) and SPDIF output.
-- **EDID passthrough and presets**: automatic 340 MHz sink EDID filtering on loop-out boards, built-in KVM/BIOS (`720x400@70`) and 1440p30 modes, and live or offline EDID overrides.
-- **Live USB control and safe flashing**: change settings without reflashing, save to flash on demand, and reflash without unplugging using verified backups and sector-only writes.
+- Bit-exact 1080p60 RGB24 on S-series via zero-framebuffer bypass (stock distorts color, adds ringing, and caps 30 fps RGB24 at 720p).
+- Neutral YUY2, NV12, and MJPEG with sharpness off by default.
+- Configurable no-signal mode (color bars, black, hold stream, OSD splash, or HUD).
+- Live USB controls for config, EDID, audio mixer, and splash with optional flash save, plus 5.1 surround and UAC output on MS2131S.
+- Reflash without unplugging, verified backup check before erase, and sector-only writes.
 
-1920x1080p60 Full-Range RGB input on MS2131S (4x nearest-neighbor crops, YUY2 decoded as Full-Range BT.709):
+1920x1080p60 Full-Range RGB input on MS2131S (4x nearest-neighbor crops, YUY2 decoded as Full-Range BT.709). Color bars show reference on top and capture on bottom:
 
 <table>
 <thead>
@@ -31,7 +30,7 @@ Independent project unaffiliated with MacroSilicon (USB VID `0x345F` kept for co
 </thead>
 <tbody>
 <tr>
-<td align="left" valign="top"><b>Color bars</b><br><sub>top: ref<br>bot: cap</sub></td>
+<td align="left" valign="top"><b>Color bars</b><br><sub>ref / cap</sub></td>
 <td align="center" valign="top"><img src="docs/img/bars_ref.png" width="124" alt="HDMI Ref color bars"><br><sub>dE76 0.00</sub></td>
 <td align="center" valign="top"><img src="docs/img/bars_stock_rgb.png" width="124" alt="Stock RGB24 color bars"><br><sub>dE76 3.32</sub></td>
 <td align="center" valign="top"><img src="docs/img/bars_libre_rgb.png" width="124" alt="libre213x RGB24 color bars"><br><sub>dE76 0.00</sub></td>
@@ -102,7 +101,7 @@ Built images are written to `build/artifacts/`. See [firmware/README.md](firmwar
 
 ## Usage
 
-For flashing, live configuration, and offline image patching without installing the CLI, use the web tools at https://libre213x.org (Chromium-based browsers).
+Flashing, live config, and offline patching are also available in any [supported browser](https://developer.mozilla.org/en-US/docs/Web/API/WebHID_API) at https://libre213x.org.
 
 For the `ms213xtool` CLI on Linux, install the udev rules for non-root access:
 
