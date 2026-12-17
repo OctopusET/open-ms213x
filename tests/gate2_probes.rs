@@ -867,3 +867,107 @@ fn probe_4k60_mjpg_paths_aud_xnr_pending_and_cold_recommit() -> Result<(), EmuEr
     }
     Ok(())
 }
+
+#[test]
+fn probe_hdmi_tx_drm_forwarding_ms2131_and_ms2131s() -> Result<(), EmuError> {
+    fn build_drm_raw(pb: &[u8; 26]) -> [u8; 32] {
+        let mut raw = [0u8; 32];
+        raw[0] = 0x01; // version
+        raw[1] = 0x1A; // len = 26
+        let mut sum: u8 = 0x87u8.wrapping_add(0x01).wrapping_add(0x1A);
+        for &b in pb {
+            sum = sum.wrapping_add(b);
+        }
+        raw[4] = 0u8.wrapping_sub(sum);
+        raw[5..31].copy_from_slice(pb);
+        raw
+    }
+
+    let mut pq_pb = [0u8; 26];
+    pq_pb[0] = 0x02; // EOTF = SMPTE ST2084 PQ/HDR10
+    pq_pb[1] = 0x00; // Static Metadata Type 1
+    pq_pb[22] = 0xE8; // MaxCLL = 1000 cd/m2 (LE16 0x03E8)
+    pq_pb[23] = 0x03;
+    pq_pb[24] = 0x90; // MaxFALL = 400 cd/m2 (LE16 0x0190)
+    pq_pb[25] = 0x01;
+    let pq_raw = build_drm_raw(&pq_pb);
+
+    let mut hlg_pb = [0u8; 26];
+    hlg_pb[0] = 0x03; // EOTF = HLG
+    let hlg_raw = build_drm_raw(&hlg_pb);
+
+    for (target, banked) in [("ms2131s", true), ("ms2131", false)] {
+        let (code, flash, syms, _) = load_target(target, banked);
+        let sig_addr = sym(&syms, "_signal_present");
+        let rx_st_addr = sym(&syms, "_rx_state");
+        let tx_act_addr = sym(&syms, "_tx_active");
+        let hdr_val_addr = sym(&syms, "_rx_hdr_valid");
+        let is_tx_locked = WaitCond::new(move |c, _| {
+            c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[tx_act_addr] == 1
+        });
+        let hdr_on = WaitCond::new(move |c, _| c.x[hdr_val_addr] == 1 && (c.x[0xFB0E] & 0x04) != 0);
+        let hdr_off = WaitCond::new(move |c, _| c.x[hdr_val_addr] == 0 && (c.x[0xFB0E] & 0x04) == 0);
+
+        let mut opts = if banked {
+            ProfileOptions::v3(4)
+        } else {
+            ProfileOptions::v2(4)
+        };
+        opts.max_insns = Some(25_000_000);
+
+        let script = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::sink_hpd(true, None),
+            HostStep::hdmi_mode("1080p60_rgb", false),
+            HostStep::hdmi_wait_cond("locked", is_tx_locked, 4_000_000),
+            HostStep::snapshot("sdr_init"),
+            // 1) Inject PQ/HDR10 DRM InfoFrame -> TX must emit 0x87 and set 0xFB0E[2]
+            HostStep::hdmi_drm(pq_raw, 1 << 30),
+            HostStep::hdmi_wait_cond("pq_on", hdr_on, 2_000_000),
+            HostStep::snapshot("pq_active"),
+            // 2) Live update to HLG DRM InfoFrame -> TX must re-emit updated 0x87
+            HostStep::hdmi_drm(hlg_raw, 1 << 30),
+            HostStep::wait(200_000),
+            HostStep::snapshot("hlg_active"),
+            // 3) No further DRM frames -> 500 ms expiry must clear rx_hdr_valid and 0xFB0E[2]
+            HostStep::hdmi_wait_cond("hdr_expired", hdr_off, 10_000_000),
+            HostStep::snapshot("sdr_expired"),
+        ];
+
+        let res = run_profile(&code, &flash, script, opts)?;
+        let m = &res.model;
+
+        let x_sdr = &res.snapshot("sdr_init")?.x[..];
+        assert_eq!(x_sdr[0xFB0E] & 0x64, 0x60, "{target}: SDR FB0E mismatch");
+
+        let x_pq = &res.snapshot("pq_active")?.x[..];
+        assert_eq!(x_pq[0xFB0E] & 0x64, 0x64, "{target}: PQ FB0E[2] not set");
+
+        let x_hlg = &res.snapshot("hlg_active")?.x[..];
+        assert_eq!(x_hlg[0xFB0E] & 0x64, 0x64, "{target}: HLG FB0E[2] not set");
+
+        let x_exp = &res.snapshot("sdr_expired")?.x[..];
+        assert_eq!(x_exp[0xFB0E] & 0x64, 0x60, "{target}: expired FB0E[2] not cleared");
+
+        let drm_ifs: Vec<_> = m
+            .tx_infoframes
+            .iter()
+            .filter(|(t, _, _, _)| *t == 0x87)
+            .collect();
+        assert_eq!(drm_ifs.len(), 2, "{target}: expected 2 TX DRM packets (PQ + HLG), got {}", drm_ifs.len());
+        assert_eq!(drm_ifs[0].1, 0x01);
+        assert_eq!(drm_ifs[0].2, 0x1A);
+        assert_eq!(&drm_ifs[0].3[1..27], &pq_pb[..], "{target}: PQ DRM payload mismatch");
+        assert_eq!(drm_ifs[1].1, 0x01);
+        assert_eq!(drm_ifs[1].2, 0x1A);
+        assert_eq!(&drm_ifs[1].3[1..27], &hlg_pb[..], "{target}: HLG DRM payload mismatch");
+
+        println!(
+            "PROBE6 {target}: DRM TX forwarding PQ(0xFB0E=0x{:02X}) -> HLG -> 500ms expire(0xFB0E=0x{:02X}) OK",
+            x_pq[0xFB0E], x_exp[0xFB0E]
+        );
+    }
+    Ok(())
+}
