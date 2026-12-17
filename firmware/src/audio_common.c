@@ -28,6 +28,7 @@ __xdata uint32_t cur_audio_rate_hz;
 __xdata uint32_t aud_acr_cts;
 __xdata uint32_t aud_acr_n;
 __xdata uint8_t aud_acr_valid;
+__xdata uint8_t aud_non_pcm;
 #if MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX
 void audio_mute_update(void)
 {
@@ -78,14 +79,13 @@ const __code struct audio_rate_entry audio_rate_tbl[AUDIO_RATE_COUNT] = {
 void audio_mute_update(void)
 {
     uint8_t muted = OVERLAY_OR_ACTIVE(host_aud_mute != 0U || alt_aud == 0U
-                                      || av_muted != 0U || dwc.dev_asleep != 0U) ? 1U : 0U;
+                                      || av_muted != 0U || aud_non_pcm != 0U
+                                      || dwc.dev_asleep != 0U) ? 1U : 0U;
 #if MS_IS_S_SERIES && MS_UAC_OUT
     uint8_t out_muted = (host_aud_out_mute != 0U || dwc.dev_asleep != 0U) ? 1U : 0U;
 
-    /* Keep AUD_CTRL unmuted while UAC OUT playback is active, and drive 0xD09D
-     * (UAC_MUTE inside the 0xD090..0xD0AC ASP/OUT block) solely from UAC OUT mute. */
-    if (alt_aud_out != 0U && out_muted == 0U)
-        muted = 0U;
+    /* Keep REG_AUD_CTRL[2] driven by UAC capture mute state (never defeated by
+     * alt_aud_out), and drive 0xD09D (UAC_MUTE) solely from UAC OUT playback mute. */
     if (muted != 0U)
         XBYTE[REG_AUD_CTRL] |= 0x04U;
     else
@@ -287,6 +287,7 @@ void audio_init(void)
     audio_clk_div_config(AUDIO_RATE_FALLBACK, 1U);
     iec958_fs_code = IEC958_FS_48000;
     cur_audio_rate_hz = 48000UL;
+    aud_non_pcm = 0U;
     audio_watchdog_reset();
     audio_mute_update();
 #if !MS_IS_S_SERIES && MS_SPDIF_CAPABLE

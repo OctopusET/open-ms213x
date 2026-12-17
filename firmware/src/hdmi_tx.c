@@ -127,13 +127,8 @@ static void tx_send_avi(uint8_t tx_cs, uint8_t clamped) MS_SAMEBANK
         vic |= (uint8_t)(rx_info.aspect_ratio << 4);
     tx_if_buf[1] = vic;
 
-    vic = rx_info.vic;
-    if (vic == 64U)
-        vic = 1U;
-    else if (vic == 79U)
-        vic = 4U;
-    else if (vic > 64U)
-        vic = 0U;
+    vic = (rx_info.video_format == 1U && rx_info.hdmi_vic >= 1U && rx_info.hdmi_vic <= 4U)
+        ? 0U : (rx_info.vic & 0x7FU);
     tx_if_buf[3] = vic;
     tx_if_buf[4] = rx_info.clk_rpt & 0x0FU;
 
@@ -385,9 +380,11 @@ void hdmi_tx_apply(void)
     else
         XBYTE[REG_TX_DVI_MODE] |= 0x01U;
 
-    XBYTE[REG_TX_VID_FMT] = (uint8_t)((tx_cs << 6)
+    XBYTE[REG_TX_VID_FMT] = (tx_hdmi != 0U)
+                          ? (uint8_t)((tx_cs << 6)
                                       | ((rx_info.color_depth != 0U) ? 0x04U : 0x00U)
-                                      | (rx_info.color_depth & 0x03U));
+                                      | (rx_info.color_depth & 0x03U))
+                          : (uint8_t)(tx_cs << 6);
 
     XBYTE[REG_TX_AUD_CLK] &= (uint8_t)~0x03U;
     XBYTE[REG_TX_AUD_CFG] &= (uint8_t)~0x01U;

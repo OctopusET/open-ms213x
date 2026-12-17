@@ -33,6 +33,7 @@ extern __xdata uint32_t cur_audio_rate_hz;
 extern __xdata uint32_t aud_acr_cts;
 extern __xdata uint32_t aud_acr_n;
 extern __xdata uint8_t aud_acr_valid;
+extern __xdata uint8_t aud_non_pcm;
 
 void audio_init(void);
 void audio_mute_update(void);

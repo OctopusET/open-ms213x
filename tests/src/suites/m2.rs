@@ -601,8 +601,8 @@ fn suite4_50x_plug_glitch_stress(
         m.rx_phy_default_count
     );
     ensure!(
-        m.phy_reinit_count >= 5,
-        "expected >= 5 rx_phy_reinit escalations, got {}",
+        m.phy_reinit_count >= 2,
+        "expected >= 2 HDMI rx_phy_reinit escalations, got {}",
         m.phy_reinit_count
     );
 

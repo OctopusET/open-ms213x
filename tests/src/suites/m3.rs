@@ -1736,8 +1736,8 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
     );
     let mc_avi = &res_mc.model.tx_last_if[&0x82].2[1..];
     ensure!(
-        mc_avi[3] == 1,
-        "AVI VIC 64 remap mismatch: got {} want 1",
+        mc_avi[3] == 64,
+        "AVI VIC 64 passthrough mismatch: got {} want 64",
         mc_avi[3]
     );
 

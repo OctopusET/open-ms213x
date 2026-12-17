@@ -452,6 +452,14 @@ void audio_mixer_sync(void)
     adc_vol = mixer_state.adc_vol;
     hp_vol = mixer_state.hp_vol;
     hp_mute = mixer_state.hp_mute;
+    if (aud_non_pcm != 0U
+        && (mixer_state.monitor_src == MIXER_MON_HDMI
+            || mixer_state.monitor_src == MIXER_MON_MIX)
+#if MS_UAC_OUT
+        && mixer_is_pure_usb_auto() == 0U
+#endif
+       )
+        hp_mute = 1U;
 #if MS_UAC_OUT
     if ((mixer_state.monitor_src == MIXER_MON_USB_OUT
          || mixer_is_pure_usb_auto() != 0U)

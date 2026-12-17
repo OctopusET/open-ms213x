@@ -558,6 +558,11 @@ static uint8_t errdet_wrong_status(uint16_t thresh) MS_SAMEBANK
     uint8_t i;
     uint8_t any_nz = 0U;
 
+    /* DVI links carry no HDMI 2.0 SCDC CED valid flag; skip error check in DVI mode. */
+    rx_r32(RX_PKT_STS);
+    if ((rx_u32[3] & 0x10U) != 0U)
+        return 0U;
+
     cnt[0] = rx_read_hi16(RX_SCDC_ERR0);
     rx_r32(RX_SCDC_ERR1);
     cnt[1] = get_le16_x(&rx_u32[0]);
@@ -1068,12 +1073,34 @@ static void rx_notify_uac_out_route(void) MS_SAMEBANK
 }
 #endif
 
+static void rx_aud_non_pcm_poll(void) MS_SAMEBANK
+{
+    uint8_t non_pcm;
+
+    rx_r32(RX_PKT_AUD_STS);
+    non_pcm = ((rx_u32[0] & 0x38U) != 0U) ? 1U : 0U;
+    rx_r32(RX_PKT_AIF0);
+    if ((rx_u32[0] & 0xF0U) > 0x10U)
+        non_pcm = 1U;
+    if (non_pcm != aud_non_pcm) {
+        aud_non_pcm = non_pcm;
+        audio_mute_update();
+#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+        EA = 0;
+        mixer_dirty |= MIXER_DIRTY_HP;
+        EA = 1;
+#endif
+    }
+}
+
 static void rx_drop_lock(void) MS_SAMEBANK
 {
     if (rx_state == RX_ST_LOCKED)
         tm_lock_loss_cnt++;
     signal_present = 0U;
     av_muted = 1U;
+    aud_non_pcm = 0U;
+    rx_hdcp_aksv = 0U;
     rx_hdr_clear();
     video_mute_set(1U);
     audio_mute_update();
@@ -1120,6 +1147,8 @@ static void rx_enter_nosig(void) MS_SAMEBANK
         tm_sig_loss_cnt++;
     signal_present = 0U;
     av_muted = 1U;
+    aud_non_pcm = 0U;
+    rx_hdcp_aksv = 0U;
     in_predec_4k = 0U;
     rx_hdr_clear();
     video_mute_set(1U);
@@ -1264,8 +1293,11 @@ static void rx_commit_lock(void) MS_SAMEBANK
     if (avi_rcv == 0U) {
         rx_info.vic = 0U;
         rx_info.clk_rpt = 0U;
+        rx_info.scan_info = 0U;
+        rx_info.aspect_ratio = 0U;
         rx_info.color_space = HDMI_RGB;
         rx_info.color_depth = 0U;
+        rx_info.colorimetry = 0U;
         rx_info.avi_q_yq = 0U;
         rx_info.avi_it_content = 0U;
     }
@@ -1277,6 +1309,7 @@ static void rx_commit_lock(void) MS_SAMEBANK
     unmute_ticks = 0U;
     video_mute_set(1U);
     overlay_on_signal_lock(rx_hdcp_status);
+    rx_aud_non_pcm_poll();
     audio_mute_update();
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC && MS_UAC_OUT
     rx_notify_uac_out_route();
@@ -1383,7 +1416,7 @@ static void rx_step_locked(void) MS_SAMEBANK
     uint8_t aud_reconf = 0U;
     uint8_t drm_evt = 0U;
 
-    if (phy_mode_step() != 0U && md_recheck_ticks == 0U)
+    if (phy_reinit_retries < 3U && phy_mode_step() != 0U && md_recheck_ticks == 0U)
         md_recheck_ticks = 1U;
 
     if (rx_check_and_clr_tim_chg() != 0U && md_recheck_ticks == 0U) {
@@ -1480,6 +1513,7 @@ static void rx_step_locked(void) MS_SAMEBANK
 
     audio_watchdog_poll();
     rx_afifo_wedge_poll();
+    rx_aud_non_pcm_poll();
 
     if (raw_bypass_mode != last_raw_bypass)
         hdmi_rx_reapply_raw_bypass();
@@ -1537,11 +1571,15 @@ static void rx_hdcp_avmute_poll(uint8_t src_det) MS_SAMEBANK
     rx_r32(RX_IRQ_LINK_STS);
     if ((rx_u32[3] & 0x02U) != 0U) {
         hdmi_rx_write32(RX_IRQ_LINK_CLR, RX_IRQ_LINK_AKSV);
-        rx_hdcp_aksv = 1U;
+        rx_hdcp_aksv = 15U;
     }
     rx_r32(RX_HDCP_STS);
-    if (rx_hdcp_aksv != 0U || (rx_u32[1] & 0x02U) != 0U)
+    if ((rx_u32[1] & 0x02U) != 0U) {
         st |= RX_HDCP_ENC_BIT;
+    } else if (rx_hdcp_aksv != 0U) {
+        st |= RX_HDCP_ENC_BIT;
+        rx_hdcp_aksv--;
+    }
     if (rx_state != RX_ST_NO_SIGNAL) {
         rx_r32(RX_PKT_GCP);
         if ((rx_u32[0] & 0x02U) != 0U)
@@ -1695,6 +1733,8 @@ void hdmi_rx_poll(void)
         if (clk_chg != 0U) {
         re_settle:
             rx_clr_tmds_chg();
+            rx_hdcp_aksv = 0U;
+            phy_reinit_retries = 0U;
             rx_enter_clk_settle(live_tmds);
             break;
         }
@@ -1725,16 +1765,14 @@ void hdmi_rx_poll(void)
             goto enter_nosig;
         if (clk_chg != 0U)
             goto re_settle;
-        if (phy_mode_step() != 0U) {
+        if (phy_reinit_retries < 3U && phy_mode_step() != 0U) {
             phy_step_count++;
             mdt_clean_ticks = 0U;
             if (phy_step_count >= 2U) {
                 rx_phy_reinit();
                 phy_step_count = 0U;
-                if (phy_reinit_retries < 3U) {
-                    phy_reinit_retries++;
-                    rx_state = RX_ST_PHY_BRINGUP;
-                }
+                phy_reinit_retries++;
+                rx_state = RX_ST_PHY_BRINGUP;
             }
             break;
         }
@@ -1773,7 +1811,7 @@ void hdmi_rx_poll(void)
         if (clk_chg != 0U) {
             rx_clr_tmds_chg();
             tm_clk_chg_cnt++;
-            rx_hdcp_aksv = 0U;
+            phy_reinit_retries = 0U;
             rx_drop_lock();
             rx_enter_clk_settle(live_tmds);
             break;
