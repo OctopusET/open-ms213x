@@ -118,6 +118,7 @@ Run `ms213xtool --help` or `ms213xtool <cmd> --help` for all commands and option
 - [firmware/README.md](firmware/README.md): firmware targets and custom builds
 - [host/README.md](host/README.md): `ms213xtool` CLI
 - [tests/hw/README.md](tests/hw/README.md): Linux hardware test suite
+- [docs/tested-boards.md](docs/tested-boards.md): board identification, verified hardware, and onboarding guide
 - [docs/vs-stock.md](docs/vs-stock.md): stock firmware issues and root causes
 - [docs/](docs/): hardware, register, video, audio, EDID, and USB/HID docs
 
