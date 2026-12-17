@@ -470,8 +470,8 @@ void usb_reenumerate(void)
         uvc_init();
         signal_present = prev_sig;
     }
-    EA = 0;
     usb_descriptors_init();
+    EA = 0;
     (void)dwc3_init();
     usb_idle_elapsed = 0U;
     EA = 1;

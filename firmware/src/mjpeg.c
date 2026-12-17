@@ -37,21 +37,29 @@ void mjpeg_qtab_load(uint8_t row)
 #endif
     XBYTE[REG_MJPEG_QTAB_INDEX] = 0x00U;
     for (i = 0U; i < MJPEG_QTAB_LEN; i++) {
+        uint8_t hi;
+        uint8_t q;
 #if MS_MJPEG_QTAB_ZIGZAG
         if (i == 64U) {
             XBYTE[REG_MJPEG_QTAB_DATA] = MJPEG_QTAB_SEP;
             continue;
         }
-        mq_qv = (uint16_t)(((uint16_t)mjpeg_qtab_base[i] * (uint16_t)mq_qs_y + 50U) / 100U);
+        mq_qv = (uint16_t)mjpeg_qtab_base[i] * (uint16_t)mq_qs_y + 50U;
 #else
-        mq_qv = (uint16_t)(((uint16_t)mjpeg_qtab_base[i]
-                            * (uint16_t)((i < 64U) ? mq_qs_y : mq_qs_c) + 50U) / 100U);
+        mq_qv = (uint16_t)mjpeg_qtab_base[i]
+              * (uint16_t)((i < 64U) ? mq_qs_y : mq_qs_c) + 50U;
 #endif
-        if (mq_qv == 0U)
-            mq_qv = 1U;
-        else if (mq_qv > 255U)
-            mq_qv = 255U;
-        XBYTE[REG_MJPEG_QTAB_DATA] = (uint8_t)mq_qv;
+        /* Exact /100 for mq_qv < 25600 without 16-bit __divuint (~15x faster on 8051). */
+        hi = (uint8_t)(mq_qv >> 8);
+        q = (uint8_t)((uint8_t)(hi << 1) + (uint8_t)(hi >> 1));
+        mq_qv -= (uint16_t)q * 100U;
+        while (mq_qv >= 100U) {
+            q++;
+            mq_qv -= 100U;
+        }
+        if (q == 0U)
+            q = 1U;
+        XBYTE[REG_MJPEG_QTAB_DATA] = q;
     }
     mjpeg_qtab_row = row;
 }

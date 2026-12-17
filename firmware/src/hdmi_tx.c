@@ -236,7 +236,7 @@ void hdmi_tx_sync_drm(void)
 }
 
 #if MS_TX_CTRL_CAPABLE
-void hdmi_tx_apply_blank(void)
+static void tx_apply_blank_for(uint8_t active) MS_SAMEBANK
 {
     uint8_t en;
     uint8_t reg;
@@ -264,11 +264,11 @@ void hdmi_tx_apply_blank(void)
     }
 
     reg = XBYTE[REG_TX_AVMUTE] & (uint8_t)~0x06U;
-    if (en != 0U || tx_active == 0U)
+    if (en != 0U || active == 0U)
         reg |= 0x02U;
     if ((tx_if_buf[7] & TX_AUD_F_MUTE) != 0U
         || (en != 0U && (tx_if_buf[0] & TX_BLANK_OPT_MUTE_AUD) != 0U)
-        || tx_active == 0U)
+        || active == 0U)
         reg |= 0x04U;
     XBYTE[REG_TX_AVMUTE] = reg;
 
@@ -277,6 +277,11 @@ void hdmi_tx_apply_blank(void)
         XBYTE[REG_TX_PKT_CTRL] |= 0x80U;
     else
         XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x80U;
+}
+
+void hdmi_tx_apply_blank(void)
+{
+    tx_apply_blank_for(tx_active);
 }
 
 void hdmi_tx_apply_audio_vol(void)
@@ -589,16 +594,16 @@ void hdmi_tx_apply(void)
         XBYTE[REG_TX_PKT_CFG]  &= (uint8_t)~0x01U;
     }
 
-    tx_active = 1U;
 #if MS_TX_CTRL_CAPABLE
     /* Anti-leak: program blanking color/enable BEFORE releasing 0xFB07[2:1]. */
-    hdmi_tx_apply_blank();
+    tx_apply_blank_for(1U);
 #else
     XBYTE[REG_TX_AVMUTE] &= (uint8_t)~0x06U;
 #endif
 #if !MS_IS_S_SERIES
     fracpll_pulse_on();
 #endif
+    tx_active = 1U;
 }
 
 #endif /* MS_HAS_HDMI_TX */

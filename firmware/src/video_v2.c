@@ -592,9 +592,7 @@ static const __code struct reg8_op vid_rst_up_seq[] = {
 
 static void mjpeg_setup_atomic(void) MS_SAMEBANK
 {
-    EA = 0;
     mjpeg_encoder_setup(out_timing.hactive, out_timing.vactive, uvc_qtab_req);
-    EA = 1;
 }
 
 uint8_t video_restart_begin(__xdata uint8_t *settle_ms)

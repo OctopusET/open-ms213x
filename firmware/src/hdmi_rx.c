@@ -1662,13 +1662,8 @@ static void telemetry_mirror_update(uint8_t src_det, uint16_t live_tmds) MS_SAME
     }
     XBYTE[XRAM_TELEMETRY_BASE + 0x04U] = flags;
     XBYTE[XRAM_TELEMETRY_BASE + 0x05U] = rx_state;
-    {
-        uint8_t saved_ea = EA ? 1U : 0U;
-        EA = 0;
-        xcopy(&XBYTE[XRAM_TELEMETRY_BASE + 0x06U], (const __xdata uint8_t *)&in_timing.hactive, 4U);
-        if (saved_ea != 0U)
-            EA = 1;
-    }
+    tm_w16(0x06U, in_timing.hactive);
+    tm_w16(0x08U, in_timing.vactive);
     tm_w16(0x0AU, in_timing.vfreq);
     tm_w16(0x0CU, in_timing.pixclk);
     XBYTE[XRAM_TELEMETRY_BASE + 0x11U] = b;

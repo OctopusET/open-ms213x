@@ -331,7 +331,10 @@ static __xdata uint8_t pu_snap[4];
 static void pu_snap_read(void) MS_SAMEBANK
 {
     EA = 0;
-    xcopy(pu_snap, pu_val, 4U);
+    pu_snap[0] = pu_val[0];
+    pu_snap[1] = pu_val[1];
+    pu_snap[2] = pu_val[2];
+    pu_snap[3] = pu_val[3];
     EA = 1;
 }
 
@@ -406,8 +409,8 @@ void stream_state_sync(void)
         EA = 0;
         dirty = pu_dirty;
         pu_dirty = 0U;
-        xcopy(pu_snap, pu_val, 4U);
         EA = 1;
+        pu_snap_read();
         vehc_apply_pu(dirty, pu_snap);
         vehc_range_apply();
 #if MS_IS_S_SERIES
