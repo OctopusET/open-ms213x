@@ -17,15 +17,18 @@ import {
   patchEdidMonitorName,
 } from './edid.js';
 import {
-  OSD_LOGO_RAW_LEN,
-  encodeOsd4bppFromRgba,
-} from './image.js';
-import {
   Ms213xDevice,
   WEBHID_FILTERS,
   isWebHidSupported,
   requestMs213xDevice,
 } from './webhid.js';
+import {
+  decodeImageFileToOsd4bpp,
+  formatDeviceLine,
+  logLine,
+  triggerDownload,
+} from './ui_common.js';
+export { decodeImageFileToOsd4bpp };
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,16 +41,7 @@ const state = {
   uploadedEdidBytes: null,
   stagedEdidBytes: null,
   stagedOsdFile: null,
-  lastDownloadUrl: null,
 };
-
-function logLine(msg) {
-  const el = $('log');
-  if (!el) return;
-  const ts = new Date().toISOString().slice(11, 23);
-  el.textContent += `[${ts}] ${msg}\n`;
-  el.scrollTop = el.scrollHeight;
-}
 
 function parseHexOrDec(str, maxVal) {
   const trimmed = String(str || '').trim();
@@ -59,31 +53,6 @@ function parseHexOrDec(str, maxVal) {
     throw new Error(`Value out of range (0..0x${toHex(maxVal, 2)}): ${str}`);
   }
   return val;
-}
-
-function triggerDownload(bytes, filename) {
-  if (state.lastDownloadUrl) {
-    URL.revokeObjectURL(state.lastDownloadUrl);
-  }
-  const blob = new Blob([bytes], { type: 'application/octet-stream' });
-  const url = URL.createObjectURL(blob);
-  state.lastDownloadUrl = url;
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
-
-function formatDeviceLine(dev) {
-  const info = dev.info;
-  const vidPid = `${toHex(info.vid, 4)}:${toHex(info.pid, 4)}`;
-  const mode = dev.isRecoveryMode() ? 'recovery' : 'normal';
-  const fw = info.openCfg
-    ? `libre213x v${info.openCfg.fwMajor}.${info.openCfg.fwMinor}${info.openCfg2 ? `.${info.openCfg2.fwPatch}` : ''} (${info.openCfg.cfgSource})`
-    : 'stock';
-  return `${info.model} (${vidPid}, ${mode}, ${fw})`;
 }
 
 function formatTelemetryLine(snap) {
@@ -141,7 +110,7 @@ function updateUI() {
   } else if (!dev) {
     $('device-status').textContent = 'Not connected';
   } else {
-    $('device-status').textContent = formatDeviceLine(dev);
+    $('device-status').textContent = formatDeviceLine(dev, { includeSource: true });
   }
 
   const hasDev = Boolean(dev && dev.info.family !== ChipFamily.V1);
@@ -362,7 +331,7 @@ async function handleConnect() {
     state.uploadedEdidBytes = null;
     $('edid-summary').textContent = '-';
     rebuildStagedEdid();
-    logLine(`Connected: ${formatDeviceLine(dev)} [framing=${dev.info.framing}]`);
+    logLine(`Connected: ${formatDeviceLine(dev, { includeSource: true })} [framing=${dev.info.framing}]`);
     await refreshAllSections();
   });
 }
@@ -564,30 +533,6 @@ async function handleTestgenSet() {
     $('tg-status').textContent = `active=${res.active} mode=${res.modeName}`;
     logLine(`Pattern set: mode=${res.modeName}, force=${res.force}, active=${res.active}`);
   });
-}
-
-export async function decodeImageFileToOsd4bpp(file, { fit = 'contain', dither = false } = {}) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47;
-  if (!isPng && file.name.toLowerCase().endsWith('.bin')) {
-    if (bytes.length === 0 || bytes.length > OSD_LOGO_RAW_LEN) {
-      throw new Error(`Raw OSD file must be 1..=${OSD_LOGO_RAW_LEN} bytes (got ${bytes.length})`);
-    }
-    return { raw4bpp: bytes, desc: `raw 4bpp (${bytes.length} B)` };
-  }
-  const bmp = await createImageBitmap(file);
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = bmp.width;
-    canvas.height = bmp.height;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(bmp, 0, 0);
-    const imgData = ctx.getImageData(0, 0, bmp.width, bmp.height);
-    const raw4bpp = encodeOsd4bppFromRgba(bmp.width, bmp.height, imgData.data, { fit, dither });
-    return { raw4bpp, desc: `${bmp.width}x${bmp.height} -> 260x77 4bpp (fit=${fit}, dither=${dither})` };
-  } finally {
-    if (typeof bmp.close === 'function') bmp.close();
-  }
 }
 
 async function handleOsdUpload() {

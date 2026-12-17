@@ -16,17 +16,17 @@ import {
 import {
   ContainerKind,
   HEADER_LEN,
-  OSD_LOGO_RAW_LEN,
   OSD_SLOT0_PADDED_END,
-  encodeOsd4bppFromRgba,
   parseImage,
   patchFirmwareImage,
 } from './image.js';
+import { downloadAndVerifyReleaseVariant } from './flasher.js';
 import {
-  downloadAndVerifyReleaseVariant,
-  loadLocalManifest,
-  loadReleaseIndex,
-} from './flasher.js';
+  createReleasePicker,
+  decodeImageFileToOsd4bpp,
+  logLine,
+  triggerDownload,
+} from './ui_common.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -44,31 +44,7 @@ const state = {
   edidBytes: null,
   edidError: null,
   osdFile: null,
-  lastDownloadUrl: null,
 };
-
-function logLine(msg) {
-  const el = $('log');
-  if (!el) return;
-  const ts = new Date().toISOString().slice(11, 23);
-  el.textContent += `[${ts}] ${msg}\n`;
-  el.scrollTop = el.scrollHeight;
-}
-
-function triggerDownload(bytes, filename) {
-  if (state.lastDownloadUrl) {
-    URL.revokeObjectURL(state.lastDownloadUrl);
-  }
-  const blob = new Blob([bytes], { type: 'application/octet-stream' });
-  const url = URL.createObjectURL(blob);
-  state.lastDownloadUrl = url;
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
 
 function parseOptionalHex16(str) {
   const trimmed = String(str || '').trim();
@@ -299,29 +275,6 @@ function rebuildPatchEdid() {
   updateUI();
 }
 
-async function decodeOsdFile(file, { fit, dither }) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47;
-  if (!isPng && file.name.toLowerCase().endsWith('.bin')) {
-    if (bytes.length !== OSD_LOGO_RAW_LEN) {
-      throw new Error(`Raw OSD bitmap must be exactly ${OSD_LOGO_RAW_LEN} bytes (got ${bytes.length})`);
-    }
-    return bytes;
-  }
-  const bmp = await createImageBitmap(file);
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = bmp.width;
-    canvas.height = bmp.height;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(bmp, 0, 0);
-    const imgData = ctx.getImageData(0, 0, bmp.width, bmp.height);
-    return encodeOsd4bppFromRgba(bmp.width, bmp.height, imgData.data, { fit, dither });
-  } finally {
-    if (typeof bmp.close === 'function') bmp.close();
-  }
-}
-
 async function loadBinBytes(bytes, filename) {
   state.bytes = bytes;
   state.filename = filename;
@@ -371,54 +324,10 @@ async function handleBinLoad(file) {
   await loadBinBytes(bytes, file.name);
 }
 
-function populateVariantSelect(manifest) {
-  const relSelect = $('release-select');
-  if (!relSelect) return;
-  relSelect.textContent = '';
-  const placeholder = document.createElement('option');
-  placeholder.value = '';
-  placeholder.textContent = '-- select image --';
-  relSelect.appendChild(placeholder);
-  if (!manifest) return;
-  for (const v of manifest.variants) {
-    const opt = document.createElement('option');
-    opt.value = v.file;
-    opt.textContent = `${v.file} (${v.size ? `${v.size} B` : v.variant})`;
-    relSelect.appendChild(opt);
-  }
-}
-
-async function selectReleaseEntry(entry) {
-  const relStatus = $('release-status');
-  state.selectedRelease = entry;
-  state.manifest = null;
-  populateVariantSelect(null);
-  if (!entry) {
-    if (relStatus) relStatus.textContent = '';
-    updateUI();
-    return;
-  }
-  state.loadingRelease = true;
-  if (relStatus) relStatus.textContent = `loading ${entry.tag}...`;
-  updateUI();
-  try {
-    const manifest = entry.manifest || await loadLocalManifest({ url: entry.manifestUrl });
-    if (!manifest || manifest.variants.length === 0) {
-      throw new Error(`No variants in ${entry.tag}`);
-    }
-    entry.manifest = manifest;
-    state.manifest = manifest;
-    populateVariantSelect(manifest);
-    if (relStatus) relStatus.textContent = `${manifest.variants.length} images`;
-    logLine(`Loaded release ${entry.tag} (${manifest.variants.length} images).`);
-  } catch (err) {
-    if (relStatus) relStatus.textContent = 'manifest unavailable';
-    logLine(`Release manifest load failed (${entry.tag}): ${err.message}`);
-  } finally {
-    state.loadingRelease = false;
-    updateUI();
-  }
-}
+const { selectReleaseEntry, initReleases } = createReleasePicker({
+  state,
+  updateUI,
+});
 
 async function loadReleaseVariant(variant) {
   if (!variant || !state.selectedRelease) return;
@@ -438,32 +347,6 @@ async function loadReleaseVariant(variant) {
     logLine(`Release load failed (${state.selectedRelease.tag}/${variant.file}): ${err.message}`);
   } finally {
     state.loadingRelease = false;
-    updateUI();
-  }
-}
-
-async function initReleases() {
-  const relVer = $('release-version');
-  try {
-    const idx = await loadReleaseIndex();
-    if (!idx || idx.releases.length === 0) {
-      updateUI();
-      return;
-    }
-    state.releaseIndex = idx;
-    if (relVer) {
-      relVer.textContent = '';
-      for (const r of idx.releases) {
-        const opt = document.createElement('option');
-        opt.value = r.tag;
-        opt.textContent = r.tag === idx.latest ? `${r.tag} (latest)` : r.tag;
-        relVer.appendChild(opt);
-      }
-      relVer.value = idx.releases[0].tag;
-    }
-    await selectReleaseEntry(idx.releases[0]);
-  } catch (err) {
-    logLine(`Release index unavailable: ${err.message}`);
     updateUI();
   }
 }
@@ -516,7 +399,7 @@ async function handlePatchDownload() {
     if (state.osdFile) {
       const fit = $('p-osd-fit').value;
       const dither = $('p-osd-dither').checked;
-      opts.osdSlot0 = await decodeOsdFile(state.osdFile, { fit, dither });
+      opts.osdSlot0 = (await decodeImageFileToOsd4bpp(state.osdFile, { fit, dither, exactRawLen: true })).raw4bpp;
     }
 
     const res = await patchFirmwareImage(state.bytes, opts);
