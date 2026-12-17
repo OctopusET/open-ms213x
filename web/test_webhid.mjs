@@ -4,6 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -104,12 +105,24 @@ import {
   isSfrWritable,
   isStrictlyReadOnlyPayload,
   parseEdid,
+  prepareRuntimeEdid,
   sha256Hex,
   validateFlashReport,
   validateReadOnlyReport,
+  validateReplacementEdid,
   validateXfer8Report,
   xdataReadStride,
 } from './js/proto.js';
+
+import {
+  EDID_PREFERRED_MODES,
+  EDID_PRESETS,
+  EDID_SUPPORTED_MODES,
+  buildCustomEdid,
+  findEdidPreset,
+  getEdidPresetBytes,
+  patchEdidMonitorName,
+} from './js/edid.js';
 
 import {
   ContainerKind,
@@ -1548,24 +1561,36 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
   assert.ok(indexHtml.trimEnd().split('\n').length <= 35, 'index.html too long');
   assert.ok(flashHtml.trimEnd().split('\n').length <= 30, 'flash.html too long');
 
-  // Index links and Bellard-style features order
-  for (const href of ['flash.html', 'config.html', 'patch.html']) {
-    assert.ok(indexHtml.includes(`href="${href}"`), `index.html missing ${href} link`);
+  // Index links and Bellard-style features order (no "WebHID" wording)
+  for (const linkText of [
+    '<a href="flash.html">Flasher</a>',
+    '<a href="config.html">Config &amp; Mixer</a>',
+    '<a href="patch.html">Firmware Patcher</a>',
+    'Firmware Releases</a>',
+    'Documentation</a>',
+    'Source Code (GitHub)</a>',
+  ]) {
+    assert.ok(indexHtml.includes(linkText), `index.html missing link ${linkText}`);
   }
   const featuresIdx = indexHtml.indexOf('<h2>Features</h2>');
   const fossIdx = indexHtml.indexOf('<li>Free and Open source Firmware!</li>');
   assert.ok(featuresIdx > 0 && fossIdx > featuresIdx, 'index.html must put Free and Open source Firmware! first under Features');
+  assert.ok(
+    indexHtml.includes('<li>Live runtime control from the browser or CLI (EDID, audio mixer, OSD, test patterns)</li>'),
+    'index.html missing updated live runtime control feature bullet'
+  );
   for (const chip of ['MS2130', 'MS2131', 'MS2130S', 'MS2131S']) {
     assert.ok(indexHtml.includes(chip), `index.html missing ${chip}`);
   }
 
-  // Per-page style, no dark theme, no browser brand nagging, no external CDNs, no GPL footer in body
+  // Per-page style, no WebHID wording, no dark theme, no browser brand nagging, no external CDNs, no GPL footer in body
   for (const [name, html] of [
     ['index.html', indexHtml],
     ['flash.html', flashHtml],
     ['config.html', configHtml],
     ['patch.html', patchHtml],
   ]) {
+    assert.equal(/webhid/i.test(html), false, `${name} must not contain "WebHID" wording`);
     assert.equal(/style\.css/i.test(html), false, `${name} must not link style.css`);
     assert.equal(/\b(chrome|edge|firefox|safari)\b/i.test(html), false, `${name} must not mention browser brands`);
     assert.equal(/prefers-color-scheme:\s*dark|background(?:-color)?:\s*#[0-3]/i.test(html), false, `${name} must not use dark theme`);
@@ -1581,6 +1606,27 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     assert.ok(styleLines.length <= 5, `${name} inline <style> exceeds 5 lines (${styleLines.length})`);
   }
 
+  // Concise 1-sentence descriptions right under <hr> on all 3 tool pages
+  for (const [name, html, expectedDesc] of [
+    [
+      'flash.html',
+      flashHtml,
+      '<hr>\n<p>Back up or flash firmware .bin images over USB. Works on stock or libre213x firmware and saves a backup before erasing.</p>',
+    ],
+    [
+      'config.html',
+      configHtml,
+      '<hr>\n<p>Change live settings, audio mixer, EDID, test patterns, and OSD on a device running libre213x firmware. Raw register read/write also works on stock firmware.</p>',
+    ],
+    [
+      'patch.html',
+      patchHtml,
+      '<hr>\n<p>Edit a libre213x .bin file offline (boot defaults, USB IDs/names, embedded EDID, splash image) and download the modified .bin to flash later.</p>',
+    ],
+  ]) {
+    assert.ok(html.includes(expectedDesc), `${name} missing concise description right under <hr>`);
+  }
+
   // Unified nav bar on tool pages
   for (const [name, html, boldLabel] of [
     ['flash.html', flashHtml, '<b>Flasher</b>'],
@@ -1593,10 +1639,16 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     assert.ok(html.includes('libre213x">GitHub</a>'), `${name} missing GitHub nav link`);
   }
 
-  // No browser brand names in UI JS files
-  for (const rel of ['js/app.js', 'js/config_app.js', 'js/patch_app.js', 'js/flasher.js', 'js/webhid.js']) {
+  // No browser brand names or user-facing "WebHID" strings in UI JS files
+  for (const rel of ['js/app.js', 'js/config_app.js', 'js/patch_app.js', 'js/flasher.js', 'js/webhid.js', 'js/edid.js']) {
     const src = fs.readFileSync(path.join(webDir, rel), 'utf8');
     assert.equal(/\b(chrome|edge|firefox|safari)\b/i.test(src), false, `${rel} must not mention browser brands`);
+    // Check all single/double/template string literals (excluding import paths like './webhid.js')
+    for (const m of src.matchAll(/(["'`])([^"'`\n]*)\1/g)) {
+      const lit = m[2];
+      if (lit === './webhid.js') continue;
+      assert.equal(/webhid/i.test(lit), false, `${rel} contains user-facing WebHID string literal: "${lit}"`);
+    }
   }
 
   // flash.html DOM checks (release-select placed above file-input)
@@ -1632,6 +1684,12 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     'btn-nvs-save',
     'sec-mixer',
     'sec-edid',
+    'edid-source',
+    'edid-name',
+    'edid-preferred',
+    'edid-audio',
+    'edid-color',
+    'edid-custom-box',
     'sec-testgen',
     'sec-raw',
     'log',
@@ -1648,6 +1706,12 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     'sec-mscf',
     'p-rgb_limit',
     'sec-edid-patch',
+    'p-edid-source',
+    'p-edid-name',
+    'p-edid-preferred',
+    'p-edid-audio',
+    'p-edid-color',
+    'p-edid-custom-box',
     'sec-osd-patch',
     'btn-patch',
     'log',
@@ -1662,6 +1726,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     'config.html',
     'patch.html',
     'js/proto.js',
+    'js/edid.js',
     'js/image.js',
     'js/webhid.js',
     'js/flasher.js',
@@ -2236,4 +2301,184 @@ test('patchFirmwareImage: V2 + V3b offline patching, rgb_limit + S-series guard,
       assert.equal(patched.report.mscf.crcOk, true, `${name} patched MSCF CRC`);
     }
   }
+});
+
+// =========================================================================
+// 6. EDID Monitor Name (0xFC) Patcher, Presets, Custom Builder, & edid-decode
+// =========================================================================
+
+function assertEdidDecodeCheck(edidBytes, label) {
+  if (!fs.existsSync('/usr/bin/edid-decode')) return;
+  let stdout = '';
+  try {
+    stdout = execFileSync('/usr/bin/edid-decode', ['--check'], {
+      input: Buffer.from(edidBytes),
+      encoding: 'utf8',
+    });
+  } catch (err) {
+    assert.fail(`edid-decode --check failed for ${label}: ${err.stdout || err.message}`);
+  }
+  assert.ok(stdout.includes('EDID conformity: PASS'), `edid-decode did not report PASS for ${label}:\n${stdout}`);
+  assert.equal(/Failures:\s*\n/i.test(stdout), false, `edid-decode reported failures for ${label}:\n${stdout}`);
+}
+
+test('edid builder: presets, patchEdidMonitorName, buildCustomEdid, and edid-decode --check', async () => {
+  assert.equal(EDID_PRESETS.length, 5);
+  assert.equal(findEdidPreset('1080p60-6ch').name, '1080p60-5.1');
+  assert.equal(findEdidPreset('FOSDEM-1080P60').name, 'fosdem-1080p60');
+  assert.equal(findEdidPreset('unknown-preset'), null);
+
+  // 1. All built-in presets match JS validator, runtime stage prep, and edid-decode --check
+  for (const preset of EDID_PRESETS) {
+    const bytes = getEdidPresetBytes(preset.name);
+    assert.equal(bytes.length, 256);
+    const summary = validateReplacementEdid(bytes);
+    assert.equal(summary.checksumsValid, true, `${preset.name} checksums`);
+    assert.equal(summary.manufacturer, 'OMS', `${preset.name} PnP`);
+    assert.equal(summary.cta861.audioDescriptors[0].maxChannels, preset.audioChannels, `${preset.name} audio ch`);
+    const { staged } = prepareRuntimeEdid(bytes);
+    assert.deepEqual(staged, bytes);
+    assertEdidDecodeCheck(bytes, `preset ${preset.name}`);
+  }
+
+  // 2. patchEdidMonitorName: in-place edit (<13 and exact 13 chars), preserves timings and Block 1
+  const base256 = getEdidPresetBytes('1080p60-2ch');
+  const renamedShort = patchEdidMonitorName(base256, 'Studio Cap');
+  assert.equal(parseEdid(base256).monitorName, 'MS2131 Open', 'caller buffer must not be mutated');
+  const sShort = validateReplacementEdid(renamedShort);
+  assert.equal(sShort.monitorName, 'Studio Cap');
+  // Verify LF (0x0A) + space (0x20) padding in descriptor slot 2 (offset 90, text at 95..107)
+  assert.equal(renamedShort[95 + 10], 0x0A);
+  assert.equal(renamedShort[95 + 11], 0x20);
+  assert.equal(renamedShort[95 + 12], 0x20);
+  // Block 1 and preferred DTD must remain byte-for-byte untouched
+  assert.deepEqual(renamedShort.subarray(54, 72), base256.subarray(54, 72));
+  assert.deepEqual(renamedShort.subarray(128, 256), base256.subarray(128, 256));
+  assertEdidDecodeCheck(renamedShort, 'patchEdidMonitorName short');
+
+  const renamedMax = patchEdidMonitorName(base256, 'libre213x-Pro');
+  assert.equal(validateReplacementEdid(renamedMax).monitorName, 'libre213x-Pro');
+  // 13-char exact name has no 0x0A terminator
+  assert.equal(renamedMax[95 + 12], 'o'.charCodeAt(0));
+  assertEdidDecodeCheck(renamedMax, 'patchEdidMonitorName 13 chars');
+
+  // Reusing an empty/dummy (0x10) slot when 0xFC is absent
+  const noNameEdid = base256.slice();
+  // Replace slot 2 (0xFC) with dummy 0x10 descriptor
+  noNameEdid.fill(0, 90, 108);
+  noNameEdid[93] = 0x10;
+  let s0 = 0;
+  for (let i = 0; i < 127; i++) s0 = (s0 + noNameEdid[i]) & 0xFF;
+  noNameEdid[127] = (256 - s0) & 0xFF;
+  assert.equal(parseEdid(noNameEdid).monitorName, null);
+  const recreated = patchEdidMonitorName(noNameEdid, 'Recovered');
+  assert.equal(validateReplacementEdid(recreated).monitorName, 'Recovered');
+  assertEdidDecodeCheck(recreated, 'patchEdidMonitorName empty slot reuse');
+
+  // Works on 128-byte EDID too
+  const base128 = base256.slice(0, 128);
+  base128[126] = 0;
+  let sum128 = 0;
+  for (let i = 0; i < 127; i++) sum128 = (sum128 + base128[i]) & 0xFF;
+  base128[127] = (256 - sum128) & 0xFF;
+  const renamed128 = patchEdidMonitorName(base128, 'Base128');
+  assert.equal(renamed128.length, 128);
+  assert.equal(parseEdid(renamed128).monitorName, 'Base128');
+  assert.equal(parseEdid(renamed128).checksumsValid, true);
+
+  // Rejects invalid names and full descriptor tables
+  assert.throws(() => patchEdidMonitorName(base256, ''), /1\.\.13 printable ASCII/);
+  assert.throws(() => patchEdidMonitorName(base256, '12345678901234'), /1\.\.13 printable ASCII/);
+  assert.throws(() => patchEdidMonitorName(base256, 'Bad\x07Name'), /non-ASCII or control/);
+  const fullEdid = base256.slice();
+  for (let slot = 0; slot < 4; slot++) {
+    fullEdid[54 + slot * 18] = 0x02;
+    fullEdid[55 + slot * 18] = 0x3A;
+  }
+  assert.throws(() => patchEdidMonitorName(fullEdid, 'NoSlot'), /No 0xFC monitor name or empty descriptor slot/);
+
+  // 3. buildCustomEdid across all preferred modes, mode sets, audio channels, and color modes
+  const customCases = [
+    {
+      label: 'default 1080p60 2ch YCbCr',
+      opts: { monitorName: 'libre213x', preferredMode: '1920x1080@60', modes: ['1920x1080@60', '1920x1080@50', '1280x720@60'], audioChannels: 2, ycbcr: true },
+      expect: { w: 1920, h: 1080, ch: 2, ycbcr: true },
+    },
+    {
+      label: 'all 7 modes 6ch YCbCr',
+      opts: { monitorName: 'AllModes-5.1', preferredMode: '1920x1080@60', modes: [...EDID_SUPPORTED_MODES], audioChannels: 6, ycbcr: true },
+      expect: { w: 1920, h: 1080, ch: 6, ycbcr: true },
+    },
+    {
+      label: '1440p60 only 2ch RGB-only',
+      opts: { monitorName: 'QHD60 RGB', preferredMode: '2560x1440@60', modes: ['2560x1440@60'], audioChannels: 2, ycbcr: false },
+      expect: { w: 2560, h: 1440, ch: 2, ycbcr: false },
+    },
+    {
+      label: '1440p60 + 1080p60 6ch YCbCr',
+      opts: { monitorName: 'QHD60+FHD', preferredMode: '2560x1440@60', modes: ['2560x1440@60', '1920x1080@60'], audioChannels: 6, ycbcr: true },
+      expect: { w: 2560, h: 1440, ch: 6, ycbcr: true },
+    },
+    {
+      label: '4K30 + 1080p60 2ch YCbCr',
+      opts: { monitorName: 'UHD30 Cap', preferredMode: '3840x2160@30', modes: ['3840x2160@30', '1920x1080@60'], audioChannels: 2, ycbcr: true },
+      expect: { w: 3840, h: 2160, ch: 2, ycbcr: true },
+    },
+    {
+      label: '4K30 only 2ch RGB-only',
+      opts: { monitorName: 'UHD30 RGB', preferredMode: '3840x2160@30', modes: [], audioChannels: 2, ycbcr: false },
+      expect: { w: 3840, h: 2160, ch: 2, ycbcr: false },
+    },
+    {
+      label: '1080p120 + 4K30 + 1080p60 2ch RGB-only',
+      opts: { monitorName: 'FHD120 Pro', preferredMode: '1920x1080@120', modes: ['1920x1080@120', '3840x2160@30', '1920x1080@60'], audioChannels: 2, ycbcr: false },
+      expect: { w: 1920, h: 1080, ch: 2, ycbcr: false },
+    },
+    {
+      label: '720p60 + 480p60 6ch RGB-only max-13-name',
+      opts: { monitorName: '1234567890123', preferredMode: '1280x720@60', modes: ['1280x720@60', '720x480@60'], audioChannels: 6, ycbcr: false },
+      expect: { w: 1280, h: 720, ch: 6, ycbcr: false },
+    },
+  ];
+
+  // Ensure every EDID_PREFERRED_MODES value is covered
+  for (const pm of EDID_PREFERRED_MODES) {
+    assert.ok(customCases.some((c) => c.opts.preferredMode === pm), `preferred mode ${pm} not tested`);
+  }
+
+  for (const tc of customCases) {
+    const built = buildCustomEdid(tc.opts);
+    assert.equal(built.length, 256, tc.label);
+    const sum = validateReplacementEdid(built);
+    assert.equal(sum.checksumsValid, true, tc.label);
+    assert.equal(sum.monitorName, tc.opts.monitorName, tc.label);
+    assert.equal(sum.preferredTiming.hActive, tc.expect.w, tc.label);
+    assert.equal(sum.preferredTiming.vActive, tc.expect.h, tc.label);
+    assert.equal(sum.cta861.audioDescriptors[0].maxChannels, tc.expect.ch, tc.label);
+    assert.equal(sum.cta861.ycbcr444, tc.expect.ycbcr, tc.label);
+    assert.equal(sum.cta861.ycbcr422, tc.expect.ycbcr, tc.label);
+    assertEdidDecodeCheck(built, tc.label);
+  }
+
+  // Verify custom EDID bakes cleanly into firmware via patchFirmwareImage
+  const v2Img = buildSyntheticImage({
+    v3: false,
+    codeLen: 0x3000,
+    mscf: buildMscfBlob({ targetId: TARGET_MS2130, capFlags: CAP_UVC_XU | CAP_FLASH_SAVE, edidAddr: 0x2000 }),
+    edid: { codeOff: 0x2000, bytes: base256 },
+  });
+  const customEdid = buildCustomEdid({
+    monitorName: 'Baked Custom',
+    preferredMode: '2560x1440@60',
+    modes: ['2560x1440@60', '1920x1080@60'],
+    audioChannels: 6,
+    ycbcr: false,
+  });
+  const patched = await patchFirmwareImage(v2Img, { edid: customEdid });
+  assert.equal(patched.edidPatched, true);
+  assert.equal(patched.report.edids[0].summary.monitorName, 'Baked Custom');
+  assert.equal(patched.report.edids[0].summary.preferredTiming.hActive, 2560);
+  assert.equal(patched.report.edids[0].summary.cta861.audioDescriptors[0].maxChannels, 6);
+  assert.equal(patched.report.edids[0].summary.cta861.ycbcr444, false);
+  assertEdidDecodeCheck(patched.report.edids[0].raw, 'baked custom EDID in firmware');
 });

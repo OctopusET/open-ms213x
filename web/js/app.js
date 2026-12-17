@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Minimal WebHID UI controller for the libre213x flasher.
+// Minimal Browser HID UI controller for the libre213x flasher.
 
 import { ChipFamily, toHex } from './proto.js';
 import { checkTargetIdMatch, validateFlashImage } from './image.js';
@@ -102,7 +102,7 @@ function updateUI() {
     btnConnect.disabled = true;
     btnFlash.disabled = true;
     btnBackup.disabled = true;
-    devStatus.textContent = 'WebHID not supported in this browser';
+    devStatus.textContent = 'Browser HID is not available here (requires HTTPS or localhost).';
     return;
   }
 

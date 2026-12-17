@@ -15,6 +15,7 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 <h1>libre213x config</h1>
 <p><a href="index.html">Home</a> | <a href="flash.html">Flasher</a> | <b>Config</b> | <a href="patch.html">Patcher</a> | <a href="https://github.com/libre213x/libre213x/releases">Releases</a> | <a href="https://github.com/libre213x/libre213x">GitHub</a></p>
 <hr>
+<p>Change live settings, audio mixer, EDID, test patterns, and OSD on a device running libre213x firmware. Raw register read/write also works on stock firmware.</p>
 <p><button id="btn-connect" type="button">Connect</button> <span id="device-status">Not connected</span></p>
 <p>Status: <span id="live-status">-</span> <button id="btn-refresh-status" type="button" disabled>Refresh</button> <label><input id="auto-refresh" type="checkbox" disabled> Auto 1s</label></p>
 
@@ -92,18 +93,60 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 <fieldset id="sec-edid" hidden disabled>
   <legend>EDID &amp; HPD</legend>
   <p>
-    <button id="btn-edid-read" type="button">Read EDID</button>
+    <button id="btn-edid-read" type="button">Read Active EDID</button>
     <button id="btn-edid-download" type="button" disabled>Download .bin</button>
     <span id="edid-summary">-</span>
   </p>
   <p>
+    <label for="edid-source">Source:</label>
+    <select id="edid-source">
+      <option value="active">Active / uploaded EDID</option>
+      <option value="1080p60-2ch">Preset: 1080p60-2ch</option>
+      <option value="1080p60-5.1">Preset: 1080p60-5.1 (6ch)</option>
+      <option value="1440p60-2ch">Preset: 1440p60-2ch</option>
+      <option value="4k30-2ch">Preset: 4k30-2ch</option>
+      <option value="fosdem-1080p60">Preset: fosdem-1080p60</option>
+      <option value="custom">Custom modes</option>
+    </select>
+    <label for="edid-name">Monitor name (max 13 ASCII):</label>
+    <input id="edid-name" type="text" maxlength="13" size="14" value="libre213x">
+  </p>
+  <div id="edid-custom-box" hidden>
+    <p>
+      <label for="edid-preferred">Preferred:</label>
+      <select id="edid-preferred">
+        <option value="1920x1080@60">1920x1080@60</option>
+        <option value="2560x1440@60">2560x1440@60</option>
+        <option value="3840x2160@30">3840x2160@30</option>
+        <option value="1920x1080@120">1920x1080@120</option>
+        <option value="1280x720@60">1280x720@60</option>
+      </select>
+      <label for="edid-audio">Audio:</label>
+      <select id="edid-audio"><option value="2">2ch LPCM</option><option value="6">6ch (5.1) LPCM</option></select>
+      <label for="edid-color">Color:</label>
+      <select id="edid-color"><option value="ycbcr">RGB + YCbCr</option><option value="rgb">RGB only</option></select>
+    </p>
+    <p>
+      Modes:
+      <label><input type="checkbox" class="edid-mode" value="3840x2160@30"> 3840x2160@30</label>
+      <label><input type="checkbox" class="edid-mode" value="2560x1440@60"> 2560x1440@60</label>
+      <label><input type="checkbox" class="edid-mode" value="1920x1080@120"> 1920x1080@120</label>
+      <label><input type="checkbox" class="edid-mode" value="1920x1080@60" checked> 1920x1080@60</label>
+      <label><input type="checkbox" class="edid-mode" value="1920x1080@50" checked> 1920x1080@50</label>
+      <label><input type="checkbox" class="edid-mode" value="1280x720@60" checked> 1280x720@60</label>
+      <label><input type="checkbox" class="edid-mode" value="720x480@60"> 720x480@60</label>
+    </p>
+  </div>
+  <p>
+    <label for="edid-file">Or upload .bin:</label>
     <input id="edid-file" type="file" accept=".bin,.edid">
     <label for="edid-hold-ms">HPD hold (ms):</label> <input id="edid-hold-ms" type="number" min="100" max="1000" value="300" size="4">
   </p>
   <p>
-    <button id="btn-edid-upload" type="button" disabled>Upload</button>
-    <button id="btn-edid-restore" type="button">Restore</button>
+    <button id="btn-edid-upload" type="button" disabled>Apply EDID &amp; Pulse HPD</button>
+    <button id="btn-edid-restore" type="button">Restore Default</button>
     <button id="btn-edid-hpd" type="button">Pulse HPD</button>
+    <span id="edid-staged-status"></span>
   </p>
 </fieldset>
 

@@ -272,7 +272,7 @@ export function normalizeUnshiftedReply(reqOp, payload8) {
 
 export async function requestMs213xDevice(filters = WEBHID_FILTERS, nav = globalThis.navigator) {
   if (!isWebHidSupported(nav)) {
-    throw new Error('WebHID is not supported in this browser');
+    throw new Error('Browser HID is not available here (requires HTTPS or localhost).');
   }
   const devices = await nav.hid.requestDevice({ filters });
   if (!devices || devices.length === 0) {

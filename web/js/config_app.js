@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// WebHID live controller for libre213x (status, config, NVS,
+// Browser HID live controller for libre213x (status, config, NVS,
 // MS2131S audio mixer, EDID/HPD, S-series test patterns, live OSD, and raw XDATA/SFR).
 
 import {
@@ -7,8 +7,15 @@ import {
   ChipFamily,
   MixerParam,
   bytesToHex,
+  parseEdid,
+  prepareRuntimeEdid,
   toHex,
 } from './proto.js';
+import {
+  buildCustomEdid,
+  getEdidPresetBytes,
+  patchEdidMonitorName,
+} from './edid.js';
 import {
   OSD_LOGO_RAW_LEN,
   encodeOsd4bppFromRgba,
@@ -28,6 +35,7 @@ const state = {
   autoTimer: null,
   liveCfg: null,
   lastEdidRaw: null,
+  uploadedEdidBytes: null,
   stagedEdidBytes: null,
   stagedOsdFile: null,
   lastDownloadUrl: null,
@@ -129,7 +137,7 @@ function updateUI() {
   $('btn-connect').disabled = !supported || state.busy;
 
   if (!supported) {
-    $('device-status').textContent = 'WebHID not supported in this browser';
+    $('device-status').textContent = 'Browser HID is not available here (requires HTTPS or localhost).';
   } else if (!dev) {
     $('device-status').textContent = 'Not connected';
   } else {
@@ -173,7 +181,7 @@ function updateUI() {
   const secEdid = $('sec-edid');
   secEdid.hidden = !hasDev;
   secEdid.disabled = !hasDev || state.busy;
-  $('btn-edid-download').disabled = !state.lastEdidRaw || state.busy;
+  $('btn-edid-download').disabled = !(state.stagedEdidBytes || state.lastEdidRaw) || state.busy;
   $('btn-edid-upload').disabled = !writableOpen || !state.stagedEdidBytes || state.busy;
   $('btn-edid-restore').disabled = !writableOpen || state.busy;
   $('btn-edid-hpd').disabled = !writableOpen || state.busy;
@@ -329,7 +337,9 @@ async function handleConnect() {
     const dev = await Ms213xDevice.openAndProbe(hidDev);
     state.device = dev;
     state.lastEdidRaw = null;
+    state.uploadedEdidBytes = null;
     $('edid-summary').textContent = '-';
+    rebuildStagedEdid();
     logLine(`Connected: ${formatDeviceLine(dev)} [framing=${dev.info.framing}]`);
     await refreshAllSections();
   });
@@ -418,6 +428,58 @@ async function handleMixerReset() {
   });
 }
 
+function rebuildStagedEdid() {
+  const sourceEl = $('edid-source');
+  const nameEl = $('edid-name');
+  const customBox = $('edid-custom-box');
+  const statusEl = $('edid-staged-status');
+  if (!sourceEl || !nameEl) return;
+
+  const source = sourceEl.value;
+  const name = nameEl.value.trim();
+  if (customBox) customBox.hidden = source !== 'custom';
+
+  try {
+    let staged = null;
+    if (source === 'active') {
+      const base = state.uploadedEdidBytes || state.lastEdidRaw;
+      if (!base) {
+        state.stagedEdidBytes = null;
+        if (statusEl) statusEl.textContent = '';
+        updateUI();
+        return;
+      }
+      const curName = (parseEdid(base).monitorName || '').trim();
+      staged = (name.length > 0 && name !== curName)
+        ? patchEdidMonitorName(base, name)
+        : base.slice();
+    } else if (source === 'custom') {
+      const preferredMode = $('edid-preferred').value;
+      const audioChannels = parseInt($('edid-audio').value, 10);
+      const ycbcr = $('edid-color').value === 'ycbcr';
+      const modes = Array.from(document.querySelectorAll('.edid-mode:checked')).map((el) => el.value);
+      staged = buildCustomEdid({
+        monitorName: name || 'libre213x',
+        preferredMode,
+        modes,
+        audioChannels,
+        ycbcr,
+      });
+    } else {
+      const presetBytes = getEdidPresetBytes(source);
+      if (!presetBytes) throw new Error(`Unknown EDID preset: ${source}`);
+      staged = name.length > 0 ? patchEdidMonitorName(presetBytes, name) : presetBytes;
+    }
+    const summary = parseEdid(staged);
+    state.stagedEdidBytes = staged;
+    if (statusEl) statusEl.textContent = `Ready: ${formatEdidSummary(summary)}`;
+  } catch (err) {
+    state.stagedEdidBytes = null;
+    if (statusEl) statusEl.textContent = `EDID error: ${err.message}`;
+  }
+  updateUI();
+}
+
 async function handleEdidRead() {
   if (!state.device) return;
   await withBusy(async () => {
@@ -426,12 +488,18 @@ async function handleEdidRead() {
       state.lastEdidRaw = null;
       $('edid-summary').textContent = res.reason;
       logLine(`EDID read unavailable: ${res.reason}`);
+      rebuildStagedEdid();
       return;
     }
     state.lastEdidRaw = res.raw;
+    state.uploadedEdidBytes = null;
+    if ($('edid-file')) $('edid-file').value = '';
+    if ($('edid-source')) $('edid-source').value = 'active';
+    if ($('edid-name')) $('edid-name').value = res.summary.monitorName || '';
     const text = formatEdidSummary(res.summary);
     $('edid-summary').textContent = text;
     logLine(`Active EDID (${res.source} @ 0x${toHex(res.xdataOffset, 4)}): ${text}`);
+    rebuildStagedEdid();
   });
 }
 
@@ -440,6 +508,7 @@ async function handleEdidUpload() {
   await withBusy(async () => {
     const holdMs = parseInt($('edid-hold-ms').value, 10);
     const res = await state.device.uploadRuntimeEdid(state.stagedEdidBytes, holdMs);
+    state.lastEdidRaw = state.stagedEdidBytes.slice();
     const text = formatEdidSummary(res.summary);
     $('edid-summary').textContent = text;
     logLine(`Committed runtime EDID (${res.bytesStaged} B, hold=${res.holdTicks * 10}ms): ${text}`);
@@ -621,13 +690,37 @@ function init() {
 
   safeBind('btn-edid-read', 'click', handleEdidRead);
   safeBind('btn-edid-download', 'click', () => {
-    if (state.lastEdidRaw) triggerDownload(state.lastEdidRaw, 'ms213x-active-edid.bin');
+    const raw = state.stagedEdidBytes || state.lastEdidRaw;
+    if (raw) triggerDownload(raw, 'ms213x-edid.bin');
   });
+  safeBind('edid-source', 'change', () => rebuildStagedEdid());
+  safeBind('edid-name', 'input', () => rebuildStagedEdid());
+  safeBind('edid-preferred', 'change', (ev) => {
+    const prefVal = ev.target.value;
+    for (const cb of document.querySelectorAll('.edid-mode')) {
+      if (cb.value === prefVal) cb.checked = true;
+    }
+    rebuildStagedEdid();
+  });
+  safeBind('edid-audio', 'change', () => rebuildStagedEdid());
+  safeBind('edid-color', 'change', () => rebuildStagedEdid());
+  for (const cb of document.querySelectorAll('.edid-mode')) {
+    cb.addEventListener('change', () => rebuildStagedEdid());
+  }
   safeBind('edid-file', 'change', async (ev) => {
     const file = ev.target.files && ev.target.files[0];
-    state.stagedEdidBytes = file ? new Uint8Array(await file.arrayBuffer()) : null;
-    if (file) logLine(`Staged EDID file: ${file.name} (${state.stagedEdidBytes.length} B)`);
-    updateUI();
+    if (!file) {
+      state.uploadedEdidBytes = null;
+      rebuildStagedEdid();
+      return;
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const { summary } = prepareRuntimeEdid(bytes);
+    state.uploadedEdidBytes = bytes;
+    if ($('edid-source')) $('edid-source').value = 'active';
+    if ($('edid-name')) $('edid-name').value = summary.monitorName || '';
+    logLine(`Staged EDID file: ${file.name} (${bytes.length} B, ${formatEdidSummary(summary)})`);
+    rebuildStagedEdid();
   });
   safeBind('btn-edid-upload', 'click', handleEdidUpload);
   safeBind('btn-edid-restore', 'click', handleEdidRestore);

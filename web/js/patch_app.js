@@ -3,11 +3,19 @@
 
 import {
   CFG_KEYS,
+  MSCF_EDID_LEN,
+  parseEdid,
   toHex,
   validateReplacementEdid,
 } from './proto.js';
 import {
+  buildCustomEdid,
+  getEdidPresetBytes,
+  patchEdidMonitorName,
+} from './edid.js';
+import {
   ContainerKind,
+  HEADER_LEN,
   OSD_LOGO_RAW_LEN,
   OSD_SLOT0_PADDED_END,
   encodeOsd4bppFromRgba,
@@ -21,7 +29,11 @@ const state = {
   bytes: null,
   filename: null,
   report: null,
+  embeddedEdidBytes: null,
+  embeddedEdidName: '',
+  uploadedEdidBytes: null,
   edidBytes: null,
+  edidError: null,
   osdFile: null,
   lastDownloadUrl: null,
 };
@@ -145,9 +157,105 @@ function updateUI() {
   $('sec-mscf').hidden = !canPatch;
   $('sec-edid-patch').hidden = !canPatch;
   $('sec-osd-patch').hidden = !canOsd;
-  $('btn-patch').disabled = !canPatch;
-  $('btn-edid-clear').disabled = !state.edidBytes;
+  $('btn-patch').disabled = !canPatch || Boolean(state.edidError);
+  const edidSourceVal = $('p-edid-source') ? $('p-edid-source').value : 'embedded';
+  const edidModified = Boolean(
+    state.edidBytes ||
+    state.uploadedEdidBytes ||
+    state.edidError ||
+    edidSourceVal !== 'embedded'
+  );
+  $('btn-edid-clear').disabled = !edidModified;
   $('btn-osd-clear').disabled = !state.osdFile;
+}
+
+function formatEdidLabel(summary) {
+  const dtd = summary.preferredTiming
+    ? ` ${summary.preferredTiming.hActive}x${summary.preferredTiming.vActive}@${summary.preferredTiming.refreshHz.toFixed(1)}Hz`
+    : '';
+  return `${summary.manufacturer} 0x${toHex(summary.productCode, 4)} "${summary.monitorName || ''}"${dtd} (256 B, valid)`;
+}
+
+function extractEmbeddedEdid(bytes, rep) {
+  if (rep && rep.mscf && rep.mscf.edidLen === MSCF_EDID_LEN && rep.mscf.edidCodeAddr > 0) {
+    const start = HEADER_LEN + rep.mscf.edidCodeAddr;
+    if (start + MSCF_EDID_LEN <= bytes.length) {
+      const slice = bytes.slice(start, start + MSCF_EDID_LEN);
+      try {
+        const summary = validateReplacementEdid(slice);
+        return { bytes: slice, summary };
+      } catch {
+        // Fall through to scan result
+      }
+    }
+  }
+  if (rep && rep.edids && rep.edids.length > 0 && rep.edids[0].raw.length === MSCF_EDID_LEN) {
+    return { bytes: rep.edids[0].raw.slice(), summary: rep.edids[0].summary };
+  }
+  return null;
+}
+
+function rebuildPatchEdid() {
+  const sourceEl = $('p-edid-source');
+  const nameEl = $('p-edid-name');
+  const customBox = $('p-edid-custom-box');
+  const statusEl = $('p-edid-status');
+  if (!sourceEl || !nameEl) return;
+
+  const source = sourceEl.value;
+  const name = nameEl.value.trim();
+  if (customBox) customBox.hidden = source !== 'custom';
+  state.edidError = null;
+
+  try {
+    let nextBytes = null;
+    if (source === 'embedded') {
+      if (state.uploadedEdidBytes) {
+        const curName = (parseEdid(state.uploadedEdidBytes).monitorName || '').trim();
+        nextBytes = (name.length > 0 && name !== curName)
+          ? patchEdidMonitorName(state.uploadedEdidBytes, name)
+          : state.uploadedEdidBytes.slice();
+      } else if (state.embeddedEdidBytes && name.length > 0 && name !== state.embeddedEdidName) {
+        nextBytes = patchEdidMonitorName(state.embeddedEdidBytes, name);
+      } else {
+        nextBytes = null;
+      }
+    } else if (source === 'custom') {
+      const preferredMode = $('p-edid-preferred').value;
+      const audioChannels = parseInt($('p-edid-audio').value, 10);
+      const ycbcr = $('p-edid-color').value === 'ycbcr';
+      const modes = Array.from(document.querySelectorAll('.p-edid-mode:checked')).map((el) => el.value);
+      nextBytes = buildCustomEdid({
+        monitorName: name || 'libre213x',
+        preferredMode,
+        modes,
+        audioChannels,
+        ycbcr,
+      });
+    } else {
+      const presetBytes = getEdidPresetBytes(source);
+      if (!presetBytes) throw new Error(`Unknown EDID preset: ${source}`);
+      nextBytes = name.length > 0 ? patchEdidMonitorName(presetBytes, name) : presetBytes;
+    }
+
+    if (nextBytes) {
+      const summary = validateReplacementEdid(nextBytes);
+      state.edidBytes = nextBytes;
+      if (statusEl) statusEl.textContent = `Will bake: ${formatEdidLabel(summary)}`;
+    } else {
+      state.edidBytes = null;
+      if (statusEl) {
+        statusEl.textContent = state.embeddedEdidName
+          ? `Keep embedded EDID ("${state.embeddedEdidName}")`
+          : 'Keep embedded EDID';
+      }
+    }
+  } catch (err) {
+    state.edidBytes = null;
+    state.edidError = err.message;
+    if (statusEl) statusEl.textContent = `EDID error: ${err.message}`;
+  }
+  updateUI();
 }
 
 async function decodeOsdFile(file, { fit, dither }) {
@@ -178,20 +286,33 @@ async function handleBinLoad(file) {
   state.bytes = new Uint8Array(await file.arrayBuffer());
   state.filename = file.name;
   state.report = null;
+  state.embeddedEdidBytes = null;
+  state.embeddedEdidName = '';
+  state.uploadedEdidBytes = null;
   state.edidBytes = null;
+  state.edidError = null;
   state.osdFile = null;
   $('p-edid-file').value = '';
   $('p-osd-file').value = '';
+  if ($('p-edid-source')) $('p-edid-source').value = 'embedded';
+  if ($('p-edid-name')) $('p-edid-name').value = '';
   $('p-edid-status').textContent = 'Keep embedded EDID';
   $('p-osd-status').textContent = 'Keep existing splash';
 
   try {
     const rep = await parseImage(state.bytes);
     state.report = rep;
+    const emb = extractEmbeddedEdid(state.bytes, rep);
+    if (emb) {
+      state.embeddedEdidBytes = emb.bytes;
+      state.embeddedEdidName = (emb.summary.monitorName || '').trim();
+      if ($('p-edid-name')) $('p-edid-name').value = state.embeddedEdidName;
+    }
     const chip = rep.mscf ? rep.mscf.targetName : rep.containerKind;
     $('bin-status').textContent = `${file.name} (${chip}, ${rep.fileSize} B)`;
     renderInspectSummary(rep);
     populatePatchForm(rep);
+    rebuildPatchEdid();
     logLine(`Loaded ${file.name}: ${rep.containerKind}, ${rep.fileSize} B, SHA-256=${rep.fullSha256}`);
   } catch (err) {
     $('bin-status').textContent = `Parse failed: ${err.message}`;
@@ -202,25 +323,27 @@ async function handleBinLoad(file) {
 
 async function handleEdidFile(file) {
   if (!file) {
-    state.edidBytes = null;
-    $('p-edid-status').textContent = 'Keep embedded EDID';
-    updateUI();
+    state.uploadedEdidBytes = null;
+    rebuildPatchEdid();
     return;
   }
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const summary = validateReplacementEdid(bytes);
-    state.edidBytes = bytes;
-    const label = `${summary.manufacturer} 0x${toHex(summary.productCode, 4)} "${summary.monitorName || ''}" (256 B, valid)`;
-    $('p-edid-status').textContent = label;
+    state.uploadedEdidBytes = bytes;
+    if ($('p-edid-source')) $('p-edid-source').value = 'embedded';
+    if ($('p-edid-name')) $('p-edid-name').value = (summary.monitorName || '').trim();
+    const label = formatEdidLabel(summary);
     logLine(`Staged replacement EDID ${file.name}: ${label}`);
+    rebuildPatchEdid();
   } catch (err) {
+    state.uploadedEdidBytes = null;
     state.edidBytes = null;
     $('p-edid-file').value = '';
     $('p-edid-status').textContent = `Invalid EDID: ${err.message}`;
     logLine(`Invalid EDID ${file.name}: ${err.message}`);
+    updateUI();
   }
-  updateUI();
 }
 
 async function handlePatchDownload() {
@@ -272,15 +395,32 @@ function init() {
     const file = ev.target.files && ev.target.files[0];
     if (file) handleBinLoad(file);
   });
+  $('p-edid-source').addEventListener('change', () => rebuildPatchEdid());
+  $('p-edid-name').addEventListener('input', () => rebuildPatchEdid());
+  $('p-edid-preferred').addEventListener('change', (ev) => {
+    const prefVal = ev.target.value;
+    for (const cb of document.querySelectorAll('.p-edid-mode')) {
+      if (cb.value === prefVal) cb.checked = true;
+    }
+    rebuildPatchEdid();
+  });
+  $('p-edid-audio').addEventListener('change', () => rebuildPatchEdid());
+  $('p-edid-color').addEventListener('change', () => rebuildPatchEdid());
+  for (const cb of document.querySelectorAll('.p-edid-mode')) {
+    cb.addEventListener('change', () => rebuildPatchEdid());
+  }
   $('p-edid-file').addEventListener('change', (ev) => {
     const file = ev.target.files && ev.target.files[0];
     handleEdidFile(file || null);
   });
   $('btn-edid-clear').addEventListener('click', () => {
+    state.uploadedEdidBytes = null;
     state.edidBytes = null;
+    state.edidError = null;
     $('p-edid-file').value = '';
-    $('p-edid-status').textContent = 'Keep embedded EDID';
-    updateUI();
+    $('p-edid-source').value = 'embedded';
+    $('p-edid-name').value = state.embeddedEdidName || '';
+    rebuildPatchEdid();
   });
   $('p-osd-file').addEventListener('change', (ev) => {
     const file = ev.target.files && ev.target.files[0];
