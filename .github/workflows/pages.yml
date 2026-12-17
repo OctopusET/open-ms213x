@@ -75,9 +75,20 @@ jobs:
               if dl.returncode != 0 or not mf.is_file():
                   shutil.rmtree(dest, ignore_errors=True)
                   continue
+              meta = subprocess.run(
+                  ["gh", "release", "view", tag, "--json", "body,url"],
+                  capture_output=True, text=True, check=False,
+              )
+              rel_body, rel_url = "", ""
+              if meta.returncode == 0 and meta.stdout.strip():
+                  mdata = json.loads(meta.stdout)
+                  rel_body = mdata.get("body") or ""
+                  rel_url = mdata.get("url") or ""
               indexed.append({
                   "tag": tag,
                   "published_at": r.get("publishedAt"),
+                  "url": rel_url,
+                  "notes": rel_body,
                   "manifest": f"releases/{tag}/MANIFEST.json",
                   "base": f"releases/{tag}",
               })

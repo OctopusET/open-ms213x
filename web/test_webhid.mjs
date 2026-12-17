@@ -1560,7 +1560,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
   assert.equal(fs.existsSync(path.join(webDir, 'style.css')), false);
   assert.equal(fs.existsSync(path.join(webDir, 'color_comparison_ms2131s.png')), false);
   assert.ok(indexHtml.trimEnd().split('\n').length <= 35, 'index.html too long');
-  assert.ok(flashHtml.trimEnd().split('\n').length <= 45, 'flash.html too long');
+  assert.ok(flashHtml.trimEnd().split('\n').length <= 30, 'flash.html too long');
 
   // Index links and Bellard-style features order (no "WebHID" wording)
   for (const linkText of [
@@ -2514,7 +2514,14 @@ test('flasher: loadReleaseIndex parses multi-release INDEX.json and falls back t
   const fakeIndex = {
     latest: 'v0.6.1',
     releases: [
-      { tag: 'v0.6.1', published_at: '2026-12-17T06:00:00Z', manifest: 'releases/v0.6.1/MANIFEST.json', base: 'releases/v0.6.1' },
+      {
+        tag: 'v0.6.1',
+        published_at: '2026-12-17T06:00:00Z',
+        url: 'https://github.com/libre213x/libre213x/releases/tag/v0.6.1',
+        notes: '### Images\n\n| Image | Chip |\n|---|---|\n| `ms2131s.bin` | MS2131S |\n',
+        manifest: 'releases/v0.6.1/MANIFEST.json',
+        base: 'releases/v0.6.1',
+      },
       { tag: 'v0.6.0', published_at: '2026-12-16T00:00:00Z', manifest: 'releases/v0.6.0/MANIFEST.json', base: 'releases/v0.6.0' },
       { tag: '../bad', manifest: 'releases/bad/MANIFEST.json', base: 'releases/bad' },
     ],
@@ -2530,8 +2537,11 @@ test('flasher: loadReleaseIndex parses multi-release INDEX.json and falls back t
   assert.equal(idx.latest, 'v0.6.1');
   assert.equal(idx.releases.length, 2);
   assert.equal(idx.releases[0].tag, 'v0.6.1');
+  assert.equal(idx.releases[0].url, 'https://github.com/libre213x/libre213x/releases/tag/v0.6.1');
+  assert.ok(idx.releases[0].notes.includes('ms2131s.bin'));
   assert.equal(idx.releases[0].manifestUrl, './releases/v0.6.1/MANIFEST.json');
   assert.equal(idx.releases[1].baseUrl, './releases/v0.6.0');
+  assert.equal(idx.releases[1].notes, null);
 
   const fakeManifest = {
     project: 'libre213x',

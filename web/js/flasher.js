@@ -685,6 +685,8 @@ export async function loadReleaseIndex({
         releases.push({
           tag: r.tag,
           publishedAt: typeof r.published_at === 'string' ? r.published_at : null,
+          url: typeof r.url === 'string' && r.url ? r.url : null,
+          notes: typeof r.notes === 'string' && r.notes ? r.notes : null,
           manifestUrl: r.manifest.startsWith('./') || r.manifest.startsWith('/') ? r.manifest : `./${r.manifest}`,
           baseUrl: r.base.startsWith('./') || r.base.startsWith('/') ? r.base : `./${r.base}`,
           manifest: null,
@@ -707,6 +709,8 @@ export async function loadReleaseIndex({
       {
         tag: single.tag,
         publishedAt: null,
+        url: null,
+        notes: null,
         manifestUrl: fallbackManifestUrl,
         baseUrl: './releases',
         manifest: single,

@@ -79,6 +79,140 @@ export async function decodeImageFileToOsd4bpp(
   }
 }
 
+function appendInlineMd(parent, text) {
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|https?:\/\/[^\s<>)]+)/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) {
+      parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    }
+    const tok = m[0];
+    if (tok.startsWith('`')) {
+      const code = document.createElement('code');
+      code.textContent = tok.slice(1, -1);
+      parent.appendChild(code);
+    } else if (tok.startsWith('**')) {
+      const b = document.createElement('b');
+      b.textContent = tok.slice(2, -2);
+      parent.appendChild(b);
+    } else {
+      const clean = tok.replace(/[.,;:]+$/, '');
+      const trail = tok.slice(clean.length);
+      const a = document.createElement('a');
+      a.href = clean;
+      a.textContent = clean;
+      parent.appendChild(a);
+      if (trail) parent.appendChild(document.createTextNode(trail));
+    }
+    last = re.lastIndex;
+  }
+  if (last < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+}
+
+function splitTableRow(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((s) => s.trim());
+}
+
+export function renderReleaseNotes(container, entry) {
+  if (!container) return;
+  container.textContent = '';
+  if (!entry || !entry.notes || !entry.notes.trim()) {
+    container.hidden = true;
+    return;
+  }
+  container.appendChild(document.createElement('hr'));
+  const h2 = document.createElement('h2');
+  h2.appendChild(document.createTextNode('Release notes: '));
+  if (entry.url && /^https:\/\//.test(entry.url)) {
+    const a = document.createElement('a');
+    a.href = entry.url;
+    a.textContent = entry.tag;
+    h2.appendChild(a);
+  } else {
+    h2.appendChild(document.createTextNode(entry.tag));
+  }
+  container.appendChild(h2);
+
+  const lines = entry.notes.replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    if (!line) { i++; continue; }
+
+    const hm = line.match(/^(#{1,4})\s+(.+)$/);
+    if (hm) {
+      const tag = hm[1].length <= 2 ? 'h3' : 'h4';
+      const el = document.createElement(tag);
+      appendInlineMd(el, hm[2]);
+      container.appendChild(el);
+      i++;
+      continue;
+    }
+
+    if (
+      line.startsWith('|') &&
+      i + 1 < lines.length &&
+      /^\|?[\s:-]+\|[\s|:-]+$/.test(lines[i + 1].trim())
+    ) {
+      const tbl = document.createElement('table');
+      tbl.setAttribute('border', '1');
+      tbl.setAttribute('cellpadding', '4');
+      tbl.setAttribute('cellspacing', '0');
+      const headTr = document.createElement('tr');
+      for (const cell of splitTableRow(line)) {
+        const th = document.createElement('th');
+        appendInlineMd(th, cell);
+        headTr.appendChild(th);
+      }
+      tbl.appendChild(headTr);
+      i += 2;
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        const tr = document.createElement('tr');
+        for (const cell of splitTableRow(lines[i])) {
+          const td = document.createElement('td');
+          appendInlineMd(td, cell);
+          tr.appendChild(td);
+        }
+        tbl.appendChild(tr);
+        i++;
+      }
+      container.appendChild(tbl);
+      continue;
+    }
+
+    if (/^[-*]\s+/.test(line)) {
+      const ul = document.createElement('ul');
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        const li = document.createElement('li');
+        appendInlineMd(li, lines[i].trim().replace(/^[-*]\s+/, ''));
+        ul.appendChild(li);
+        i++;
+      }
+      container.appendChild(ul);
+      continue;
+    }
+
+    const para = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^#{1,4}\s+/.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith('|') &&
+      !/^[-*]\s+/.test(lines[i].trim())
+    ) {
+      para.push(lines[i].trim());
+      i++;
+    }
+    const p = document.createElement('p');
+    appendInlineMd(p, para.join(' '));
+    container.appendChild(p);
+  }
+  container.hidden = false;
+}
+
 export function createReleasePicker({ state, updateUI, onClearLoaded }) {
   function populateVariantSelect(manifest) {
     const relSelect = document.getElementById('release-select');
@@ -103,6 +237,7 @@ export function createReleasePicker({ state, updateUI, onClearLoaded }) {
     state.manifest = null;
     if (clearLoaded && onClearLoaded) onClearLoaded();
     populateVariantSelect(null);
+    renderReleaseNotes(document.getElementById('release-notes'), entry);
     if (!entry) {
       if (relStatus) relStatus.textContent = '';
       updateUI();
