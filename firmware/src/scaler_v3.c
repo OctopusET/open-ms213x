@@ -203,13 +203,30 @@ static void s_write_le32_x(uint16_t addr, uint32_t v) MS_SAMEBANK
     XBYTE[addr + 3U] = (uint8_t)(v >> 24);
 }
 
+static uint8_t s_vf_diff_le(uint16_t lim) MS_SAMEBANK
+{
+    uint16_t d = (sc_in_vf >= sc_out_vf) ? (uint16_t)(sc_in_vf - sc_out_vf)
+                                         : (uint16_t)(sc_out_vf - sc_in_vf);
+    return (d <= lim) ? 1U : 0U;
+}
+
+static uint8_t s_lowlat_close(void) MS_SAMEBANK
+{
+    return (cfg_live.low_latency != 0U && signal_present != 0U
+            && (in_timing.polarity & 1U) != 0U && s_vf_diff_le(150U) != 0U)
+         ? 1U : 0U;
+}
+
 static uint8_t s_pick_vf_mode(uint8_t hi_mode, uint8_t lo_mode) MS_SAMEBANK
 {
+    uint16_t tol = (cfg_live.low_latency != 0U && (in_timing.polarity & 1U) != 0U)
+                 ? 150U : 90U;
+
     /* Avoid single-buffer line-chase on >65 Hz inputs or 0x48 MJPEG decimation. */
     if ((hi_mode == 0x48U || (hi_mode == 0x02U && sc_in_vf > 6500U))
-        && sc_in_vf > (uint16_t)(sc_out_vf + 90U))
+        && sc_in_vf > (uint16_t)(sc_out_vf + tol))
         return lo_mode;
-    return ((uint16_t)(sc_in_vf + 90U) >= sc_out_vf) ? hi_mode : lo_mode;
+    return ((uint16_t)(sc_in_vf + tol) >= sc_out_vf) ? hi_mode : lo_mode;
 }
 
 static void s_mjpeg_tick_setup(uint8_t fps, uint8_t single_2m) MS_SAMEBANK
@@ -224,13 +241,6 @@ static void s_mjpeg_tick_setup(uint8_t fps, uint8_t single_2m) MS_SAMEBANK
     s_write_le32_x(REG_S_MJPEG_TICK_ACT, sc_den32);
     XBYTE[REG_S_MJPEG_TICK_F151] = 0x10U;
     XBYTE[REG_S_MJPEG_TICK_MODE] = (single_2m != 0U) ? 0x03U : 0x00U;
-}
-
-static uint8_t s_vf_matched(void) MS_SAMEBANK
-{
-    uint16_t d = (sc_in_vf >= sc_out_vf) ? (uint16_t)(sc_in_vf - sc_out_vf)
-                                         : (uint16_t)(sc_out_vf - sc_in_vf);
-    return (d < 30U) ? 1U : 0U;
 }
 #endif
 
@@ -278,9 +288,9 @@ static void scaler_apply_state(void) MS_SAMEBANK
         sc_path_mode = 0x01U;
     } else if (cur_format == UVC_FMT_RGB24) {
         /* SDRAM-less 0x20 bypass requires 1:1 progressive timing and <0.30 Hz rate match
-         * (raw_bypass_mode == 3 relaxes rate match for non-60 Hz hsdaoh sources). */
+         * (raw_bypass_mode == 3 relaxes rate match; low_latency relaxes gate to 1.50 Hz). */
         if (is_1to1 != 0U
-            && (s_vf_matched() != 0U || raw_bypass_mode == 3U)
+            && (s_vf_diff_le(29U) != 0U || raw_bypass_mode == 3U || s_lowlat_close() != 0U)
             && (in_timing.polarity & 1U) != 0U
             && (raw_bypass_mode != 0U
                 || (rx_info.color_space == HDMI_RGB && pu_neutral != 0U))) {
@@ -325,7 +335,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
         && (sc_in_pclk >= 29800U
             || (sc_in_pclk >= 29000U
                 && (rx_info.color_space == HDMI_YUV420 || sc_in_vf > 6500U)))) {
-        if (!(is_1to1 != 0U && cur_format != UVC_FMT_NV12 && s_vf_matched() != 0U))
+        if (!(is_1to1 != 0U && cur_format != UVC_FMT_NV12 && s_vf_diff_le(29U) != 0U))
             sc_half_in = 1U;
     }
 
@@ -382,7 +392,8 @@ static void scaler_apply_state(void) MS_SAMEBANK
 #if MS_DEMO_HOOKS
         uint8_t nv12_dual = 0U;
 #else
-        uint8_t nv12_dual = OVERLAY_AND_INACTIVE(signal_present != 0U) ? 1U : 0U;
+        uint8_t nv12_dual = OVERLAY_AND_INACTIVE(signal_present != 0U
+                                                 && s_lowlat_close() == 0U) ? 1U : 0U;
         if (nv12_dual != 0U)
             XBYTE[REG_RX_F5BF] = 0x07U;
 #endif
@@ -512,7 +523,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
     } else {
         XBYTE[REG_S_IN_FMT] = 0x10U;
     }
-    XBYTE[REG_S_IN_CSC] = 0x08U;
+    XBYTE[REG_S_IN_CSC] = (signal_present != 0U) ? s_in_csc_val() : 0x08U;
 
 #if MS_DEMO_HOOKS
     hsel = 0x02U | ((sc_half_out != 0U) ? 0x00U : 0x04U);

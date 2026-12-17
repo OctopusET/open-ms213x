@@ -11,6 +11,14 @@
 #define NVS_REC_VER             1U
 #define NVS_F_POLICY            0x01U
 #define NVS_F_MIXER             0x02U
+#define NVS_F_LOW_LATENCY       0x04U
+#if MS_IS_S_SERIES
+#define NVS_RGB_LIMIT_SHIFT     3U
+#define NVS_RGB_LIMIT_MASK      0x18U
+#define NVS_FLAGS_ALLOW         (NVS_F_MIXER | NVS_F_LOW_LATENCY | NVS_RGB_LIMIT_MASK)
+#else
+#define NVS_FLAGS_ALLOW         (NVS_F_MIXER | NVS_F_LOW_LATENCY)
+#endif
 
 #define NVS_SLOT_SIZE           32U
 #define NVS_SLOTS_PER_SEC       128U
@@ -139,8 +147,12 @@ static uint8_t nvs_record_valid(void) MS_SAMEBANK
     if (nvs_buf[0] != NVS_MAGIC_0 || nvs_buf[1] != NVS_MAGIC_1 || nvs_buf[2] != NVS_REC_VER)
         return 0U;
     flags = nvs_buf[3];
-    if ((uint8_t)(flags & (uint8_t)~NVS_F_MIXER) != NVS_F_POLICY)
+    if ((uint8_t)(flags & (uint8_t)~NVS_FLAGS_ALLOW) != NVS_F_POLICY)
         return 0U;
+#if MS_IS_S_SERIES
+    if ((uint8_t)((flags & NVS_RGB_LIMIT_MASK) >> NVS_RGB_LIMIT_SHIFT) > 2U)
+        return 0U;
+#endif
 
     if ((uint8_t)(nvs_buf[4] & nvs_buf[5] & nvs_buf[6] & nvs_buf[7]) == 0xFFU)
         return 0U;
@@ -190,8 +202,9 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
 #if !MS_IS_S_SERIES
     cfg_live.rgb_limit = nvs_tmp_buf[21];
 #else
-    cfg_live.rgb_limit = 0U;
+    cfg_live.rgb_limit = (uint8_t)((nvs_tmp_buf[3] & NVS_RGB_LIMIT_MASK) >> NVS_RGB_LIMIT_SHIFT);
 #endif
+    cfg_live.low_latency = ((nvs_tmp_buf[3] & NVS_F_LOW_LATENCY) != 0U) ? 1U : 0U;
 #if !MS_SPDIF_CAPABLE
     cfg_live.spdif_out_mode = 0U;
 #endif
@@ -207,7 +220,8 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
     cfg_source = MS_CFG_SRC_FLASH_NVS;
     cfg_pu_dirty = 0x0FU;
     cfg_dirty = 0xFFU;
-    cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT;
+    cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT
+               | CFG_DIRTY2_LOW_LATENCY;
 
 #if MS_AUDIO_MIXER_CAPABLE
     if ((nvs_tmp_buf[3] & NVS_F_MIXER) != 0U) {
@@ -290,11 +304,6 @@ static void nvs_encode_record(void) MS_SAMEBANK
     nvs_buf[0] = NVS_MAGIC_0;
     nvs_buf[1] = NVS_MAGIC_1;
     nvs_buf[2] = NVS_REC_VER;
-#if MS_AUDIO_MIXER_CAPABLE
-    nvs_buf[3] = NVS_F_POLICY | NVS_F_MIXER;
-#else
-    nvs_buf[3] = NVS_F_POLICY;
-#endif
     for (i = 0U; i < 4U; i++)
         nvs_buf[4U + i] = nvs_cur_seq[i];
     for (i = 4U; i < 8U; i++) {
@@ -303,6 +312,18 @@ static void nvs_encode_record(void) MS_SAMEBANK
     }
 
     EA = 0;
+    {
+        uint8_t flags = NVS_F_POLICY;
+        if (cfg_live.low_latency != 0U)
+            flags |= NVS_F_LOW_LATENCY;
+#if MS_IS_S_SERIES
+        flags |= (uint8_t)(cfg_live.rgb_limit << NVS_RGB_LIMIT_SHIFT);
+#endif
+#if MS_AUDIO_MIXER_CAPABLE
+        flags |= NVS_F_MIXER;
+#endif
+        nvs_buf[3] = flags;
+    }
     nvs_xcopy(&nvs_buf[8], (const __xdata uint8_t *)&cfg_live, 11U);
     nvs_buf[19] = cfg_live.aspect_mode;
     nvs_buf[20] = cfg_live.deinterlace;

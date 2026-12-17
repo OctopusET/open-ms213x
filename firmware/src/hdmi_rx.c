@@ -1493,13 +1493,11 @@ static void rx_step_locked(void) MS_SAMEBANK
     }
 }
 
-#if !MS_IS_S_SERIES
 void hdmi_rx_reapply_input_colour(void)
 {
     if (rx_state == RX_ST_LOCKED)
         input_colour_format_apply(&rx_info, &meas_timing);
 }
-#endif
 
 void hdmi_rx_reapply_raw_bypass(void)
 {

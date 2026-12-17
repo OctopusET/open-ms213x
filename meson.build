@@ -304,9 +304,9 @@ if build_firmware
     'cfg_blob', 'cfg', 'hid', 'uvc', 'uac',
   ]
   fw_bank0_v2_srcs = ['video_common', 'video_v2', 'scaler_v2', 'mjpeg', 'cfg_nvs']
-  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3', 'mjpeg', 'cfg_nvs']
+  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3', 'cfg_nvs']
   fw_bank1_v2_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v2']
-  fw_bank1_v3_srcs = ['dwc3_init', 'hdmi_rx', 'edid', 'audio_common', 'audio_v3', 'testgen']
+  fw_bank1_v3_srcs = ['dwc3_init', 'hdmi_rx', 'edid', 'audio_common', 'audio_v3', 'testgen', 'mjpeg']
 
   if build_host
     ms213x_test_env = {'MS213XTOOL': ms213x_bin_path, 'MS213X': ms213x_bin_path}

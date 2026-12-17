@@ -171,6 +171,9 @@
 #ifndef MS_RGB_LIMIT_DEFAULT
 #define MS_RGB_LIMIT_DEFAULT    0U
 #endif
+#ifndef MS_LOW_LATENCY_DEFAULT
+#define MS_LOW_LATENCY_DEFAULT  0U      /* 0=auto (hi-res only), 1=genlock */
+#endif
 #ifndef MS_PU_DEF_BRIGHTNESS
 #define MS_PU_DEF_BRIGHTNESS    50U
 #endif

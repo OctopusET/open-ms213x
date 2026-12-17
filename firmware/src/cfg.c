@@ -41,11 +41,7 @@ enum cfg_key_flag {
 #else
 #define CFG_ASPECT_FLAGS        (CFG_KF_DIRTY2 | CFG_KF_UNSUP)
 #endif
-#if !MS_IS_S_SERIES
 #define CFG_RGB_LIMIT_FLAGS     CFG_KF_DIRTY2
-#else
-#define CFG_RGB_LIMIT_FLAGS     (CFG_KF_DIRTY2 | CFG_KF_UNSUP)
-#endif
 
 const __code uint8_t cfg_policy_max[MS_CFG_POLICY_COUNT] = {
     1U,   /* 0x08: nosig_mode */
@@ -61,7 +57,8 @@ const __code uint8_t cfg_policy_max[MS_CFG_POLICY_COUNT] = {
     100U, /* 0x12: pu_def[3] */
     1U,   /* 0x13: aspect_mode */
     1U,   /* 0x14: deinterlace */
-    2U,   /* 0x15: rgb_limit (V2 only) */
+    2U,   /* 0x15: rgb_limit */
+    1U,   /* 0x16: low_latency */
 };
 
 static const __code uint8_t cfg_policy_dirty[MS_CFG_POLICY_COUNT] = {
@@ -79,6 +76,7 @@ static const __code uint8_t cfg_policy_dirty[MS_CFG_POLICY_COUNT] = {
     CFG_DIRTY2_ASPECT,
     CFG_DIRTY2_DEINT,
     CFG_DIRTY2_RGB_LIMIT,
+    CFG_DIRTY2_LOW_LATENCY,
 };
 
 static const __code uint8_t cfg_policy_flags[MS_CFG_POLICY_COUNT] = {
@@ -96,13 +94,14 @@ static const __code uint8_t cfg_policy_flags[MS_CFG_POLICY_COUNT] = {
     CFG_ASPECT_FLAGS,
     CFG_KF_DIRTY2,
     CFG_RGB_LIMIT_FLAGS,
+    CFG_KF_DIRTY2,
 };
 
 static uint8_t cfg_key_idx(uint8_t key) MS_NONBANKED
 {
     if (key <= 10U)
         return key;
-    if (key >= CFG_KEY_ASPECT_MODE && key <= CFG_KEY_RGB_LIMIT)
+    if (key >= CFG_KEY_ASPECT_MODE && key <= CFG_KEY_LOW_LATENCY)
         return (uint8_t)(key - 8U);
     return 0xFFU;
 }
@@ -153,8 +152,7 @@ static void cfg_sanitize_live(void) MS_NONBANKED
             cfg_live.serial_override[i] = 0xFFU;
     }
 
-    cfg_live.reserved[0] = 0U;
-    cfg_live.reserved[1] = 0U;
+    cfg_live.reserved = 0U;
 }
 
 static void cfg_reload_defaults(void) MS_NONBANKED
@@ -169,6 +167,10 @@ static void cfg_reload_defaults(void) MS_NONBANKED
     } else {
         cfg_source = MS_CFG_SRC_HARD_FALLBACK;
     }
+    pu_sharpness_def = cfg_live.sharpness;
+#if MS_ASPECT_CAPABLE
+    pu_aspect_def = cfg_live.aspect_mode;
+#endif
 }
 
 /* Bitwise CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) over MSCF bytes [0..45]. */
@@ -243,10 +245,6 @@ void cfg_mixer_load_defaults(void) MS_NONBANKED
 void cfg_reset_ram_live(void) MS_NONBANKED
 {
     cfg_reload_defaults();
-    pu_sharpness_def = cfg_live.sharpness;
-#if MS_ASPECT_CAPABLE
-    pu_aspect_def = cfg_live.aspect_mode;
-#endif
     cfg_pu_dirty = 0x0FU;
     cfg_dirty = 0xFFU;
     if (edid_runtime_override != 0U) {
@@ -254,9 +252,10 @@ void cfg_reset_ram_live(void) MS_NONBANKED
         edid_cmd_req = 0U;
         edid_cmd_hold = 0U;
         cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT
-                   | CFG_DIRTY2_EDID_CMD;
+                   | CFG_DIRTY2_LOW_LATENCY | CFG_DIRTY2_EDID_CMD;
     } else {
-        cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT;
+        cfg_dirty2 = CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_RGB_LIMIT
+                   | CFG_DIRTY2_LOW_LATENCY;
     }
 #if MS_IS_S_SERIES && !MS_DEMO_HOOKS
     if (testgen_mode != TESTGEN_OFF) {
@@ -303,10 +302,6 @@ void cfg_init(void) MS_NONBANKED
     cfg_reload_defaults();
     if (recovery_mode)
         cfg_source = MS_CFG_SRC_RECOVERY;
-    pu_sharpness_def = cfg_live.sharpness;
-#if MS_ASPECT_CAPABLE
-    pu_aspect_def = cfg_live.aspect_mode;
-#endif
 }
 
 #if MS_ENABLE_UVC_XU

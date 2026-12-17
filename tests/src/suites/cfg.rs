@@ -444,7 +444,8 @@ fn check_offline_patch_and_fallback(
     new_body[11..19].copy_from_slice(b"20260105");
     new_body[19] = u8::from(!v3); // aspect_mode = 1 on V2, 0 on V3
     new_body[20] = 1; // deinterlace = 1 (bypass)
-    new_body[21] = u8::from(!v3); // rgb_limit = 1 (off) on V2, 0 on V3
+    new_body[21] = 1; // rgb_limit = 1 (off)
+    new_body[22] = 1; // low_latency = 1 (genlock)
 
     patched_bin[p_mscf + 22..p_mscf + 46].copy_from_slice(&new_body);
     let new_crc = crc16_ccitt_false(&patched_bin[p_mscf..p_mscf + 46]);
@@ -997,8 +998,8 @@ fn check_hid_0xa0_and_recovery(
         hid_if,
     ));
     script.extend(hid_cfg_steps(
-        "key_22",
-        [0xA0, 0x03, 22, 0, 0, 0, 0, 0],
+        "key_23",
+        [0xA0, 0x03, 23, 0, 0, 0, 0, 0],
         numbered,
         hid_if,
     ));
@@ -1021,6 +1022,7 @@ fn check_hid_0xa0_and_recovery(
         (19, 2),
         (20, 2),
         (21, 3),
+        (22, 2),
     ] {
         script.extend(hid_cfg_steps(
             &format!("oor_{k}"),
@@ -1029,6 +1031,18 @@ fn check_hid_0xa0_and_recovery(
             hid_if,
         ));
     }
+    script.extend(hid_cfg_steps(
+        "lowlat_1",
+        [0xA0, 0x03, 22, 1, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "lowlat_0",
+        [0xA0, 0x03, 22, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
     script.extend(hid_cfg_steps(
         "rgblim_1",
         [0xA0, 0x03, 21, 1, 0, 0, 0, 0],
@@ -1266,14 +1280,14 @@ fn check_hid_0xa0_and_recovery(
         || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_18", numbered)? != [0xA0, 0x83, 18, 0, 0, 0, 0, 1]
-        || hid_cfg_reply(&res, "key_22", numbered)? != [0xA0, 0x83, 22, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "key_23", numbered)? != [0xA0, 0x83, 23, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_ff", numbered)? != [0xA0, 0x83, 0xFF, 0, 0, 0, 0, 1]
     {
         return Err(EmuError::Assertion(
             "HID 0xA0 read/error reply mismatch".into(),
         ));
     }
-    for k in [0u8, 1, 2, 3, 4, 5, 6, 7, 10, 19, 20, 21] {
+    for k in [0u8, 1, 2, 3, 4, 5, 6, 7, 10, 19, 20, 21, 22] {
         let rep = hid_cfg_reply(&res, &format!("oor_{k}"), numbered)?;
         if rep != [0xA0, 0x83, k, 0, 0, 0, 0, 2] {
             return Err(EmuError::Assertion(format!("oor_{k}: {}", hex_str(rep))));
@@ -1282,27 +1296,22 @@ fn check_hid_0xa0_and_recovery(
     let rep_rl1 = hid_cfg_reply(&res, "rgblim_1", numbered)?;
     let rep_rl2 = hid_cfg_reply(&res, "rgblim_2", numbered)?;
     let rep_rl0 = hid_cfg_reply(&res, "rgblim_0", numbered)?;
-    if !v3 {
-        if rep_rl1 != [0xA0, 0x83, 21, 1, 0, 0, 0, 0]
-            || rep_rl2 != [0xA0, 0x83, 21, 2, 0, 0, 0, 0]
-            || rep_rl0 != [0xA0, 0x83, 21, 0, 0, 0, 0, 0]
-        {
-            return Err(EmuError::Assertion(format!(
-                "V2 rgb_limit SET_KEY reply mismatch: {} / {} / {}",
-                hex_str(rep_rl1),
-                hex_str(rep_rl2),
-                hex_str(rep_rl0)
-            )));
-        }
-    } else if rep_rl1 != [0xA0, 0x83, 21, 0, 0, 0, 0, 3]
-        || rep_rl2 != [0xA0, 0x83, 21, 0, 0, 0, 0, 3]
+    if rep_rl1 != [0xA0, 0x83, 21, 1, 0, 0, 0, 0]
+        || rep_rl2 != [0xA0, 0x83, 21, 2, 0, 0, 0, 0]
         || rep_rl0 != [0xA0, 0x83, 21, 0, 0, 0, 0, 0]
     {
         return Err(EmuError::Assertion(format!(
-            "V3 unsupported rgb_limit reply mismatch: {} / {} / {}",
+            "{target}: rgb_limit SET_KEY reply mismatch: {} / {} / {}",
             hex_str(rep_rl1),
             hex_str(rep_rl2),
             hex_str(rep_rl0)
+        )));
+    }
+    if hid_cfg_reply(&res, "lowlat_1", numbered)? != [0xA0, 0x83, 22, 1, 0, 0, 0, 0]
+        || hid_cfg_reply(&res, "lowlat_0", numbered)? != [0xA0, 0x83, 22, 0, 0, 0, 0, 0]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: low_latency key 22 SET_KEY reply mismatch"
         )));
     }
     if v3 {
@@ -3623,32 +3632,30 @@ fn check_wave3b_hdr_and_deinterlace(
     script.push(HostStep::wait(80_000));
     script.push(HostStep::snapshot("tm_sdr"));
 
-    if !v3 {
-        script.extend(hid_cfg_steps(
-            "rgblim_set_off",
-            [0xA0, 0x03, 21, 1, 0, 0, 0, 0],
-            numbered,
-            hid_if,
-        ));
-        script.push(HostStep::wait(80_000));
-        script.push(HostStep::snapshot("rgblim_off"));
-        script.extend(hid_cfg_steps(
-            "rgblim_set_on",
-            [0xA0, 0x03, 21, 2, 0, 0, 0, 0],
-            numbered,
-            hid_if,
-        ));
-        script.push(HostStep::wait(80_000));
-        script.push(HostStep::snapshot("rgblim_on"));
-        script.extend(hid_cfg_steps(
-            "rgblim_set_auto",
-            [0xA0, 0x03, 21, 0, 0, 0, 0, 0],
-            numbered,
-            hid_if,
-        ));
-        script.push(HostStep::wait(80_000));
-        script.push(HostStep::snapshot("rgblim_auto"));
-    }
+    script.extend(hid_cfg_steps(
+        "rgblim_set_off",
+        [0xA0, 0x03, 21, 1, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("rgblim_off"));
+    script.extend(hid_cfg_steps(
+        "rgblim_set_on",
+        [0xA0, 0x03, 21, 2, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("rgblim_on"));
+    script.extend(hid_cfg_steps(
+        "rgblim_set_auto",
+        [0xA0, 0x03, 21, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("rgblim_auto"));
 
     script.push(HostStep::hdmi_drm(drm_bad, 1 << 30));
     script.push(HostStep::wait(80_000));
@@ -3782,6 +3789,16 @@ fn check_wave3b_hdr_and_deinterlace(
         if f_auto0 != 0xB4 || f_off != 0xA4 || f_on != 0xB4 || f_auto1 != 0xB4 {
             return Err(EmuError::Assertion(format!(
                 "{target}: V2 rgb_limit 0xF039 mismatch (auto0=0x{f_auto0:02X}, off=0x{f_off:02X}, on=0x{f_on:02X}, auto1=0x{f_auto1:02X})"
+            )));
+        }
+    } else {
+        let f_auto0 = res.snapshot("tm_sdr")?.x[0xF135];
+        let f_off = res.snapshot("rgblim_off")?.x[0xF135];
+        let f_on = res.snapshot("rgblim_on")?.x[0xF135];
+        let f_auto1 = res.snapshot("rgblim_auto")?.x[0xF135];
+        if f_auto0 != 0x09 || f_off != 0x08 || f_on != 0x09 || f_auto1 != 0x09 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V3 rgb_limit 0xF135 mismatch (auto0=0x{f_auto0:02X}, off=0x{f_off:02X}, on=0x{f_on:02X}, auto1=0x{f_auto1:02X})"
             )));
         }
     }
@@ -5467,9 +5484,8 @@ fn check_nvs_save_reload_and_reset(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     exp_saved_body[11..19].copy_from_slice(b"20260105");
     exp_saved_body[19] = saved_policy[11];
     exp_saved_body[20] = saved_policy[12];
-    if !ctx.v3 {
-        exp_saved_body[21] = 2; // rgb_limit=on overrides patched_def_body[21]=1 (off)
-    }
+    exp_saved_body[21] = 2; // rgb_limit=on overrides patched_def_body[21]=1 (off)
+    exp_saved_body[22] = 0; // low_latency=auto overrides patched_def_body[22]=1 (genlock)
 
     let flash0 = make_nvs_flash(ctx.v3);
     let mut s1 = vec![
@@ -5497,14 +5513,18 @@ fn check_nvs_save_reload_and_reset(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         hid_if,
     ));
     push_policy_sets(&mut s1, numbered, hid_if, &saved_policy);
-    if !ctx.v3 {
-        s1.extend(hid_cfg_steps(
-            "pk_21",
-            [0xA0, 0x03, 21, 2, 0, 0, 0, 0],
-            numbered,
-            hid_if,
-        ));
-    }
+    s1.extend(hid_cfg_steps(
+        "pk_21",
+        [0xA0, 0x03, 21, 2, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.extend(hid_cfg_steps(
+        "pk_22",
+        [0xA0, 0x03, 22, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
     if ctx.has_mixer {
         push_mixer_sets(&mut s1, hid_if, &saved_mixer);
     }
@@ -6832,16 +6852,18 @@ fn check_nvs_cap_clamping(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     Ok(())
 }
 
-fn check_nvs_v2_rgb_limit_persistence(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+fn check_nvs_rgb_limit_and_low_latency_persistence(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+    let numbered = ctx.v3;
     let hid_if = ctx.hid_if;
     let sig_addr = sym_u16(ctx.syms, "_signal_present")?;
     let rx_st_addr = sym_u16(ctx.syms, "_rx_state")?;
+    let f6e9_or_fcb9 = if ctx.v3 { 0xFCB9 } else { 0xF6E9 };
     let is_locked = WaitCond::new(move |c, _m| {
-        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[f6e9_or_fcb9] & 1) == 0
     });
 
-    // Boot 1: default MSCF has rgb_limit=0 (auto); set rgb_limit=1 (off) and save to NVS.
-    let flash0 = make_nvs_flash(false);
+    // Boot 1: default MSCF has rgb_limit=0, low_latency=0; set rgb_limit=1 (off) & low_latency=1 (genlock) and save to NVS.
+    let flash0 = make_nvs_flash(ctx.v3);
     let mut s1 = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -6851,32 +6873,55 @@ fn check_nvs_v2_rgb_limit_persistence(ctx: &NvsCtx<'_>) -> Result<(), EmuError> 
     s1.extend(hid_cfg_steps(
         "set_rgblim_off",
         [0xA0, 0x03, 21, 1, 0, 0, 0, 0],
-        false,
+        numbered,
+        hid_if,
+    ));
+    s1.extend(hid_cfg_steps(
+        "set_lowlat_on",
+        [0xA0, 0x03, 22, 1, 0, 0, 0, 0],
+        numbered,
         hid_if,
     ));
     s1.extend(hid_cfg_steps(
         "save_rgblim",
         [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
-        false,
+        numbered,
         hid_if,
     ));
     s1.push(ctx.wait_nvs_idle());
     s1.extend(hid_cfg_steps(
         "st_saved",
         [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
-        false,
+        numbered,
         hid_if,
     ));
 
     let res1 = ctx.run_sim(ctx.code, &flash0, s1, false, false, 15_000_000, |_, _| {})?;
-    if hid_cfg_reply(&res1, "set_rgblim_off", false)? != [0xA0, 0x83, 21, 1, 0, 0, 0, 0] {
+    if hid_cfg_reply(&res1, "set_rgblim_off", numbered)? != [0xA0, 0x83, 21, 1, 0, 0, 0, 0]
+        || hid_cfg_reply(&res1, "set_lowlat_on", numbered)? != [0xA0, 0x83, 22, 1, 0, 0, 0, 0]
+    {
         return Err(EmuError::Assertion(format!(
-            "{}: V2 NVS set rgb_limit=off reply mismatch",
+            "{}: NVS set rgb_limit=off / low_latency=genlock reply mismatch",
             ctx.target
         )));
     }
-    assert_nvs_status(&res1, "st_saved", false, [0, 0, 0x03, 0, 1, 0])?;
-    if res1.model.flash[ctx.sec0() + 21] != 1 {
+    let mix_bit = if ctx.has_mixer { 0x08 } else { 0x00 };
+    assert_nvs_status(&res1, "st_saved", numbered, [0, 0, 0x03 | mix_bit, 0, 1, 0])?;
+    let slot_flags = res1.model.flash[ctx.sec0() + 3];
+    if (slot_flags & 0x04) == 0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS slot flags 0x{slot_flags:02X} missing NVS_F_LOW_LATENCY (0x04)",
+            ctx.target
+        )));
+    }
+    if ctx.v3 {
+        if ((slot_flags & 0x18) >> 3) != 1 {
+            return Err(EmuError::Assertion(format!(
+                "{}: V3 NVS slot flags 0x{slot_flags:02X} rgb_limit != 1",
+                ctx.target
+            )));
+        }
+    } else if res1.model.flash[ctx.sec0() + 21] != 1 {
         return Err(EmuError::Assertion(format!(
             "{}: V2 NVS slot byte 21 = {}, want 1 (rgb_limit=off)",
             ctx.target,
@@ -6884,7 +6929,7 @@ fn check_nvs_v2_rgb_limit_persistence(ctx: &NvsCtx<'_>) -> Result<(), EmuError> 
         )));
     }
 
-    // Boot 2: fresh C51 boots from saved flash and locks 1080p60 Full RGB -> 0xF039 must be 0xA4.
+    // Boot 2: fresh C51 boots from saved flash and locks 1080p60 Full RGB -> verifies NVS persistence + CSC reg.
     let mut s2 = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -6894,19 +6939,19 @@ fn check_nvs_v2_rgb_limit_persistence(ctx: &NvsCtx<'_>) -> Result<(), EmuError> 
     s2.extend(hid_cfg_steps(
         "info_boot2",
         [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
-        false,
+        numbered,
         hid_if,
     ));
     s2.extend(hid_cfg_steps(
         "live_20",
         [0xA0, 0x01, 20, 0, 0, 0, 0, 0],
-        false,
+        numbered,
         hid_if,
     ));
     s2.extend(hid_cfg_steps(
         "def_20",
         [0xA0, 0x02, 20, 0, 0, 0, 0, 0],
-        false,
+        numbered,
         hid_if,
     ));
     s2.push(uvc_set_step(
@@ -6931,27 +6976,330 @@ fn check_nvs_v2_rgb_limit_persistence(ctx: &NvsCtx<'_>) -> Result<(), EmuError> 
         20_000_000,
         |_, _| {},
     )?;
-    if hid_cfg_reply(&res2, "info_boot2", false)?[5] != 4 {
+    if hid_cfg_reply(&res2, "info_boot2", numbered)?[5] != 4 {
         return Err(EmuError::Assertion(format!(
-            "{}: V2 NVS rgb_limit=off reboot cfg_source={}, want 4",
+            "{}: NVS rgb_limit=off reboot cfg_source={}, want 4",
             ctx.target,
-            hid_cfg_reply(&res2, "info_boot2", false)?[5]
+            hid_cfg_reply(&res2, "info_boot2", numbered)?[5]
         )));
     }
-    let live_20 = hid_cfg_reply(&res2, "live_20", false)?;
-    let def_20 = hid_cfg_reply(&res2, "def_20", false)?;
-    if live_20[4] != 1 || def_20[4] != 0 {
+    let live_20 = hid_cfg_reply(&res2, "live_20", numbered)?;
+    let def_20 = hid_cfg_reply(&res2, "def_20", numbered)?;
+    if live_20[4] != 1 || live_20[5] != 1 || def_20[4] != 0 || def_20[5] != 0 {
         return Err(EmuError::Assertion(format!(
-            "{}: V2 NVS rgb_limit=off reboot live={} def={} (want 1/0)",
-            ctx.target, live_20[4], def_20[4]
+            "{}: NVS reboot live={}/{} def={}/{} (want 1/1 and 0/0)",
+            ctx.target, live_20[4], live_20[5], def_20[4], def_20[5]
         )));
     }
-    let f039 = res2.snapshot("nvs_rgblim_off")?.x[0xF039];
-    if f039 != 0xA4 {
+    if ctx.v3 {
+        let f135 = res2.snapshot("nvs_rgblim_off")?.x[0xF135];
+        if f135 != 0x08 {
+            return Err(EmuError::Assertion(format!(
+                "{}: V3 NVS rgb_limit=off reboot 0xF135=0x{f135:02X}, want 0x08",
+                ctx.target
+            )));
+        }
+    } else {
+        let f039 = res2.snapshot("nvs_rgblim_off")?.x[0xF039];
+        if f039 != 0xA4 {
+            return Err(EmuError::Assertion(format!(
+                "{}: V2 NVS rgb_limit=off reboot 0xF039=0x{f039:02X}, want 0xA4",
+                ctx.target
+            )));
+        }
+    }
+
+    // Boot 3: verify backward compatibility with v0.6.5 NVS record (flags bits [4:2] = 0).
+    let mut legacy_flash = make_nvs_flash(ctx.v3);
+    let pol = [1u8, 0, 1, 0, 0, 0, 0, 50, 50, 50, 50, 0, 0];
+    let mix = [1u8, 1, 128, 35, 0, 195, 232, 0, 0];
+    let legacy_rec = encode_nvs_slot(1, &pol, if ctx.has_mixer { Some(&mix) } else { None });
+    legacy_flash[ctx.sec0()..ctx.sec0() + 32].copy_from_slice(&legacy_rec);
+    let mut s3 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    s3.extend(hid_cfg_steps(
+        "info_leg",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s3.extend(hid_cfg_steps(
+        "live_leg20",
+        [0xA0, 0x01, 20, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    let res3 = ctx.run_sim(
+        ctx.code,
+        &legacy_flash,
+        s3,
+        true,
+        false,
+        15_000_000,
+        |_, _| {},
+    )?;
+    let leg20 = hid_cfg_reply(&res3, "live_leg20", numbered)?;
+    if hid_cfg_reply(&res3, "info_leg", numbered)?[5] != 4 || leg20[4] != 0 || leg20[5] != 0 {
         return Err(EmuError::Assertion(format!(
-            "{}: V2 NVS rgb_limit=off reboot 0xF039=0x{f039:02X}, want 0xA4",
-            ctx.target
+            "{}: v0.6.5 NVS compat mismatch: src={} rgb={} ll={}",
+            ctx.target,
+            hid_cfg_reply(&res3, "info_leg", numbered)?[5],
+            leg20[4],
+            leg20[5],
         )));
+    }
+    Ok(())
+}
+
+fn check_low_latency_genlock(
+    code: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+) -> Result<(), EmuError> {
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let f6e9_or_fcb9 = if v3 { 0xFCB9 } else { 0xF6E9 };
+    let is_locked = WaitCond::new(move |c, _m| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[f6e9_or_fcb9] & 1) == 0
+    });
+    let is_unplugged = WaitCond::new(move |c, _m| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
+    let flash_bytes = make_flash_with_serial(v3);
+    let hid_if = normal_hid_if(syms);
+
+    let m_1080p59 = hdmi_mode("1080p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 1080p60_rgb fixture".into()))?
+        .with_overrides(false, &[(0xE170, 0x0478)]);
+    let m_1080p50 = hdmi_mode("1080p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 1080p60_rgb fixture".into()))?
+        .with_overrides(false, &[(0xE170, 0x0546)]);
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+
+    if !v3 {
+        script.push(uvc_set_step(
+            "c_yuy2",
+            2,
+            0,
+            1,
+            &make_vs_probe(1, 1, 166_666, 0),
+        ));
+        script.push(HostStep::ep7_in(500_000));
+        script.push(HostStep::hdmi_mode("1080p60_rgb", false));
+        script.push(HostStep::hdmi_wait_cond(
+            "lock_60",
+            is_locked.clone(),
+            3_000_000,
+        ));
+        script.push(HostStep::wait(80_000));
+        script.push(HostStep::snapshot("v2_auto"));
+
+        script.extend(hid_cfg_steps(
+            "v2_ll1",
+            [0xA0, 0x03, 22, 1, 0, 0, 0, 0],
+            false,
+            hid_if,
+        ));
+        script.push(HostStep::wait(120_000));
+        script.push(HostStep::snapshot("v2_gl_60"));
+
+        script.push(HostStep::hdmi_unplug());
+        script.push(HostStep::hdmi_wait_cond(
+            "unplug_50",
+            is_unplugged.clone(),
+            2_000_000,
+        ));
+        script.push(HostStep::hdmi_raw_mode("1080p50", m_1080p50));
+        script.push(HostStep::hdmi_wait_cond(
+            "lock_50",
+            is_locked.clone(),
+            3_000_000,
+        ));
+        script.push(HostStep::wait(120_000));
+        script.push(HostStep::snapshot("v2_gl_50"));
+
+        script.push(HostStep::hdmi_unplug());
+        script.push(HostStep::hdmi_wait_cond(
+            "unplug_60b",
+            is_unplugged,
+            2_000_000,
+        ));
+        script.push(HostStep::hdmi_mode("1080p60_rgb", false));
+        script.push(HostStep::hdmi_wait_cond(
+            "lock_60b",
+            is_locked.clone(),
+            3_000_000,
+        ));
+        script.extend(hid_cfg_steps(
+            "v2_ll0",
+            [0xA0, 0x03, 22, 0, 0, 0, 0, 0],
+            false,
+            hid_if,
+        ));
+        script.push(HostStep::wait(100_000));
+        script.push(HostStep::snapshot("v2_gl_off"));
+
+        let res = run_emu(code, &flash_bytes, script, false, 4, 0xFF, 28_000_000)?;
+        let xa = &res.snapshot("v2_auto")?.x;
+        let x60 = &res.snapshot("v2_gl_60")?.x;
+        let x50 = &res.snapshot("v2_gl_50")?.x;
+        let xoff = &res.snapshot("v2_gl_off")?.x;
+        if (xa[0xF58E] & 0x22) != 0 || (xa[0xF582] & 0x80) != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V2 low_latency=0 unexpected single-buf (F58E=0x{:02X}, F582=0x{:02X})",
+                xa[0xF58E], xa[0xF582]
+            )));
+        }
+        if (x60[0xF58E] & 0x22) != 0x22 || (x60[0xF582] & 0x80) != 0x80 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V2 low_latency=1 60Hz single-buf inactive (F58E=0x{:02X}, F582=0x{:02X})",
+                x60[0xF58E], x60[0xF582]
+            )));
+        }
+        if (x50[0xF58E] & 0x22) != 0 || (x50[0xF582] & 0x80) != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V2 low_latency=1 50Hz out-of-range engaged single-buf (F58E=0x{:02X})",
+                x50[0xF58E]
+            )));
+        }
+        if (xoff[0xF58E] & 0x22) != 0 || (xoff[0xF582] & 0x80) != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V2 low_latency=0 did not revert single-buf (F58E=0x{:02X})",
+                xoff[0xF58E]
+            )));
+        }
+    } else {
+        // 1. RGB24 1080p59.00 vs 1080p60: low_latency=0 -> 0x01, low_latency=1 -> 0x20.
+        script.push(uvc_set_step(
+            "c_rgb",
+            2,
+            0,
+            1,
+            &make_vs_probe_q(4, 1, 166_666, 0),
+        ));
+        script.push(HostStep::ep7_in(500_000));
+        script.push(HostStep::hdmi_raw_mode("1080p59", m_1080p59.clone()));
+        script.push(HostStep::hdmi_wait_cond(
+            "lock_59",
+            is_locked.clone(),
+            3_000_000,
+        ));
+        script.push(HostStep::wait(100_000));
+        script.push(HostStep::snapshot("v3_rgb_auto"));
+
+        script.extend(hid_cfg_steps(
+            "v3_ll1",
+            [0xA0, 0x03, 22, 1, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+        script.push(HostStep::wait(100_000));
+        script.push(HostStep::snapshot("v3_rgb_ll1"));
+
+        // 2. YUY2 1080p59.00 vs 1080p60: low_latency=1 -> PATH_MODE=0x02; 50 Hz -> 0x01.
+        script.push(uvc_set_step(
+            "c_yuy2",
+            2,
+            0,
+            1,
+            &make_vs_probe_q(1, 1, 166_666, 0),
+        ));
+        script.push(HostStep::wait(120_000));
+        script.push(HostStep::snapshot("v3_yuy2_ll1"));
+
+        // 3. NV12 1080p59.00 vs 1080p60: low_latency=1 -> nv12_dual=0 (0xF5BF == 0x00).
+        script.push(uvc_set_step(
+            "c_nv12",
+            2,
+            0,
+            1,
+            &make_vs_probe_q(3, 1, 166_666, 0),
+        ));
+        script.push(HostStep::wait(120_000));
+        script.push(HostStep::snapshot("v3_nv12_ll1"));
+
+        // 4. Out-of-range 50 Hz NV12: nv12_dual stays enabled (0xF5BF != 0x00).
+        script.push(HostStep::hdmi_unplug());
+        script.push(HostStep::hdmi_wait_cond(
+            "unplug_50",
+            is_unplugged.clone(),
+            2_000_000,
+        ));
+        script.push(HostStep::hdmi_raw_mode("1080p50", m_1080p50));
+        script.push(HostStep::hdmi_wait_cond(
+            "lock_50",
+            is_locked.clone(),
+            3_000_000,
+        ));
+        script.push(HostStep::wait(120_000));
+        script.push(HostStep::snapshot("v3_nv12_50"));
+
+        // 5. Back to 59 Hz + disable low_latency=0 -> reverts PATH_MODE=0x01 on YUY2 and nv12_dual on NV12.
+        script.push(HostStep::hdmi_unplug());
+        script.push(HostStep::hdmi_wait_cond(
+            "unplug_59b",
+            is_unplugged,
+            2_000_000,
+        ));
+        script.push(HostStep::hdmi_raw_mode("1080p59b", m_1080p59));
+        script.push(HostStep::hdmi_wait_cond(
+            "lock_59b",
+            is_locked.clone(),
+            3_000_000,
+        ));
+        script.extend(hid_cfg_steps(
+            "v3_ll0",
+            [0xA0, 0x03, 22, 0, 0, 0, 0, 0],
+            true,
+            hid_if,
+        ));
+        script.push(HostStep::wait(120_000));
+        script.push(HostStep::snapshot("v3_nv12_ll0"));
+
+        let res = run_emu(code, &flash_bytes, script, true, 4, 0xFF, 36_000_000)?;
+        let xr_auto = &res.snapshot("v3_rgb_auto")?.x;
+        let xr_ll1 = &res.snapshot("v3_rgb_ll1")?.x;
+        let xy_ll1 = &res.snapshot("v3_yuy2_ll1")?.x;
+        let xn_ll1 = &res.snapshot("v3_nv12_ll1")?.x;
+        let xn_50 = &res.snapshot("v3_nv12_50")?.x;
+        let xn_ll0 = &res.snapshot("v3_nv12_ll0")?.x;
+        if xr_auto[0x1F00] != 0x01 || xr_ll1[0x1F00] != 0x20 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V3 RGB24 59Hz PATH_MODE mismatch (auto=0x{:02X} want 0x01, ll1=0x{:02X} want 0x20)",
+                xr_auto[0x1F00], xr_ll1[0x1F00]
+            )));
+        }
+        if xy_ll1[0x1F00] != 0x02 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V3 YUY2 59Hz low_latency=1 PATH_MODE=0x{:02X}, want 0x02",
+                xy_ll1[0x1F00]
+            )));
+        }
+        if xn_ll1[0x1F00] != 0x10 || xn_ll1[0xF5BF] != 0x00 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V3 NV12 59Hz low_latency=1 mismatch (pm=0x{:02X} F5BF=0x{:02X})",
+                xn_ll1[0x1F00], xn_ll1[0xF5BF]
+            )));
+        }
+        if xn_50[0xF5BF] == 0x00 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V3 NV12 50Hz out-of-range cleared 0xF5BF",
+            )));
+        }
+        if xn_ll0[0xF5BF] == 0x00 {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V3 NV12 low_latency=0 did not restore nv12_dual",
+            )));
+        }
     }
     Ok(())
 }
@@ -6986,9 +7334,7 @@ fn check_spi_nvs_persistence(
     };
 
     check_nvs_save_reload_and_reset(&ctx)?;
-    if !ctx.v3 {
-        check_nvs_v2_rgb_limit_persistence(&ctx)?;
-    }
+    check_nvs_rgb_limit_and_low_latency_persistence(&ctx)?;
     check_nvs_rollover_and_power_cut(&ctx)?;
     check_nvs_undersized_flash(&ctx)?;
     check_nvs_cap_clamping(&ctx)?;
@@ -7030,6 +7376,7 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     )?;
     check_wave3a_edid_telemetry_interlace(&code, &syms, &args.target, args.v3, cap_flags)?;
     check_wave3b_hdr_and_deinterlace(&code, &syms, &args.target, args.v3)?;
+    check_low_latency_genlock(&code, &syms, &args.target, args.v3)?;
     check_wave4b_dwc3_ep7_hardening(&code, &syms, &args.target, args.v3)?;
     let hud_ok = check_hdcp_telemetry_and_hud(&code, &syms, &args.target, args.v3)?;
     let (mixer_ok, uac_out_ok) =

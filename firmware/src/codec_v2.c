@@ -217,15 +217,13 @@ static uint8_t codec_apply_seq(uint8_t ofs) MS_SAMEBANK
 static uint8_t codec_i2c_acquire(void) MS_SAMEBANK
 {
     uint8_t saved_mux;
-    uint8_t saved_ea;
+    __bit saved_ea = EA;
 
-    saved_ea = IE & 0x80U;
     EA = 0;
     codec_i2c_busy = 1U;
     saved_mux = XBYTE[REG_PIN_MUX];
     XBYTE[REG_PIN_MUX] = saved_mux & (uint8_t)~0x90U;
-    if (saved_ea != 0U)
-        EA = 1;
+    EA = saved_ea;
 
     i2c_sda_high();
     i2c_scl_high();
@@ -234,14 +232,12 @@ static uint8_t codec_i2c_acquire(void) MS_SAMEBANK
 
 static void codec_i2c_release(uint8_t saved_mux) MS_SAMEBANK
 {
-    uint8_t saved_ea;
+    __bit saved_ea = EA;
 
-    saved_ea = IE & 0x80U;
     EA = 0;
     XBYTE[REG_PIN_MUX] = saved_mux;
     codec_i2c_busy = 0U;
-    if (saved_ea != 0U)
-        EA = 1;
+    EA = saved_ea;
 }
 
 static void codec_set_mic(uint8_t on) MS_SAMEBANK

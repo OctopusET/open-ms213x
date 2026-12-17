@@ -353,11 +353,6 @@ static void vendor_flash_read_burst(void) MS_NONBANKED
     uint16_t lo;
     uint8_t hi;
 
-    if (cmd_buf[1] != 0U) {
-        f7_hi = cmd_buf[2];
-        f7_lo = cmd_be16(3U);
-        return;
-    }
     /* Offset field sits at cmd_buf[5..6] BE16. */
     n = cmd_be16(5U);
     if (n > 4088U)
@@ -499,6 +494,11 @@ static void vendor_cmd_exec(void) MS_NONBANKED
         return;
     case HID_OP_READ_FLASH_8:
     case HID_OP_READ_FLASH_BURST:
+        if (cmd_buf[0] == HID_OP_READ_FLASH_BURST && cmd_buf[1] != 0U) {
+            f7_hi = cmd_buf[2];
+            f7_lo = cmd_be16(3U);
+            return;
+        }
         if (hid_spi_busy() != 0U) {
             if (!erase_pending)
                 dwc.ep0_stall = 1U;

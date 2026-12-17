@@ -320,6 +320,9 @@ void main(void)
             stream_state_sync();
 #if !MS_IS_S_SERIES
             video_housekeeping_poll();
+#else
+            if (cfg_live.low_latency != 0U)
+                video_housekeeping_poll();
 #endif
             overlay_task(now_tick);
 #if MS_DEMO_HOOKS

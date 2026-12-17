@@ -76,6 +76,8 @@ static __xdata uint16_t gl_now;
 static __xdata uint16_t gl_t_in;
 static __xdata uint16_t gl_t_avi;
 static __xdata uint16_t gl_p;
+static __xdata uint16_t gl_to_lines_q8;
+static __xdata uint16_t gl_out_rd;
 
 static void xcopy(volatile __xdata uint8_t *dst, const __xdata uint8_t *src, uint8_t n) MS_SAMEBANK
 {
@@ -213,9 +215,7 @@ static void sdram_tap_apply(uint8_t hi_210m) MS_SAMEBANK
 
 uint8_t video_is_hi_res(void)
 {
-    return ((uint16_t)(uint8_t)(out_timing.hactive >> 5)
-            * (uint16_t)(uint8_t)(out_timing.vactive >> 4) > 4096U)
-         ? 1U : 0U;
+    return (out_timing.hactive > 1920U || out_timing.vactive > 1200U) ? 1U : 0U;
 }
 
 static const __code uint8_t frc_win_end_vals[6]   = { 0xFFU, 0xFFU, 0x0FU, 0xFFU, 0xFFU, 0x1FU };
@@ -241,9 +241,18 @@ void video_frc_win_apply(uint8_t single_buf, uint16_t pitch)
     frc_win_write6(REG_RX_WIN1_START, frc_win_start_vals);
     frc_win_write6(REG_RX_WIN3_START, frc_win3_vals);
     if (single_buf != 0U) {
+        uint16_t ht = out_timing.htotal;
+        gl_to_lines_q8 = 91U;
+        gl_out_rd = GL_OUT_RD_1440P;
+        if (ht != 0U && pixel_clk_rate != 0U) {
+            uint16_t q8 = (uint16_t)((10UL * (uint32_t)pixel_clk_rate) / (uint32_t)ht);
+            if (q8 != 0U) {
+                gl_to_lines_q8 = q8;
+                gl_out_rd = (uint16_t)(((uint32_t)out_timing.vactive << 8) / (uint32_t)q8);
+            }
+        }
         XBYTE[REG_RX_WIN1_END + 2U]   = 0x1FU;
         XBYTE[REG_RX_WIN2_START + 2U] = 0x00U;
-        frame_rate_mode(0U, 0U);
     }
 }
 
@@ -590,12 +599,9 @@ static const __code struct reg8_op vid_rst_up_seq[] = {
 
 static void mjpeg_setup_atomic(void) MS_SAMEBANK
 {
-    uint8_t saved_ea = EA ? 1U : 0U;
-
     EA = 0;
     mjpeg_encoder_setup(out_timing.hactive, out_timing.vactive, uvc_qtab_req);
-    if (saved_ea != 0U)
-        EA = 1;
+    EA = 1;
 }
 
 uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
@@ -626,15 +632,7 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     scaler_window_apply();
     out_timing_apply(&out_timing);
 
-    if (cur_format == UVC_FMT_MJPEG) {
-        XBYTE[REG_CAP_PATH_F04C] |= 0x02U;
-        mjpeg_setup_atomic();
-    } else {
-        XBYTE[REG_CAP_PATH_F04C] &= (uint8_t)~0x02U;
-        mjpeg_encoder_disable();
-    }
-
-    reg_apply_seq(cap_v2_resume_tail_seq, REG_SEQ_LEN(cap_v2_resume_tail_seq));
+    video_v2_path_resume(1U);
 
     in_fps = in_vfreq_x100 / 100U;
     *settle_ms = (uint8_t)(clamp_settle_ms(in_fps, 50U)
@@ -692,8 +690,24 @@ static const __code struct reg8_op cap_v2_unhold_seq[] = {
 
 void video_capture_resume(void)
 {
-    reg_apply_seq(cap_v2_unhold_seq, REG_SEQ_LEN(cap_v2_unhold_seq));
-    reg_apply_seq(cap_v2_resume_tail_seq, REG_SEQ_LEN(cap_v2_resume_tail_seq));
+    video_v2_path_resume(1U);
+}
+
+void video_v2_path_resume(uint8_t resume_cap) MS_SAMEBANK
+{
+    if (resume_cap != 0U)
+        reg_apply_seq(cap_v2_unhold_seq, REG_SEQ_LEN(cap_v2_unhold_seq));
+    if (cur_format == UVC_FMT_MJPEG) {
+        XBYTE[REG_CAP_PATH_F04C] |= 0x02U;
+        if (resume_cap != 0U)
+            mjpeg_setup_atomic();
+    } else {
+        XBYTE[REG_CAP_PATH_F04C] &= (uint8_t)~0x02U;
+        mjpeg_encoder_disable();
+    }
+    sharpness_apply();
+    if (resume_cap != 0U)
+        reg_apply_seq(cap_v2_resume_tail_seq, REG_SEQ_LEN(cap_v2_resume_tail_seq));
 }
 
 void video_aspect_reapply(void)
@@ -704,15 +718,6 @@ void video_aspect_reapply(void)
     out_timing_apply(&out_timing);
     if (cap_active != 0U)
         video_capture_resume();
-}
-
-static void capture_restart(void) MS_SAMEBANK
-{
-    video_capture_pause_hw();
-    reg_apply_seq(cap_v2_unhold_seq, REG_SEQ_LEN(cap_v2_unhold_seq));
-    if (cur_format == UVC_FMT_MJPEG)
-        mjpeg_setup_atomic();
-    reg_apply_seq(cap_v2_resume_tail_seq, REG_SEQ_LEN(cap_v2_resume_tail_seq));
 }
 
 /* Poll HDMI RX packet IRQ bit 18 (AVI InfoFrame arrival, once per input frame). */
@@ -733,6 +738,7 @@ static uint8_t gl_avi_event(void) MS_SAMEBANK
     return hit;
 }
 
+/* Write clamped OTG VTOTAL and strobe (0xF620[0]=1). */
 static void gl_arm(uint16_t vtot) MS_SAMEBANK
 {
     if (vtot < gl_min_vtot)
@@ -743,14 +749,18 @@ static void gl_arm(uint16_t vtot) MS_SAMEBANK
     XBYTE[REG_OTG_STROBE] = 0x01U;
 }
 
-/* Convert signed 1/16-uframe interval to output lines at 120 MHz / htotal=2636
- * (1 line = 2.812 units; 91/256 = 0.35547 within 0.05%, overflow-free via 24-bit product). */
+/* Convert signed 1/16-uframe interval to output lines using active mode clock/htotal. */
 static int16_t gl_to_lines(int16_t e) MS_SAMEBANK
 {
-    uint16_t mag = (e < 0) ? (uint16_t)(-e) : (uint16_t)e;
-    uint16_t lines = (uint16_t)((((uint32_t)mag * 91UL) + 128UL) >> 8);
+    uint8_t neg = 0U;
+    uint16_t lines;
 
-    return (e < 0) ? -(int16_t)lines : (int16_t)lines;
+    if (e < 0) {
+        neg = 1U;
+        e = -e;
+    }
+    lines = (uint16_t)((((uint32_t)(uint16_t)e * gl_to_lines_q8) + 128UL) >> 8);
+    return (neg != 0U) ? -(int16_t)lines : (int16_t)lines;
 }
 
 static void gl_update_params(uint8_t vtc_hi) MS_SAMEBANK
@@ -760,6 +770,7 @@ static void gl_update_params(uint8_t vtc_hi) MS_SAMEBANK
     uint16_t p32;
     uint16_t in_wr;
     uint16_t nom;
+    uint16_t ovf;
     uint8_t hi;
 
     if (vtc_hi >= 0x20U)
@@ -772,17 +783,19 @@ static void gl_update_params(uint8_t vtc_hi) MS_SAMEBANK
     p = (uint16_t)(((v16 + 3U) / 6U) + hi + ((uint8_t)(hi + 16U) >> 5));
     gl_p = p;
 
-    nom = (uint16_t)gl_to_lines((int16_t)((in_vfreq_x100 >= 4500U) ? (uint16_t)(p << 1) : p));
+    ovf = out_timing.vfreq;
+    nom = (uint16_t)gl_to_lines((int16_t)((in_vfreq_x100 >= (uint16_t)(ovf + (ovf >> 1)))
+                                          ? (uint16_t)(p << 1) : p));
     if (nom < gl_min_vtot || nom > 3072U)
         nom = out_timing.vtotal;
     gl_nom_vtot = nom;
 
-    /* Active write time ~= 31/32 of input period; add 2x margin if slower than 120 MHz read. */
+    /* Active write time ~= 31/32 of input period; add 2x margin if slower than output read. */
     p32 = p >> GL_PHASE_SHIFT;
     in_wr = (uint16_t)(p - p32);
     gl_tgt = p32;
-    if (in_wr > GL_OUT_RD_1440P) {
-        in_wr -= GL_OUT_RD_1440P;
+    if (in_wr > gl_out_rd) {
+        in_wr -= gl_out_rd;
         if (in_wr < (p >> 2))
             gl_tgt += (uint16_t)(in_wr << 1);
     }
@@ -792,6 +805,7 @@ static void gl_on_output(uint8_t late) MS_SAMEBANK
 {
     uint16_t dt;
     uint16_t p;
+    uint16_t arm_vt;
     int16_t e;
     int16_t corr;
     uint8_t fl = gl_flags;
@@ -804,8 +818,8 @@ static void gl_on_output(uint8_t late) MS_SAMEBANK
     if (p == 0U || ++gl_age > GL_MAX_AGE_FRAMES) {
         gl_flags = fl & (uint8_t)~GL_F_LOCKED;
     arm_out:
-        gl_arm(out_timing.vtotal);
-        return;
+        arm_vt = out_timing.vtotal;
+        goto do_arm;
     }
     dt = (uint16_t)(gl_now - gl_t_in);
     while (dt >= p)
@@ -849,11 +863,13 @@ static void gl_on_output(uint8_t late) MS_SAMEBANK
         corr >>= 1;
     }
     gl_flags = fl;
-    gl_arm((uint16_t)((int16_t)gl_nom_vtot - corr));
-    return;
+    arm_vt = (uint16_t)((int16_t)gl_nom_vtot - corr);
+    goto do_arm;
 
 arm_nom:
-    gl_arm(gl_nom_vtot);
+    arm_vt = gl_nom_vtot;
+do_arm:
+    gl_arm(arm_vt);
 }
 
 /* Single-buffer (>1080p) software genlock: tracks input VSYNC via AVI InfoFrame
@@ -861,7 +877,6 @@ arm_nom:
 static uint8_t video_genlock_poll(void) MS_SAMEBANK
 {
     uint16_t uf;
-    uint16_t duf;
     uint16_t vtc_lo;
     uint8_t vtc_hi;
     uint8_t late;
@@ -899,10 +914,9 @@ static uint8_t video_genlock_poll(void) MS_SAMEBANK
         return 1U;
     }
 
-    duf = (uint16_t)((uf - gl_uf) & 0x3FFFU);
+    late = ((uint16_t)((uf - gl_uf) & 0x3FFFU) > GL_LATE_UFRAMES) ? 1U : 0U;
     gl_uf = uf;
     gl_now = (uint16_t)(uf << 4);
-    late = (duf > GL_LATE_UFRAMES) ? 1U : 0U;
 
     in_ev = 0U;
     if (gl_avi_event() != 0U) {
@@ -968,7 +982,8 @@ void video_housekeeping_poll(void)
         }
         if (stalled != 0U) {
             gl_flags = 0U;
-            capture_restart();
+            video_capture_pause_hw();
+            video_capture_resume();
         }
     }
     if (gl_active == 0U)

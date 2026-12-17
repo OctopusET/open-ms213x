@@ -117,34 +117,29 @@ void sharpness_apply(void)
 void vehc_range_apply(void)
 {
     uint8_t pu_neutral;
+    uint8_t val = 0x11U;
+    uint8_t byp = ((raw_bypass_mode & RAW_BYPASS_VEHC_BIT) != 0U
+#if MS_IS_S_SERIES
+                   || s_rgb24_bypass_active() != 0U
+#endif
+                  ) ? 1U : 0U;
 
     sharpness_apply();
-    if ((raw_bypass_mode & RAW_BYPASS_VEHC_BIT) != 0U
-#if MS_IS_S_SERIES
-        || s_rgb24_bypass_active() != 0U
-#endif
-    ) {
 #if !MS_IS_S_SERIES
+    if (byp != 0U)
         XBYTE[REG_SCALER_STROBE] |= 0x80U;
+    else
+        XBYTE[REG_SCALER_STROBE] &= (uint8_t)~0x80U;
 #endif
-        XBYTE[REG_LUMA_PROC]      = 0x11U;
-        XBYTE[REG_CHROMA_PROC]    = 0x11U;
-        return;
+    if (byp == 0U) {
+        pu_neutral = (pu_val[0] == 50U && pu_val[1] == 50U
+                   && pu_val[2] == 50U && pu_val[3] == 50U) ? 1U : 0U;
+        if (pu_neutral == 0U
+            || (cfg_live.mjpeg_vehc_mode != 0U && cur_format == UVC_FMT_MJPEG))
+            val = 0x00U;
     }
-#if !MS_IS_S_SERIES
-    XBYTE[REG_SCALER_STROBE] &= (uint8_t)~0x80U;
-#endif
-
-    pu_neutral = (pu_val[0] == 50U && pu_val[1] == 50U
-               && pu_val[2] == 50U && pu_val[3] == 50U) ? 1U : 0U;
-    if (pu_neutral == 0U
-        || (cfg_live.mjpeg_vehc_mode != 0U && cur_format == UVC_FMT_MJPEG)) {
-        XBYTE[REG_LUMA_PROC]   = 0x00U;
-        XBYTE[REG_CHROMA_PROC] = 0x00U;
-    } else {
-        XBYTE[REG_LUMA_PROC]   = 0x11U;
-        XBYTE[REG_CHROMA_PROC] = 0x11U;
-    }
+    XBYTE[REG_LUMA_PROC]   = val;
+    XBYTE[REG_CHROMA_PROC] = val;
 }
 
 static uint8_t vehc_scale_pu(uint8_t v, uint8_t bias) MS_SAMEBANK
@@ -186,10 +181,11 @@ void video_init(void)
 
     XBYTE[REG_PIC_F6B5]   &= (uint8_t)~0x02U;
     XBYTE[REG_PIC_F6B4]    = 0x7AU;
-    pu_val[0] = cfg_live.pu_def[0];
-    pu_val[1] = cfg_live.pu_def[1];
-    pu_val[2] = cfg_live.pu_def[2];
-    pu_val[3] = cfg_live.pu_def[3];
+    {
+        uint8_t i;
+        for (i = 0U; i < 4U; i++)
+            pu_val[i] = cfg_live.pu_def[i];
+    }
     XBYTE[REG_SHARPNESS]   = 0x00U;
     vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
     vehc_range_apply();
@@ -243,13 +239,9 @@ void video_restart_finish(uint8_t saved_st)
     }
 #endif
 
-    {
-        uint8_t saved_ea = EA ? 1U : 0U;
-        EA = 0;
-        frame_count = 0U;
-        if (saved_ea != 0U)
-            EA = 1;
-    }
+    EA = 0;
+    frame_count = 0U;
+    EA = 1;
 }
 
 uint8_t video_capture_pause(void)
@@ -536,12 +528,9 @@ void cfg_apply_claimed(void)
     if (dirty & CFG_DIRTY_RAW_BYPASS) {
         raw_bypass_mode = cfg_live.raw_bypass_mode;
         hdmi_rx_reapply_raw_bypass();
-    }
-#if !MS_IS_S_SERIES
-    else if (dirty2 & CFG_DIRTY2_RGB_LIMIT) {
+    } else if (dirty2 & CFG_DIRTY2_RGB_LIMIT) {
         hdmi_rx_reapply_input_colour();
     }
-#endif
 
     if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
         uint8_t apply_mask = (dirty & CFG_DIRTY_MJPEG_VEHC) ? 0x0FU : pu_mask;
@@ -580,14 +569,15 @@ void cfg_apply_claimed(void)
         edid_apply_runtime_cmd(cfg_claim.edid_act, cfg_claim.edid_hold);
 
 #if MS_ASPECT_CAPABLE
-    if (dirty2 & CFG_DIRTY2_ASPECT) {
+    if (dirty2 & (CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_LOW_LATENCY))
         video_aspect_reapply();
-    } else
-#endif
-    if (dirty2 & CFG_DIRTY2_DEINT) {
+#else
+    if (dirty2 & (CFG_DIRTY2_DEINT | CFG_DIRTY2_LOW_LATENCY)) {
         uint8_t cap_active = video_capture_pause();
         scaler_window_apply();
+        out_timing_apply(&out_timing);
         if (cap_active != 0U)
             video_capture_resume();
     }
+#endif
 }

@@ -7,6 +7,7 @@
 #include "cfg.h"
 #include "uvc.h"
 #include "video.h"
+#include "video_internal.h"
 #include "mjpeg.h"
 #include "scaler.h"
 
@@ -237,10 +238,11 @@ static void scaler_apply_state(void) MS_SAMEBANK
 void scaler_window_apply(void)
 {
     uint8_t sb;
+    uint8_t prog = in_timing.polarity & 1U;
     uint16_t pitch;
 
     in_vfreq_x100 = in_timing.vfreq;
-    if ((in_timing.polarity & 1U) == 0U)
+    if (prog == 0U)
         in_vfreq_x100 >>= 1;
     sc_src_w   = in_timing.hactive;
     sc_src_h   = in_timing.vactive;
@@ -253,12 +255,19 @@ void scaler_window_apply(void)
     scaler_apply_state();
 
     sb = video_is_hi_res();
+    if (sb == 0U && cfg_live.low_latency != 0U && signal_present != 0U && prog != 0U) {
+        uint16_t d = (in_vfreq_x100 >= out_timing.vfreq)
+                   ? (uint16_t)(in_vfreq_x100 - out_timing.vfreq)
+                   : (uint16_t)(out_timing.vfreq - in_vfreq_x100);
+        if (d <= 150U)
+            sb = 1U;
+    }
     pitch = (out_timing.hactive > OTG_WIN_MAX_W)
           ? (uint16_t)(out_timing.hactive >> 1)
           : 960U;
     video_frc_win_apply(sb, pitch);
 
-    rx_interlace_set(((in_timing.polarity & 1U) == 0U && cfg_live.deinterlace == 0U) ? 1U : 0U);
+    rx_interlace_set((prog == 0U && cfg_live.deinterlace == 0U) ? 1U : 0U);
     frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 }
 
@@ -331,37 +340,5 @@ void frame_rate_apply(void)
     pixclk_set_divider(div);
     scaler_window_apply();
     out_timing_apply(&out_timing);
-
-    if (active != 0U) {
-        XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
-        XBYTE[REG_USB_RST_CTL]   |= 0x80U;
-        XBYTE[REG_SYS_F00C]      |= 0x01U;
-    }
-
-    /* Path mux: bit 1 selects MJPEG encoder vs uncompressed. */
-    if (cur_format == UVC_FMT_MJPEG) {
-        XBYTE[REG_CAP_PATH_F04C] |= 0x02U;
-        if (active != 0U) {
-            uint8_t saved_ea = EA ? 1U : 0U;
-            EA = 0;
-            mjpeg_encoder_setup(out_timing.hactive, out_timing.vactive, uvc_qtab_req);
-            if (saved_ea != 0U)
-                EA = 1;
-        }
-    } else {
-        XBYTE[REG_CAP_PATH_F04C] &= (uint8_t)~0x02U;
-        mjpeg_encoder_disable();
-    }
-    sharpness_apply();
-
-    if (active != 0U) {
-        static const __code struct reg8_op sc_v2_resume_seq[] = {
-            REG8_SET(REG_CAP_PATH_F04C, 0x01U),
-            REG8_SET(REG_CAPTURE_CTL, 0x03U),
-            REG8_SET(REG_CAP_WIN_F04D, 0x60U),
-            REG8_SET(REG_SCALER_STROBE, 0x01U),
-            REG8_SET(REG_OTG_STROBE, 0x01U),
-        };
-        reg_apply_seq(sc_v2_resume_seq, REG_SEQ_LEN(sc_v2_resume_seq));
-    }
+    video_v2_path_resume(active);
 }

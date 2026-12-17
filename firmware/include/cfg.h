@@ -172,9 +172,10 @@ enum cfg_key {
     CFG_KEY_ASPECT_MODE   = 19,
     CFG_KEY_DEINTERLACE   = 20,
     CFG_KEY_RGB_LIMIT     = 21,
+    CFG_KEY_LOW_LATENCY   = 22,
 };
 
-#define MS_CFG_POLICY_COUNT     14U
+#define MS_CFG_POLICY_COUNT     15U
 
 /* Dirty handoff bits (set in usb_isr, consumed in main loop). */
 enum cfg_dirty_flag {
@@ -191,8 +192,9 @@ enum cfg_dirty_flag {
 enum cfg_dirty2_flag {
     CFG_DIRTY2_ASPECT    = 0x01,
     CFG_DIRTY2_DEINT     = 0x02,
-    CFG_DIRTY2_EDID_CMD  = 0x04,
-    CFG_DIRTY2_RGB_LIMIT = 0x08,
+    CFG_DIRTY2_EDID_CMD    = 0x04,
+    CFG_DIRTY2_RGB_LIMIT   = 0x08,
+    CFG_DIRTY2_LOW_LATENCY = 0x10,
 };
 
 /* Mutable 24-byte policy body (mirrored in __xdata cfg_live). */
@@ -208,8 +210,9 @@ struct ms_cfg_body {
     uint8_t serial_override[8];  /* 8 ASCII digits '0'..'9', or 0xFF x 8 = flash/fallback */
     uint8_t aspect_mode;         /* 0=stretch, 1=aspect (pillarbox/letterbox if supported) */
     uint8_t deinterlace;         /* 0=auto hw deinterlacer, 1=bypass */
-    uint8_t rgb_limit;           /* V2 only: 0=auto, 1=off (full-range YUV), 2=on (force limited) */
-    uint8_t reserved[2];         /* 0x00 */
+    uint8_t rgb_limit;           /* 0=auto, 1=off (full-range YUV), 2=on (force limited) */
+    uint8_t low_latency;         /* 0=auto (hi-res only), 1=genlock */
+    uint8_t reserved;            /* 0x00 */
 };
 
 struct ms_cfg_blob {
