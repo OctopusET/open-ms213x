@@ -756,6 +756,7 @@ void uvc_vc_setup(void) MS_NONBANKED
     uint8_t cs = setup.wValue_hi;
     uint8_t req = setup.bRequest;
     int8_t idx;
+    uint8_t val8;
     uint16_t val16;
 
     if (uvc_req_valid(req) == 0U)
@@ -774,8 +775,8 @@ void uvc_vc_setup(void) MS_NONBANKED
             goto inv_req;
         if (cs == UVC_VC_REQUEST_ERROR_CODE_CONTROL) {
             if (req == UVC_GET_CUR) {
-                uvc_vc_reply_u8(vc_error, 1U);
-                return;
+                val8 = vc_error;
+                goto reply_u8;
             }
             if (req == UVC_GET_INFO) {
                 uvc_vc_reply_u8(0x01U, 0U);
@@ -785,12 +786,12 @@ void uvc_vc_setup(void) MS_NONBANKED
         }
         if (cs == UVC_VC_VIDEO_POWER_MODE_CONTROL) {
             if (req == UVC_GET_CUR || req == UVC_GET_DEF) {
-                uvc_vc_reply_u8(0x00U, 1U);
-                return;
+                val8 = 0x00U;
+                goto reply_u8;
             }
             if (req == UVC_GET_INFO) {
-                uvc_vc_reply_u8(0x01U, 1U);
-                return;
+                val8 = 0x01U;
+                goto reply_u8;
             }
             goto inv_req;
         }
@@ -801,7 +802,6 @@ void uvc_vc_setup(void) MS_NONBANKED
     if (entity == UVC_VC_ENTITY_XU) {
         uint8_t xu_idx;
         uint8_t key;
-        uint8_t val8;
         const __xdata uint8_t *live;
 
         if (cs < 1U || cs > UVC_XU_NUM_CONTROLS)
@@ -823,8 +823,8 @@ void uvc_vc_setup(void) MS_NONBANKED
         if (req == UVC_GET_LEN) {
             if (setup.wLength < 2U)
                 goto inv_req;
-            uvc_vc_reply_le16(1U);
-            return;
+            val16 = 1U;
+            goto reply_u16;
         }
 
         switch (req) {
@@ -851,8 +851,7 @@ void uvc_vc_setup(void) MS_NONBANKED
             goto inv_req;
         }
 
-        uvc_vc_reply_u8(val8, 1U);
-        return;
+        goto reply_u8;
     }
 #endif
 
@@ -873,8 +872,8 @@ void uvc_vc_setup(void) MS_NONBANKED
         goto inv_req;
 
     if (req == UVC_GET_INFO) {
-        uvc_vc_reply_u8(0x03U, 1U);
-        return;
+        val8 = 0x03U;
+        goto reply_u8;
     }
 
     switch (req) {
@@ -914,7 +913,12 @@ void uvc_vc_setup(void) MS_NONBANKED
         goto inv_req;
     }
 
+reply_u16:
     uvc_vc_reply_le16(val16);
+    return;
+
+reply_u8:
+    uvc_vc_reply_u8(val8, 1U);
     return;
 
 inv_req:

@@ -22,58 +22,12 @@
 /* Compile date string recognized by ms213x inspect. */
 const __code char fw_compile_date[] = __DATE__;
 
-#define BOOT_GUARD_M0           0x42U   /* 'B' */
-#define BOOT_GUARD_M1           0x47U   /* 'G' */
-#define BOOT_GUARD_M2           0x52U   /* 'R' */
-#define BOOT_GUARD_M3           0x44U   /* 'D' */
-#define BOOT_GUARD_CHK_XOR      0xA5U
-#define BOOT_GUARD_STRIKE_LIMIT 2U
 #define BOOT_GUARD_HEALTHY_TICK 400U    /* 400 * 5 ms = 2.0 s healthy uptime */
 
-static __xdata uint8_t boot_guard_armed;
-
-static void boot_guard_disarm(void) MS_NONBANKED
-{
-    XBYTE[XRAM_BOOT_GUARD + 4U] = 0U;
-    XBYTE[XRAM_BOOT_GUARD + 5U] = BOOT_GUARD_CHK_XOR;
-    boot_guard_armed = 0U;
-}
-
-static const __code uint8_t boot_guard_magic[4] = {
-    BOOT_GUARD_M0, BOOT_GUARD_M1, BOOT_GUARD_M2, BOOT_GUARD_M3
-};
-
-static void boot_guard_init(void) MS_NONBANKED
-{
-    __xdata uint8_t *bg = (__xdata uint8_t *)XRAM_BOOT_GUARD;
-    uint8_t strikes = bg[4];
-    uint8_t i;
-
-    for (i = 0U; i < 4U; i++) {
-        if (bg[i] != boot_guard_magic[i])
-            break;
-    }
-    if (i == 4U && bg[5] == (uint8_t)(strikes ^ BOOT_GUARD_CHK_XOR)) {
-        if (strikes >= BOOT_GUARD_STRIKE_LIMIT) {
-            /* Two consecutive warm resets occurred before reaching healthy uptime:
-             * boot directly into 345f:0001 HID-only recovery mode and reset strikes. */
-            hid_only = 1;
-            recovery_mode = 1;
-            boot_guard_disarm();
-            return;
-        }
-        strikes++;
-    } else {
-        for (i = 0U; i < 4U; i++)
-            bg[i] = boot_guard_magic[i];
-        strikes = 1U;
-    }
-    bg[4] = strikes;
-    bg[5] = (uint8_t)(strikes ^ BOOT_GUARD_CHK_XOR);
-    boot_guard_armed = 1U;
-}
-
-static void wait_ep0_idle(void) MS_NONBANKED
+#if !MS_BANKED
+static
+#endif
+void wait_ep0_idle(void) MS_NONBANKED
 {
     uint8_t wait = 50U;
 
@@ -85,7 +39,10 @@ static void wait_ep0_idle(void) MS_NONBANKED
     spin2(5U);
 }
 
-static void usb_pulloff_wait(void) MS_NONBANKED
+#if !MS_BANKED
+static
+#endif
+void usb_pulloff_wait(void) MS_NONBANKED
 {
     /* Match stock 400 ms USB pull-off so host xHCI detects a clean SuperSpeed
      * disconnect without error -71. */
@@ -155,6 +112,7 @@ static void chip_cold_reset(void) MS_NONBANKED
     }
 }
 
+#if !MS_BANKED
 static void usb_reenumerate(void) MS_NONBANKED
 {
     uint8_t need_video_stop;
@@ -237,6 +195,7 @@ static void usb_reenumerate(void) MS_NONBANKED
     usb_idle_elapsed = 0U;
     EA = 1;
 }
+#endif /* !MS_BANKED */
 
 void main(void)
 {

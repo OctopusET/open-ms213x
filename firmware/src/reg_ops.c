@@ -40,3 +40,21 @@ void reg_write_le24(uint16_t addr, uint32_t val) MS_NONBANKED
     *p++ = (uint8_t)(val >> 8);
     *p   = (uint8_t)(val >> 16);
 }
+
+void xzero(volatile __xdata uint8_t *dst, uint8_t n) MS_NONBANKED
+{
+    while (n-- != 0U)
+        *dst++ = 0U;
+}
+
+void xcopy(volatile __xdata uint8_t *dst, const __xdata uint8_t *src, uint8_t n) MS_NONBANKED
+{
+    while (n-- != 0U)
+        *dst++ = *src++;
+}
+
+void xcopy_code(volatile __xdata uint8_t *dst, const __code uint8_t *src, uint8_t n) MS_NONBANKED
+{
+    while (n-- != 0U)
+        *dst++ = *src++;
+}

@@ -155,7 +155,7 @@ static void cfg_sanitize_live(void) MS_NONBANKED
     cfg_live.reserved = 0U;
 }
 
-static void cfg_reload_defaults(void) MS_NONBANKED
+void cfg_reload_defaults(void) MS_NONBANKED
 {
     uint8_t i;
 
@@ -171,26 +171,6 @@ static void cfg_reload_defaults(void) MS_NONBANKED
 #if MS_ASPECT_CAPABLE
     pu_aspect_def = cfg_live.aspect_mode;
 #endif
-}
-
-/* Bitwise CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) over MSCF bytes [0..45]. */
-static uint16_t cfg_crc16_blob(void) MS_NONBANKED
-{
-    uint16_t crc = 0xFFFFU;
-    uint8_t i;
-    uint8_t bit;
-
-    for (i = 0U; i < 46U; i++) {
-        crc ^= ((uint16_t)cfg_read_blob_byte(i) << 8);
-        bit = 8U;
-        do {
-            if ((crc & 0x8000U) != 0U)
-                crc = (uint16_t)((crc << 1) ^ 0x1021U);
-            else
-                crc = (uint16_t)(crc << 1);
-        } while (--bit != 0U);
-    }
-    return crc;
 }
 
 #if MS_AUDIO_MIXER_CAPABLE
@@ -267,42 +247,6 @@ void cfg_reset_ram_live(void) MS_NONBANKED
 }
 
 static __xdata uint8_t cfg_rep[8];
-
-void cfg_init(void) MS_NONBANKED
-{
-    uint16_t stored_crc;
-    uint16_t calc_crc;
-
-    cfg_dirty = 0U;
-    cfg_dirty2 = 0U;
-    cfg_pu_dirty = 0U;
-    edid_cmd_req = 0U;
-    edid_cmd_hold = 0U;
-    cfg_boot_valid = 0U;
-    nvs_state = NVS_STATE_IDLE;
-    nvs_pending_op = 0U;
-    nvs_last_err = NVS_ERR_OK;
-#if MS_AUDIO_MIXER_CAPABLE
-    cfg_mixer_load_defaults();
-    mixer_dirty = 0U;
-#endif
-
-    if (!recovery_mode) {
-        const volatile __code uint8_t *p = (const volatile __code uint8_t *)&ms_cfg_default;
-        if (p[0] == MS_CFG_MAGIC_0 && p[1] == MS_CFG_MAGIC_1
-            && p[2] == MS_CFG_MAGIC_2 && p[3] == MS_CFG_MAGIC_3
-            && p[4] == MS_CFG_SCHEMA_VER && p[5] == MS_CFG_BLOB_LEN
-            && p[11] == MS_CFG_POLICY_OFS) {
-            stored_crc = (uint16_t)p[46] | ((uint16_t)p[47] << 8);
-            calc_crc = cfg_crc16_blob();
-            if (stored_crc == calc_crc)
-                cfg_boot_valid = 1U;
-        }
-    }
-    cfg_reload_defaults();
-    if (recovery_mode)
-        cfg_source = MS_CFG_SRC_RECOVERY;
-}
 
 #if MS_ENABLE_UVC_XU
 uint8_t cfg_get_default_key(uint8_t key) MS_NONBANKED

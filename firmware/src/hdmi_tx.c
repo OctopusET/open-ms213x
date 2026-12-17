@@ -73,14 +73,16 @@ void serm_write16(uint8_t reg, uint16_t val)
 /* One-hot audio rate code in 0xFB31[6:0] (44.1k/48k share 0x04). */
 void hdmi_tx_set_audio_rate(uint8_t iec_fs)
 {
-    uint8_t i;
+    const __code struct audio_rate_entry *e = audio_rate_tbl;
+    uint8_t i = AUDIO_RATE_COUNT;
     uint8_t sel = 0x04U;
 
-    for (i = 0U; i < AUDIO_RATE_COUNT; i++) {
-        if (audio_rate_tbl[i].iec_fs == iec_fs) {
-            sel = audio_rate_tbl[i].tx_sel;
+    while (i-- != 0U) {
+        if (e->iec_fs == iec_fs) {
+            sel = e->tx_sel;
             break;
         }
+        e++;
     }
     XBYTE[REG_TX_AUD_RATE] = (XBYTE[REG_TX_AUD_RATE] & 0x80U) | sel;
 }
@@ -354,17 +356,22 @@ void hdmi_tx_apply(void)
     XBYTE[REG_SYS_GATE]  |= 0x04U;
     XBYTE[REG_SERM_MODE] &= (uint8_t)~0x08U;
 
-    for (band = 0U; band < 4U; band++)
-        serm_write16(tx_phy_fixed_ops[band].reg, tx_phy_fixed_ops[band].val);
+    {
+        const __code struct tx_serm_op *op = tx_phy_fixed_ops;
+        const __code struct tx_phy_band *bp = tx_phy_bands;
 
-    clk = (rx_info.video_clk != 0U) ? rx_info.video_clk : locked_tmds;
-    for (band = 0U; band < 3U; band++) {
-        if (clk <= tx_phy_bands[band].max_clk)
-            break;
+        for (band = 0U; band < 4U; band++, op++)
+            serm_write16(op->reg, op->val);
+
+        clk = (rx_info.video_clk != 0U) ? rx_info.video_clk : locked_tmds;
+        for (band = 0U; band < 3U; band++, bp++) {
+            if (clk <= bp->max_clk)
+                break;
+        }
+        serm_write16(0x06U, bp->r06);
+        serm_write16(0x10U, bp->r10);
+        serm_write16(0x15U, bp->r15);
     }
-    serm_write16(0x06U, tx_phy_bands[band].r06);
-    serm_write16(0x10U, tx_phy_bands[band].r10);
-    serm_write16(0x15U, tx_phy_bands[band].r15);
 
     serm_mode_set(SERM_MODE_RUN0);
     delay_units(10U);

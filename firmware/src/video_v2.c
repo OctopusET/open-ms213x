@@ -79,12 +79,6 @@ static __xdata uint16_t gl_p;
 static __xdata uint16_t gl_to_lines_q8;
 static __xdata uint16_t gl_out_rd;
 
-static void xcopy(volatile __xdata uint8_t *dst, const __xdata uint8_t *src, uint8_t n) MS_SAMEBANK
-{
-    while (n-- != 0U)
-        *dst++ = *src++;
-}
-
 static void fracpll_enable(uint8_t on) MS_SAMEBANK
 {
     if (on != 0U) {
@@ -222,24 +216,15 @@ static const __code uint8_t frc_win_end_vals[6]   = { 0xFFU, 0xFFU, 0x0FU, 0xFFU
 static const __code uint8_t frc_win_start_vals[6] = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x10U };
 static const __code uint8_t frc_win3_vals[6]      = { 0x00U, 0x00U, 0x18U, 0xFFU, 0xFFU, 0x1FU };
 
-static void frc_win_write6(uint16_t addr, const __code uint8_t *src) MS_SAMEBANK
-{
-    volatile __xdata uint8_t *dst = &XBYTE[addr];
-    uint8_t n = 6U;
-
-    while (n-- != 0U)
-        *dst++ = *src++;
-}
-
 void video_frc_win_apply(uint8_t single_buf, uint16_t pitch)
 {
     frc_single_buf = single_buf;
     gl_flags = 0U;
     reg_write_le16(REG_RX_WIDTH_A, pitch);
     reg_write_le16(REG_RX_WIDTH_B, pitch);
-    frc_win_write6(REG_RX_WIN1_END,   frc_win_end_vals);
-    frc_win_write6(REG_RX_WIN1_START, frc_win_start_vals);
-    frc_win_write6(REG_RX_WIN3_START, frc_win3_vals);
+    xcopy_code(&XBYTE[REG_RX_WIN1_END],   frc_win_end_vals,   6U);
+    xcopy_code(&XBYTE[REG_RX_WIN1_START], frc_win_start_vals, 6U);
+    xcopy_code(&XBYTE[REG_RX_WIN3_START], frc_win3_vals,      6U);
     if (single_buf != 0U) {
         uint16_t ht = out_timing.htotal;
         gl_to_lines_q8 = 91U;

@@ -176,11 +176,14 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     uint8_t ratio_reg = 0x20U;
     uint16_t cnt = 0x3C00U;
 
-    for (i = 0U; i < AUDIO_RATE_COUNT; i++) {
-        if (audio_rate_tbl[i].iec_fs == iec_fs) {
-            ratio_reg = audio_rate_tbl[i].asp_ratio;
-            cnt = audio_rate_tbl[i].asp_cnt;
-            break;
+    {
+        const __code struct audio_rate_entry *e = audio_rate_tbl;
+        for (i = 0U; i < AUDIO_RATE_COUNT; i++, e++) {
+            if (e->iec_fs == iec_fs) {
+                ratio_reg = e->asp_ratio;
+                cnt = e->asp_cnt;
+                break;
+            }
         }
     }
 
@@ -365,13 +368,15 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
     hdmi_rx_audio_fifo_reset(0U);
 
     {
-        uint8_t idx;
-        for (idx = 0U; idx < (AUDIO_RATE_COUNT - 1U); idx++) {
-            if (aud_fs_100hz <= audio_rate_tbl[idx].max_fs_100hz)
+        const __code struct audio_rate_entry *e = audio_rate_tbl;
+        uint8_t idx = AUDIO_RATE_COUNT - 1U;
+        while (idx-- != 0U) {
+            if (aud_fs_100hz <= e->max_fs_100hz)
                 break;
+            e++;
         }
-        iec958_fs_code = audio_rate_tbl[idx].iec_fs;
-        cur_audio_rate_hz = audio_rate_tbl[idx].rate_hz;
+        iec958_fs_code = e->iec_fs;
+        cur_audio_rate_hz = e->rate_hz;
     }
 
 #if !MS_IS_S_SERIES

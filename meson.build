@@ -303,8 +303,8 @@ if build_firmware
     'irq', 'sfr_win', 'spi', 'dwc3', 'usb', 'usb_desc',
     'cfg_blob', 'cfg', 'hid', 'uvc', 'uac',
   ]
-  fw_bank0_v2_srcs = ['video_common', 'video_v2', 'scaler_v2', 'mjpeg', 'cfg_nvs']
-  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3', 'cfg_nvs']
+  fw_bank0_v2_srcs = ['board_init', 'video_common', 'video_v2', 'scaler_v2', 'mjpeg', 'cfg_nvs']
+  fw_bank0_v3_srcs = ['board_init', 'video_common', 'video_v3', 'scaler_v3', 'cfg_nvs']
   fw_bank1_v2_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v2']
   fw_bank1_v3_srcs = ['dwc3_init', 'hdmi_rx', 'edid', 'audio_common', 'audio_v3', 'testgen', 'mjpeg']
 
@@ -534,6 +534,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'scaler_v2':     ['xu'],
     'video_v2':      ['xu'],
     'board':         ['cpu_mhz', 'ext_codec'],
+    'board_init':    ['cpu_mhz', 'ext_codec'],
     'mjpeg':         ['qtab_zigzag', 'xu'],
     'cfg_nvs':       ['hdmi_tx', 'ext_codec', 'uac_out'],
     'osd':           ['osd'],
@@ -544,7 +545,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'testgen_isr':   ['xu', 'uac_6ch', 'uac_6ch_24bit'],
     'hdmi_tx':       ['hdmi_tx', 'cpu_mhz'],
     'dwc3':          ['xu', 'uac_out'],
-    'dwc3_init':     ['hdmi_tx', 'pid', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
+    'dwc3_init':     ['hdmi_tx', 'pid', 'xu', 'osd', 'hud', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
     'codec_v2':      ['hdmi_tx', 'ext_codec'],
     'codec_cjc8988': ['hdmi_tx', 'ext_codec', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
     'audio_v3':      ['cpu_mhz', 'hdmi_tx', 'ext_codec', 'xu', 'uac_6ch', 'uac_6ch_24bit', 'uac_out'],
@@ -565,7 +566,7 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     'usb', 'cfg', 'hid', 'codec_cjc8988', 'codec_v2', 'sfr_win', 'video_common',
     'audio_common', 'hud', 'edid', 'audio_v2', 'spi', 'mjpeg', 'cfg_nvs',
     'main', 'audio_v3', 'usb_desc', 'testgen_isr', 'uac',
-    'reg_ops', 'board', 'irq', 'cfg_blob',
+    'reg_ops', 'board', 'board_init', 'irq', 'cfg_blob',
   ]
 
   variant_plans = {}

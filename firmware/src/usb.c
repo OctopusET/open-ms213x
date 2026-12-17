@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
 #include "board.h"
+#include "reg_ops.h"
 #include "cfg.h"
 #include "spi.h"
 #include "dwc3.h"
@@ -167,14 +168,6 @@ static uint8_t cfg_has_serial_override(void) MS_NONBANKED
     return 1U;
 }
 
-static void copy_code_x(__xdata uint8_t *dst, const __code uint8_t *src, uint8_t n) MS_NONBANKED
-{
-    while (n > 0U) {
-        *dst++ = *src++;
-        n--;
-    }
-}
-
 static void fill_utf16_serial(uint8_t len, uint8_t rev_hs) MS_NONBANKED
 {
     uint8_t i;
@@ -204,16 +197,16 @@ void usb_descriptors_init(void)
 
     if (recovery_mode) {
         /* Recovery mode ignores flash header VID/PID/product and uses fixed strings. */
-        copy_code_x(dev_desc_ss, DEV_DESC_REC_SS, 18U);
-        copy_code_x(dev_desc_hs, DEV_DESC_REC_HS, 18U);
-        copy_code_x(str_product, STR_PROD_RECOVERY, STR_PROD_RECOVERY_LEN);
-        copy_code_x(str_serial_ss, STR_SERIAL_RECOVERY, 18U);
-        copy_code_x(str_serial_hs, STR_SERIAL_RECOVERY, 18U);
+        xcopy_code(dev_desc_ss, DEV_DESC_REC_SS, 18U);
+        xcopy_code(dev_desc_hs, DEV_DESC_REC_HS, 18U);
+        xcopy_code(str_product, STR_PROD_RECOVERY, STR_PROD_RECOVERY_LEN);
+        xcopy_code(str_serial_ss, STR_SERIAL_RECOVERY, 18U);
+        xcopy_code(str_serial_hs, STR_SERIAL_RECOVERY, 18U);
         return;
     }
 
-    copy_code_x(dev_desc_ss, DEV_DESC_SS_INIT, 18U);
-    copy_code_x(dev_desc_hs, DEV_DESC_HS_INIT, 18U);
+    xcopy_code(dev_desc_ss, DEV_DESC_SS_INIT, 18U);
+    xcopy_code(dev_desc_hs, DEV_DESC_HS_INIT, 18U);
 
     /* Apply optional BE16 VID/PID overrides from read-only boot header mirror. */
     patch_vid_pid(XRAM_BOOT_HDR_VID, 8U);
@@ -221,15 +214,15 @@ void usb_descriptors_init(void)
 
     /* Product string from X:0x1FE0 (length byte includes itself, 2..16). */
     if (load_boot_str(XRAM_BOOT_HDR_VIDEO_STR, str_product) == 0U)
-        copy_code_x(str_product, STR_PROD_DEFAULT, (uint8_t)sizeof(STR_PROD_DEFAULT));
+        xcopy_code(str_product, STR_PROD_DEFAULT, (uint8_t)sizeof(STR_PROD_DEFAULT));
 
     /* Audio function string from X:0x1FF0, fallback USB3/USB2 Digital Audio. */
     if (load_boot_str(XRAM_BOOT_HDR_AUDIO_STR, str_audio_ss) != 0U) {
         for (i = 0U; i < str_audio_ss[0]; i++)
             str_audio_hs[i] = str_audio_ss[i];
     } else {
-        copy_code_x(str_audio_ss, STR_AUDIO_SS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_SS_DEFAULT));
-        copy_code_x(str_audio_hs, STR_AUDIO_HS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_HS_DEFAULT));
+        xcopy_code(str_audio_ss, STR_AUDIO_SS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_SS_DEFAULT));
+        xcopy_code(str_audio_hs, STR_AUDIO_HS_DEFAULT, (uint8_t)sizeof(STR_AUDIO_HS_DEFAULT));
     }
 
     if (cfg_has_serial_override() != 0U) {
@@ -281,7 +274,7 @@ void usb_descriptors_init(void)
         fill_utf16_serial(nchars, 0U);
 #endif
     } else {
-        copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
+        xcopy_code(serial_tmp, STR_SERIAL_FALLBACK, 8U);
 #if MS_UAC_6CH
         {
             uint8_t d = (uint8_t)(serial_tmp[7] + (MS_UAC_6CH_24BIT ? 2U : 1U));
@@ -311,7 +304,7 @@ void usb_descriptors_init(void)
         fill_utf16_serial(nchars, 0U);
 #endif
     } else {
-        copy_code_x(serial_tmp, STR_SERIAL_FALLBACK, 8U);
+        xcopy_code(serial_tmp, STR_SERIAL_FALLBACK, 8U);
         fill_utf16_serial(8U, 1U);
     }
 #endif

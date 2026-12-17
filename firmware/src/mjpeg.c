@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
 #include "reg_video.h"
+#include "reg_ops.h"
 #include "config.h"
 #include "cfg.h"
 #include "mjpeg.h"
@@ -52,12 +53,16 @@ void mjpeg_encoder_disable(void)
         EA = 1;
     if (was_en == 0U)
         return;
-    XBYTE[REG_MJPEG_HEAD]      = 0x00U;
-    XBYTE[REG_MJPEG_HEAD + 1U] = 0x00U;
-    XBYTE[REG_MJPEG_HEAD + 2U] = 0x00U;
-    XBYTE[REG_MJPEG_HEAD + 3U] = 0x00U;
-    XBYTE[REG_MJPEG_CTRL]      = 0x00U;
+    xzero(&XBYTE[REG_MJPEG_HEAD], 4U);
+    XBYTE[REG_MJPEG_CTRL] = 0x00U;
 }
+
+static const __code uint8_t mjpeg_blk_vals[14] = {
+    0x21U, 0x10U, 0x00U, 0x00U,
+    0x11U, 0x07U, 0x00U, 0x00U,
+    0x11U, 0x07U, 0x00U, 0x00U,
+    0x00U, 0x01U,
+};
 
 void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
 {
@@ -90,10 +95,7 @@ void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
     XBYTE[REG_MJPEG_CTRL] = 0x00U;
     XBYTE[REG_MJPEG_CTRL] = 0x01U;
 
-    XBYTE[REG_MJPEG_HEAD]      = 0x00U;
-    XBYTE[REG_MJPEG_HEAD + 1U] = 0x00U;
-    XBYTE[REG_MJPEG_HEAD + 2U] = 0x00U;
-    XBYTE[REG_MJPEG_HEAD + 3U] = 0x00U;
+    xzero(&XBYTE[REG_MJPEG_HEAD], 4U);
 
 #if MS_IS_S_SERIES
     /* 3..5. 8-slice 4:2:2 (16x8 MCU) distribution across bank 0 (0xFE04) & banks 1..7 (0xFE30..67). */
@@ -122,10 +124,7 @@ void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
     XBYTE[REG_MJPEG_FRAME_WIDTH]      = (uint8_t)(w >> 8);
     XBYTE[REG_MJPEG_FRAME_WIDTH + 1U] = (uint8_t)w;
 
-    XBYTE[REG_MJPEG_CFG_B]      = 0x00U;
-    XBYTE[REG_MJPEG_CFG_B + 1U] = 0x00U;
-    XBYTE[REG_MJPEG_CFG_B + 2U] = 0x00U;
-    XBYTE[REG_MJPEG_CFG_B + 3U] = 0x00U;
+    xzero(&XBYTE[REG_MJPEG_CFG_B], 4U);
 #else
     /* 16x8 4:2:2 MCU count minus 1 (guard w >= 16 && h >= 8 prevents underflow). */
     mcu_last = (uint16_t)((((uint32_t)w * (uint32_t)h) >> 7) - 1UL);
@@ -152,36 +151,16 @@ void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
 #endif
 
     /* 8..11. Fixed 4:2:2 SOF/component blocks. */
-    XBYTE[REG_MJPEG_BLK0]      = 0x21U;
-    XBYTE[REG_MJPEG_BLK0 + 1U] = 0x10U;
-    XBYTE[REG_MJPEG_BLK0 + 2U] = 0x00U;
-    XBYTE[REG_MJPEG_BLK0 + 3U] = 0x00U;
-
-    XBYTE[REG_MJPEG_BLK1]      = 0x11U;
-    XBYTE[REG_MJPEG_BLK1 + 1U] = 0x07U;
-    XBYTE[REG_MJPEG_BLK1 + 2U] = 0x00U;
-    XBYTE[REG_MJPEG_BLK1 + 3U] = 0x00U;
-
-    XBYTE[REG_MJPEG_BLK2]      = 0x11U;
-    XBYTE[REG_MJPEG_BLK2 + 1U] = 0x07U;
-    XBYTE[REG_MJPEG_BLK2 + 2U] = 0x00U;
-    XBYTE[REG_MJPEG_BLK2 + 3U] = 0x00U;
-
-    XBYTE[REG_MJPEG_CFG_C]      = 0x00U;
-    XBYTE[REG_MJPEG_CFG_C + 1U] = 0x01U;
+    xcopy_code(&XBYTE[REG_MJPEG_BLK0], mjpeg_blk_vals, 14U);
 
     /* Load Q-table unconditionally after reset pulse with encoder clocks active. */
     mjpeg_qtab_load(qrow);
 
     /* 12..13. Encoder mirror width/height (LE16, unlike BE16 above). */
-    XBYTE[REG_MJPEG_ENC_WIDTH]      = (uint8_t)w;
-    XBYTE[REG_MJPEG_ENC_WIDTH + 1U] = (uint8_t)(w >> 8);
-    XBYTE[REG_MJPEG_ENC_HEIGHT]      = (uint8_t)h;
-    XBYTE[REG_MJPEG_ENC_HEIGHT + 1U] = (uint8_t)(h >> 8);
+    reg_write_le16(REG_MJPEG_ENC_WIDTH, w);
+    reg_write_le16(REG_MJPEG_ENC_HEIGHT, h);
 
-    XBYTE[REG_MJPEG_HEAD]      = 0x00U;
-    XBYTE[REG_MJPEG_HEAD + 1U] = 0x00U;
-    XBYTE[REG_MJPEG_HEAD + 2U] = 0x00U;
+    xzero(&XBYTE[REG_MJPEG_HEAD], 3U);
     XBYTE[REG_MJPEG_HEAD + 3U] = 0x01U;
     mjpeg_enabled = 1U;
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ms213x.h"
 #include "board.h"
+#include "reg_ops.h"
 #include "cfg.h"
 #include "spi.h"
 #include "uvc.h"
@@ -77,20 +78,25 @@ static __xdata uint8_t nvs_wait_waiting;
 static __xdata uint16_t nvs_wait_start_tick;
 #endif
 
-static void nvs_xcopy(__xdata uint8_t *dst, const __xdata uint8_t *src, uint8_t len) MS_SAMEBANK
+/* Strict 4 KiB sector erase (0x20 only, no 32K/64K fallback, no 0x55 witness byte). */
+uint8_t spi_erase_4k_only(uint32_t addr)
 {
-    while (len-- != 0U)
-        *dst++ = *src++;
-}
+    uint8_t pg = 16U;
+    uint8_t b = 0U;
 
-static void nvs_seq_zero(void) MS_SAMEBANK
-{
-    uint8_t i = 4U;
-
+    spi_set_addr24((uint8_t)(addr >> 16), (uint16_t)addr & 0xF000U);
+    spi_erase_cmd_wait(0x20U);
+    spi_cmd_addr(0x03U);
     do {
-        i--;
-        nvs_cur_seq[i] = 0U;
-    } while (i != 0U);
+        do {
+            if (spi_xfer_byte(0xFFU) != 0xFFU) {
+                P2_2 = 1;
+                return 1U;
+            }
+        } while (--b != 0U);
+    } while (--pg != 0U);
+    P2_2 = 1;
+    return 0U;
 }
 
 static uint8_t nvs_erase_sec(uint8_t sec) MS_SAMEBANK
@@ -119,23 +125,67 @@ static uint8_t nvs_guard_ok(void) MS_SAMEBANK
     return NVS_ERR_OK;
 }
 
-/* Pure __xdata CRC-16/CCITT-FALSE (0x1021, init 0xFFFF) over nvs_buf[0..29]. */
+/* Shared bitwise CRC-16/CCITT-FALSE step (poly 0x1021, init 0xFFFF). */
+static uint16_t crc16_step(uint16_t crc, uint8_t b) MS_SAMEBANK
+{
+    uint8_t bit = 8U;
+
+    crc ^= ((uint16_t)b << 8);
+    do {
+        if ((crc & 0x8000U) != 0U)
+            crc = (uint16_t)((crc << 1) ^ 0x1021U);
+        else
+            crc = (uint16_t)(crc << 1);
+    } while (--bit != 0U);
+    return crc;
+}
+
+void cfg_init(void)
+{
+    uint16_t stored_crc;
+    uint16_t calc_crc;
+    uint8_t i;
+
+    cfg_dirty = 0U;
+    cfg_dirty2 = 0U;
+    cfg_pu_dirty = 0U;
+    edid_cmd_req = 0U;
+    edid_cmd_hold = 0U;
+    cfg_boot_valid = 0U;
+    nvs_state = NVS_STATE_IDLE;
+    nvs_pending_op = 0U;
+    nvs_last_err = NVS_ERR_OK;
+#if MS_AUDIO_MIXER_CAPABLE
+    cfg_mixer_load_defaults();
+    mixer_dirty = 0U;
+#endif
+
+    if (!recovery_mode) {
+        const volatile __code uint8_t *p = (const volatile __code uint8_t *)&ms_cfg_default;
+        if (p[0] == MS_CFG_MAGIC_0 && p[1] == MS_CFG_MAGIC_1
+            && p[2] == MS_CFG_MAGIC_2 && p[3] == MS_CFG_MAGIC_3
+            && p[4] == MS_CFG_SCHEMA_VER && p[5] == MS_CFG_BLOB_LEN
+            && p[11] == MS_CFG_POLICY_OFS) {
+            stored_crc = (uint16_t)p[46] | ((uint16_t)p[47] << 8);
+            calc_crc = 0xFFFFU;
+            for (i = 0U; i < 46U; i++)
+                calc_crc = crc16_step(calc_crc, p[i]);
+            if (stored_crc == calc_crc)
+                cfg_boot_valid = 1U;
+        }
+    }
+    cfg_reload_defaults();
+    if (recovery_mode)
+        cfg_source = MS_CFG_SRC_RECOVERY;
+}
+
 static uint16_t nvs_crc16(void) MS_SAMEBANK
 {
     uint16_t crc = 0xFFFFU;
     uint8_t i;
-    uint8_t bit;
 
-    for (i = 0U; i < NVS_CRC_LEN; i++) {
-        crc ^= ((uint16_t)nvs_buf[i] << 8);
-        bit = 8U;
-        do {
-            if ((crc & 0x8000U) != 0U)
-                crc = (uint16_t)((crc << 1) ^ 0x1021U);
-            else
-                crc = (uint16_t)(crc << 1);
-        } while (--bit != 0U);
-    }
+    for (i = 0U; i < NVS_CRC_LEN; i++)
+        crc = crc16_step(crc, nvs_buf[i]);
     return crc;
 }
 
@@ -196,7 +246,7 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
 
     EA = 0;
 
-    nvs_xcopy((__xdata uint8_t *)&cfg_live, &nvs_tmp_buf[8], 11U);
+    xcopy((volatile __xdata uint8_t *)&cfg_live, &nvs_tmp_buf[8], 11U);
     cfg_live.aspect_mode = nvs_tmp_buf[19];
     cfg_live.deinterlace = nvs_tmp_buf[20];
 #if !MS_IS_S_SERIES
@@ -225,7 +275,7 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
 
 #if MS_AUDIO_MIXER_CAPABLE
     if ((nvs_tmp_buf[3] & NVS_F_MIXER) != 0U) {
-        nvs_xcopy((__xdata uint8_t *)&mixer_state, &nvs_tmp_buf[21], MIXER_STATE_LEN);
+        xcopy((volatile __xdata uint8_t *)&mixer_state, &nvs_tmp_buf[21], MIXER_STATE_LEN);
 #if !MS_UAC_OUT_CAPABLE
         if (mixer_state.monitor_src >= MIXER_MON_USB_OUT)
             mixer_state.monitor_src = MIXER_MON_HDMI;
@@ -257,8 +307,8 @@ static void nvs_scan_sector(uint8_t sec) MS_SAMEBANK
         if (nvs_record_valid() != 0U) {
             nvs_active_sec = sec;
             nvs_active_slot = slot;
-            nvs_xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
-            nvs_xcopy(nvs_tmp_buf, nvs_buf, NVS_SLOT_SIZE);
+            xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
+            xcopy(nvs_tmp_buf, nvs_buf, NVS_SLOT_SIZE);
         }
         spi_alo += NVS_SLOT_SIZE;
     }
@@ -269,7 +319,7 @@ static void nvs_clear_meta(void) MS_SAMEBANK
 {
     nvs_active_sec = 0xFFU;
     nvs_active_slot = 0xFFU;
-    nvs_seq_zero();
+    xzero(nvs_cur_seq, 4U);
     nvs_mixer_saved = 0U;
 }
 
@@ -304,8 +354,7 @@ static void nvs_encode_record(void) MS_SAMEBANK
     nvs_buf[0] = NVS_MAGIC_0;
     nvs_buf[1] = NVS_MAGIC_1;
     nvs_buf[2] = NVS_REC_VER;
-    for (i = 0U; i < 4U; i++)
-        nvs_buf[4U + i] = nvs_cur_seq[i];
+    xcopy(&nvs_buf[4], nvs_cur_seq, 4U);
     for (i = 4U; i < 8U; i++) {
         if (++nvs_buf[i] != 0U)
             break;
@@ -324,18 +373,16 @@ static void nvs_encode_record(void) MS_SAMEBANK
 #endif
         nvs_buf[3] = flags;
     }
-    nvs_xcopy(&nvs_buf[8], (const __xdata uint8_t *)&cfg_live, 11U);
+    xcopy(&nvs_buf[8], (const __xdata uint8_t *)&cfg_live, 11U);
     nvs_buf[19] = cfg_live.aspect_mode;
     nvs_buf[20] = cfg_live.deinterlace;
 #if MS_AUDIO_MIXER_CAPABLE
-    nvs_xcopy(&nvs_buf[21], (const __xdata uint8_t *)&mixer_state, MIXER_STATE_LEN);
+    xcopy(&nvs_buf[21], (const __xdata uint8_t *)&mixer_state, MIXER_STATE_LEN);
 #elif !MS_IS_S_SERIES
     nvs_buf[21] = cfg_live.rgb_limit;
-    for (i = 22U; i < 30U; i++)
-        nvs_buf[i] = 0U;
+    xzero(&nvs_buf[22], 8U);
 #else
-    for (i = 21U; i < 30U; i++)
-        nvs_buf[i] = 0U;
+    xzero(&nvs_buf[21], 9U);
 #endif
     EA = 1;
 
@@ -397,7 +444,7 @@ write_slot:
 
     nvs_active_sec = target_sec;
     nvs_active_slot = target_slot;
-    nvs_xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
+    xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
 #if MS_AUDIO_MIXER_CAPABLE
     nvs_mixer_saved = 1U;
 #endif

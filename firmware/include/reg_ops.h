@@ -39,5 +39,8 @@ struct reg8_op {
 void reg_apply_seq(const __code struct reg8_op *seq, uint8_t count) MS_NONBANKED;
 void reg_write_le16(uint16_t addr, uint16_t val) MS_NONBANKED;
 void reg_write_le24(uint16_t addr, uint32_t val) MS_NONBANKED;
+void xzero(volatile __xdata uint8_t *dst, uint8_t n) MS_NONBANKED;
+void xcopy(volatile __xdata uint8_t *dst, const __xdata uint8_t *src, uint8_t n) MS_NONBANKED;
+void xcopy_code(volatile __xdata uint8_t *dst, const __code uint8_t *src, uint8_t n) MS_NONBANKED;
 
 #endif /* REG_OPS_H */

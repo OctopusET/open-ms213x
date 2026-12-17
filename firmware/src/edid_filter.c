@@ -6,6 +6,7 @@
 #include "ms213x.h"
 #include "reg_sys.h"
 #include "reg_hdmi_tx.h"
+#include "reg_ops.h"
 #include "board.h"
 #include "cfg.h"
 #include "hdmi_rx.h"
@@ -103,7 +104,6 @@ static uint8_t ddc_read_block(uint8_t blk_idx, __xdata uint8_t *dst) MS_SAMEBANK
     uint8_t off = (blk_idx & 1U) ? 0x80U : 0x00U;
     uint8_t use_seg = (blk_idx >= 2U) ? 1U : 0U;
     uint8_t bursts = 16U;
-    uint8_t j;
     uint8_t st;
     uint16_t polls;
 
@@ -128,8 +128,8 @@ static uint8_t ddc_read_block(uint8_t blk_idx, __xdata uint8_t *dst) MS_SAMEBANK
         if (st != DDC_BUS_OK)
             return 0U;
 
-        for (j = 0U; j < 8U; j++)
-            *dst++ = XBYTE[REG_DDC_FIFO + j];
+        xcopy(dst, &XBYTE[REG_DDC_FIFO], 8U);
+        dst += 8U;
         off = (uint8_t)(off + 8U);
     }
     return 1U;
@@ -163,24 +163,12 @@ static uint8_t remap_4k_vic(uint8_t vic) MS_SAMEBANK
     return vic;
 }
 
-static void ef_zero(__xdata uint8_t *dst, uint8_t n) MS_SAMEBANK
-{
-    while (n-- != 0U)
-        *dst++ = 0x00U;
-}
-
-static void ef_copy(__xdata uint8_t *dst, const __xdata uint8_t *src, uint8_t n) MS_SAMEBANK
-{
-    while (n-- != 0U)
-        *dst++ = *src++;
-}
-
 static void ef_emit_code(const __code uint8_t *src, uint8_t n) MS_SAMEBANK
 {
     if (ef_out_pos > (uint8_t)(127U - n))
         return;
-    while (n-- != 0U)
-        edid_cta_tmp[ef_out_pos++] = *src++;
+    xcopy_code(&edid_cta_tmp[ef_out_pos], src, n);
+    ef_out_pos = (uint8_t)(ef_out_pos + n);
 }
 
 static const __code uint8_t ef_def_adb[4] = {
@@ -212,7 +200,7 @@ static void ef_copy_raw_block(uint8_t src_p, uint8_t total_len) MS_SAMEBANK
     /* Underflow-safe capacity check preserving ef_out_pos <= 127U. */
     if (total_len == 0U || total_len > 127U || ef_out_pos > (uint8_t)(127U - total_len))
         return;
-    ef_copy(&edid_cta_tmp[ef_out_pos], &edid_blk1[src_p], total_len);
+    xcopy(&edid_cta_tmp[ef_out_pos], &edid_blk1[src_p], total_len);
     ef_out_pos = (uint8_t)(ef_out_pos + total_len);
 }
 
@@ -401,7 +389,7 @@ static void ef_finish_cta_blk1(void) MS_SAMEBANK
     edid_cta_tmp[0] = 0x02U;
     edid_cta_tmp[1] = 0x03U;
     edid_cta_tmp[127] = edid_calc_checksum(edid_cta_tmp);
-    ef_copy(edid_blk1, edid_cta_tmp, 128U);
+    xcopy(edid_blk1, edid_cta_tmp, 128U);
 }
 
 static void ef_copy_dtds_and_finish(void) MS_SAMEBANK
@@ -421,7 +409,7 @@ static void ef_copy_dtds_and_finish(void) MS_SAMEBANK
         if (clk == 0U)
             break;
         dst = &edid_cta_tmp[ef_out_pos];
-        ef_copy(dst, &edid_blk1[p], 18U);
+        xcopy(dst, &edid_blk1[p], 18U);
         if (clk > 34000U) {
             clk >>= 1;
             dst[0] = (uint8_t)(clk & 0xFFU);
@@ -499,7 +487,7 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
         ef_filter_block0();
         sink_caps.is_hdmi = 0U;
         sink_caps.ycc = 0U;
-        ef_zero(edid_cta_tmp, 128U);
+        xzero(edid_cta_tmp, 128U);
         for (ofs = 54U; ofs <= 108U; ofs = (uint8_t)(ofs + 18U)) {
             uint8_t vic = ef_match_dtd_vic(ofs);
             uint8_t dup = 0U;
@@ -539,8 +527,8 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
     if (ef_dtd_start != 0U && (ef_dtd_start < 4U || ef_dtd_start > 127U))
         return 0U;
 
-    ef_zero(edid_cta_tmp, 128U);
-    ef_zero(vdb_seen_bits, 32U);
+    xzero(edid_cta_tmp, 128U);
+    xzero(vdb_seen_bits, 32U);
 
     sink_caps.ycc = edid_blk1[3] & 0x30U;
     sink_caps.is_hdmi = 0U;
@@ -603,16 +591,8 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
 
 static void edid_write_half(uint16_t off, const __xdata uint8_t *src) MS_SAMEBANK
 {
-    volatile __xdata uint8_t *ram = &XBYTE[REG_EDID_RAM + off];
-    __xdata uint8_t *sh = &XBYTE[XRAM_EDID_SHADOW + off];
-    uint8_t i = 128U;
-    uint8_t b;
-
-    while (i-- != 0U) {
-        b = *src++;
-        *ram++ = b;
-        *sh++ = b;
-    }
+    xcopy(&XBYTE[REG_EDID_RAM + off], src, 128U);
+    xcopy(&XBYTE[XRAM_EDID_SHADOW + off], src, 128U);
 }
 
 static void edid_write_ram_256(void) MS_SAMEBANK

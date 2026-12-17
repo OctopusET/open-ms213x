@@ -132,7 +132,7 @@ uint8_t spi_xfer_byte(uint8_t tx) MS_NONBANKED
     return SPIM_DATA;
 }
 
-static void spi_cmd_addr(uint8_t op) MS_NONBANKED
+void spi_cmd_addr(uint8_t op) MS_NONBANKED
 {
     SPI_ISR_BUMP();
     P2_2 = 0;
@@ -250,7 +250,7 @@ void spi_write_cur(uint16_t len, const __xdata uint8_t *src) MS_NONBANKED
     }
 }
 
-static void spi_erase_cmd_wait(uint8_t op) MS_NONBANKED
+void spi_erase_cmd_wait(uint8_t op) MS_NONBANKED
 {
     spi_wren();
     spi_cmd_addr(op);
@@ -283,27 +283,6 @@ uint8_t spi_erase_sector_cur(void) MS_NONBANKED
     if (spi_erase_try(SPI_CMD_BE_64K, 0xAAU) == 0U)
         return 0U;
     return spi_erase_try(SPI_CMD_BE_32K, 0xAAU);
-}
-
-/* Strict 4 KiB sector erase (0x20 only, no 32K/64K fallback, no 0x55 witness byte). */
-uint8_t spi_erase_4k_only(uint32_t addr) MS_NONBANKED
-{
-    uint8_t pg = 16U;
-    uint8_t b = 0U;
-
-    spi_set_addr24((uint8_t)(addr >> 16), (uint16_t)addr & 0xF000U);
-    spi_erase_cmd_wait(SPI_CMD_SE_4K);
-    spi_cmd_addr(SPI_CMD_READ);
-    do {
-        do {
-            if (spi_xfer_byte(0xFFU) != 0xFFU) {
-                P2_2 = 1;
-                return 1U;
-            }
-        } while (--b != 0U);
-    } while (--pg != 0U);
-    P2_2 = 1;
-    return 0U;
 }
 
 /* Non-destructive FW-region erase: preserves per-unit serial and V3b OSD / log sectors. */

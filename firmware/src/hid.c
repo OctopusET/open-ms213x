@@ -108,11 +108,6 @@ static uint8_t hid_is_bulk_report(void) MS_NONBANKED
             && (setup.wValue_lo == 0x02U || setup.wValue_lo == 0x03U)) ? 1U : 0U;
 }
 
-static uint8_t hid_disconnecting(void) MS_NONBANKED
-{
-    return usb_disconnecting();
-}
-
 static uint8_t hid_spi_busy(void) MS_NONBANKED
 {
     if (erase_pending || nvs_state == NVS_STATE_BUSY)
@@ -552,7 +547,7 @@ static void vendor_cmd_exec(void) MS_NONBANKED
 
 static uint8_t hid_bulk_ready(void) MS_NONBANKED
 {
-    if (hid_disconnecting() != 0U)
+    if (usb_disconnecting() != 0U)
         return 0U;
     /* DMA_HID_BULK_OUT(0x0000)/IN(0x4000) alias active UVC DMA_VIDEO_A(0x0000..0x7FFF). */
     if (!recovery_mode && (stream_live != 0U || video_running != 0U))
@@ -878,7 +873,7 @@ void hid_class_setup(void) MS_NONBANKED
             max_rep = (setup.wValue_lo == 0x02U) ? 64U : 4096U;
 #if MS_IS_S_SERIES && MS_DEMO_HOOKS
             if (!recovery_mode) {
-                if (hid_disconnecting() != 0U || setup.wLength < 2U)
+                if (usb_disconnecting() != 0U || setup.wLength < 2U)
                     goto stall;
 #if MS_DEMO_HID_SDRAM_UPLOAD
                 if (hid_sdram_todo != 0U) {
@@ -902,7 +897,7 @@ void hid_class_setup(void) MS_NONBANKED
                 goto stall;
 #elif MS_IS_S_SERIES
             if (!recovery_mode) {
-                if (osd_rx_armed == 0U || osd_rx_rem == 0U || hid_disconnecting() != 0U
+                if (osd_rx_armed == 0U || osd_rx_rem == 0U || usb_disconnecting() != 0U
                     || setup.wLength < 2U || setup.wLength > max_rep)
                     goto stall;
                 if (setup.wLength <= 2048U) {
@@ -969,7 +964,7 @@ void hid_class_out_complete(void) MS_NONBANKED
     }
 
     /* Ignore further vendor/bulk SET_REPORT traffic once re-enum or cold reset is armed. */
-    if (hid_disconnecting() != 0U)
+    if (usb_disconnecting() != 0U)
         return;
 
     if (hid_is_bulk_report() != 0U) {

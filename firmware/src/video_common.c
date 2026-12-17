@@ -2,6 +2,7 @@
 #include "ms213x.h"
 #include "reg_sys.h"
 #include "reg_video.h"
+#include "reg_ops.h"
 #include "config.h"
 #include "cfg.h"
 #include "irq.h"
@@ -35,12 +36,8 @@ static __xdata uint8_t usb_was_asleep;
 void copy_timing_code(__xdata struct video_timing *dst,
                       const __code struct video_timing *src)
 {
-    volatile __xdata uint8_t *d = (volatile __xdata uint8_t *)dst;
-    const __code uint8_t *s = (const __code uint8_t *)src;
-    uint8_t n = (uint8_t)sizeof(*dst);
-
-    while (n-- != 0U)
-        *d++ = *s++;
+    xcopy_code((volatile __xdata uint8_t *)dst,
+               (const __code uint8_t *)src, (uint8_t)sizeof(*dst));
 }
 
 void video_reset_in_timing_1080p(void)
@@ -181,11 +178,7 @@ void video_init(void)
 
     XBYTE[REG_PIC_F6B5]   &= (uint8_t)~0x02U;
     XBYTE[REG_PIC_F6B4]    = 0x7AU;
-    {
-        uint8_t i;
-        for (i = 0U; i < 4U; i++)
-            pu_val[i] = cfg_live.pu_def[i];
-    }
+    xcopy(pu_val, cfg_live.pu_def, 4U);
     XBYTE[REG_SHARPNESS]   = 0x00U;
     vehc_apply_pu(0x0FU, pu_val[0], pu_val[1], pu_val[2], pu_val[3]);
     vehc_range_apply();

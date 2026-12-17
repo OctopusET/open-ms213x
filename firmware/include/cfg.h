@@ -263,7 +263,8 @@ extern __xdata uint8_t nvs_active_slot;
 extern __xdata uint8_t nvs_mixer_saved;
 extern __xdata uint8_t nvs_cur_seq[4];
 
-void cfg_init(void) MS_NONBANKED;
+void cfg_init(void);
+void cfg_reload_defaults(void) MS_NONBANKED;
 void cfg_reset_ram_live(void) MS_NONBANKED;
 #if MS_AUDIO_MIXER_CAPABLE
 void cfg_mixer_load_defaults(void) MS_NONBANKED;

@@ -2,6 +2,7 @@
 #include "ms213x.h"
 #include "reg_sys.h"
 #include "reg_hdmi_rx.h"
+#include "reg_ops.h"
 #include "board.h"
 #include "hdmi_rx.h"
 #if MS_HAS_HDMI_TX
@@ -112,9 +113,7 @@ static uint8_t edid_stage_valid(void) MS_SAMEBANK
         if (edid_sum_128(&XBYTE[XRAM_EDID_STAGE + 128U]) != 0U)
             return 0U;
     } else {
-        __xdata uint8_t *p = &XBYTE[XRAM_EDID_STAGE + 128U];
-        for (i = 128U; i != 0U; i--)
-            *p++ = 0x00U;
+        xzero(&XBYTE[XRAM_EDID_STAGE + 128U], 128U);
     }
     return 1U;
 }
