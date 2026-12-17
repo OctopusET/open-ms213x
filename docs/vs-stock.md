@@ -19,7 +19,7 @@ MS2131S 1080p60 Full-Range RGB input, 2x nearest-neighbor crops (color bars show
 |---|---:|---:|---:|---:|---|
 | HDMI Reference (source) | 0.00 | 0.0 | 100.0% | 0.0% | Original 1080p60 RGB |
 | Stock RGB24 60 fps | 3.32 | 29.0 | 68.0% | +22.9% / -22.3% | Color error + edge ringing |
-| Stock RGB24 30 fps | 3.32 | 29.0 | 0.0% | +4.0% / -6.3% | 720p internal cap |
+| Stock RGB24 30 fps | 3.32 | 29.0 | 0.0% | +4.0% / -6.3% | Internally downscaled to 720p |
 | Stock YUY2/NV12 60 fps | 0.68 | 3.5 | 0.0% | +22.3% / -22.3% | Edge ringing |
 | libre213x RGB24 60 fps | 0.00 | 0.0 | 100.0% | 0.0% | Bit-exact bypass |
 | libre213x YUY2/NV12 60 fps | 0.34 | 1.9 | 0.0% | 0.0% | Neutral color, 0% ringing |
@@ -28,7 +28,7 @@ MS2131S 1080p60 Full-Range RGB input, 2x nearest-neighbor crops (color bars show
 
 1. **Color distortion (dE76 3.32, max channel error 29)**: Stock firmware leaves the input color-space converter (`REG_S_IN_OUT = 0x08`) and video enhancement block (`VEHC`, `0xFC80..0xFC8F`) active on the RGB24 path. Pixels go through RGB-to-YCbCr-to-RGB conversion and VEHC processing instead of bypassing straight to UVC, introducing channel shifts, quantization error, and 1px chroma loss (68.0% modulation on 1px red/green stripes).
 2. **Edge ringing (+22.9% / -22.3% overshoot)**: Stock enables high-pass peaking (`REG_SHARPNESS[0] = 1`, `PK_GAIN_HP = 0x7A`) by default on YUY2, NV12, and RGB24. High-contrast edges and small text show bright and dark halos, and near-black pixels pick up offset/noise floor.
-3. **30 fps RGB24 internally capped at 720p**: One uncompressed 1080p RGB24 frame is `1920 * 1080 * 3 = 5.93 MiB`, which does not fit inside one 4 MiB (1M-word) dual-buffered SDRAM window on the 8 MiB chip. Whenever frame-rate conversion requires SDRAM buffering (such as 60 Hz HDMI captured at 30 fps), stock downscales the frame to `1280x720` (`2.64 MiB`) in Stage 1 and upscales it back to `1920x1080` in Stage 2, wiping out 1px detail (0.0% modulation).
+3. **1080p30 RGB24 internally downscaled to 720p**: One uncompressed 1080p RGB24 frame is `1920 * 1080 * 3 = 5.93 MiB`, which does not fit inside one 4 MiB (1M-word) dual-buffered SDRAM window on the 8 MiB chip. Whenever frame-rate conversion requires SDRAM buffering (such as 60 Hz HDMI captured at 1080p30), stock downscales 1080p to `1280x720` (`2.64 MiB`) in Stage 1 and upscales it back to `1920x1080` in Stage 2, wiping out 1px detail (0.0% modulation).
 
 ### How libre213x fixes it
 

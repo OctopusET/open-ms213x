@@ -13,7 +13,7 @@ Browser flasher, config, and patcher: https://libre213x.org
 
 ## vs Stock Firmware
 
-- Bit-exact 1080p60 RGB24 on S-series via zero-framebuffer bypass (stock distorts color, adds ringing, and caps 30 fps RGB24 at 720p).
+- Bit-exact 1080p60 RGB24 on S-series via zero-framebuffer bypass (stock distorts color, adds ringing, and internally downscales 1080p30 RGB24 to 720p).
 - Neutral YUY2, NV12, and MJPEG with sharpness off by default.
 - Configurable no-signal mode (color bars, black, hold stream, OSD splash, or HUD).
 - Live USB controls for config, EDID, audio mixer, and splash with optional flash save, plus 5.1 surround and UAC output on MS2131S.
@@ -32,7 +32,7 @@ MS2131S 1080p60 RGB input, 2x crops (color bars: top ref, bottom capture):
 |---|---:|---:|---:|---:|---|
 | HDMI Reference (source) | 0.00 | 0.0 | 100.0% | 0.0% | Original 1080p60 RGB |
 | Stock RGB24 60 fps | 3.32 | 29.0 | 68.0% | +22.9% / -22.3% | Color error + edge ringing |
-| Stock RGB24 30 fps | 3.32 | 29.0 | 0.0% | +4.0% / -6.3% | 720p internal cap |
+| Stock RGB24 30 fps | 3.32 | 29.0 | 0.0% | +4.0% / -6.3% | Internally downscaled to 720p |
 | Stock YUY2/NV12 60 fps | 0.68 | 3.5 | 0.0% | +22.3% / -22.3% | Edge ringing |
 | libre213x RGB24 60 fps | 0.00 | 0.0 | 100.0% | 0.0% | Bit-exact bypass |
 | libre213x YUY2/NV12 60 fps | 0.34 | 1.9 | 0.0% | 0.0% | Neutral color, 0% ringing |
