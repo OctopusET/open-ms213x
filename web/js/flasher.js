@@ -243,7 +243,29 @@ export async function backupFlash(
       if (onProgress) onProgress('Reading', done, total);
     },
   });
+  log(`Verifying backup with second read (${readLen} bytes)...`);
+  const { bytes: verifyBytes, warnings: verifyWarnings } = await readFlashChecked(
+    device,
+    0,
+    readLen,
+    {
+      onProgress: (done, total) => {
+        if (onProgress) onProgress('Verifying', done, total);
+      },
+    }
+  );
+  for (const w of verifyWarnings) {
+    if (!warnings.includes(w)) warnings.push(w);
+  }
   for (const w of warnings) log(`Warning: ${w}`);
+
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] !== verifyBytes[i]) {
+      throw new Error(
+        `Dual-read backup mismatch at 0x${toHex(i, 6)} (pass1=0x${toHex(bytes[i], 2)}, pass2=0x${toHex(verifyBytes[i], 2)}); retry backup in recovery mode`
+      );
+    }
+  }
 
   const sha256 = await sha256Hex(bytes);
   let image = null;
@@ -254,7 +276,7 @@ export async function backupFlash(
   }
 
   const filename = formatBackupFilename(device.info);
-  log(`Backup complete: ${bytes.length} bytes via ${method}, SHA-256=${sha256}`);
+  log(`Backup verified (2/2 identical reads): ${bytes.length} bytes via ${method}, SHA-256=${sha256}`);
 
   return {
     bytes,
@@ -296,6 +318,9 @@ export async function enterRecovery(device, { onLog = null } = {}) {
 
 // Program `data` starting at SPI offset 0x000000 using Report 3 bulk write with
 // verified automatic fallback to 0x34 4-byte write and 0xF6 1-byte write.
+// For multi-sector images (> 4096 B), sector 0 (0x000000..0x000FFF, holding the
+// 3C C3 boot header) is programmed LAST so an interrupted flash leaves sector 0
+// blank (0xFF) for immediate Mask ROM fallback.
 export async function writeFlashData(
   device,
   data,
@@ -304,6 +329,10 @@ export async function writeFlashData(
   const log = (msg) => { if (onLog) onLog(msg); };
   const total = data.length;
   if (total === 0) return FlashWriteMethod.NONE;
+
+  const segments = total > SECTOR_SIZE
+    ? [[SECTOR_SIZE, total], [0, SECTOR_SIZE]]
+    : [[0, total]];
 
   const canBulk =
     (writeMode === WriteMode.AUTO || writeMode === WriteMode.BULK) &&
@@ -315,13 +344,17 @@ export async function writeFlashData(
   }
 
   if (canBulk) {
-    const firstLen = Math.min(total, BULK_CHUNK_MAX);
+    const [firstStart, firstEnd] = segments[0];
+    const firstLen = Math.min(firstEnd - firstStart, BULK_CHUNK_MAX);
     let bulkOk = false;
     try {
-      await device.bulkWriteFlashChunkUnchecked(0, data.subarray(0, firstLen));
+      await device.bulkWriteFlashChunkUnchecked(
+        firstStart,
+        data.subarray(firstStart, firstStart + firstLen)
+      );
       const chkLen = Math.min(firstLen, 8);
-      const check8 = await device.readFlash8Unchecked(0);
-      if (bytesEqual(check8, data, chkLen)) {
+      const check8 = await device.readFlash8Unchecked(firstStart);
+      if (bytesEqual(check8, data.subarray(firstStart, firstStart + chkLen), chkLen)) {
         bulkOk = true;
       }
     } catch {
@@ -329,13 +362,26 @@ export async function writeFlashData(
     }
 
     if (bulkOk) {
-      let done = firstLen;
-      if (onProgress) onProgress('Writing', done, total);
-      while (done < total) {
-        const chunkLen = Math.min(total - done, BULK_CHUNK_MAX);
-        await device.bulkWriteFlashChunkUnchecked(done, data.subarray(done, done + chunkLen));
-        done += chunkLen;
-        if (onProgress) onProgress('Writing', done, total);
+      let written = firstLen;
+      if (onProgress) onProgress('Writing', written, total);
+      let ofs = firstStart + firstLen;
+      while (ofs < firstEnd) {
+        const chunkLen = Math.min(firstEnd - ofs, BULK_CHUNK_MAX);
+        await device.bulkWriteFlashChunkUnchecked(ofs, data.subarray(ofs, ofs + chunkLen));
+        ofs += chunkLen;
+        written += chunkLen;
+        if (onProgress) onProgress('Writing', written, total);
+      }
+      for (let s = 1; s < segments.length; s++) {
+        const [segStart, segEnd] = segments[s];
+        let segOfs = segStart;
+        while (segOfs < segEnd) {
+          const chunkLen = Math.min(segEnd - segOfs, BULK_CHUNK_MAX);
+          await device.bulkWriteFlashChunkUnchecked(segOfs, data.subarray(segOfs, segOfs + chunkLen));
+          segOfs += chunkLen;
+          written += chunkLen;
+          if (onProgress) onProgress('Writing', written, total);
+        }
       }
       return FlashWriteMethod.BULK_REPORT3;
     }
@@ -344,18 +390,34 @@ export async function writeFlashData(
       throw new Error('Report 3 bulk write probe failed');
     }
     log('Report 3 bulk write probe failed, falling back to 0x34 4-byte write...');
-    const head8 = await device.readFlash8Unchecked(0);
+    const head8 = await device.readFlash8Unchecked(firstStart);
     if (!allFF(head8)) {
-      await device.eraseSector(0);
+      await device.eraseSector(firstStart);
     }
   }
 
   if ((writeMode === WriteMode.AUTO || writeMode === WriteMode.WRITE_4B) && total >= 4) {
-    let probeOfs = 0;
-    while (probeOfs + 4 <= total && allFF(data, probeOfs, probeOfs + 4)) {
-      probeOfs += 4;
+    let probeOfs = -1;
+    for (const [segStart, segEnd] of segments) {
+      let ofs = segStart;
+      while (ofs + 4 <= segEnd) {
+        if (!allFF(data, ofs, ofs + 4)) {
+          probeOfs = ofs;
+          break;
+        }
+        ofs += 4;
+      }
+      if (probeOfs >= 0) break;
     }
-    if (probeOfs + 4 > total) {
+    if (probeOfs < 0) {
+      for (const [segStart, segEnd] of segments) {
+        const tailStart = segStart + ((segEnd - segStart) & ~3);
+        for (let ofs = tailStart; ofs < segEnd; ofs++) {
+          if (data[ofs] !== 0xFF) {
+            await device.writeFlash1(ofs, data[ofs]);
+          }
+        }
+      }
       if (onProgress) onProgress('Writing', total, total);
       return FlashWriteMethod.WRITE_4B;
     }
@@ -373,22 +435,26 @@ export async function writeFlashData(
     }
 
     if (w4Ok) {
-      let ofs = probeOfs + 4;
-      if (onProgress) onProgress('Writing', ofs, total);
-      while (ofs + 4 <= total) {
-        if (!allFF(data, ofs, ofs + 4)) {
-          await device.writeFlash4(ofs, data.subarray(ofs, ofs + 4));
+      let written = 0;
+      for (const [segStart, segEnd] of segments) {
+        let ofs = segStart;
+        while (ofs + 4 <= segEnd) {
+          if (ofs !== probeOfs && !allFF(data, ofs, ofs + 4)) {
+            await device.writeFlash4(ofs, data.subarray(ofs, ofs + 4));
+          }
+          ofs += 4;
+          written += 4;
+          if (written % 256 === 0 || written >= total) {
+            if (onProgress) onProgress('Writing', written, total);
+          }
         }
-        ofs += 4;
-        if (ofs % 256 === 0 || ofs >= total) {
-          if (onProgress) onProgress('Writing', ofs, total);
+        while (ofs < segEnd) {
+          if (data[ofs] !== 0xFF) {
+            await device.writeFlash1(ofs, data[ofs]);
+          }
+          ofs += 1;
+          written += 1;
         }
-      }
-      while (ofs < total) {
-        if (data[ofs] !== 0xFF) {
-          await device.writeFlash1(ofs, data[ofs]);
-        }
-        ofs += 1;
       }
       if (onProgress) onProgress('Writing', total, total);
       return FlashWriteMethod.WRITE_4B;
@@ -400,17 +466,20 @@ export async function writeFlashData(
     log('0x34 4-byte write probe failed, falling back to 0xF6 1-byte write...');
     const probeCheck = await device.readFlash8Unchecked(probeOfs);
     if (!allFF(probeCheck, 0, 4)) {
-      await device.eraseSector(probeOfs);
+      await device.eraseSector(probeOfs & ~0xFFF);
     }
   }
 
-  for (let ofs = 0; ofs < total; ofs++) {
-    if (data[ofs] !== 0xFF) {
-      await device.writeFlash1(ofs, data[ofs]);
-    }
-    const done = ofs + 1;
-    if (done % 256 === 0 || done === total) {
-      if (onProgress) onProgress('Writing', done, total);
+  let written = 0;
+  for (const [segStart, segEnd] of segments) {
+    for (let ofs = segStart; ofs < segEnd; ofs++) {
+      if (data[ofs] !== 0xFF) {
+        await device.writeFlash1(ofs, data[ofs]);
+      }
+      written += 1;
+      if (written % 256 === 0 || written === total) {
+        if (onProgress) onProgress('Writing', written, total);
+      }
     }
   }
   return FlashWriteMethod.WRITE_1B;

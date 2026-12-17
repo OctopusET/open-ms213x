@@ -1367,6 +1367,21 @@ test('flasher: full V3b MS2131S backup -> recovery -> flash -> SHA-256 verify ->
     false
   );
 
+  // Verify sector 0 (0x000000..0x000FFF) is programmed LAST after all higher sectors
+  const bulkWriteOffsets = [];
+  for (let i = 0; i + 1 < recMock.txLog.length; i++) {
+    const t = recMock.txLog[i];
+    const next = recMock.txLog[i + 1];
+    if (t.reportId === 1 && t.data[0] === 0xE7 && next.reportId === 3) {
+      const ofs = (t.data[2] << 16) | (t.data[3] << 8) | t.data[4];
+      bulkWriteOffsets.push(ofs);
+    }
+  }
+  assert.ok(bulkWriteOffsets.length > 2);
+  const firstSector0Idx = bulkWriteOffsets.findIndex((o) => o < SECTOR_SIZE);
+  const lastUpperIdx = bulkWriteOffsets.findLastIndex((o) => o >= SECTOR_SIZE);
+  assert.ok(firstSector0Idx > 0 && lastUpperIdx < firstSector0Idx, `sector 0 not written last: ${bulkWriteOffsets}`);
+
   // Step 5: Atomic cold reset (0xFC 5A A5 3C)
   const reboot = await rebootAfterFlash(recDev);
   assert.equal(reboot.coldReset, true);
@@ -1424,6 +1439,14 @@ test('flasher: V2 MS2130 Report 0 backup + recovery 0x34 4B flash preserves 0x00
     Array.from(recMock.flash.subarray(FLASH_SERIAL_OFFSET_V2, FLASH_SERIAL_OFFSET_V2 + 8)),
     [2, 0, 2, 1, 0, 6, 2, 3]
   );
+
+  // Verify 0x34 4-byte write also programs sector 0 LAST after upper sectors
+  const w4Offsets = recMock.txLog
+    .filter((t) => t.reportId === 1 && t.data[0] === 0x34)
+    .map((t) => (t.data[1] << 16) | (t.data[2] << 8) | t.data[3]);
+  const w4FirstSec0 = w4Offsets.findIndex((o) => o < SECTOR_SIZE);
+  const w4LastUpper = w4Offsets.findLastIndex((o) => o >= SECTOR_SIZE);
+  assert.ok(w4FirstSec0 > 0 && w4LastUpper < w4FirstSec0);
 });
 
 test('flasher: automatic write fallback (Report 3 fail -> 0x34 fail -> 0xF6 1B) and mismatch parks in recovery', async () => {

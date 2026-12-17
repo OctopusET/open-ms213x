@@ -83,6 +83,7 @@ pub fn run(
     };
 
     let mut tracker = ProgressTracker::new(PROGRESS_STEP_PCT);
+    let mut last_phase: Option<&'static str> = None;
     let dump = if enter_hid_only {
         dump_firmware_with_hid_only(
             &RealBackend,
@@ -99,9 +100,18 @@ pub fn run(
                         eprintln!("{msg}");
                     }
                 }
-                FlashEvent::Progress { done, total, .. } => {
+                FlashEvent::Progress { phase, done, total } => {
+                    if last_phase != Some(phase) {
+                        tracker = ProgressTracker::new(PROGRESS_STEP_PCT);
+                        last_phase = Some(phase);
+                    }
                     if let Some(pct) = tracker.update(done, total) {
-                        eprint!("\rreading SPI flash: {done}/{total} bytes ({pct}%)");
+                        let label = if phase == "Reading" {
+                            "reading SPI flash"
+                        } else {
+                            "verifying SPI flash backup"
+                        };
+                        eprint!("\r{label}: {done}/{total} bytes ({pct}%)");
                         let _ = std::io::stderr().flush();
                         if done >= total {
                             eprintln!();

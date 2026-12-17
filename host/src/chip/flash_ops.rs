@@ -572,6 +572,10 @@ impl<T: Transport> Device<T> {
 
     /// Program `data` starting at SPI flash offset `0x000000` using Report 3 bulk write with
     /// automatic verified fallback to `0x34` 4-byte write and `0xF6` 1-byte write.
+    ///
+    /// For multi-sector images (`data.len() > 4096`), sector 0 (`0x000000..0x000FFF`, holding the
+    /// `3C C3` boot header) is programmed LAST after all higher sectors are written so an
+    /// interrupted flash leaves sector 0 blank (`0xFF`) for immediate Mask ROM fallback.
     pub fn write_flash<F: FnMut(FlashEvent)>(
         &mut self,
         data: &[u8],
@@ -583,6 +587,12 @@ impl<T: Transport> Device<T> {
             return Ok(FlashWriteMethod::None);
         }
         let total_u32 = total as u32;
+        let sector0_last = total > SECTOR_SIZE;
+        let segments: &[(usize, usize)] = if sector0_last {
+            &[(SECTOR_SIZE, total), (0, SECTOR_SIZE)]
+        } else {
+            &[(0, total)]
+        };
 
         let can_bulk = matches!(write_mode, WriteMode::Auto | WriteMode::Bulk)
             && self.info.framing == Framing::NumberedReport1
@@ -594,12 +604,16 @@ impl<T: Transport> Device<T> {
         }
 
         if can_bulk {
-            let first_len = total.min(BULK_CHUNK_MAX);
+            let (first_start, first_end) = segments[0];
+            let first_len = (first_end - first_start).min(BULK_CHUNK_MAX);
             let mut bulk_ok = false;
-            if self.bulk_write_chunk(0, &data[..first_len]).is_ok() {
+            if self
+                .bulk_write_chunk(first_start as u32, &data[first_start..first_start + first_len])
+                .is_ok()
+            {
                 let chk_len = first_len.min(8);
-                if let Ok(check8) = self.read_flash_8_unchecked(0) {
-                    if check8[..chk_len] == data[..chk_len] {
+                if let Ok(check8) = self.read_flash_8_unchecked(first_start as u32) {
+                    if check8[..chk_len] == data[first_start..first_start + chk_len] {
                         bulk_ok = true;
                     }
                 }
@@ -608,21 +622,37 @@ impl<T: Transport> Device<T> {
             }
 
             if bulk_ok {
-                let mut done = first_len;
+                let mut written = first_len;
                 on_event(FlashEvent::Progress {
                     phase: "Writing",
-                    done: done as u32,
+                    done: written as u32,
                     total: total_u32,
                 });
-                while done < total {
-                    let chunk_len = (total - done).min(BULK_CHUNK_MAX);
-                    self.bulk_write_chunk(done as u32, &data[done..done + chunk_len])?;
-                    done += chunk_len;
+                let mut ofs = first_start + first_len;
+                while ofs < first_end {
+                    let chunk_len = (first_end - ofs).min(BULK_CHUNK_MAX);
+                    self.bulk_write_chunk(ofs as u32, &data[ofs..ofs + chunk_len])?;
+                    ofs += chunk_len;
+                    written += chunk_len;
                     on_event(FlashEvent::Progress {
                         phase: "Writing",
-                        done: done as u32,
+                        done: written as u32,
                         total: total_u32,
                     });
+                }
+                for &(seg_start, seg_end) in &segments[1..] {
+                    let mut seg_ofs = seg_start;
+                    while seg_ofs < seg_end {
+                        let chunk_len = (seg_end - seg_ofs).min(BULK_CHUNK_MAX);
+                        self.bulk_write_chunk(seg_ofs as u32, &data[seg_ofs..seg_ofs + chunk_len])?;
+                        seg_ofs += chunk_len;
+                        written += chunk_len;
+                        on_event(FlashEvent::Progress {
+                            phase: "Writing",
+                            done: written as u32,
+                            total: total_u32,
+                        });
+                    }
                 }
                 return Ok(FlashWriteMethod::BulkReport3);
             }
@@ -632,25 +662,40 @@ impl<T: Transport> Device<T> {
                     "Report 3 bulk write probe failed",
                 ));
             }
-            // Re-erase sector 0 if failed bulk probe left any non-0xFF bytes before fallback.
-            if self.read_flash_8_unchecked(0)? != [0xFFu8; 8] {
-                self.erase_sector_4k(0)?;
+            // Re-erase probed sector if failed bulk probe left any non-0xFF bytes before fallback.
+            if self.read_flash_8_unchecked(first_start as u32)? != [0xFFu8; 8] {
+                self.erase_sector_4k(first_start as u32)?;
             }
         }
 
         if matches!(write_mode, WriteMode::Auto | WriteMode::Write4b) && total >= 4 {
-            let mut probe_ofs = 0usize;
-            while probe_ofs + 4 <= total && data[probe_ofs..probe_ofs + 4] == [0xFF; 4] {
-                probe_ofs += 4;
+            let mut probe_ofs = None;
+            'find_probe: for &(seg_start, seg_end) in segments {
+                let mut ofs = seg_start;
+                while ofs + 4 <= seg_end {
+                    if data[ofs..ofs + 4] != [0xFF; 4] {
+                        probe_ofs = Some(ofs);
+                        break 'find_probe;
+                    }
+                    ofs += 4;
+                }
             }
-            if probe_ofs + 4 > total {
+            let Some(probe_ofs) = probe_ofs else {
+                for &(seg_start, seg_end) in segments {
+                    let tail_start = seg_start + ((seg_end - seg_start) & !3);
+                    for (ofs, &b) in data[tail_start..seg_end].iter().enumerate() {
+                        if b != 0xFF {
+                            self.write_flash_1((tail_start + ofs) as u32, b)?;
+                        }
+                    }
+                }
                 on_event(FlashEvent::Progress {
                     phase: "Writing",
                     done: total_u32,
                     total: total_u32,
                 });
                 return Ok(FlashWriteMethod::Write4B);
-            }
+            };
 
             let word: [u8; 4] = data[probe_ofs..probe_ofs + 4]
                 .try_into()
@@ -665,31 +710,33 @@ impl<T: Transport> Device<T> {
             }
 
             if w4_ok {
-                let mut ofs = probe_ofs + 4;
-                on_event(FlashEvent::Progress {
-                    phase: "Writing",
-                    done: ofs as u32,
-                    total: total_u32,
-                });
-                while ofs + 4 <= total {
-                    let w: [u8; 4] = data[ofs..ofs + 4].try_into().expect("4-byte slice");
-                    if w != [0xFF; 4] {
-                        self.write_flash_4(ofs as u32, w)?;
+                let mut written = 0usize;
+                for &(seg_start, seg_end) in segments {
+                    let mut ofs = seg_start;
+                    while ofs + 4 <= seg_end {
+                        if ofs != probe_ofs {
+                            let w: [u8; 4] = data[ofs..ofs + 4].try_into().expect("4-byte slice");
+                            if w != [0xFF; 4] {
+                                self.write_flash_4(ofs as u32, w)?;
+                            }
+                        }
+                        ofs += 4;
+                        written += 4;
+                        if written % 256 == 0 || written >= total {
+                            on_event(FlashEvent::Progress {
+                                phase: "Writing",
+                                done: written as u32,
+                                total: total_u32,
+                            });
+                        }
                     }
-                    ofs += 4;
-                    if ofs % 256 == 0 || ofs >= total {
-                        on_event(FlashEvent::Progress {
-                            phase: "Writing",
-                            done: ofs as u32,
-                            total: total_u32,
-                        });
+                    while ofs < seg_end {
+                        if data[ofs] != 0xFF {
+                            self.write_flash_1(ofs as u32, data[ofs])?;
+                        }
+                        ofs += 1;
+                        written += 1;
                     }
-                }
-                while ofs < total {
-                    if data[ofs] != 0xFF {
-                        self.write_flash_1(ofs as u32, data[ofs])?;
-                    }
-                    ofs += 1;
                 }
                 on_event(FlashEvent::Progress {
                     phase: "Writing",
@@ -705,21 +752,25 @@ impl<T: Transport> Device<T> {
                 ));
             }
             if self.read_flash_8_unchecked(probe_ofs as u32)?[..4] != [0xFF; 4] {
-                self.erase_sector_4k(probe_ofs as u32)?;
+                self.erase_sector_4k((probe_ofs & !0xFFF) as u32)?;
             }
         }
 
-        for (ofs, &byte_val) in data.iter().enumerate() {
-            if byte_val != 0xFF {
-                self.write_flash_1(ofs as u32, byte_val)?;
-            }
-            let done = ofs + 1;
-            if done % 256 == 0 || done == total {
-                on_event(FlashEvent::Progress {
-                    phase: "Writing",
-                    done: done as u32,
-                    total: total_u32,
-                });
+        let mut written = 0usize;
+        for &(seg_start, seg_end) in segments {
+            for (rel, &byte_val) in data[seg_start..seg_end].iter().enumerate() {
+                let ofs = seg_start + rel;
+                if byte_val != 0xFF {
+                    self.write_flash_1(ofs as u32, byte_val)?;
+                }
+                written += 1;
+                if written % 256 == 0 || written == total {
+                    on_event(FlashEvent::Progress {
+                        phase: "Writing",
+                        done: written as u32,
+                        total: total_u32,
+                    });
+                }
             }
         }
         Ok(FlashWriteMethod::Write1B)
@@ -1613,13 +1664,14 @@ where
     };
 
     let (bytes, method_used, warnings) =
-        dev.read_flash_checked(offset, length, |done, total| {
-            on_event(FlashEvent::Progress {
-                phase: "Reading",
-                done,
-                total,
-            });
+        dev.read_flash_dual_verified(offset, length, |phase, done, total| {
+            on_event(FlashEvent::Progress { phase, done, total });
         })?;
+    on_event(FlashEvent::Log(format!(
+        "Dual-read backup verified (2/2 identical reads, {} bytes via {}).",
+        bytes.len(),
+        method_used.as_str()
+    )));
     let image = if offset == 0 {
         parse_image(&bytes).ok()
     } else {
@@ -1994,7 +2046,7 @@ where
         flash_size,
     };
     on_event(FlashEvent::Log(format!(
-        "Plan: erase {} x 4 KiB sectors (0x000000..0x{:06X}), write {} bytes, then full SHA-256 readback verify.",
+        "Plan: erase {} x 4 KiB sectors (0x000000..0x{:06X}), write {} bytes (sector 0 last), then full SHA-256 readback verify.",
         plan.num_sectors, plan.erase_end_offset, plan.image_size
     )));
 

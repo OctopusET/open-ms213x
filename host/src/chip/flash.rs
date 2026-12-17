@@ -382,16 +382,52 @@ impl<T: Transport> Device<T> {
         Ok((HEADER_LEN + usize::from(hdr.code_len_field) + TRAILER_LEN) as u32)
     }
 
+    /// Read SPI flash twice consecutively and require 100% byte-for-byte equality so transient
+    /// SPI/USB read glitches can never be saved silently into a backup image.
+    pub(crate) fn read_flash_dual_verified<F: FnMut(&'static str, u32, u32)>(
+        &mut self,
+        offset: u32,
+        len: u32,
+        mut progress: F,
+    ) -> Result<(Vec<u8>, FlashReadMethod, Vec<String>), ChipError> {
+        let (bytes1, method1, mut warnings) =
+            self.read_flash_checked(offset, len, |done, total| progress("Reading", done, total))?;
+        let (bytes2, _method2, warnings2) = self
+            .read_flash_checked(offset, len, |done, total| {
+                progress("Verifying backup", done, total);
+            })?;
+        for w in warnings2 {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
+        if bytes1 != bytes2 {
+            let diff = bytes1
+                .iter()
+                .zip(bytes2.iter())
+                .position(|(a, b)| a != b)
+                .unwrap_or(0);
+            return Err(ChipError::FlashOp(format!(
+                "dual-read backup mismatch at 0x{:06X} (pass1=0x{:02X}, pass2=0x{:02X}); retry dump in recovery mode",
+                offset + diff as u32,
+                bytes1.get(diff).copied().unwrap_or(0xFF),
+                bytes2.get(diff).copied().unwrap_or(0xFF),
+            )));
+        }
+        Ok((bytes1, method1, warnings))
+    }
+
     /// Dump firmware / SPI flash and verify container checksums when starting at offset 0.
     ///
-    /// Verifies `PIN_MUX` (`0xF01F` bit 4) and `SPIM_CFG` (`SFR 0xC7` mask `0xD0`) BEFORE
-    /// sending any SPI opcode (`0xF4`/`0xF5`/`0xF7`/`0xE7`), even when `len_override` is set.
+    /// Performs two consecutive full reads and requires a 100% byte-for-byte match before
+    /// returning. Verifies `PIN_MUX` (`0xF01F` bit 4) and `SPIM_CFG` (`SFR 0xC7` mask `0xD0`)
+    /// BEFORE sending any SPI opcode (`0xF4`/`0xF5`/`0xF7`/`0xE7`), even when `len_override` is set.
     pub fn dump_firmware<F: FnMut(u32, u32)>(
         &mut self,
         scope: DumpScope,
         offset_override: Option<u32>,
         len_override: Option<u32>,
-        progress: F,
+        mut progress: F,
     ) -> Result<FirmwareDump, ChipError> {
         if self.info.family == ChipFamily::V1 {
             return Err(ChipError::Unsupported(
@@ -433,7 +469,16 @@ impl<T: Transport> Device<T> {
             },
         };
 
-        let (bytes, method_used, warnings) = self.read_flash_checked(offset, length, progress)?;
+        let total_2x = length.saturating_mul(2);
+        let (bytes, method_used, warnings) =
+            self.read_flash_dual_verified(offset, length, |phase, done, total| {
+                let agg = if phase == "Reading" {
+                    done
+                } else {
+                    total.saturating_add(done)
+                };
+                progress(agg, total_2x);
+            })?;
         let image = if offset == 0 {
             parse_image(&bytes).ok()
         } else {
