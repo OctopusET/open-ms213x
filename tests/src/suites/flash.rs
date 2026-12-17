@@ -1053,7 +1053,7 @@ fn test4_cold_reset_gating_and_sequence(
     let (cap_flags, fw_patch) = find_mscf_cap_and_patch(code, v3)?;
     let has_uac_out = syms.contains_key("_alt_aud_out");
     let has_mixer = v3 && (cap_flags & 0x04) != 0;
-    let exp_cap2: u8 = if v3 { 0x19 } else { 0x01 }
+    let exp_cap2: u8 = if v3 { 0x39 } else { 0x21 }
         | if has_mixer { 0x02 } else { 0 }
         | if has_uac_out { 0x04 } else { 0 };
     let norm_hid_if: u8 = if has_uac_out { 5 } else { 4 };

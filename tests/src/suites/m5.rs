@@ -44,8 +44,8 @@ fn detect_m5_variant(code: &[u8], syms: &BTreeMap<String, u32>) -> M5Variant {
         num_if: if has_uac_out { 6 } else { 5 },
         ep0_base,
         ep0_end: ep0_base + 0x0800,
-        ss_cfg_len: 1721 + if has_xu { 26 } else { 0 } + if has_uac_out { 90 } else { 0 },
-        hs_cfg_len: 1345 + if has_xu { 26 } else { 0 } + if has_uac_out { 84 } else { 0 },
+        ss_cfg_len: 1721 + if has_xu { 27 } else { 0 } + if has_uac_out { 90 } else { 0 },
+        hs_cfg_len: 1345 + if has_xu { 27 } else { 0 } + if has_uac_out { 84 } else { 0 },
     }
 }
 

@@ -1402,9 +1402,9 @@ pub fn cfg_desc_v2(base: &[u8], has_xu: bool) -> Vec<u8> {
     if !has_xu {
         return base.to_vec();
     }
-    const XU_DESC: [u8; 26] = [
-        0x1A, 0x24, 0x06, 0x04, b'M', b'S', b'2', b'1', b'3', b'X', b'C', b'F', b'G', b'X', b'U',
-        b'0', b'0', b'0', b'0', b'1', 0x08, 0x01, 0x02, 0x01, 0xFF, 0x00,
+    const XU_DESC: [u8; 27] = [
+        0x1B, 0x24, 0x06, 0x04, b'M', b'S', b'2', b'1', b'3', b'X', b'C', b'F', b'G', b'X', b'U',
+        b'0', b'0', b'0', b'0', b'1', 0x10, 0x01, 0x02, 0x02, 0xFF, 0xFF, 0x00,
     ];
     let mut out = Vec::with_capacity(base.len() + XU_DESC.len());
     out.extend_from_slice(&base[..68]);

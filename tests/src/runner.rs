@@ -337,7 +337,9 @@ where
     let mut max_sp: u8 = 0;
     let mut ea_seen = false;
     let mut cur_ea0: u64 = 0;
+    let mut cur_ea0_pc: u16 = 0;
     let mut max_ea0_insns: u64 = 0;
+    let mut max_ea0_pc: u16 = 0;
     let mut cur_audit_ea0: u64 = 0;
     let mut max_ea0_audit: u64 = 0;
     let mut bank_mismatches: usize = 0;
@@ -375,9 +377,13 @@ where
             cur_ea0 = 0;
             cur_audit_ea0 = 0;
         } else if ea_seen && cpu.insvc.is_empty() {
+            if cur_ea0 == 0 {
+                cur_ea0_pc = cpu.pc;
+            }
             cur_ea0 += 1;
             if cur_ea0 > max_ea0_insns {
                 max_ea0_insns = cur_ea0;
+                max_ea0_pc = cur_ea0_pc;
             }
             if model.audit_bus {
                 cur_audit_ea0 += 1;
@@ -468,7 +474,7 @@ where
         if let Some(limit) = opts.max_ea0_limit {
             if max_ea0_insns > limit {
                 return Err(EmuError::Assertion(format!(
-                    "main-loop EA=0 lockout {max_ea0_insns} insns exceeded {limit}"
+                    "main-loop EA=0 lockout {max_ea0_insns} insns at pc=0x{max_ea0_pc:04X} exceeded {limit}"
                 )));
             }
         }

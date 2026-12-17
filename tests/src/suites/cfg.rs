@@ -822,7 +822,7 @@ fn check_hid_0xa0_and_recovery(
     let fw_patch = code[mscf_off + 10];
     let has_uac_out = syms.contains_key("_alt_aud_out");
     let has_mixer = v3 && (cap_flags & 0x04) != 0;
-    let exp_cap2: u8 = if v3 { 0x19 } else { 0x01 }
+    let exp_cap2: u8 = if v3 { 0x39 } else { 0x21 }
         | if has_mixer { 0x02 } else { 0 }
         | if has_uac_out { 0x04 } else { 0 };
     let compiled_body: [u8; 24] = code[mscf_off + 22..mscf_off + 46]
@@ -890,7 +890,7 @@ fn check_hid_0xa0_and_recovery(
 
     script.extend(hid_cfg_steps(
         "sub_bad",
-        [0xA0, 0x0C, 0, 0, 0, 0, 0, 0],
+        [0xA0, 0x0D, 0, 0, 0, 0, 0, 0],
         numbered,
         hid_if,
     ));
@@ -1275,7 +1275,7 @@ fn check_hid_0xa0_and_recovery(
             ]
         || hid_cfg_reply(&res, "live_oob", numbered)? != [0xA0, 0x81, 24, 0, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "def_oob", numbered)? != [0xA0, 0x82, 24, 0, 0, 0, 0, 2]
-        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x8C, 0, 0, 0, 0, 0, 1]
+        || hid_cfg_reply(&res, "sub_bad", numbered)? != [0xA0, 0x8D, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "edid_bad_act", numbered)? != [0xA0, 0x85, 3, 15, 0, 0, 0, 2]
         || hid_cfg_reply(&res, "sub_7f", numbered)? != [0xA0, 0xFF, 0, 0, 0, 0, 0, 1]
         || hid_cfg_reply(&res, "key_11", numbered)? != [0xA0, 0x83, 11, 0, 0, 0, 0, 1]
@@ -2002,9 +2002,9 @@ fn audit_xu_cfg_descriptor(
         .filter(|d| d[1] == 0x24 && d[2] == 0x03)
         .collect();
 
-    if vc_hdr.len() != 1 || r16(vc_hdr[0], 5) != 77 {
+    if vc_hdr.len() != 1 || r16(vc_hdr[0], 5) != 78 {
         return Err(EmuError::Assertion(format!(
-            "{label}: VC header wTotalLength != 77"
+            "{label}: VC header wTotalLength != 78"
         )));
     }
     if it_list.len() != 1 || it_list[0][3] != 1 {
@@ -2019,18 +2019,19 @@ fn audit_xu_cfg_descriptor(
         )));
     }
     let xu = xu_list[0];
-    if xu.len() != 26
-        || xu[0] != 26
+    if xu.len() != 27
+        || xu[0] != 27
         || xu[1] != 0x24
         || xu[2] != 0x06
         || xu[3] != UVC_XU_ENTITY
         || &xu[4..20] != UVC_XU_GUID
-        || xu[20] != 8
+        || xu[20] != 16
         || xu[21] != 1
         || xu[22] != 2
-        || xu[23] != 1
+        || xu[23] != 2
         || xu[24] != 0xFF
-        || xu[25] != 0
+        || xu[25] != 0xFF
+        || xu[26] != 0
     {
         return Err(EmuError::Assertion(format!(
             "{label}: malformed VC_EXTENSION_UNIT descriptor"
@@ -2347,8 +2348,8 @@ fn check_uvc_xu(
     let hs_trim = if uac_6ch { 129 } else { 0 };
     let ss_out = if has_uac_out { 90 } else { 0 };
     let hs_out = if has_uac_out { 84 } else { 0 };
-    let exp_ss_len: usize = if v3 { 1747 - ss_trim + ss_out } else { 776 };
-    let exp_hs_len: usize = if v3 { 1371 - hs_trim + hs_out } else { 708 };
+    let exp_ss_len: usize = if v3 { 1748 - ss_trim + ss_out } else { 777 };
+    let exp_hs_len: usize = if v3 { 1372 - hs_trim + hs_out } else { 709 };
     let exp_ss_hid: usize = exp_ss_len - 22;
     let exp_hs_hid: usize = exp_hs_len - 16;
     audit_xu_cfg_descriptor(
@@ -2523,8 +2524,8 @@ fn check_uvc_xu(
         HostStep::control_in("err_unit5", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
         HostStep::control_in("bad_cs0", uvc_get(0x81, 0, UVC_XU_ENTITY, 0, 1, 0)),
         HostStep::control_in("err_cs0", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
-        HostStep::control_in("bad_cs9", uvc_get(0x81, 9, UVC_XU_ENTITY, 0, 1, 0)),
-        HostStep::control_in("err_cs9", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_in("bad_cs17", uvc_get(0x81, 17, UVC_XU_ENTITY, 0, 1, 0)),
+        HostStep::control_in("err_cs17", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
         HostStep::control_in("bad_wlo", uvc_get(0x81, 1, UVC_XU_ENTITY, 0, 1, 1)),
         HostStep::control_in("err_wlo", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
         HostStep::control_in("bad_len1", uvc_get(0x85, 1, UVC_XU_ENTITY, 0, 1, 0)),
@@ -2716,7 +2717,7 @@ fn check_uvc_xu(
     for (name, err_name, exp_err) in [
         ("bad_unit5", "err_unit5", 0x05u8),
         ("bad_cs0", "err_cs0", 0x06),
-        ("bad_cs9", "err_cs9", 0x06),
+        ("bad_cs17", "err_cs17", 0x06),
         ("bad_wlo", "err_wlo", 0x06),
         ("bad_len1", "err_len1", 0x07),
         ("bad_set2", "err_set2", 0x04),
@@ -7307,6 +7308,507 @@ fn check_low_latency_genlock(
     Ok(())
 }
 
+fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+    let numbered = ctx.v3;
+    let hid_if = ctx.hid_if;
+    let reg_vmute = if ctx.v3 { 0xFCB9 } else { 0xF6E9 };
+    let reg_tpat = if ctx.v3 { 0xFCBA } else { 0xF6EA };
+    let sig_addr = sym_u16(ctx.syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(ctx.syms, "_rx_state")?;
+    let tx_act_addr = if ctx.has_tx {
+        Some(sym_u16(ctx.syms, "_tx_active")?)
+    } else {
+        None
+    };
+
+    // Boot 1: UVC compliance (MJPEG wCompQuality 0..10000, V3 RGB24 bMatrixCoefficients=0) +
+    // HID 0xA0 0x0C TX/Privacy HW checks + UVC XU CS 9..16 + Companion NVS save.
+    let flash0 = make_nvs_flash(ctx.v3);
+    let mut s1 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("cfg", gd(2, 0, if ctx.v3 { 2048 } else { 1024 }, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(40_000),
+        // UVC VS_PROBE MJPEG wCompQuality GET_MIN (0) & GET_MAX (10000)
+        uvc_set_step("probe_mjpeg", 1, 0, 1, &make_vs_probe(2, 1, 166_666, 0)),
+        HostStep::control_in("probe_min", uvc_get(0x82, 1, 0, 1, 26, 0)),
+        HostStep::control_in("probe_max", uvc_get(0x83, 1, 0, 1, 26, 0)),
+    ];
+
+    // Lock HDMI RX 1080p60 RGB (+ sink HPD on TX boards) so TX & telemetry registers are live
+    if ctx.has_tx {
+        s1.push(HostStep::sink_hpd(
+            true,
+            Some(build_dirty_hdmi20_edid_256()),
+        ));
+    }
+    s1.push(HostStep::hdmi_mode("1080p60_rgb", false));
+    if let Some(ta) = tx_act_addr {
+        s1.push(HostStep::hdmi_wait_cond(
+            "w2_lock",
+            WaitCond::new(move |c, _m| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[ta] == 1),
+            3_000_000,
+        ));
+    } else {
+        s1.push(HostStep::hdmi_wait_cond(
+            "w2_lock",
+            WaitCond::new(move |c, _m| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4),
+            2_500_000,
+        ));
+    }
+
+    // 1. Default 0xA0 0x0C GET page 0 & 1 (unblanked, cap_pattern == 0x11 black)
+    s1.extend(hid_cfg_steps(
+        "tx_g0_def",
+        [0xA0, 0x0C, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.extend(hid_cfg_steps(
+        "tx_g1_def",
+        [0xA0, 0x0C, 0, 1, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+
+    // 2. Atomic SET_BLANK (both + RGB 0x11,0x22,0x33 + mute_aud + gcp_avmute)
+    let both_flags = if ctx.has_tx { 0x3F } else { 0x2E };
+    s1.extend(hid_cfg_steps(
+        "tx_blank_both",
+        [0xA0, 0x0C, 2, both_flags, 0x11, 0x22, 0x33, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.push(HostStep::wait(50_000));
+    s1.push(HostStep::snapshot("snap_blank_both"));
+
+    // 3. Capture pattern switching (bars4=0x04 -> colorbar=0x00 -> black=0x11)
+    s1.extend(hid_cfg_steps(
+        "tx_pat_bars4",
+        [0xA0, 0x0C, 1, 10, 0x04, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.push(HostStep::wait(40_000));
+    s1.push(HostStep::snapshot("snap_pat_bars4"));
+    s1.extend(hid_cfg_steps(
+        "tx_pat_cb",
+        [0xA0, 0x0C, 1, 10, 0x00, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.push(HostStep::wait(40_000));
+    s1.push(HostStep::snapshot("snap_pat_cb"));
+    s1.extend(hid_cfg_steps(
+        "tx_pat_blk",
+        [0xA0, 0x0C, 1, 10, 0x11, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.push(HostStep::wait(40_000));
+    s1.push(HostStep::snapshot("snap_pat_blk"));
+
+    // 4. TX-specific controls vs non-TX guards
+    if ctx.has_tx {
+        // Loopout-only (0x01) unblanks capture while keeping TX blanked
+        s1.extend(hid_cfg_steps(
+            "tx_blank_lo",
+            [0xA0, 0x0C, 2, 0x01, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.push(HostStep::wait(40_000));
+        s1.push(HostStep::snapshot("snap_blank_lo"));
+        // Unblank both, then test GCP AVMUTE, HDR strip, DVI force, TX aud vol/flags, aud_src
+        s1.extend(hid_cfg_steps(
+            "tx_unblank",
+            [0xA0, 0x0C, 2, 0x00, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.extend(hid_cfg_steps(
+            "tx_avm_on",
+            [0xA0, 0x0C, 1, 2, 1, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.extend(hid_cfg_steps(
+            "tx_hdr_strip",
+            [0xA0, 0x0C, 1, 4, 1, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.extend(hid_cfg_steps(
+            "tx_vol_14",
+            [0xA0, 0x0C, 1, 7, 0x14, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.extend(hid_cfg_steps(
+            "tx_aflg_3",
+            [0xA0, 0x0C, 1, 8, 0x03, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.extend(hid_cfg_steps(
+            "tx_audsrc_1",
+            [0xA0, 0x0C, 1, 6, 1, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.push(HostStep::wait(60_000));
+        s1.push(HostStep::snapshot("snap_tx_ctrls"));
+        s1.extend(hid_cfg_steps(
+            "tx_dvi_on",
+            [0xA0, 0x0C, 1, 3, 2, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.push(HostStep::wait(80_000));
+        s1.push(HostStep::snapshot("snap_tx_dvi"));
+        // Restore out_mode=auto and aud_flags=0 before XU checks
+        s1.extend(hid_cfg_steps(
+            "tx_dvi_off",
+            [0xA0, 0x0C, 1, 3, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.extend(hid_cfg_steps(
+            "tx_aflg_0",
+            [0xA0, 0x0C, 1, 8, 0x00, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.extend(hid_cfg_steps(
+            "tx_avm_off",
+            [0xA0, 0x0C, 1, 2, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.push(HostStep::wait(80_000));
+    } else {
+        s1.extend(hid_cfg_steps(
+            "tx_lo_refuse",
+            [0xA0, 0x0C, 2, 0x01, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.extend(hid_cfg_steps(
+            "tx_hdr_refuse",
+            [0xA0, 0x0C, 1, 4, 1, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.extend(hid_cfg_steps(
+            "tx_unblank",
+            [0xA0, 0x0C, 2, 0x00, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.push(HostStep::wait(40_000));
+    }
+
+    // 5. UVC XU CS 9..16 checks
+    s1.extend([
+        HostStep::control_in("xu9_len", uvc_get(0x85, 9, UVC_XU_ENTITY, 0, 2, 0)),
+        uvc_set_step("xu9_set", 9, UVC_XU_ENTITY, 0, &[1]),
+        HostStep::control_in("xu9_cur", uvc_get(0x81, 9, UVC_XU_ENTITY, 0, 1, 0)),
+        uvc_set_step("xu10_set", 10, UVC_XU_ENTITY, 0, &[2]),
+        HostStep::control_in("xu10_cur", uvc_get(0x81, 10, UVC_XU_ENTITY, 0, 1, 0)),
+        uvc_set_step("xu11_set", 11, UVC_XU_ENTITY, 0, &[1]),
+        HostStep::control_in("xu11_cur", uvc_get(0x81, 11, UVC_XU_ENTITY, 0, 1, 0)),
+        uvc_set_step(
+            "xu12_set",
+            12,
+            UVC_XU_ENTITY,
+            0,
+            &[if ctx.has_tx { 0x05 } else { 0x04 }],
+        ),
+        HostStep::control_in("xu12_cur", uvc_get(0x81, 12, UVC_XU_ENTITY, 0, 1, 0)),
+        HostStep::control_in("xu13_info", uvc_get(0x86, 13, UVC_XU_ENTITY, 0, 1, 0)),
+        uvc_set_step("xu14_set1", 14, UVC_XU_ENTITY, 0, &[1]),
+        HostStep::wait(40_000),
+        HostStep::snapshot("snap_freeze1"),
+        uvc_set_step("xu14_set0", 14, UVC_XU_ENTITY, 0, &[0]),
+        HostStep::wait(40_000),
+        HostStep::snapshot("snap_freeze0"),
+        HostStep::control_in("xu15_len", uvc_get(0x85, 15, UVC_XU_ENTITY, 0, 2, 0)),
+        HostStep::control_in("xu15_info", uvc_get(0x86, 15, UVC_XU_ENTITY, 0, 1, 0)),
+        HostStep::control_in("xu15_cur", uvc_get(0x81, 15, UVC_XU_ENTITY, 0, 8, 0)),
+        uvc_set_step("xu15_ro_stall", 15, UVC_XU_ENTITY, 0, &[0]),
+        HostStep::control_in("xu16_len", uvc_get(0x85, 16, UVC_XU_ENTITY, 0, 2, 0)),
+        HostStep::control_in("xu16_cur0", uvc_get(0x81, 16, UVC_XU_ENTITY, 0, 1, 0)),
+    ]);
+
+    // 6. Set cap_pattern=0x07 (checker) + active transient blank & avmute, then save via XU CS 16!
+    s1.extend(hid_cfg_steps(
+        "tx_pat_chk",
+        [0xA0, 0x0C, 1, 10, 0x07, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    if ctx.has_tx {
+        s1.extend(hid_cfg_steps(
+            "tx_avm_pre_save",
+            [0xA0, 0x0C, 1, 2, 1, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+    }
+    s1.push(uvc_set_step("xu16_save", 16, UVC_XU_ENTITY, 0, &[1]));
+    s1.push(ctx.wait_nvs_idle());
+    s1.extend(hid_cfg_steps(
+        "nvs_st_after_w2",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+
+    let res1 = ctx.run_sim(ctx.code, &flash0, s1, false, false, 30_000_000, |_, _| {})?;
+
+    // Verify UVC compliance: MJPEG wCompQuality 0..10000
+    let pmin = res1.first_bytes("probe_min")?;
+    let pmax = res1.first_bytes("probe_max")?;
+    if r16(pmin, 14) != 0 || r16(pmax, 14) != 10_000 {
+        return Err(EmuError::Assertion(format!(
+            "{}: MJPEG VS_PROBE wCompQuality min={} max={}, want 0..10000",
+            ctx.target,
+            r16(pmin, 14),
+            r16(pmax, 14)
+        )));
+    }
+    // Verify V3 RGB24 VS_COLORFORMAT bMatrixCoefficients == 0x00
+    if ctx.v3 {
+        let cfg_b = res1.first_bytes("cfg")?;
+        let tlvs = parse_tlv(cfg_b).map_err(|e| EmuError::Assertion(e.to_string()))?;
+        let mut saw_rgb_fmt = false;
+        let mut rgb_matrix = None;
+        for (_, d) in &tlvs {
+            if d.len() >= 21 && d[1] == 0x24 && d[2] == 0x04 && d[5..9] == [0x7D, 0xEB, 0x36, 0xE4]
+            {
+                saw_rgb_fmt = true;
+            } else if saw_rgb_fmt && d.len() == 6 && d[1] == 0x24 && d[2] == 0x0D {
+                rgb_matrix = Some(d[5]);
+                break;
+            }
+        }
+        if saw_rgb_fmt && rgb_matrix != Some(0x00) {
+            return Err(EmuError::Assertion(format!(
+                "{}: RGB24 VS_COLORFORMAT bMatrixCoefficients={rgb_matrix:?}, want Some(0x00)",
+                ctx.target
+            )));
+        }
+    }
+
+    // Verify default 0xA0 0x0C GET page 0 & 1
+    let g0 = hid_cfg_reply(&res1, "tx_g0_def", numbered)?;
+    let g1 = hid_cfg_reply(&res1, "tx_g1_def", numbered)?;
+    if g0[0] != 0xA0 || g0[1] != 0x8C || g0[2] != 0 || (g0[3] & 0x91) != 0 || g0[7] != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: bad tx_g0_def {}",
+            ctx.target,
+            hex_str(g0)
+        )));
+    }
+    if g1[0] != 0xA0 || g1[1] != 0x8C || g1[2] != 1 || (g1[6] >> 3) != 0x11 || g1[7] != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: bad tx_g1_def {}",
+            ctx.target,
+            hex_str(g1)
+        )));
+    }
+
+    // Verify atomic blank + capture pattern HW registers
+    let sb = &res1.snapshot("snap_blank_both")?.x;
+    if (sb[reg_vmute] & 0x01) == 0 || (sb[reg_tpat] & 0x1F) != 0x11 {
+        return Err(EmuError::Assertion(format!(
+            "{}: cap blank HW mismatch vmute=0x{:02X} tpat=0x{:02X}",
+            ctx.target, sb[reg_vmute], sb[reg_tpat]
+        )));
+    }
+    if ctx.has_tx
+        && ((sb[0xFB07] & 0x06) != 0x06
+            || (sb[0xFB13] & 0x01) == 0
+            || sb[0xFB10] != 0x11
+            || sb[0xFB11] != 0x22
+            || sb[0xFB12] != 0x33
+            || (sb[0xFB0E] & 0x80) == 0)
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: TX blank HW mismatch FB07=0x{:02X} FB0E=0x{:02X} FB10..13={:02X} {:02X} {:02X} {:02X}",
+            ctx.target, sb[0xFB07], sb[0xFB0E], sb[0xFB10], sb[0xFB11], sb[0xFB12], sb[0xFB13]
+        )));
+    }
+    if (res1.snapshot("snap_pat_bars4")?.x[reg_tpat] & 0x1F) != 0x04
+        || (res1.snapshot("snap_pat_cb")?.x[reg_tpat] & 0x1F) != 0x00
+        || (res1.snapshot("snap_pat_blk")?.x[reg_tpat] & 0x1F) != 0x11
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: cap_pattern HW switch failed",
+            ctx.target
+        )));
+    }
+    if ctx.has_tx {
+        let slo = &res1.snapshot("snap_blank_lo")?.x;
+        if (slo[0xFB07] & 0x02) == 0 || (slo[reg_vmute] & 0x01) != 0 {
+            return Err(EmuError::Assertion(format!(
+                "{}: loopout-only blank mismatch FB07=0x{:02X} vmute=0x{:02X}",
+                ctx.target, slo[0xFB07], slo[reg_vmute]
+            )));
+        }
+        let stx = &res1.snapshot("snap_tx_ctrls")?.x;
+        if (stx[0xFB0E] & 0x80) == 0
+            || (stx[0xFB0E] & 0x04) != 0
+            || (stx[0xFB07] & 0x04) == 0
+            || (stx[0xFB70] & 0x01) != 0
+            || stx[0xFB71] != 0x14
+            || stx[0xFB37] != 0x01
+        {
+            return Err(EmuError::Assertion(format!(
+                "{}: TX ctrl HW mismatch FB0E=0x{:02X} FB07=0x{:02X} FB70=0x{:02X} FB71=0x{:02X} FB37=0x{:02X}",
+                ctx.target, stx[0xFB0E], stx[0xFB07], stx[0xFB70], stx[0xFB71], stx[0xFB37]
+            )));
+        }
+        let audsrc_rep = hid_cfg_reply(&res1, "tx_audsrc_1", numbered)?;
+        if ctx.v3 {
+            if audsrc_rep[7] != 0 || (stx[0xD28E] & 0x30) != 0x00 || (stx[0xD28D] & 0x06) != 0x00 {
+                return Err(EmuError::Assertion(format!(
+                    "{}: S-series TX aud_src=mic failed rep={} D28E=0x{:02X} D28D=0x{:02X}",
+                    ctx.target,
+                    hex_str(audsrc_rep),
+                    stx[0xD28E],
+                    stx[0xD28D]
+                )));
+            }
+        } else if audsrc_rep[7] != 3 {
+            return Err(EmuError::Assertion(format!(
+                "{}: V2 TX aud_src must return err=3, got {}",
+                ctx.target,
+                hex_str(audsrc_rep)
+            )));
+        }
+        let sdvi = &res1.snapshot("snap_tx_dvi")?.x;
+        if (sdvi[0xFB03] & 0x01) == 0 {
+            return Err(EmuError::Assertion(format!(
+                "{}: DVI force did not set 0xFB03[0] (0x{:02X})",
+                ctx.target, sdvi[0xFB03]
+            )));
+        }
+    } else {
+        if hid_cfg_reply(&res1, "tx_lo_refuse", numbered)?[7] != 3
+            || hid_cfg_reply(&res1, "tx_hdr_refuse", numbered)?[7] != 3
+        {
+            return Err(EmuError::Assertion(format!(
+                "{}: non-TX device did not refuse TX-only commands with err=3",
+                ctx.target
+            )));
+        }
+    }
+
+    // Verify UVC XU CS 9..16
+    if res1.first_bytes("xu9_len")? != [1, 0]
+        || res1.first_bytes("xu9_cur")? != [1]
+        || res1.first_bytes("xu10_cur")? != [2]
+        || res1.first_bytes("xu11_cur")? != [1]
+        || res1.first_bytes("xu12_cur")? != [if ctx.has_tx { 0x05 } else { 0x04 }]
+        || res1.first_bytes("xu13_info")? != [if ctx.v3 && ctx.has_tx { 0x03 } else { 0x01 }]
+        || (res1.snapshot("snap_freeze1")?.x[0xF582] & 0x08) == 0
+        || (res1.snapshot("snap_freeze0")?.x[0xF582] & 0x08) != 0
+        || res1.first_bytes("xu15_len")? != [8, 0]
+        || res1.first_bytes("xu15_info")? != [0x01]
+        || res1.first_bytes("xu16_len")? != [1, 0]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: UVC XU CS 9..16 verification failed",
+            ctx.target
+        )));
+    }
+    let xu15 = res1.first_bytes("xu15_cur")?;
+    if (xu15[0] & 0x01) == 0 || r16(xu15, 4) != 1920 || r16(xu15, 6) != 1080 {
+        return Err(EmuError::Assertion(format!(
+            "{}: XU CS 15 rx_telemetry mismatch {}",
+            ctx.target,
+            hex_str(xu15)
+        )));
+    }
+    if res1.first("xu15_ro_stall")?.outcome != StepOutcome::Stall {
+        return Err(EmuError::Assertion(format!(
+            "{}: XU CS 15 SET_CUR did not STALL",
+            ctx.target
+        )));
+    }
+
+    // Verify Companion NVS TX_SAVED bit (0x10)
+    let nvs_st = hid_cfg_reply(&res1, "nvs_st_after_w2", numbered)?;
+    if (nvs_st[4] & 0x11) != 0x11 {
+        return Err(EmuError::Assertion(format!(
+            "{}: NVS status after XU16 save missing TX_SAVED (0x10): {}",
+            ctx.target,
+            hex_str(nvs_st)
+        )));
+    }
+
+    // Boot 2: Cold reboot from mutated flash -> non-transient TX prefs persist, transient blank/avmute MUST boot 0!
+    let flash_saved = res1.model.flash.clone();
+    let mut s2 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(50_000),
+    ];
+    s2.extend(hid_cfg_steps(
+        "boot2_g0",
+        [0xA0, 0x0C, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s2.extend(hid_cfg_steps(
+        "boot2_g1",
+        [0xA0, 0x0C, 0, 1, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    let res2 = ctx.run_sim(
+        ctx.code,
+        &flash_saved,
+        s2,
+        false,
+        false,
+        10_000_000,
+        |_, _| {},
+    )?;
+    let b2_g0 = hid_cfg_reply(&res2, "boot2_g0", numbered)?;
+    let b2_g1 = hid_cfg_reply(&res2, "boot2_g1", numbered)?;
+    // Transient bits (b0=tx_blank, b4=avmute, b7=cap_blank) MUST ALL be 0 after cold boot!
+    if (b2_g0[3] & 0x91) != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: transient blank/avmute leaked across cold reboot: {}",
+            ctx.target,
+            hex_str(b2_g0)
+        )));
+    }
+    // Non-transient cap_pattern=0x07 MUST survive cold boot on all targets!
+    if (b2_g1[6] >> 3) != 0x07 {
+        return Err(EmuError::Assertion(format!(
+            "{}: cap_pattern=0x07 did not persist across cold boot: {}",
+            ctx.target,
+            hex_str(b2_g1)
+        )));
+    }
+    if ctx.has_tx
+        && (b2_g0[4..7] != [0x11, 0x22, 0x33] || (b2_g1[3] & 0x04) == 0 || b2_g1[5] != 0x14)
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: TX NVS prefs did not persist across cold boot: g0={} g1={}",
+            ctx.target,
+            hex_str(b2_g0),
+            hex_str(b2_g1)
+        )));
+    }
+    Ok(())
+}
+
 fn check_spi_nvs_persistence(
     code: &[u8],
     patched_code: &[u8],
@@ -7345,6 +7847,7 @@ fn check_spi_nvs_persistence(
         check_nvs_codec_busy(&ctx)?;
     }
     check_nvs_recovery_and_security(&ctx)?;
+    check_wave2_tx_ctrl_and_xu_9_16(&ctx)?;
     Ok(())
 }
 
