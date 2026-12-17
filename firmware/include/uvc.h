@@ -157,6 +157,9 @@ void uvc_vs_setup(void) MS_NONBANKED;
 void uvc_vs_out_complete(void) MS_NONBANKED;
 
 void uvc_stream_start(uint8_t halted_hdr) MS_NONBANKED;
+#if MS_IS_S_SERIES
+void uvc_stream_arm_hw(void) MS_NONBANKED;
+#endif
 void uvc_stream_arm(void) MS_NONBANKED;
 void uvc_stream_stop_ep7(void) MS_NONBANKED;
 void uvc_on_ep7_clear_halt(void) MS_NONBANKED;

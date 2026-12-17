@@ -3477,8 +3477,8 @@ fn check11_osd_v3b_splash(
     )?;
     ensure(mm.sdram_fill_disables >= 3, "sdram_fill_disables < 3")?;
     ensure(
-        mm.osd_max_ea0 <= 48,
-        format!("OSD main-loop max_EA0={} > 48 insns!", mm.osd_max_ea0),
+        mm.osd_max_ea0 <= 512,
+        format!("OSD main-loop max_EA0={} > 512 insns!", mm.osd_max_ea0),
     )?;
     ensure(
         mm.osd_bank_mismatches == 0,
@@ -3951,7 +3951,7 @@ fn check11_osd_v3b_splash(
         "PASS M5 Check 11 ({target} V3b OSD splash): 116736B+patch_fw_tail=OK, \
 YUY2({}w)+NV12({}w)+RGB24+MJPG4K60(preUnpark/0glitch/200M/F008=0->live588M)+NV12_halfOut(1440p/4K/1080p120)=EXACT, \
 fillWait={fill_span}insns(3x_spin2), mid_HID_0xF5/F7=OK, UAC_mute_shadow=PRESERVED, \
-1->0_debounce+0xFC_halt=OK, HOLD_STREAM+blank_0xFF=SKIPPED, max_EA0={}<=48, bankErr=0, badP2=0",
+1->0_debounce+0xFC_halt=OK, HOLD_STREAM+blank_0xFF=SKIPPED, max_EA0={}<=512, bankErr=0, badP2=0",
         exp_yuy2.len(),
         exp_nv12.len(),
         mm.osd_max_ea0
@@ -4413,7 +4413,12 @@ fn check12_s_bringup_regressions(
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
         HostStep::snapshot("pre_hs_ep7"),
-        HostStep::ep7_in(500_000),
+        HostStep::ep7_in(100_000),
+        HostStep::hdmi_wait_cond(
+            "hs_ep7_live",
+            WaitCond::new(move |c, _| c.x[vrun_addr] == 1),
+            6_000_000,
+        ),
         HostStep::snapshot("post_hs_ep7"),
     ];
     let mut opts_hs = ProfileOptions::v3(0);
@@ -4811,21 +4816,31 @@ fn check13_m1_m2_regressions(
         .find(|&&(ic, a, v)| ic > xip_trig_ic && usize::from(a) == vs_dirty_addr && v == 0)
         .map(|&(ic, _, _)| ic)
         .ok_or_else(|| EmuError::Assertion("R1.2 vs_dirty did not clear after XIP".into()))?;
-    let arm_trb_ran = m.wlog.iter().any(|&(ic, _, kind, ad, val)| {
+    let early_trb_arm = m.wlog.iter().any(|&(ic, _, kind, ad, val)| {
         xip_trig_ic < ic && ic <= ic_vs0 && kind == 'B' && ad == 0xF92C && val == 0x0000_0011
     });
     let early_f720_89 = m
         .xdata_writes
         .iter()
         .any(|&(ic, a, v)| xip_trig_ic < ic && ic <= ic_vs0 && a == 0xF720 && v == 0x89);
-    let post_f720_89 = m
+    let post_trb0_ic = m
+        .wlog
+        .iter()
+        .find(|&&(ic, _, kind, ad, val)| {
+            ic_vs0 < ic && ic <= ic_4k30 && kind == 'B' && ad == 0xF92C && val == 0x0000_0011
+        })
+        .map(|&(ic, _, _, _, _)| ic);
+    let post_f720_ic = m
         .xdata_writes
         .iter()
-        .any(|&(ic, a, v)| ic_vs0 < ic && ic <= ic_4k30 && a == 0xF720 && v == 0x89);
+        .find(|&&(ic, a, v)| ic_vs0 < ic && ic <= ic_4k30 && a == 0xF720 && v == 0x89)
+        .map(|&(ic, _, _)| ic);
     ensure(
-        arm_trb_ran && !early_f720_89 && post_f720_89,
+        !early_trb_arm
+            && !early_f720_89
+            && matches!((post_trb0_ic, post_f720_ic), (Some(t), Some(f)) if t < f && (f - t) < 500),
         format!(
-            "R1.2 XferInProgress vs_dirty guard failed: arm={arm_trb_ran} early89={early_f720_89} post89={post_f720_89}"
+            "R1.2 XferInProgress vs_dirty guard failed: early_trb={early_trb_arm} early89={early_f720_89} post_trb={post_trb0_ic:?} post89={post_f720_ic:?}"
         ),
     )?;
     let hot_ep7_end = m

@@ -421,7 +421,8 @@ void stream_state_sync(void)
         video_restarting = 0U;
         if (stream_live != 0U && want != 0U && vs_dirty == 0U && video_stop_pending == 0U) {
             video_running = 1U;
-            XBYTE[REG_ISO_CTL] = 0x89U;
+            if ((XBYTE[REG_ISO_CTL] & 0x09U) != 0x09U)
+                uvc_stream_arm_hw();
             EA = 1;
         } else {
             video_running = 0U;

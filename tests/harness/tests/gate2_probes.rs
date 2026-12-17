@@ -585,7 +585,8 @@ fn probe_4k60_mjpg_paths_aud_xnr_pending_and_cold_recommit() -> Result<(), EmuEr
             HostStep::hdmi_wait_cond("w_1440p30", is_restarted.clone(), 2_500_000),
             HostStep::snapshot("mj_1440p30"),
             // 2) Hot switch to 4K60 -> 4K30 MJPG with XferInProgress(EP7) arriving while vs_dirty == 1:
-            //    uvc_stream_arm() must not write 0xF720 = 0x89 until video_running == 1 && vs_dirty == 0.
+            //    uvc_stream_arm() must defer both NOIOC TRB kick and 0xF720 = 0x89 until
+            //    stream_state_sync() finishes video_restart_begin() (vs_dirty == 0, video_running == 1).
             HostStep::arm_event_trigger(
                 "ep7_xip_vs_dirty",
                 WaitCond::new(move |c, m| {
@@ -684,28 +685,64 @@ fn probe_4k60_mjpg_paths_aud_xnr_pending_and_cold_recommit() -> Result<(), EmuEr
             .find(|&&(ic, a, v)| ic > xip_trig_ic && usize::from(a) == vs_dirty_addr && v == 0)
             .map(|&(ic, _, _)| ic)
             .unwrap_or_else(|| panic!("{target}: vs_dirty did not clear after ep7_xip_vs_dirty"));
-        let arm_trb_ran = m.wlog.iter().any(|&(ic, _, kind, ad, val)| {
+        let early_trb_arm = m.wlog.iter().any(|&(ic, _, kind, ad, val)| {
             xip_trig_ic < ic && ic <= ic_vs0 && kind == 'B' && ad == 0xF92C && val == 0x0000_0011
         });
         let early_f720_89 = m
             .xdata_writes
             .iter()
             .any(|&(ic, a, v)| xip_trig_ic < ic && ic <= ic_vs0 && a == 0xF720 && v == 0x89);
-        let post_f720_89 = m
+        let post_trb0_ic = m
+            .wlog
+            .iter()
+            .find(|&&(ic, _, kind, ad, val)| {
+                ic_vs0 < ic && ic <= ic_4k && kind == 'B' && ad == 0xF92C && val == 0x0000_0011
+            })
+            .map(|&(ic, _, _, _, _)| ic);
+        let post_trb1_ok = m.wlog.iter().any(|&(ic, _, kind, ad, val)| {
+            ic_vs0 < ic && ic <= ic_4k && kind == 'B' && ad == 0xF93C && val == 0x0000_0011
+        });
+        let post_f720_ic = m
             .xdata_writes
             .iter()
-            .any(|&(ic, a, v)| ic_vs0 < ic && ic <= ic_4k && a == 0xF720 && v == 0x89);
+            .find(|&&(ic, a, v)| ic_vs0 < ic && ic <= ic_4k && a == 0xF720 && v == 0x89)
+            .map(|&(ic, _, _)| ic);
         assert!(
-            arm_trb_ran,
-            "{target}: uvc_stream_arm did not run on XferInProgress"
+            !early_trb_arm,
+            "{target}: uvc_stream_arm kicked EP7 NOIOC TRBs while 0xF720 was parked"
         );
         assert!(
             !early_f720_89,
             "{target}: uvc_stream_arm wrote 0xF720=0x89 while vs_dirty=1"
         );
+        let post_trb0_ic = post_trb0_ic.unwrap_or_else(|| {
+            panic!("{target}: stream_state_sync missed EP7 TRB0 NOIOC arm after vs_dirty=0")
+        });
         assert!(
-            post_f720_89,
-            "{target}: 0xF720=0x89 missing after vs_dirty=0"
+            post_trb1_ok,
+            "{target}: stream_state_sync missed EP7 TRB1 NOIOC arm after vs_dirty=0"
+        );
+        let post_f720_ic = post_f720_ic
+            .unwrap_or_else(|| panic!("{target}: 0xF720=0x89 missing after vs_dirty=0"));
+        assert!(
+            post_trb0_ic < post_f720_ic && (post_f720_ic - post_trb0_ic) < 500,
+            "{target}: EP7 TRB arm (ic={post_trb0_ic}) and 0xF720=0x89 (ic={post_f720_ic}) were not paired atomically"
+        );
+        let cold_trb0_ic = m
+            .wlog
+            .iter()
+            .find(|&&(ic, _, kind, ad, val)| {
+                ic_pk < ic && ic <= ic_cold && kind == 'B' && ad == 0xF92C && val == 0x0000_0011
+            })
+            .map(|&(ic, _, _, _, _)| ic);
+        let cold_f720_ic = m
+            .xdata_writes
+            .iter()
+            .find(|&&(ic, a, v)| ic_pk < ic && ic <= ic_cold && a == 0xF720 && v == 0x89)
+            .map(|&(ic, _, _)| ic);
+        assert!(
+            matches!((cold_trb0_ic, cold_f720_ic), (Some(t), Some(f)) if t < f && (f - t) < 500),
+            "{target}: cold start EP7 TRB arm ({cold_trb0_ic:?}) and 0xF720=0x89 ({cold_f720_ic:?}) were not paired atomically"
         );
 
         let xnr_pre = res.snapshot("xnr_pre")?;

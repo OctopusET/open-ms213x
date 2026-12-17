@@ -589,21 +589,38 @@ void uvc_stream_start(uint8_t halted_hdr) MS_NONBANKED
     XBYTE[REG_ISO_PKT_SIZE16] = 0x00U;
 }
 
+#if MS_IS_S_SERIES
+void uvc_stream_arm_hw(void) MS_NONBANKED
+{
+    dma_write_trb(DMA_EP7_TRB,  (uint32_t)DMA_VIDEO_A, UVC_VIDEO_TRB_LEN,
+                  DWC3_TRB_CTRL_NORMAL_NOIOC);
+    dma_write_trb(DMA_EP7_TRB1, (uint32_t)DMA_VIDEO_B, UVC_VIDEO_TRB_LEN,
+                  DWC3_TRB_CTRL_NORMAL_NOIOC);
+    dwc3_video_kick();
+    XBYTE[REG_ISO_CTL] = 0x89U;
+}
+#endif
+
 void uvc_stream_arm(void) MS_NONBANKED
 {
     if (uvc_want_stream() == 0U)
         return;
 
     stream_live = 1U;
+#if MS_IS_S_SERIES
+    /* Defer EP7 kick and SBLK enable together until stream_state_sync() completes
+     * pipeline setup; kicking TRBs while REG_ISO_CTL == 0x80 lets DWC3 drain both
+     * NOIOC TRBs and stall EP7 before the hardware streamer turns on. */
+    if (video_restarting != 0U || video_running == 0U || vs_dirty != 0U
+        || (XBYTE[REG_ISO_CTL] & 0x09U) == 0x09U)
+        return;
+    uvc_stream_arm_hw();
+#else
     dma_write_trb(DMA_EP7_TRB,  (uint32_t)DMA_VIDEO_A, UVC_VIDEO_TRB_LEN,
                   DWC3_TRB_CTRL_NORMAL_NOIOC);
     dma_write_trb(DMA_EP7_TRB1, (uint32_t)DMA_VIDEO_B, UVC_VIDEO_TRB_LEN,
                   DWC3_TRB_CTRL_NORMAL_NOIOC);
     dwc3_video_kick();
-#if MS_IS_S_SERIES
-    if (video_restarting == 0U && video_running != 0U && vs_dirty == 0U)
-        XBYTE[REG_ISO_CTL] = 0x89U;
-#else
     XBYTE[REG_ISO_CTL] = 0x89U;
 #endif
 }
