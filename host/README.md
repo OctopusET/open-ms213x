@@ -8,7 +8,7 @@ Requires Rust (`cargo`), plus `libudev` development headers on Linux.
 
 ```sh
 cargo install --path host
-cargo test --manifest-path host/Cargo.toml
+cargo test
 ```
 
 Linux non-root udev rule:

@@ -1,8 +1,9 @@
 # Build directories
 /build/
 build*/
+/target/
 /host/target/
-/tests/harness/target/
+/tests/target/
 /build*/
 
 # Python caches

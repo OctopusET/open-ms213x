@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[workspace]
+resolver = "3"
+members = ["host", "tests"]
+default-members = ["host"]
+
+[profile.fwtest]
+inherits = "dev"
+opt-level = 3
+debug = "line-tables-only"
+debug-assertions = false
+overflow-checks = false
+codegen-units = 1

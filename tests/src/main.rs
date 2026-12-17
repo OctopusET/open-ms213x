@@ -5,11 +5,11 @@
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use libre213x_harness::{runner, suites};
+use libre213x_tests::{runner, suites};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "ms213x-emu",
+    name = "ms213x-test",
     about = "8051 CPU emulator, MS213x/MS213xS peripheral models, and offline firmware regression runner"
 )]
 struct Cli {

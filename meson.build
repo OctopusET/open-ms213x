@@ -7,14 +7,12 @@ project('libre213x',
 )
 
 py3 = find_program('python3', required: true)
-host_manifest = meson.project_source_root() / 'host' / 'Cargo.toml'
-host_target_dir = meson.project_build_root() / 'host' / 'target'
-harness_manifest = meson.project_source_root() / 'tests' / 'harness' / 'Cargo.toml'
-harness_target_dir = meson.project_build_root() / 'tests' / 'harness' / 'target'
+workspace_manifest = meson.project_source_root() / 'Cargo.toml'
+cargo_target_dir = meson.project_build_root() / 'cargo-target'
 
 cargo_build_py = '''
 import os, pathlib, shutil, subprocess, sys, tempfile
-cargo, manifest, tdir, prof, offline_arg, bname, out_arg = sys.argv[1:8]
+cargo, manifest, tdir, prof, offline_arg, pkg, bname, out_arg = sys.argv[1:9]
 tpath, dst = pathlib.Path(tdir).resolve(), pathlib.Path(out_arg)
 env = os.environ.copy()
 if not env.get("CARGO_HOME"):
@@ -22,7 +20,7 @@ if not env.get("CARGO_HOME"):
     if not (env.get("HOME") or env.get("USERPROFILE")):
         env["CARGO_HOME"] = str(tpath / "cargo-home")
 env["CARGO_TARGET_DIR"] = str(tpath)
-cmd = [cargo, "build", "--manifest-path", manifest, "--target-dir", str(tpath), "--bin", bname]
+cmd = [cargo, "build", "--manifest-path", manifest, "--target-dir", str(tpath), "-p", pkg, "--bin", bname]
 cmd += ["--release"] if prof == "release" else ([] if prof == "debug" else ["--profile", prof])
 if offline_arg == "1" or env.get("CARGO_NET_OFFLINE", "").strip().lower() in ("1", "true", "yes"):
     cmd.append("--frozen")
@@ -49,24 +47,17 @@ if not (dst.is_file() and src.stat().st_size == dst.stat().st_size and src.read_
 
 cargo_found = false
 cargo_offline_arg = get_option('cargo_offline') ? '1' : '0'
-host_cargo_build_prefix = []
-harness_cargo_build_prefix = []
+cargo_build_prefix = []
 if not get_option('host').disabled()
   cargo_req = get_option('host').enabled()
   cargo = find_program('cargo', required: cargo_req)
   cargo_found = cargo.found()
   if cargo_found
-    host_cargo_build_prefix = [
+    cargo_build_prefix = [
       py3, '-c', cargo_build_py,
       cargo.full_path(),
-      host_manifest,
-      host_target_dir,
-    ]
-    harness_cargo_build_prefix = [
-      py3, '-c', cargo_build_py,
-      cargo.full_path(),
-      harness_manifest,
-      harness_target_dir,
+      workspace_manifest,
+      cargo_target_dir,
     ]
   endif
 endif
@@ -92,9 +83,10 @@ if build_host
   ms213x_bin = custom_target(
     'ms213xtool',
     output: exe_name,
-    command: host_cargo_build_prefix + [
+    command: cargo_build_prefix + [
       host_cargo_profile,
       cargo_offline_arg,
+      'ms213xtool',
       'ms213xtool',
       '@OUTPUT@',
     ],
@@ -107,8 +99,9 @@ if build_host
 
   cargo_test_args = [
     'test',
-    '--manifest-path', host_manifest,
-    '--target-dir', host_target_dir,
+    '--manifest-path', workspace_manifest,
+    '-p', 'ms213xtool',
+    '--target-dir', cargo_target_dir,
   ]
   if host_cargo_profile == 'release'
     cargo_test_args += ['--release']
@@ -121,7 +114,7 @@ if build_host
     'host-cargo-test',
     cargo,
     args: cargo_test_args,
-    env: {'CARGO_TARGET_DIR': host_target_dir},
+    env: {'CARGO_TARGET_DIR': cargo_target_dir},
     depends: [ms213x_bin],
     suite: 'host',
     timeout: 300,
@@ -193,8 +186,8 @@ if not fw_opt.disabled()
 endif
 
 if build_firmware
-  fw_tool_profile = get_option('cargo_profile') == 'release' ? 'release' : 'emu'
-  emu_exe_name = host_machine.system() == 'windows' ? 'ms213x-emu.exe' : 'ms213x-emu'
+  fw_tool_profile = get_option('cargo_profile') == 'release' ? 'release' : 'fwtest'
+  emu_exe_name = host_machine.system() == 'windows' ? 'ms213x-test.exe' : 'ms213x-test'
   mkimage_py = files('tools/mkimage.py')
   mkimage_path = meson.current_source_dir() / 'tools' / 'mkimage.py'
   check_static_path = meson.current_source_dir() / 'tools' / 'check_static.py'
@@ -247,12 +240,13 @@ if build_firmware
   emu_deps = []
   if cargo_found
     emu_bin = custom_target(
-      'ms213x-emu',
+      'ms213x-test',
       output: emu_exe_name,
-      command: harness_cargo_build_prefix + [
+      command: cargo_build_prefix + [
         fw_tool_profile,
         cargo_offline_arg,
-        'ms213x-emu',
+        'libre213x-tests',
+        'ms213x-test',
         '@OUTPUT@',
       ],
       build_by_default: false,
@@ -263,7 +257,7 @@ if build_firmware
     emu_deps = [emu_bin]
     has_emu = true
   else
-    sys_emu = find_program('ms213x-emu', required: false)
+    sys_emu = find_program('ms213x-test', required: false)
     if sys_emu.found()
       emu_bin = sys_emu
       emu_test_arg = sys_emu.full_path()
@@ -507,7 +501,7 @@ if build_firmware
 
   # Stage per-variant .rel/.asm/.lst copies for shared TUs before linking so
   # sdld/sdcc writes isolated <vname>__<stem>.rst files without parallel races
-  # and check_static.py / ms213x-emu find complete <vname>__ listings.
+  # and check_static.py / ms213x-test find complete <vname>__ listings.
   fw_link_py = '''
 import pathlib, shutil, subprocess, sys
 v_prefix = sys.argv[1]

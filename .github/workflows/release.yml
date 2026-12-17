@@ -180,7 +180,7 @@ jobs:
           fail_on_unmatched_files: true
           files: release-assets/*
           body: |
-            Flash these images via WebHID at https://libre213x.org or with the `ms213xtool` host CLI built from this repository (see README.md).
+            Flash these images in a browser at https://libre213x.org or with the `ms213xtool` host CLI built from this repository (see README.md).
             Back up SPI flash before flashing.
 
             ### Firmware images

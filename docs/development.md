@@ -1,23 +1,24 @@
 # Development
 
-Developer workflow for building `libre213x` firmware and `ms213xtool` 0.6.0, enforcing SDCC static audits, running emulator tests, debugging live hardware, and triaging regressions.
+Developer workflow for building `libre213x` firmware and `ms213xtool`, enforcing SDCC static audits, running offline tests, debugging live hardware, and triaging regressions.
 See [hardware.md](hardware.md) and [registers.md](registers.md) for silicon architecture and register definitions.
 
 ## Toolchain and Repository Layout
 
-Meson drives the full build, combining SDCC 4.6.0 for 8051 firmware targets, Cargo for `ms213xtool` and the emulator harness, and Python 3 for image packing and static audits.
+Meson drives the full build, combining SDCC 4.6.0 for 8051 firmware targets, Cargo for `ms213xtool` and the firmware test runner, and Python 3 for image packing and static audits.
 
 ### Dependencies
 
 - **8051 firmware**: SDCC 4.6.0 (`sdcc`, `sdas8051`, `sdld`, `sdobjcopy`, and `lib/huge`)
 - **Build system**: Meson >= 1.1, Ninja, Python 3 (standard library only)
-- **Host CLI and emulator**: Rust / Cargo (`host/Cargo.toml`) and Linux `libudev-dev` (skipped with `-Dhost=disabled`)
+- **Host CLI and tests**: Rust / Cargo (`Cargo.toml` workspace) and Linux `libudev-dev` (skipped with `-Dhost=disabled`)
 - **Optional verification tools**: `edid-decode` (`v4l-utils`, used by static checks when present), `v4l2-ctl`, `v4l2-compliance`, `ffmpeg`, `arecord`, `alsabat`, `flashrom`, `uhubctl`
 
 ### Directory Layout
 
 ```text
 libre213x/
+  Cargo.toml                   Rust workspace (host, tests)
   meson.build                  Top-level build (firmware, host, udev, tests)
   meson_options.txt            6 presets and single-image compose options
   firmware/
@@ -30,14 +31,16 @@ libre213x/
     src/                       Rust library and ms213xtool CLI binary
     udev/71-libre213x.rules    Linux udev rules for non-root USB/HID access
   tests/
-    harness/                   8051 emulator, peripheral models, fwtool (publish = false)
+    Cargo.toml                 Offline firmware test runner (ms213x-test, publish = false)
+    src/                       8051 CPU/peripheral models, suites, and fwtool
+    gate2_probes.rs            Integration probes
     hw/                        Hardware verification runner (suite: tools)
     test_check_static.py       Unit tests for tools/check_static.py
   tools/
     mkimage.py                 Build-time 3C C3 V2/V3a/V3b packer and MSCF stamper
     check_static.py            Build-time binary, map, ISR, BSEG, and EDID auditor
     gen_fw_data.py             JSON-to-C header generator
-  web/                         Static WebHID flasher, config, and patcher (libre213x.org)
+  web/                         Static browser flasher, config, and patcher (libre213x.org)
   docs/                        Hardware, register, pipeline, and developer docs
 ```
 
@@ -68,8 +71,8 @@ meson setup build-fw -Dhost=disabled && meson compile -C build-fw && meson test 
 meson setup build-host -Dfirmware=disabled && meson compile -C build-host && meson test -C build-host
 
 # Direct Cargo unit tests
-cargo test --manifest-path host/Cargo.toml
-cargo test --manifest-path tests/harness/Cargo.toml
+cargo test
+cargo test -p libre213x-tests
 ```
 
 ### Build Options
@@ -119,7 +122,7 @@ meson test -C build fw-m1-ms2131 fw-m2-ms2131 fw-m3-ms2131
 meson test -C build fw-cfg-ms2131s fw-flash-ms2131s fw-codec-ms2131s
 ```
 
-The built-in 8051 emulator (`build/ms213x-emu`) exposes nine verification modes:
+The built-in 8051 test runner (`build/ms213x-test`) exposes nine verification modes:
 
 | Subcommand | Coverage |
 |---|---|

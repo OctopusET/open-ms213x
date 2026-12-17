@@ -4,20 +4,18 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use libre213x_harness::EmuError;
-use libre213x_harness::fixtures::{
+use libre213x_tests::EmuError;
+use libre213x_tests::fixtures::{
     BaseEdidParams, build_base_edid_block0, edid_fix_checksum, gd, get_le32, hdmi_mode,
     load_edid_ref, make_default_synth_v2_flash, make_vs_probe_q, r16, run_edid_decode_check,
     set_if_req, uvc_set,
 };
-use libre213x_harness::fwtool::map::parse_map_symbols_file;
-use libre213x_harness::periph::{HostStep, WaitCond};
-use libre213x_harness::runner::{ProfileOptions, run_profile};
+use libre213x_tests::fwtool::map::parse_map_symbols_file;
+use libre213x_tests::periph::{HostStep, WaitCond};
+use libre213x_tests::runner::{ProfileOptions, run_profile};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
         .parent()
         .unwrap()
         .to_path_buf()

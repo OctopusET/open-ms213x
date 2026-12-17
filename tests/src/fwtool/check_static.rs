@@ -1651,6 +1651,8 @@ BSEG_BYTES                         00000020    00000003 =           3. bytes (RE
     #[test]
     fn rejects_reentrant_bp_in_map_and_listings() {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
             .join("target/test_tmp")
             .join(format!("check_static_reent_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
@@ -1754,6 +1756,8 @@ BSEG_BYTES                         00000020    00000003 =           3. bytes (RE
     #[test]
     fn isr_and_cfg_hid_cmd_reject_nvs_flash_write_reachability() {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
             .join("target/test_tmp")
             .join(format!("check_static_nvs_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
