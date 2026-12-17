@@ -222,7 +222,7 @@ ms213xtool reg write xdata 0xF01D 0x00 --mask 0x0F --apply  # commit + readback
 
 ### Runtime Config, Mixer, Pattern, OSD, and Live EDID
 
-Live settings take effect immediately in RAM and revert on replug unless persisted to SPI NVS with `config save` or `mixer save` (open firmware only).
+Live settings take effect immediately in RAM and revert on replug unless persisted to SPI NVS with `config save` (open firmware only).
 
 ```sh
 # Runtime config and persistent SPI NVS
@@ -239,7 +239,7 @@ ms213xtool config reset
 
 # Audio mixer, test patterns, and live OSD
 ms213xtool mixer set capture mix
-ms213xtool mixer save
+ms213xtool config save
 ms213xtool pattern smpte
 ms213xtool osd upload brb.png --dither
 

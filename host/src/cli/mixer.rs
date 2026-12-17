@@ -8,7 +8,6 @@ use ms213xtool::proto::audio::{
     MixerCaptureSource, MixerMonitorSource, MixerParam, MixerState, format_balance_label,
 };
 use ms213xtool::proto::cfg::parse_bool_str;
-use ms213xtool::proto::wire::NvsStatus;
 
 use crate::{CliError, MixerCommand, output};
 
@@ -19,14 +18,6 @@ struct MixerSetOutput {
     raw_value: u8,
     value: String,
     volatile: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct MixerSaveOutput {
-    saved: bool,
-    volatile: bool,
-    state: MixerState,
-    nvs: NvsStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,25 +187,6 @@ pub fn run_with_device<T: Transport>(
             } else {
                 println!("reset audio mixer to boot defaults (volatile RAM)");
                 print!("{}", format_mixer_state(&out.state));
-            }
-            Ok(())
-        }
-        MixerCommand::Save => {
-            let st = dev.read_mixer()?;
-            let nvs = dev.save_cfg_nvs()?;
-            if json {
-                output::print_json(&MixerSaveOutput {
-                    saved: true,
-                    volatile: false,
-                    state: st,
-                    nvs,
-                })?;
-            } else {
-                print!("{}", format_mixer_state(&st));
-                println!(
-                    "Saved config and mixer settings to SPI flash NVS (sector={}, slot={}, seq_lo={}).",
-                    nvs.active_sector, nvs.active_slot, nvs.seq_lo
-                );
             }
             Ok(())
         }
@@ -459,7 +431,7 @@ mod tests {
             true,
         )
         .unwrap();
-        run_with_device(&mut dev, MixerCommand::Save, true).unwrap();
+        dev.save_cfg_nvs().unwrap();
         assert_eq!(
             dev.probe_open_cfg().unwrap().unwrap().cfg_source,
             MscfSource::FlashNvs
@@ -469,7 +441,7 @@ mod tests {
         assert!(nvs.mixer_saved);
         assert_eq!(nvs.seq_lo, 1);
 
-        run_with_device(&mut dev, MixerCommand::Save, false).unwrap();
+        dev.save_cfg_nvs().unwrap();
         let nvs2 = dev.read_nvs_status().unwrap();
         assert_eq!(nvs2.seq_lo, 2);
     }

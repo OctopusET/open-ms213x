@@ -173,7 +173,7 @@ Examples:
 
 const MIXER_AFTER_HELP: &str = "\
 MS2131S open firmware only (CJC8988 codec + S-series hardware 3-way mixer).
-Defaults to 'get' when no subcommand is given. Changes live in RAM until 'mixer save'.
+Defaults to 'get' when no subcommand is given. Changes live in RAM until 'config save'.
 
 Examples:
   ms213xtool mixer                         Show live routing, gains, mute, and jack status
@@ -182,11 +182,11 @@ Examples:
   ms213xtool mixer set monitor mix         Route capture mix to 3.5 mm headphone jack
   ms213xtool mixer set mic_gain 40         Set CJC8988 mic PGA gain (0..63, +0.75 dB/step)
   ms213xtool mixer set hp_vol 240          Set CJC8988 headphone DAC volume (0..255)
-  ms213xtool mixer save                    Persist live mixer + config settings to SPI flash NVS
-  ms213xtool mixer reset                   Reset live mixer and codec gains to boot defaults";
+  ms213xtool mixer reset                   Reset live mixer and codec gains to boot defaults
+  ms213xtool config save                   Persist live config and mixer settings to flash NVS";
 
 const MIXER_SET_AFTER_HELP: &str = "\
-Valid keys and values (volatile RAM, resets on unplug until 'ms213xtool mixer save'):
+Valid keys and values (volatile RAM, resets on unplug until 'ms213xtool config save'):
   capture    auto | hdmi | mic | mix
                USB capture source (auto uses P0.6 mic jack detect)
   monitor    hdmi | mix | usb_out | mix_usb
@@ -770,9 +770,6 @@ pub enum MixerCommand {
 
     /// Reset live mixer routing and CJC8988 gains/mute to boot defaults.
     Reset,
-
-    /// Persist live config and mixer settings to SPI flash NVS.
-    Save,
 }
 
 #[derive(Debug, Subcommand)]
@@ -2008,16 +2005,8 @@ mod tests {
             }
         ));
 
-        let save = Cli::try_parse_from(["ms213xtool", "mixer", "save"]).unwrap();
-        assert!(matches!(
-            save.command,
-            Command::Mixer {
-                action: Some(MixerCommand::Save),
-                ..
-            }
-        ));
-
-        // Legacy --save flag removed
+        // Removed duplicate/legacy save forms (use 'config save')
+        assert!(Cli::try_parse_from(["ms213xtool", "mixer", "save"]).is_err());
         assert!(Cli::try_parse_from(["ms213xtool", "mixer", "--save"]).is_err());
     }
 

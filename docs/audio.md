@@ -255,7 +255,7 @@ In 2ch UAC mode, dynamic mic routing switches on `P0.6` (20-poll debounce):
 - **Mic plugged (`P0.6 == 0`, Route 11)**: Adds `MUX3 = SD0` (mic ADC), `MIX1 = SUM` (`0xD284 = 0x09`), `MIX2 = SUM` (`0xD286 = 0x09`), and sets `REG_SYS_F00D[5]`.
 - **6ch UAC**: Always forces `MUX4 = 2` (HDMI RX direct).
 
-`mixer_state` (capture and monitor routing, balance, mic gain/mute, and ADC/HP volume/mute) is volatile in RAM by default. `ms213xtool mixer save` or `ms213xtool config save` (`0xA0 0x0B`) persists it alongside policy config in 2-sector SPI NVS (`NVS_F_MIXER`), boot restores it before audio and codec init, and `ms213xtool config reset-saved` clears NVS and restores `MIXER_DEF_*` defaults.
+`mixer_state` (capture and monitor routing, balance, mic gain/mute, and ADC/HP volume/mute) is volatile in RAM by default. `ms213xtool config save` (`0xA0 0x0B`) persists it alongside policy config in 2-sector SPI NVS (`NVS_F_MIXER`), boot restores it before audio and codec init, and `ms213xtool config reset-saved` clears NVS and restores `MIXER_DEF_*` defaults.
 
 ## Source Files
 
