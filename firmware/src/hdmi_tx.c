@@ -272,7 +272,7 @@ static void tx_apply_blank_for(uint8_t active) MS_SAMEBANK
         reg |= 0x04U;
     XBYTE[REG_TX_AVMUTE] = reg;
 
-    if ((tx_if_buf[10] != 0U || (en != 0U && (tx_if_buf[0] & TX_BLANK_OPT_GCP_AVMUTE) != 0U))
+    if ((tx_if_buf[11] != 0U || (en != 0U && (tx_if_buf[0] & TX_BLANK_OPT_GCP_AVMUTE) != 0U))
         && (XBYTE[REG_TX_DVI_MODE] & 0x01U) == 0U)
         XBYTE[REG_TX_PKT_CTRL] |= 0x80U;
     else
