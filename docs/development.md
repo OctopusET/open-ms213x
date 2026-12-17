@@ -9,12 +9,16 @@ Meson drives the full build, combining SDCC 4.6.0 for 8051 firmware targets, Car
 
 ### Dependencies
 
+Install these required and optional tools before configuring a build directory:
+
 - **8051 firmware**: SDCC 4.6.0 (`sdcc`, `sdas8051`, `sdld`, `sdobjcopy`, and `lib/huge`)
 - **Build system**: Meson >= 1.1, Ninja, Python 3 (standard library only)
 - **Host CLI and tests**: Rust / Cargo (`Cargo.toml` workspace) and Linux `libudev-dev` (skipped with `-Dhost=disabled`)
 - **Optional verification tools**: `edid-decode` (`v4l-utils`, used by static checks when present), `v4l2-ctl`, `v4l2-compliance`, `ffmpeg`, `arecord`, `alsabat`, `flashrom`, `uhubctl`
 
 ### Directory Layout
+
+Firmware sources, the Rust host CLI, offline 8051 emulation tests, and packaging scripts live in separate top-level directories:
 
 ```text
 libre213x/
@@ -50,6 +54,8 @@ A default Meson build compiles `ms213xtool`, builds all 6 firmware presets into 
 
 ### Common Build Commands
 
+Choose a full preset build, a subset build, a custom single-image composition, or a host/firmware-only build:
+
 ```sh
 # Full build (host CLI + 6 firmware presets)
 meson setup build && meson compile -C build && meson test -C build
@@ -77,7 +83,8 @@ cargo test -p libre213x-tests
 
 ### Build Options
 
-All options are declared in [meson_options.txt](../meson_options.txt):
+All Meson options are declared in [meson_options.txt](../meson_options.txt).
+Global options control which components and presets are built:
 
 | Option | Values / Default | Purpose |
 |---|---|---|
@@ -87,6 +94,11 @@ All options are declared in [meson_options.txt](../meson_options.txt):
 | `-Dcargo_offline` | `false` / `true` | Pass `--frozen` to Cargo |
 | `-Dsdcc_lib_huge` | Path (auto-detected if empty) | Override SDCC huge-model library directory |
 | `-Dinstall_firmware` | `false` / `true` | Install `.bin` images into `datadir/libre213x/firmware` |
+
+Set `-Dchip` to a chip name to compose a single custom firmware image using these feature flags:
+
+| Option | Values / Default | Purpose |
+|---|---|---|
 | `-Dchip` | `none`, `ms2130`, `ms2131`, `ms2130s`, `ms2131s` | Compose a single custom image using the options below |
 | `-Dxu` | `false` / `true` | Enable UVC Extension Unit (with `-Dchip`) |
 | `-Dosd` / `-Dsplash` | `false` / `<file>` | Enable V3b flash OSD splash or embed a custom PNG/4bpp file (S-series only) |
@@ -113,7 +125,7 @@ Custom combinations (such as `-Duac_6ch_24bit=true`, `-Dnosig=hold_stream`, `-Ds
 
 ### Test Suites and Emulator Subcommands
 
-`meson test` registers three suites: `host`, `firmware`, and `tools`.
+`meson test` registers three suites (`host`, `firmware`, and `tools`) that can be filtered by suite or test name:
 
 ```sh
 meson test -C build --suite host --suite tools
@@ -142,6 +154,8 @@ Every firmware target is compiled with `--opt-code-size --norestartseqatomics --
 
 ### Code Segment Placement
 
+Modules are partitioned across `HOME` (always-mapped and ISR-reachable code) and upper banks `BANK0` / `BANK1` on V3 targets.
+
 | Segment | Compiler Flags | Modules (`meson.build`) |
 |---|---|---|
 | `HOME` (startup / main) | `--model-large` (V2) / `--model-huge` (V3) | `crt_ms213x*.asm`, `main.c`, `board.c`, `reg_ops.c` |
@@ -150,6 +164,8 @@ Every firmware target is compiled with `--opt-code-size --norestartseqatomics --
 | `BANK1` (V3) / flat (V2) | V3: `--codeseg BANK1 --constseg BANK1_CONST` | `hdmi_rx.c`, `edid.c` (`CONST` in `HOME`), `audio_common.c`, `audio_v2.c`/`audio_v3.c`, `codec_v2.c` (MS2131), plus `dwc3_init.c`, `testgen.c` and `testgen_asm.asm` (V3), `codec_cjc8988.c` (MS2131S), `hdmi_tx.c` (TX) |
 
 ### Memory and Bank Budgets
+
+[check_static.py](../tools/check_static.py) fails the build if any binary, bank, or RAM segment exceeds these limits.
 
 | Metric | Limit | Notes |
 |---|---|---|
@@ -160,19 +176,28 @@ Every firmware target is compiled with `--opt-code-size --norestartseqatomics --
 | V3 `.bin` size | Exact `98,356` B (V3a) or `116,736` B (V3b) | Verified against `3C C3` container geometry |
 | XDATA globals | `s_XSEG + l_XSEG + l_XISEG <= 0x1F00` | Protects fixed XRAM mirrors at `0x1F00..0x21FF` |
 | Paged XDATA | `l_PSEG == 0` | Prevents `MOVX @Ri` from toggling `P2` SPI/I2C pins |
-| Bit segment | `l_BSEG <= 16` bits (`l_BSEG_BYTES <= 2` B) | Bounds DATA bit-addressable consumption |
+| Bit segment | `l_BSEG <= 16` bits (`l_BSEG_BYTES <= 2` B) | Bounds `DATA` bit-addressable consumption |
 | Free IRAM stack | `0x100 - __start__stack >= 80` B | Enforced by `MIN_FREE_STACK_BYTES = 80` |
 
 ### ABI, Instruction, and ISR Rules
 
+Static audits enforce instruction, linker-symbol, pointer, and interrupt-safety invariants on every image:
+
 - **Zero `MOVX @Ri` instructions**: Opcodes `0xE2`, `0xE3`, `0xF2`, and `0xF3` are forbidden across all code to protect `P2` SPI CS# and codec I2C lines.
 - **V3 `SFR 0xFF` discipline**: Zero reads and exactly 4 CRT writes to write-only `SFR 0xFF`.
-- **Forbidden linker and ASM symbols**: `crtpagesfr`, `crtxinit`, `crtxclear`, `crtxstack`, `crtbank`, `__XPAGE`, `_gptrget`, `_gptrgetc`, `_gptrput`, `sdcc_atomic_exchange`, and `__reentrant`/`_bp`/`_spx` software-stack frames. Always qualify pointers (`__xdata`, `__code`, `__idata`).
-- **Explicit byte endianness**: Never cast byte buffers to `uint16_t *` or `uint32_t *`. Use `get_le16_x`, `put_le16_x`, and helpers from [ms213x.h](../firmware/include/ms213x.h).
+- **Pointer and endianness discipline**: Always qualify pointers (`__xdata`, `__code`, `__idata`). Never cast byte buffers to `uint16_t *` or `uint32_t *` (use `get_le16_x`, `put_le16_x`, and helpers from [ms213x.h](../firmware/include/ms213x.h)).
 - **ISR vector residency**: All 4 vectors (`0x0003` `_usb_isr`, `0x000B` `_timer0_isr`, `0x0013` `_int1_isr`, `0x001B` `_fps_lock_irq`) must live in `HOME`.
 - **Leaf ISRs**: `_timer0_isr`, `_int1_isr`, and `_fps_lock_irq` must have 0 function calls and 0 `OSEG`.
-- **`_usb_isr` call tree**: Every reachable function must be `HOME`-resident, use `--nooverlay` (`fw_isr_srcs`, `MS_NONBANKED`), have 0 `OSEG`, call 0 `__*` SDCC helpers, and make 0 calls to NVS or 4 KiB flash write/erase routines (`_nvs_do_save`, `_nvs_do_reset`, `_spi_erase_4k_only`, etc.).
+- **`_usb_isr` call tree**: Every reachable function must reside in `HOME`, compile with `--nooverlay` (`fw_isr_srcs`, `MS_NONBANKED`), use 0 `OSEG`, call 0 `__*` SDCC helpers, and never call NVS or 4 KiB flash write/erase routines (`_nvs_do_save`, `_nvs_do_reset`, `_spi_erase_4k_only`, etc.).
 - **Config, EDID, and container checks**: `_ms_cfg_default` CRC-16 matches, `MS_CAP_FLASH_SAVE` (`0x10`) is set in `cap_flags`, `_fallback_edid` passes `edid-decode --check` with 0 warnings/failures, and `3C C3` container sums roundtrip.
+
+The linker and assembly audit also forbids these SDCC symbols:
+
+| Category | Forbidden Symbols |
+|---|---|
+| Stock CRT and banking | `crtpagesfr`, `crtxinit`, `crtxclear`, `crtxstack`, `crtbank`, `__XPAGE` |
+| Generic pointer helpers | `_gptrget`, `_gptrgetc`, `_gptrput` |
+| Atomics and software stack | `sdcc_atomic_exchange`, `__reentrant`, `_bp`, `_spx` |
 
 Inspect linker memory usage directly from `.mem` and `.map` outputs:
 
@@ -185,10 +210,27 @@ rg '^(HOME|CSEG|CONST|XINIT|BANK0|BANK1|XSEG|XISEG|PSEG|BSEG|DSEG|ISEG|OSEG)\b' 
 ## Live Debugging with `ms213xtool`
 
 Install Linux udev rules per [README.md](../README.md#usage) for non-root USB and HID access.
-Select specific units on multi-device hosts with `--port <PORT>`, `--path <DEV>`, `--index <N>`, `--vid <HEX>`, `--pid <HEX>`, or `--serial <STR>`.
-Global `--json` outputs JSON (`status -w --json` streams NDJSON), and exit codes follow `0` (ok), `1` (device or operation error), `2` (CLI usage error), and `3` (missing or ambiguous device).
+Use global selection flags on multi-device hosts and check exit codes in scripts:
+
+| Global Flag | Purpose |
+|---|---|
+| `--port <PORT>` / `--path <DEV>` | Select unit by USB port topology or OS device path |
+| `--index <N>` | Select unit by zero-based enumeration index |
+| `--vid <HEX>` / `--pid <HEX>` | Filter by USB vendor or product ID |
+| `--serial <STR>` | Match exact USB serial string |
+| `--json` | Emit JSON (`status -w --json` streams NDJSON) |
+
+| Exit Code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Device or operation error |
+| `2` | CLI usage error |
+| `3` | Missing or ambiguous device |
 
 ### Telemetry and Register Peeking (`status`, `reg`)
+
+Use `status` to inspect device metadata and live telemetry (reads the safe 64 B `0x1F20..0x1F5F` mirror on open firmware, or static info on stock and recovery devices).
+Use `reg read` to inspect raw `xdata`, `idata`, and whitelisted `sfr` addresses:
 
 ```sh
 ms213xtool list
@@ -212,9 +254,13 @@ ms213xtool reg read sfr 0xFC            # V3 CPU_CLK_SFR (0=24MHz, 1=48MHz)
 ms213xtool reg read idata 0x00 32
 ```
 
-`ms213xtool reg write` runs in **dry-run mode by default**.
-Pass `--apply` to commit and `--mask <HEX>` for read-modify-write.
-Writes to `idata` and non-writable SFRs (such as `0xFF`) are rejected unconditionally, and `--force` is required for `0xE000..0xEFFF`, clearing `PIN_MUX[4]` (`0xF01F`), `0x1FD0..0x1FFF`, `XRAM_REENUM_FLAG`, `0xDDFF = 0x5A`, `P2`/`P3`/`SPIM_*`, or recovery mode.
+`ms213xtool reg write` runs in **dry-run mode by default** (pass `--apply` to commit and `--mask <HEX>` for read-modify-write).
+Write guards enforce two safety tiers:
+
+| Guard Level | Protected Targets |
+|---|---|
+| Rejected unconditionally | `idata`, non-writable SFRs (such as `0xFF`) |
+| Requires `--force` | `0xE000..0xEFFF`, clearing `PIN_MUX[4]` (`0xF01F`), `0x1FD0..0x1FFF`, `XRAM_REENUM_FLAG`, `0xDDFF = 0x5A`, `P2`/`P3`/`SPIM_*`, recovery mode |
 
 ```sh
 ms213xtool reg write xdata 0xF01D 0x00 --mask 0x0F          # dry-run preview
@@ -269,28 +315,41 @@ ms213xtool image patch build/artifacts/ms2131s.bin custom.bin \
 Always capture and hash a full SPI flash backup before writing new firmware.
 `ms213xtool flash write` performs 4 KiB sector-only erases (preserving serial numbers and OSD slots) and verifies 100% SHA-256 readback.
 
-```sh
-# 1. Back up SPI flash via recovery mode (preserves serials and OSD slots)
-ms213xtool flash dump backup.bin --recovery
-sha256sum backup.bin > backup.sha256
+1. **Back up SPI flash via recovery mode** (preserves serials and OSD slots):
 
-# 2. Dry-run preview, then guarded flash + reboot
-ms213xtool flash write --dry-run --backup backup.bin --reboot build/artifacts/ms2131s.bin
-ms213xtool flash write --backup backup.bin --reboot build/artifacts/ms2131s.bin
+   ```sh
+   ms213xtool flash dump backup.bin --recovery
+   sha256sum backup.bin > backup.sha256
+   ```
 
-# 3. Parked 345f:0001 / Mask ROM recovery (if bricked, hold SPI pin 2 SO to GND on plug-in, then release)
-ms213xtool flash write --in-recovery --no-backup-check --reboot backup.bin
+2. **Preview and flash** with backup verification and cold reboot:
 
-# 4. External 3.3 V SPI programmer (disconnect USB completely first, never use 5 V logic)
-flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
-flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -v backup.bin
-```
+   ```sh
+   ms213xtool flash write --dry-run --backup backup.bin --reboot build/artifacts/ms2131s.bin
+   ms213xtool flash write --backup backup.bin --reboot build/artifacts/ms2131s.bin
+   ```
+
+3. **Recover a parked `345f:0001` or bricked board** (if bricked, hold SPI pin 2 `SO` to GND on plug-in, then release):
+
+   ```sh
+   ms213xtool flash write --in-recovery --no-backup-check --reboot backup.bin
+   ```
+
+4. **Restore with an external 3.3 V SPI programmer** (disconnect USB completely first, never use 5 V logic):
+
+   ```sh
+   flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -w backup.bin
+   flashrom -p ft2232_spi:type=2232H,port=B,divisor=4 -v backup.bin
+   ```
 
 ## Linux Hardware Verification
 
+Use standard Linux V4L2, DRM/I2C, and ALSA tools to validate capture stability, pixel fidelity, EDID reliability, and audio quality on real hardware.
 When measuring video color accuracy or full/limited quantization range, discard at least 45 settling frames after `STREAMON`.
 
 ### USB Enumeration and Kernel Logs
+
+Verify USB speed, descriptors, endpoints, and kernel warnings after enumeration:
 
 ```sh
 lsusb -v -d 345f:2133 | rg 'bcdUSB|idVendor|idProduct|iProduct|iSerial|bEndpointAddress|wMaxPacketSize'
@@ -298,6 +357,8 @@ dmesg -T --level=err,warn | rg -i 'usb|xhci|uvcvideo|hid|snd-usb-audio|345f|534d
 ```
 
 ### V4L2 Compliance, Cadence, Raw YUYV, and MJPEG
+
+Run `v4l2-compliance`, frame-delta soak tests, raw `YUYV` signal-stats capture, and `MJPEG` decode checks:
 
 ```sh
 v4l2-ctl -d /dev/video0 --list-formats-ext
@@ -314,12 +375,16 @@ ffmpeg -v error -f v4l2 -input_format mjpeg -video_size 1920x1080 -framerate 60 
 
 ### EDID and DDC Reliability Soak
 
+Validate the exposed HDMI EDID and soak DDC reads over I2C:
+
 ```sh
 edid-decode --check /sys/class/drm/card1-HDMI-A-1/edid
 edid-decode -a /dev/i2c-X --i2c-test-reliability duration=60,sleep=50
 ```
 
 ### UAC / ALSA Capture and Loopback SNR
+
+Record 2ch/6ch PCM formats and measure analog/HDMI loopback SNR and latency with `alsabat`:
 
 ```sh
 arecord -l
@@ -336,6 +401,8 @@ Match observed build, USB, video, or audio symptoms to their root cause and reme
 
 ### Build and Static Audit Failures
 
+Use these checks when `meson compile` or `check_static.py` rejects a firmware build.
+
 | Failure Signature | Likely Root Cause | Check | Fix |
 |---|---|---|---|
 | `MOVX @Ri` or `l_PSEG != 0` | `__pdata` or stock SDCC `crtxinit` pulled in (toggles `P2` SPI/I2C) | Check `.map` for `PSEG`, `crtpagesfr`, or `crtxinit` | Use `__xdata` only and keep `crt_ms213x*.rel` overriding startup |
@@ -345,6 +412,8 @@ Match observed build, USB, video, or audio symptoms to their root cause and reme
 
 ### USB, Flash, and Telemetry Issues
 
+Diagnose recovery-mode access, stock SPI lockups, and host polling overhead.
+
 | Failure Signature | Likely Root Cause | Check | Fix |
 |---|---|---|---|
 | No `/dev/hidraw*` in `345f:0001` recovery | `bNumEndpoints = 0` (`usbhid` skips hidraw) | `lsusb -d 345f:0001` | Expected behavior. Install udev rules so `ms213xtool` uses raw USB EP0 |
@@ -352,6 +421,8 @@ Match observed build, USB, video, or audio symptoms to their root cause and reme
 | Frame drops on V2 during `ms213xtool status` | `--full` MMIO polling saturates 24 MHz CPU | Check if `--full` was passed | Use default `ms213xtool status` (reads 64 B `0x1F20..0x1F5F` mirror) |
 
 ### Video Pipeline and HDMI TX Issues
+
+Isolate HDMI lock, UVC framing, SDRAM bandwidth, deep-color timing, color range, and loop-out TX faults.
 
 | Failure Signature | Likely Root Cause | Check | Fix |
 |---|---|---|---|
@@ -365,6 +436,8 @@ Match observed build, USB, video, or audio symptoms to their root cause and reme
 | MS2131 HDMI TX blank when UVC idle | V2 FracPLL powered off while UVC stopped | Read `0xFB02..07` | Call `fracpll_pulse_on()` after TX unmute in `hdmi_tx.c` |
 
 ### Audio and SPDIF Issues
+
+Debug high-sample-rate HDMI audio dropouts, 5.1 channel mapping, and SPDIF output gating.
 
 | Failure Signature | Likely Root Cause | Check | Fix |
 |---|---|---|---|

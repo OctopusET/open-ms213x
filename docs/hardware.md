@@ -5,6 +5,8 @@ This guide covers packaging, board GPIOs, 8051 memory and banking, indirect bus 
 
 ## Related Documentation
 
+Use these companion references for register bitfields, pipeline programming, and host tooling.
+
 | Document | Scope |
 |---|---|
 | [registers.md](registers.md) | 8051 SFRs, XDATA MMIO, DWC3 Window A, USB DMA RAM Window B, telemetry mirrors |
@@ -71,21 +73,21 @@ The MS213x family spans two silicon generations (V2 non-S and V3 S-series) and t
 
 ### Die Identification
 
-`0xFF00..0xFF02` reports only the silicon generation (`A7`/`B7 13 0A` on V2, `C7 13 0A` on V3) and does not distinguish QFN-64 from LQFP-100 packages.
-`0xDF00..0xDF0F` floats `0xFF` on all four chips.
+The `CHIP_ID` bytes at `0xFF00..0xFF02` identify only the silicon generation (`A7`/`B7 13 0A` on V2, `C7 13 0A` on V3) and do not distinguish QFN-64 from LQFP-100 packages.
+The range `0xDF00..0xDF0F` floats `0xFF` on all four chips.
 
-Boot status, code remap, reset control, and CPU clock selection move from XDATA on V2 to 8051 SFRs on V3:
+Boot status, code remap, reset control, and CPU clock selection move from XDATA on V2 to 8051 SFRs on V3 (where `0xFF10..0xFF13` is undecoded and reads `FF FF FF FF`):
 
 | Function | V2 XDATA (`0xFF10..0xFF13`) | V3 SFR | Values |
 |---|---|---|---|
 | Boot status (read-only) | `0xFF10` (`0x02`) | `SFR 0xFD` (`0x02`) | `0x02` after Mask ROM boot |
-| Boot remap latch | `0xFF11` (`0x01`) | `SFR 0xFA` (`0x01`) | `0` = Mask ROM at `0x0000`, `1` = CODE SRAM |
+| Boot remap latch | `0xFF11` (`0x01`) | `SFR 0xFA` (`0x01`) | `0` = Mask ROM at `0x0000`, `1` = `CODE` SRAM |
 | Reset control | `0xFF12` (`0x00`) | `SFR 0xFE` (`0x00`) | V3 `SFR 0xFE[0] = 1` triggers cold reset (V2 uses `0xFFFF = 0x01`) |
 | CPU clock select (`CPU_CLK_SEL`) | `0xFF13` (`0x00`) | `SFR 0xFC` | `0` = 24 MHz XTAL, `1` = 48 MHz PLL0 (V3) |
 
-On V3, `0xFF10..0xFF13` is undecoded and reads `FF FF FF FF`.
-
 ### Boot Model and Package Constraints
+
+All four chips share the same RAM-copy boot model and package limits:
 
 - **RAM-copy boot (no XIP)**: At reset, the Mask ROM copies the firmware payload from external SPI NOR into internal code SRAM (64 KiB flat on V2, 96 KiB banked on V3) before jumping to `CODE 0x0000`.
 - **Flash capacity limit**: Larger external SPI NOR chips expand only auxiliary asset storage (such as V3b OSD splash slots) and never increase executable code size.
@@ -105,14 +107,21 @@ Never read or drive Port 0 (`P0` / `P1`) on MS2131 PCBs because pins 56 and 99 a
 
 ### Board GPIO and Strap Map
 
-Each GPIO port pairs a data SFR with a direction SFR (`1` = input/release, `0` = output) and a pad config SFR: `P0` (`0x80`) / `P1` (`0x90`) / `P1_CFG` (`0xA1`), and `P2` (`0xA0`) / `P3` (`0xB0`) / `P3_CFG` (`0xB1`).
+Each GPIO port pairs a data SFR with a direction SFR (`1` = input/release, `0` = output) and a pad configuration SFR.
 Firmware references live in `board.c`, `spi.c`, `audio_v2.c`, `audio_v3.c`, `codec_v2.c`, and `codec_cjc8988.c`.
+
+| Port | Data SFR | Direction SFR | Pad Config SFR |
+|---|---|---|---|
+| Port 0 / 1 | `P0` (`0x80`) | `P1` (`0x90`) | `P1_CFG` (`0xA1`) |
+| Port 2 / 3 | `P2` (`0xA0`) | `P3` (`0xB0`) | `P3_CFG` (`0xB1`) |
+
+Board-level pin assignments across MS2130/MS2131 and S-series PCBs:
 
 | Pin | Dir Bit | Role |
 |---|---|---|
 | `P0.6` | `P1.6` | MS2131S mic jack detect input (active-low, 20-tick debounce in `audio_codec_poll()`). Never touch `P0` on MS2131 |
 | `P2.0` | `P3.0` | Status LED output driven high at boot |
-| `P2.1` | `P3.1` | Input with pull-up (`P3_CFG[1] = 1`). MS2131 mic jack detect (active-high when CJC8988 `0x34` ACKs). Tied low as HDCP strap on many V2 and MS2130S boards (ignored at cold boot, `345f:0001` entered only via HID `0xFC`) |
+| `P2.1` | `P3.1` | Pull-up input (`P3_CFG[1] = 1`). MS2131 active-high mic jack detect (when CJC8988 `0x34` ACKs). Also tied low as HDCP strap on many V2 and MS2130S boards (ignored at cold boot, `345f:0001` entered only via HID `0xFC`) |
 | `P2.2` | `P3.2` | SPI NOR CS# (active-low, `P3.2 = 0` output, `P2.2 = 1` idle high) |
 | `P2.3` | `P3.3` | CJC8988 bit-banged I2C SDA (`P2.3` `SDA_IN`, `P3.3` open-drain `SDA`, MS2131 and MS2131S, shared with SPI bus pins) |
 | `P2.4` | `P3.4` | CJC8988 bit-banged I2C SCL (`P2.4` `SCL_IN`, `P3.4` open-drain `SCL`, MS2131 and MS2131S, shared with SPI bus pins) |
@@ -120,22 +129,24 @@ Firmware references live in `board.c`, `spi.c`, `audio_v2.c`, `audio_v3.c`, `cod
 
 ## 8051 Memory Architecture and Code Banking
 
-The 8051 core uses separate DATA/IDATA, SFR, CODE, and XDATA address spaces.
-V2 executes from a flat 64 KiB CODE space, while V3 executes from a 96 KiB banked CODE space split into a fixed 32 KiB `HOME` region and two 32 KiB upper banks selected by write-only `SFR 0xFF`.
+The 8051 core uses separate `DATA`/`IDATA`, `SFR`, `CODE`, and `XDATA` address spaces.
+V2 executes from a flat 64 KiB `CODE` space, while V3 executes from a 96 KiB banked `CODE` space split into a fixed 32 KiB `HOME` region and two 32 KiB upper banks selected by write-only `SFR 0xFF`.
 
 ### Address Spaces
 
+The table below summarizes every CPU-accessible memory space, bus window, and static budget constraint.
+
 | Space | Address Range | Size | Access Mechanism | Notes |
 |---|---|---|---|---|
-| DATA / IDATA | `0x00..0xFF` | 256 B | Direct (`0x00..0x7F`), `@Ri` (`0x00..0xFF`), bit (`0x20..0x2F`) | Stack grows up from `__start__stack`. Static audit enforces `MIN_FREE_STACK_BYTES = 80` and `l_BSEG <= 16` bits (`<= 2` B) |
-| SFR | `0x80..0xFF` | 128 B | Direct only | Core 8051 SFRs, GPIO, 32-bit Timer 1, SPI master, Window A/B, V3 `0xFA`/`0xFC..0xFF` |
-| CODE (V2) | `0x0000..0xFFFF` | 64 KiB | Fetch, `MOVC` | Flat image loaded from flash `0x0030` (`<= 0xFC00` B) |
-| CODE (V3) | `0x0000..0x7FFF` + 2 x `0x8000..0xFFFF` | 96 KiB | Fetch, `MOVC` (banked via `SFR 0xFF`) | 32 KiB always-mapped `HOME` plus `BANK0` and `BANK1` |
-| XDATA SRAM | `0x0000..0x7FFF` | 32 KiB | `MOVX @DPTR` only | Linker owns `0x0000..0x1EFF`. Fixed mirrors live at `0x1F00..0x21FF` and `0x3F02`/`0x7F02` |
-| XDATA SDRAM Window | `0x8000..0x8FFF` | 4 KiB page | `MOVX @DPTR` when `0xF058[7] = 1` | 1,024 x 32-bit words of external SDRAM per page (see silicon law below) |
-| XDATA MMIO | `0xD000..0xFFFF` | 12 KiB | `MOVX @DPTR` (`0xE000..0xEFFF` 32-bit LE) | Peripheral registers ([registers.md](registers.md)) |
-| DWC3 Regs (WinA) | `0xC110..0xC89F` | 32-bit LE | Indirect via `SFR 0xD1..0xD6` | Synopsys DWC3 global, event, device, and endpoint registers |
-| USB DMA RAM (WinB) | `0x0000..0xFFFF` | 64 KiB | Indirect auto-inc via `SFR 0xD9..0xDE` | Separate controller-local RAM (not XDATA) for TRBs, events, and EP buffers |
+| `DATA` / `IDATA` | `0x00..0xFF` | 256 B | Direct (`0x00..0x7F`), `@Ri` (`0x00..0xFF`), bit (`0x20..0x2F`) | Stack grows up from `__start__stack`. Static audit enforces `MIN_FREE_STACK_BYTES = 80` and `l_BSEG <= 16` bits (`<= 2` B) |
+| `SFR` | `0x80..0xFF` | 128 B | Direct only | Core 8051 SFRs, GPIO, 32-bit Timer 1, SPI master, Window A/B, V3 `0xFA`/`0xFC..0xFF` |
+| `CODE` (V2) | `0x0000..0xFFFF` | 64 KiB | Fetch, `MOVC` | Flat image loaded from flash `0x0030` (`<= 0xFC00` B) |
+| `CODE` (V3) | `0x0000..0x7FFF` + 2 x `0x8000..0xFFFF` | 96 KiB | Fetch, `MOVC` (banked via `SFR 0xFF`) | 32 KiB always-mapped `HOME` plus `BANK0` and `BANK1` |
+| `XDATA` SRAM | `0x0000..0x7FFF` | 32 KiB | `MOVX @DPTR` only | Linker owns `0x0000..0x1EFF`. Fixed mirrors live at `0x1F00..0x21FF` and `0x3F02`/`0x7F02` |
+| `XDATA` SDRAM Window | `0x8000..0x8FFF` | 4 KiB page | `MOVX @DPTR` when `0xF058[7] = 1` | 1,024 x 32-bit words of external SDRAM per page (see silicon law below) |
+| `XDATA` MMIO | `0xD000..0xFFFF` | 12 KiB | `MOVX @DPTR` (`0xE000..0xEFFF` 32-bit LE) | Peripheral registers ([registers.md](registers.md)) |
+| DWC3 Regs (`WinA`) | `0xC110..0xC89F` | 32-bit LE | Indirect via `SFR 0xD1..0xD6` | Synopsys DWC3 global, event, device, and endpoint registers |
+| USB DMA RAM (`WinB`) | `0x0000..0xFFFF` | 64 KiB | Indirect auto-inc via `SFR 0xD9..0xDE` | Separate controller-local RAM (not `XDATA`) for TRBs, events, and EP buffers |
 
 ### Flash-to-CODE Mapping
 
@@ -165,7 +176,7 @@ V3 Banked (MS2130S / MS2131S):
 V3 targets compile with SDCC `--model-huge` and custom banking trampolines in [crt_ms213xs.asm](../firmware/src/crt/crt_ms213xs.asm).
 Five invariants keep cross-bank calls, interrupts, and constant reads safe:
 
-- **`SFR 0xFF` is write-only**: Never read or write `SFR 0xFF` in C. `crt_ms213xs.asm` maintains a 1-byte DATA shadow (`__bank_shadow`) initialized to `0` alongside `CODEBANK` (`0xFF`) in `GSINIT1` (after `GSINIT0` initializes `SP`).
+- **`SFR 0xFF` is write-only**: Never read or write `SFR 0xFF` in C. `crt_ms213xs.asm` keeps a 1-byte `DATA` shadow (`__bank_shadow`) initialized to `0` alongside `CODEBANK` (`0xFF`) in `GSINIT1` (after `GSINIT0` initializes `SP`).
 - **Shadow-first trampolines**: `__sdcc_banked_call` updates `__bank_shadow` before writing `SFR 0xFF`, and `__sdcc_banked_ret` pops `__bank_shadow` before writing `SFR 0xFF`. Because every ISR lives in `HOME` and never switches banks, preemption between the two writes is idempotent.
 - **`MOVC` follows `SFR 0xFF`**: `MOVC A, @A+DPTR` reads from whichever upper bank is currently mapped. In [meson.build](../meson.build), `BANK0` and `BANK1` modules place local tables in `BANK0_CONST` and `BANK1_CONST`, while `edid.c` compiles with `--constseg CONST` so `_fallback_edid` stays in `HOME` (`< 0x8000`) for the `MSCF` pointer.
 - **Bank boundaries**: `HOME + GSINIT* + CSEG + CONST + XINIT <= 0x8000`, `BANK0 <= 0x0FFD0` (reserving 48 B for the `B0:FFD0..FFFF` mirror of `C:7FD0..7FFF`), and `BANK1 <= 0x20000`.
@@ -173,12 +184,11 @@ Five invariants keep cross-bank calls, interrupts, and constant reads safe:
 
 ### Startup, P2 Hazard, and Interrupts
 
-Paged XDATA instructions (`MOVX @Ri`, opcodes `0xE2`, `0xE3`, `0xF2`, `0xF3`) are strictly forbidden (`l_PSEG == 0`).
-Those instructions drive the upper address byte onto Port `P2` (`SFR 0xA0`), toggling SPI CS# (`P2.2`) and codec I2C (`P2.3`/`P2.4`).
-Both [crt_ms213x.asm](../firmware/src/crt/crt_ms213x.asm) and [crt_ms213xs.asm](../firmware/src/crt/crt_ms213xs.asm) override `__mcs51_genXINIT` and `__mcs51_genXRAMCLEAR` with DPTR-only loops that zero only linker `XSEG` below `0x1F00`.
+Custom startup routines protect shared GPIO pins on Port `P2` and keep all interrupt handlers safe under SDCC 4.6.0.
 
-Both CRT files also define `sdcc_atomic_maybe_rollback:: reti` in `HOME`.
-This prevents SDCC 4.6.0 from pulling library atomic helpers into ISRs under `--norestartseqatomics`.
+- **No paged XDATA (`MOVX @Ri`)**: Opcodes `0xE2`, `0xE3`, `0xF2`, and `0xF3` are strictly forbidden (`l_PSEG == 0`). Those instructions drive the upper address byte onto `P2` (`SFR 0xA0`), toggling SPI CS# (`P2.2`) and codec I2C (`P2.3`/`P2.4`).
+- **DPTR-only startup**: Both [crt_ms213x.asm](../firmware/src/crt/crt_ms213x.asm) and [crt_ms213xs.asm](../firmware/src/crt/crt_ms213xs.asm) override `__mcs51_genXINIT` and `__mcs51_genXRAMCLEAR` with DPTR-only loops that zero only linker `XSEG` below `0x1F00`.
+- **ISR atomic stub**: Both CRT files define `sdcc_atomic_maybe_rollback:: reti` in `HOME` so SDCC 4.6.0 does not pull library atomic helpers into ISRs under `--norestartseqatomics`.
 
 All four interrupt vectors reside in `HOME` ([irq.c](../firmware/src/irq.c)):
 
@@ -196,7 +206,7 @@ The linker caps normal globals at `--xram-loc 0x0000 --xram-size 0x1F00` so firm
 | XDATA Range | Symbol (`ms213x.h`) | Purpose |
 |---|---|---|
 | `0x0000..0x1EFF` | `XSEG` / `XISEG` | Linker globals (7,936 B max) |
-| `0x1F00` | `XRAM_PATH_MODE` | V3 active video path mode bitmask (`0x01`/`0x02`/`0x04`/`0x08`/`0x10`/`0x20`/`0x40`) |
+| `0x1F00` | `XRAM_PATH_MODE` | V3 active video path mode bitmask (`0x01`, `0x02`, `0x04`, `0x08`, `0x10`, `0x20`, `0x40`) |
 | `0x1F20..0x1F3F` | `XRAM_TELEMETRY_BASE` | 32 B LE telemetry mirror (`+0x00..0x1A` `hdmi_rx_poll()`, `+0x1B` fps, `+0x1C..0x1F` VSYNC count) |
 | `0x1F40..0x1F5F` | `XRAM_TELEMETRY_EXT_BASE` | 32 B extended LE telemetry mirror (`"T2"`, TMDS/VSI/AVI/HDR/ACR/lock counters) |
 | `0x1FC0..0x1FC3` | `XRAM_FW_DATE_*` | Build date stamp (`0x22`, `YY`, `MM`, `DD`) |
@@ -215,19 +225,25 @@ Every multi-byte access must run in ascending byte order with `EA = 0` so an int
 
 ### SFR Window A: DWC3 MMIO (`0xC110..0xC89F`)
 
-SFR Window A (`SFR 0xD1..0xD6`) exposes non-incrementing 32-bit LE access to DWC3 registers ([sfr_win.c](../firmware/src/sfr_win.c)).
-Write `REGA_ADDR_L/H` (`0xD5`/`0xD6`), then read or write ascending `REGA_D0..D3` (`0xD1..0xD4`), which commits on `REGA_D3`.
-Bracket the entire sequence with `EA = 0`.
+SFR Window A (`SFR 0xD1..0xD6`) exposes non-incrementing 32-bit LE access to Synopsys DWC3 registers ([sfr_win.c](../firmware/src/sfr_win.c)).
+
+1. Disable interrupts (`EA = 0`).
+2. Write the target address to `REGA_ADDR_L` (`0xD5`) and `REGA_ADDR_H` (`0xD6`).
+3. Read or write `REGA_D0..D3` (`0xD1..0xD4`) in ascending order (the transaction commits on `REGA_D3`).
+4. Restore interrupts.
 
 ### SFR Window B: USB DMA RAM (`0x0000..0xFFFF`)
 
 SFR Window B (`SFR 0xD9..0xDE`) provides auto-incrementing 32-bit LE access to the private 64 KiB USB DMA RAM.
-Write `REGB_ADDR_L/H` (`0xDD`/`0xDE`) once, then stream ascending `REGB_D0..D3` (`0xD9..0xDC`), which commits and advances the address by 4 bytes on `REGB_D3`.
-Bracket the burst with `EA = 0`.
+
+1. Disable interrupts (`EA = 0`).
+2. Write the starting offset once to `REGB_ADDR_L` (`0xDD`) and `REGB_ADDR_H` (`0xDE`).
+3. Stream `REGB_D0..D3` (`0xD9..0xDC`) in ascending order (each `REGB_D3` access commits and advances the address by 4 bytes).
+4. Restore interrupts.
 
 ### Paged SDRAM Word Window (`0x8000..0x8FFF`)
 
-`REG_WIN_PAGE_LO` (`0xF057`) and `REG_WIN_PAGE_HI` (`0xF058`) map a 4 KiB page of external SDRAM (1,024 x 32-bit words) into XDATA `0x8000..0x8FFF`.
+`REG_WIN_PAGE_LO` (`0xF057`) and `REG_WIN_PAGE_HI` (`0xF058`) map a 4 KiB page of external SDRAM (1,024 x 32-bit words) into `XDATA` `0x8000..0x8FFF`.
 For a 24-bit SDRAM word index `w`:
 
 1. Compute `page = w >> 10` and byte offset `(w & 0x3FF) << 2`.
@@ -267,14 +283,16 @@ V2 integer PLLs occupy `0xD100 + (slot << 4)`, with slot 1 at `0xD110` (250 MHz 
 Bring-up follows a fixed sequence:
 
 1. Toggle the slot mask in `SLOT_HOLD` (`0xF028`), `SLOT_PWR1` (`0xF026`), and `SLOT_PWR2` (`0xF027`).
-2. Set `+0x00 |= 0x10` and write analog seeds (`+0x07 = 0x2C`, `+0x08 = 0x90`).
-3. Clear the slot gate in `CLK_GATE` (`0xF00E`: bit 2 for slot 1, bit 1 for slot 2).
-4. Program pre-divider, feedback multiplier, VCO profile, and post-divider.
-5. Re-enable the slot and poll `+0x0B[0]` for lock.
+2. Enable the PLL bias (`+0x00 |= 0x10`).
+3. Write the analog seeds (`+0x07 = 0x2C`, `+0x08 = 0x90`).
+4. Clear the slot gate in `CLK_GATE` (`0xF00E`: bit 2 for slot 1, bit 1 for slot 2).
+5. Program pre-divider, feedback multiplier, VCO profile, and post-divider.
+6. Re-enable the slot and poll `+0x0B[0]` for lock.
 
 ### Fractional-N PLLs (V2 Slot 4 and V3 PLL0..5)
 
-V2 slot 4 (`0xD140..0xD156`) and V3 instances `n = 0..5` (`0xD100 + 0x40 * n`, where `n = 4` is unpopulated and reads `0x00`) share the same fractional divider ([video_v2.c](../firmware/src/video_v2.c), [video_v3.c](../firmware/src/video_v3.c)):
+Both V2 slot 4 (`0xD140..0xD156`) and V3 instances `n = 0..5` share the same fractional divider ([video_v2.c](../firmware/src/video_v2.c), [video_v3.c](../firmware/src/video_v3.c)).
+On V3, each instance sits at `0xD100 + 0x40 * n`, where `n = 4` is unpopulated and reads `0x00`:
 
 ```text
 f_out = 24 MHz * (NINT + FRAC_EN * FRAC / 2^20) / 2^(SEL + 1)
@@ -285,12 +303,21 @@ Given target frequency `clk_10k` in 10 kHz units (`REF = 2400`):
 1. Pick the largest `SEL` in `7..0` (`post_div = {2, 4, 8, 16, 32, 64, 128, 256}`) where `VCO = clk_10k * post_div < 250000` (2.5 GHz).
 2. Compute `NINT = VCO / 2400`, `rem = VCO % 2400`, and 20-bit LE `FRAC = (rem << 20) / 2400` at `+0x09..+0x0B`.
 3. Set `+0x07[0]` if and only if `FRAC != 0`. On V3, also clear `+0x07[5]` after writing `+0x05 = SEL`.
-4. Set VCO band `+0x00[7:4]` (`0x10` for `VCO <= 1.48 GHz`, `0x20` above), write `+0x03 = 0x20` and `+0x0F = 0x00`, clear `+0x00[2:0]`, enable `CLK_GATE` (`0xF00E`: bit 0 on V2, bit `n` on V3), set `+0x01[1] = 1`, and strobe `+0x10 = 0x01`.
-5. Poll `+0x16[2:0]` with a bounded timeout (`0x07` = high-VCO ~2.0..2.4 GHz lock, `0x03` = lower-VCO ~1.28..1.61 GHz lock, `0x02` = off, `0x00` = unpopulated PLL4).
+4. Set VCO band `+0x00[7:4]` (`0x10` for `VCO <= 1.48 GHz`, `0x20` above) and clear `+0x00[2:0]`.
+5. Write `+0x03 = 0x20` and `+0x0F = 0x00`.
+6. Enable `CLK_GATE` (`0xF00E`: bit 0 on V2, bit `n` on V3), set `+0x01[1] = 1`, and strobe `+0x10 = 0x01`.
+7. Poll `+0x16[2:0]` with a bounded timeout until locked:
+
+| `+0x16[2:0]` | Meaning |
+|---|---|
+| `0x07` | High-VCO lock (~2.0..2.4 GHz) |
+| `0x03` | Lower-VCO lock (~1.28..1.61 GHz) |
+| `0x02` | PLL off |
+| `0x00` | Unpopulated (`PLL4` on V3) |
 
 ### Hardware Timers and Delay Scaling
 
-Both hardware timers ([board.c](../firmware/src/board.c)) bypass standard 8051 `TL0`/`TH0`/`TL1`/`TH1` registers:
+Both hardware timers ([board.c](../firmware/src/board.c)) bypass standard 8051 `TL0`/`TH0`/`TL1`/`TH1` registers and scale with `cpu_mhz`.
 
 | Timer / Helper | Registers / Vector | Period / Behavior |
 |---|---|---|
@@ -303,6 +330,8 @@ Both hardware timers ([board.c](../firmware/src/board.c)) bypass standard 8051 `
 S-series silicon relocates the PLL bank, audio mixer, input staging, USB streamer, VEHC, MJPEG encoder, and boot/clock control blocks while keeping core HDMI, SDRAM, and DWC3 peripherals at their original offsets.
 
 ### Relocated Blocks
+
+Compare V2 and V3 base addresses below before porting or auditing register accesses across generations.
 
 | Peripheral Block | Non-S (V2) | S-Series (V3) | Notes |
 |---|---|---|---|
@@ -318,6 +347,8 @@ S-series silicon relocates the PLL bank, audio mixer, input staging, USB streame
 | Window B DMA RAM | Video B `0x7800`, Aud `0xF000` | Video B `0x7400`, Aud IN `0xE800` | Separate 64 KiB DMA space. V3 EP0 IN at `0xF000` (2 KiB), or `0xDC00` when `MS_UAC_OUT` uses `0xF000..0xF7FF` |
 
 ### Unchanged Blocks Across V2 and V3
+
+These peripheral ranges remain at the same offsets on all four chips.
 
 | Address Range | Block |
 |---|---|
