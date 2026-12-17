@@ -54,6 +54,27 @@ jobs:
           meson compile -C build
           meson test -C build --suite host --suite tools --print-errorlogs
 
+  debian-trixie:
+    name: Host CLI (Debian 13 Trixie, rustc 1.85)
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Debian Trixie toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates cargo rustc gcc libc6-dev pkg-config libudev-dev
+
+      - name: Build and test workspace on Debian Trixie
+        run: |
+          rustc --version
+          cargo --version
+          cargo build --release --locked
+          cargo test --workspace --locked
+
   firmware:
     name: Firmware (SDCC 4.6.0, emu, parity)
     runs-on: ubuntu-latest
@@ -85,9 +106,6 @@ jobs:
           echo "f6b929c62ed3082a26087885e0f1f9bf41878602ef1f57e40b11b4a01bf4f366  $tarball" | sha256sum -c -
           tar -xjf "$tarball" --strip-components=1 -C "$sdcc_dir"
           rm -f "$tarball"
-          if [ ! -x "$sdcc_dir/bin/s51" ] && [ -x "$sdcc_dir/bin/ucsim_51" ]; then
-            ln -s ucsim_51 "$sdcc_dir/bin/s51"
-          fi
 
       - name: Configure SDCC PATH
         run: |
