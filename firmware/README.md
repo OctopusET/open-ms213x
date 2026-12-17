@@ -5,7 +5,7 @@
 ## Build
 
 Dependencies:
-- `sdcc` >= 4.6.0 (with `lib/huge`)
+- `sdcc` >= 4.6.0
 - `meson` >= 1.1
 - `ninja`
 - `python3`
