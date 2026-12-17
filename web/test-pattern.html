@@ -1,0 +1,1153 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>libre213x Capture Diagnostic Test Pattern</title>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #000000;
+    color: #e8e8e8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    user-select: none;
+  }
+  body.cursor-hidden {
+    cursor: none;
+  }
+  #screen {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+  #hud {
+    position: fixed;
+    top: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 8px 12px;
+    max-width: calc(100vw - 28px);
+    background: rgba(12, 12, 14, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.2;
+    color: #f0f0f0;
+  }
+  #hud.hidden {
+    display: none;
+  }
+  #hud select,
+  #hud button {
+    background: #1c1d22;
+    color: #f0f0f0;
+    border: 1px solid #484b56;
+    border-radius: 4px;
+    padding: 4px 8px;
+    font: inherit;
+    cursor: pointer;
+  }
+  #hud select:hover,
+  #hud button:hover {
+    background: #2b2d35;
+    border-color: #7b8090;
+  }
+  #hud button.active {
+    background: #175c36;
+    border-color: #34b86c;
+    color: #ffffff;
+  }
+  #hud .sep {
+    width: 1px;
+    height: 18px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+  #hud .info {
+    color: #b8c2cc;
+    white-space: nowrap;
+  }
+  #hud .warn {
+    color: #111111;
+    background: #ffb800;
+    font-weight: 700;
+    padding: 3px 7px;
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+  #hud .warn.hidden {
+    display: none;
+  }
+  #hud .keys {
+    color: #8f98a3;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<div id="hud" role="toolbar" aria-label="Diagnostic Controls">
+  <select id="modeSelect" aria-label="Pattern Mode">
+    <option value="diagnostic">1: All-in-One Diagnostic</option>
+    <option value="nyquist-quad">2: 1px Nyquist Fullscreen (4-Quad)</option>
+    <option value="nyquist-chk">3: 1px Nyquist Fullscreen (1x1 Checker)</option>
+    <option value="nyquist-v">4: 1px Nyquist Fullscreen (Vertical 1px)</option>
+    <option value="nyquist-h">5: 1px Nyquist Fullscreen (Horizontal 1px)</option>
+    <option value="prng">6: hsdaoh PRNG Fullscreen</option>
+    <option value="solid-r">7: Solid Red (255,0,0)</option>
+    <option value="solid-g">8: Solid Green (0,255,0)</option>
+    <option value="solid-b">9: Solid Blue (0,0,255)</option>
+    <option value="solid-k">0: Solid Black (0,0,0)</option>
+    <option value="solid-w">W: Solid White (255,255,255)</option>
+  </select>
+  <button id="btnPause" type="button" title="Pause or Resume Motion (Space)">Pause [Space]</button>
+  <button id="btnAudio" type="button" title="Toggle 1 kHz A/V Sync Beep (A)">Audio: Off [A]</button>
+  <button id="btnFullscreen" type="button" title="Toggle Fullscreen (F)">Fullscreen [F]</button>
+  <button id="btnHide" type="button" title="Hide HUD (H)">Hide [H]</button>
+  <span class="sep"></span>
+  <span id="resInfo" class="info">0x0 DPR 1.00</span>
+  <span id="dprWarn" class="warn hidden">ZOOM != 100%</span>
+  <span class="keys">[H] HUD [F] Fullscreen [Space] Pause [A] Beep</span>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  // Fixed seed for deterministic hsdaoh 24-bit xorshift32 PRNG pixels
+  const PRNG_SEED = 0x21315344 >>> 0;
+
+  // Discrete gray levels for full vs limited quantization range verification
+  const QUANT_LEVELS = [
+    0, 4, 8, 12, 16, 20, 24, 32, 64, 128,
+    192, 224, 231, 235, 239, 243, 247, 251, 255
+  ];
+
+  // Pure primaries, secondaries, mid-gray, and 75 percent levels for color matrix checks
+  const COLOR_PATCHES = [
+    { name: 'R255', rgb: '255,0,0',     r: 255, g: 0,   b: 0   },
+    { name: 'G255', rgb: '0,255,0',     r: 0,   g: 255, b: 0   },
+    { name: 'B255', rgb: '0,0,255',     r: 0,   g: 0,   b: 255 },
+    { name: 'C255', rgb: '0,255,255',   r: 0,   g: 255, b: 255 },
+    { name: 'M255', rgb: '255,0,255',   r: 255, g: 0,   b: 255 },
+    { name: 'Y255', rgb: '255,255,0',   r: 255, g: 255, b: 0   },
+    { name: 'K128', rgb: '128,128,128', r: 128, g: 128, b: 128 },
+    { name: 'R191', rgb: '191,0,0',     r: 191, g: 0,   b: 0   },
+    { name: 'G191', rgb: '0,191,0',     r: 0,   g: 191, b: 0   },
+    { name: 'B191', rgb: '0,0,191',     r: 0,   g: 0,   b: 191 }
+  ];
+
+  // Crisp 5x7 1-bit bitmap font (no browser anti-aliasing)
+  const FONT_5X7 = {
+    ' ': [0, 0, 0, 0, 0, 0, 0],
+    '0': [14, 17, 19, 21, 25, 17, 14],
+    '1': [4, 12, 4, 4, 4, 4, 14],
+    '2': [14, 17, 1, 2, 4, 8, 31],
+    '3': [14, 17, 1, 6, 1, 17, 14],
+    '4': [2, 6, 10, 18, 31, 2, 2],
+    '5': [31, 16, 30, 1, 1, 17, 14],
+    '6': [6, 8, 16, 30, 17, 17, 14],
+    '7': [31, 1, 2, 4, 8, 8, 8],
+    '8': [14, 17, 17, 14, 17, 17, 14],
+    '9': [14, 17, 17, 15, 1, 2, 12],
+    'A': [14, 17, 17, 31, 17, 17, 17],
+    'B': [30, 17, 17, 30, 17, 17, 30],
+    'C': [14, 17, 16, 16, 16, 17, 14],
+    'D': [28, 18, 17, 17, 17, 18, 28],
+    'E': [31, 16, 16, 30, 16, 16, 31],
+    'F': [31, 16, 16, 30, 16, 16, 16],
+    'G': [14, 17, 16, 23, 17, 17, 15],
+    'H': [17, 17, 17, 31, 17, 17, 17],
+    'I': [14, 4, 4, 4, 4, 4, 14],
+    'J': [7, 2, 2, 2, 2, 18, 12],
+    'K': [17, 18, 20, 24, 20, 18, 17],
+    'L': [16, 16, 16, 16, 16, 16, 31],
+    'M': [17, 27, 21, 21, 17, 17, 17],
+    'N': [17, 25, 21, 19, 17, 17, 17],
+    'O': [14, 17, 17, 17, 17, 17, 14],
+    'P': [30, 17, 17, 30, 16, 16, 16],
+    'Q': [14, 17, 17, 17, 21, 18, 13],
+    'R': [30, 17, 17, 30, 20, 18, 17],
+    'S': [14, 17, 16, 14, 1, 17, 14],
+    'T': [31, 4, 4, 4, 4, 4, 4],
+    'U': [17, 17, 17, 17, 17, 17, 14],
+    'V': [17, 17, 17, 17, 17, 10, 4],
+    'W': [17, 17, 17, 21, 21, 27, 17],
+    'X': [17, 17, 10, 4, 10, 17, 17],
+    'Y': [17, 17, 10, 4, 4, 4, 4],
+    'Z': [31, 1, 2, 4, 8, 16, 31],
+    ':': [0, 4, 4, 0, 4, 4, 0],
+    '.': [0, 0, 0, 0, 0, 0, 4],
+    ',': [0, 0, 0, 0, 0, 4, 8],
+    '-': [0, 0, 0, 14, 0, 0, 0],
+    '/': [1, 2, 2, 4, 8, 8, 16],
+    '=': [0, 0, 31, 0, 31, 0, 0],
+    '(': [2, 4, 8, 8, 8, 4, 2],
+    ')': [8, 4, 2, 2, 2, 4, 8],
+    '[': [14, 8, 8, 8, 8, 8, 14],
+    ']': [14, 2, 2, 2, 2, 2, 14],
+    '!': [4, 4, 4, 4, 4, 0, 4],
+    '+': [0, 4, 4, 31, 4, 4, 0],
+    '%': [25, 26, 2, 4, 8, 11, 19],
+    '_': [0, 0, 0, 0, 0, 0, 31],
+    '>': [8, 4, 2, 1, 2, 4, 8],
+    '<': [2, 4, 8, 16, 8, 4, 2]
+  };
+
+  const canvas = document.getElementById('screen');
+  let ctx = null;
+  try {
+    ctx = canvas.getContext('2d', { alpha: false, colorSpace: 'srgb' });
+  } catch (e) {
+    ctx = canvas.getContext('2d', { alpha: false });
+  }
+
+  const hudEl = document.getElementById('hud');
+  const modeSelect = document.getElementById('modeSelect');
+  const btnPause = document.getElementById('btnPause');
+  const btnAudio = document.getElementById('btnAudio');
+  const btnFullscreen = document.getElementById('btnFullscreen');
+  const btnHide = document.getElementById('btnHide');
+  const resInfo = document.getElementById('resInfo');
+  const dprWarn = document.getElementById('dprWarn');
+
+  const state = {
+    w: 0,
+    h: 0,
+    dpr: 1,
+    mode: 'diagnostic',
+    paused: false,
+    audioEnabled: false,
+    audioCtx: null,
+    frameCount: 0,
+    fps: 0,
+    fpsLastTs: 0,
+    fpsFrames: 0,
+    hudForceHidden: false,
+    hudHovered: false,
+    hudTimer: null,
+    motionRect: null,
+    motionImg: null,
+    uiScale: 1
+  };
+
+  // Low-level integer pixel buffer helpers
+  function fillRect(data, bw, bh, x0, y0, w, h, r, g, b) {
+    const sx = Math.max(0, x0 | 0);
+    const sy = Math.max(0, y0 | 0);
+    const ex = Math.min(bw, (x0 + w) | 0);
+    const ey = Math.min(bh, (y0 + h) | 0);
+    if (sx >= ex || sy >= ey) {
+      return;
+    }
+    for (let y = sy; y < ey; y++) {
+      let idx = (y * bw + sx) * 4;
+      for (let x = sx; x < ex; x++) {
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = 255;
+        idx += 4;
+      }
+    }
+  }
+
+  function strokeRect(data, bw, bh, x0, y0, w, h, thickness, r, g, b) {
+    const t = Math.max(1, thickness | 0);
+    fillRect(data, bw, bh, x0, y0, w, t, r, g, b);
+    fillRect(data, bw, bh, x0, y0 + h - t, w, t, r, g, b);
+    fillRect(data, bw, bh, x0, y0, t, h, r, g, b);
+    fillRect(data, bw, bh, x0 + w - t, y0, t, h, r, g, b);
+  }
+
+  function measureTextWidth(text, scale) {
+    if (!text.length) {
+      return 0;
+    }
+    return (text.length * 6 - 1) * scale;
+  }
+
+  function drawText(data, bw, bh, x0, y0, text, scale, r, g, b, maxRight) {
+    const s = Math.max(1, scale | 0);
+    const upper = String(text).toUpperCase();
+    const limit = typeof maxRight === 'number' ? Math.min(bw, maxRight) : bw;
+    let cx = x0 | 0;
+    const cy = y0 | 0;
+    for (let i = 0; i < upper.length; i++) {
+      if (cx + 5 * s > limit) {
+        break;
+      }
+      const glyph = FONT_5X7[upper.charAt(i)] || FONT_5X7[' '];
+      for (let row = 0; row < 7; row++) {
+        const bits = glyph[row];
+        if (!bits) {
+          continue;
+        }
+        const py = cy + row * s;
+        for (let col = 0; col < 5; col++) {
+          if (bits & (16 >> col)) {
+            fillRect(data, bw, bh, cx + col * s, py, s, s, r, g, b);
+          }
+        }
+      }
+      cx += 6 * s;
+    }
+  }
+
+  function drawCenteredText(data, bw, bh, x0, y0, w, text, scale, r, g, b) {
+    const tw = measureTextWidth(text, scale);
+    const tx = x0 + Math.max(0, Math.floor((w - tw) / 2));
+    drawText(data, bw, bh, tx, y0, text, scale, r, g, b, x0 + w);
+  }
+
+  // Deterministic hsdaoh 24-bit PRNG using xorshift32
+  function fillPrngRect(data, bw, bh, x0, y0, w, h, seed) {
+    const sx = Math.max(0, x0 | 0);
+    const sy = Math.max(0, y0 | 0);
+    const ex = Math.min(bw, (x0 + w) | 0);
+    const ey = Math.min(bh, (y0 + h) | 0);
+    let s = seed >>> 0;
+    for (let y = sy; y < ey; y++) {
+      let idx = (y * bw + sx) * 4;
+      for (let x = sx; x < ex; x++) {
+        s ^= s << 13;
+        s ^= s >>> 17;
+        s ^= s << 5;
+        s >>>= 0;
+        data[idx] = s & 0xFF;
+        data[idx + 1] = (s >>> 8) & 0xFF;
+        data[idx + 2] = (s >>> 16) & 0xFF;
+        data[idx + 3] = 255;
+        idx += 4;
+      }
+    }
+  }
+
+  function fillNyquistH(data, bw, bh, x0, y0, w, h) {
+    const sx = Math.max(0, x0 | 0);
+    const sy = Math.max(0, y0 | 0);
+    const ex = Math.min(bw, (x0 + w) | 0);
+    const ey = Math.min(bh, (y0 + h) | 0);
+    for (let y = sy; y < ey; y++) {
+      const v = ((y - sy) & 1) ? 255 : 0;
+      let idx = (y * bw + sx) * 4;
+      for (let x = sx; x < ex; x++) {
+        data[idx] = v;
+        data[idx + 1] = v;
+        data[idx + 2] = v;
+        data[idx + 3] = 255;
+        idx += 4;
+      }
+    }
+  }
+
+  function fillNyquistV(data, bw, bh, x0, y0, w, h) {
+    const sx = Math.max(0, x0 | 0);
+    const sy = Math.max(0, y0 | 0);
+    const ex = Math.min(bw, (x0 + w) | 0);
+    const ey = Math.min(bh, (y0 + h) | 0);
+    for (let y = sy; y < ey; y++) {
+      let idx = (y * bw + sx) * 4;
+      for (let x = sx; x < ex; x++) {
+        const v = ((x - sx) & 1) ? 255 : 0;
+        data[idx] = v;
+        data[idx + 1] = v;
+        data[idx + 2] = v;
+        data[idx + 3] = 255;
+        idx += 4;
+      }
+    }
+  }
+
+  function fillNyquistChecker(data, bw, bh, x0, y0, w, h) {
+    const sx = Math.max(0, x0 | 0);
+    const sy = Math.max(0, y0 | 0);
+    const ex = Math.min(bw, (x0 + w) | 0);
+    const ey = Math.min(bh, (y0 + h) | 0);
+    for (let y = sy; y < ey; y++) {
+      const yr = y - sy;
+      let idx = (y * bw + sx) * 4;
+      for (let x = sx; x < ex; x++) {
+        const v = (((x - sx) ^ yr) & 1) ? 255 : 0;
+        data[idx] = v;
+        data[idx + 1] = v;
+        data[idx + 2] = v;
+        data[idx + 3] = 255;
+        idx += 4;
+      }
+    }
+  }
+
+  function fillNyquist2pxRef(data, bw, bh, x0, y0, w, h) {
+    const sx = Math.max(0, x0 | 0);
+    const sy = Math.max(0, y0 | 0);
+    const ex = Math.min(bw, (x0 + w) | 0);
+    const ey = Math.min(bh, (y0 + h) | 0);
+    const midX = sx + ((ex - sx) >> 1);
+    for (let y = sy; y < ey; y++) {
+      const hv = (((y - sy) >> 1) & 1) ? 255 : 0;
+      let idx = (y * bw + sx) * 4;
+      for (let x = sx; x < ex; x++) {
+        const v = x < midX ? ((((x - sx) >> 1) & 1) ? 255 : 0) : hv;
+        data[idx] = v;
+        data[idx + 1] = v;
+        data[idx + 2] = v;
+        data[idx + 3] = 255;
+        idx += 4;
+      }
+    }
+  }
+
+  function fillChromaStripesV(data, bw, bh, x0, y0, w, h) {
+    const sx = Math.max(0, x0 | 0);
+    const sy = Math.max(0, y0 | 0);
+    const ex = Math.min(bw, (x0 + w) | 0);
+    const ey = Math.min(bh, (y0 + h) | 0);
+    for (let y = sy; y < ey; y++) {
+      let idx = (y * bw + sx) * 4;
+      for (let x = sx; x < ex; x++) {
+        const isBlue = ((x - sx) & 1) !== 0;
+        data[idx] = isBlue ? 0 : 255;
+        data[idx + 1] = 0;
+        data[idx + 2] = isBlue ? 255 : 0;
+        data[idx + 3] = 255;
+        idx += 4;
+      }
+    }
+  }
+
+  function fillChromaStripesH(data, bw, bh, x0, y0, w, h) {
+    const sx = Math.max(0, x0 | 0);
+    const sy = Math.max(0, y0 | 0);
+    const ex = Math.min(bw, (x0 + w) | 0);
+    const ey = Math.min(bh, (y0 + h) | 0);
+    for (let y = sy; y < ey; y++) {
+      const isBlue = ((y - sy) & 1) !== 0;
+      const r = isBlue ? 0 : 255;
+      const b = isBlue ? 255 : 0;
+      let idx = (y * bw + sx) * 4;
+      for (let x = sx; x < ex; x++) {
+        data[idx] = r;
+        data[idx + 1] = 0;
+        data[idx + 2] = b;
+        data[idx + 3] = 255;
+        idx += 4;
+      }
+    }
+  }
+
+  // Exact 4-edge 1px white border + 1px inner black guard frame
+  function drawEdgeFrames(data, W, H) {
+    strokeRect(data, W, H, 0, 0, W, H, 1, 255, 255, 255);
+    if (W > 2 && H > 2) {
+      strokeRect(data, W, H, 1, 1, W - 2, H - 2, 1, 0, 0, 0);
+    }
+  }
+
+  // Compute deterministic normalized zone coordinates for diagnostic mode
+  function computeDiagnosticLayout(W, H) {
+    const uiScale = W >= 3200 ? 3 : W >= 1200 ? 2 : 1;
+    const x0 = Math.max(4, Math.round(W * 0.02));
+    const x1 = Math.min(W - 4, Math.round(W * 0.98));
+    const fullW = Math.max(16, x1 - x0);
+    const gapX = Math.max(4, Math.round(W * 0.008));
+
+    const band1Y0 = Math.max(4, Math.round(H * 0.018));
+    const band1Y1 = Math.round(H * 0.270);
+
+    const band2Y0 = Math.round(H * 0.280);
+    const band2Y1 = Math.round(H * 0.472);
+
+    const band3Y0 = Math.round(H * 0.482);
+    const band3Y1 = Math.round(H * 0.630);
+
+    // Zone 8 PRNG data uses fixed normalized ROI [0.02..0.98, 0.67..0.78]
+    const prngHdrY0 = Math.round(H * 0.640);
+    const prngDataY0 = Math.round(H * 0.670);
+    const prngDataY1 = Math.round(H * 0.780);
+
+    const motionY0 = Math.round(H * 0.790);
+    const motionY1 = Math.min(H - 4, Math.round(H * 0.982));
+
+    const colW1 = Math.floor((fullW - 2 * gapX) * 0.34);
+    const colW2 = Math.floor((fullW - 2 * gapX) * 0.32);
+    const colW3 = fullW - 2 * gapX - colW1 - colW2;
+
+    return {
+      uiScale: uiScale,
+      x0: x0,
+      fullW: fullW,
+      gapX: gapX,
+      nyquist: { x: x0, y: band1Y0, w: colW1, h: band1Y1 - band1Y0 },
+      stepEdge: { x: x0 + colW1 + gapX, y: band1Y0, w: colW2, h: band1Y1 - band1Y0 },
+      chroma: { x: x0 + colW1 + gapX + colW2 + gapX, y: band1Y0, w: colW3, h: band1Y1 - band1Y0 },
+      quant: { x: x0, y: band2Y0, w: fullW, h: band2Y1 - band2Y0 },
+      matrix: { x: x0, y: band3Y0, w: fullW, h: band3Y1 - band3Y0 },
+      prngHdr: { x: x0, y: prngHdrY0, w: fullW, h: prngDataY0 - prngHdrY0 },
+      prngData: { x: x0, y: prngDataY0, w: fullW, h: prngDataY1 - prngDataY0 },
+      motion: { x: x0, y: motionY0, w: fullW, h: motionY1 - motionY0 }
+    };
+  }
+
+  function renderDiagnosticStatic(img, W, H) {
+    const data = img.data;
+    const L = computeDiagnosticLayout(W, H);
+    const s = L.uiScale;
+    const hdrH = Math.max(9, 7 * s + 4);
+    const subHdrH = 7 * 1 + 2;
+
+    // Dark neutral panel backdrop so 1px inner black guard frame stands out
+    fillRect(data, W, H, 0, 0, W, H, 20, 20, 24);
+
+    // Zone 2: 1px Nyquist resolution gratings and checkerboard
+    {
+      const z = L.nyquist;
+      fillRect(data, W, H, z.x, z.y, z.w, hdrH, 28, 30, 36);
+      drawText(data, W, H, z.x + 3, z.y + 2, 'NYQUIST 1PX GRATINGS + 2PX REF', s, 220, 226, 234, z.x + z.w - 2);
+      const gy = z.y + hdrH + 2;
+      const gh = Math.max(8, z.h - hdrH - 2);
+      const gGap = 2;
+      const hw = Math.floor((z.w - gGap) / 2);
+      const hh = Math.floor((gh - gGap) / 2);
+      const rw = z.w - gGap - hw;
+      const bh = gh - gGap - hh;
+      const quads = [
+        { x: z.x, y: gy, w: hw, h: hh, label: 'H 1PX', fn: fillNyquistH },
+        { x: z.x + hw + gGap, y: gy, w: rw, h: hh, label: 'V 1PX', fn: fillNyquistV },
+        { x: z.x, y: gy + hh + gGap, w: hw, h: bh, label: '1X1 CHK', fn: fillNyquistChecker },
+        { x: z.x + hw + gGap, y: gy + hh + gGap, w: rw, h: bh, label: '2PX V/H', fn: fillNyquist2pxRef }
+      ];
+      for (let i = 0; i < quads.length; i++) {
+        const q = quads[i];
+        fillRect(data, W, H, q.x, q.y, q.w, subHdrH, 12, 12, 16);
+        drawText(data, W, H, q.x + 2, q.y + 1, q.label, 1, 180, 190, 204, q.x + q.w - 1);
+        q.fn(data, W, H, q.x, q.y + subHdrH, q.w, Math.max(2, q.h - subHdrH));
+      }
+    }
+
+    // Zone 5: Sharpness and ringing step-edge zone (0->255 top, 64->192 bottom)
+    {
+      const z = L.stepEdge;
+      fillRect(data, W, H, z.x, z.y, z.w, hdrH, 28, 30, 36);
+      drawText(data, W, H, z.x + 3, z.y + 2, 'STEP EDGE 0/255 + 64/192', s, 220, 226, 234, z.x + z.w - 2);
+      const ey = z.y + hdrH + 2;
+      const eh = Math.max(8, z.h - hdrH - 2);
+      const topH = Math.floor((eh - 2) / 2);
+      const botH = eh - 2 - topH;
+      const midW = Math.floor(z.w / 2);
+      const rightW = z.w - midW;
+
+      // Full-swing 0 to 255 step edge
+      fillRect(data, W, H, z.x, ey, midW, topH, 0, 0, 0);
+      fillRect(data, W, H, z.x + midW, ey, rightW, topH, 255, 255, 255);
+
+      // Mid-tone 64 to 192 step edge
+      const by = ey + topH + 2;
+      fillRect(data, W, H, z.x, by, midW, botH, 64, 64, 64);
+      fillRect(data, W, H, z.x + midW, by, rightW, botH, 192, 192, 192);
+    }
+
+    // Zone 6: 4:4:4 vs 4:2:2 vs 4:2:0 chroma subsampling zone
+    {
+      const z = L.chroma;
+      fillRect(data, W, H, z.x, z.y, z.w, hdrH, 28, 30, 36);
+      drawText(data, W, H, z.x + 3, z.y + 2, 'CHROMA 4:4:4 RGB24 TEST', s, 220, 226, 234, z.x + z.w - 2);
+      const cy = z.y + hdrH + 2;
+      const ch = Math.max(8, z.h - hdrH - 2);
+      const gGap = 2;
+      const hw = Math.floor((z.w - gGap) / 2);
+      const rw = z.w - gGap - hw;
+      const hh = Math.floor((ch - gGap) / 2);
+      const bh = ch - gGap - hh;
+
+      // Top-left: 1px vertical red/blue stripes
+      fillRect(data, W, H, z.x, cy, hw, subHdrH, 12, 12, 16);
+      drawText(data, W, H, z.x + 2, cy + 1, '1PX V R/B', 1, 180, 190, 204, z.x + hw - 1);
+      fillChromaStripesV(data, W, H, z.x, cy + subHdrH, hw, Math.max(2, hh - subHdrH));
+
+      // Top-right: 1px horizontal red/blue stripes
+      const rx = z.x + hw + gGap;
+      fillRect(data, W, H, rx, cy, rw, subHdrH, 12, 12, 16);
+      drawText(data, W, H, rx + 2, cy + 1, '1PX H R/B', 1, 180, 190, 204, rx + rw - 1);
+      fillChromaStripesH(data, W, H, rx, cy + subHdrH, rw, Math.max(2, hh - subHdrH));
+
+      // Bottom-left: crisp 1px red-on-blue bitmap text
+      const by = cy + hh + gGap;
+      fillRect(data, W, H, z.x, by, hw, bh, 0, 0, 255);
+      const rbLines = [
+        '4:4:4 1PX RED/BLU',
+        'RGB24 CHROMA TEST',
+        '0123456789 ABCDEF',
+        '1PX SHARP STROKES'
+      ];
+      let ty = by + 2;
+      for (let li = 0; li < rbLines.length && ty + 7 <= by + bh - 1; li++) {
+        drawText(data, W, H, z.x + 2, ty, rbLines[li], 1, 255, 0, 0, z.x + hw - 2);
+        ty += 9;
+      }
+
+      // Bottom-right: crisp 1px cyan-on-red bitmap text
+      fillRect(data, W, H, rx, by, rw, bh, 255, 0, 0);
+      const crLines = [
+        '4:4:4 1PX CYN/RED',
+        'NO 4:2:2 / 4:2:0!',
+        '0123456789 ABCDEF',
+        '1PX SHARP STROKES'
+      ];
+      ty = by + 2;
+      for (let li = 0; li < crLines.length && ty + 7 <= by + bh - 1; li++) {
+        drawText(data, W, H, rx + 2, ty, crLines[li], 1, 0, 255, 255, rx + rw - 2);
+        ty += 9;
+      }
+    }
+
+    // Zone 3: Full vs limited quantization range steps + smooth 0..255 ramp
+    {
+      const z = L.quant;
+      fillRect(data, W, H, z.x, z.y, z.w, hdrH, 28, 30, 36);
+      drawText(data, W, H, z.x + 3, z.y + 2, 'QUANTIZATION FULL VS LIMITED (16/235) + 0..255 RAMP', s, 220, 226, 234, z.x + z.w - 2);
+
+      const contentY = z.y + hdrH + 2;
+      const contentH = Math.max(12, z.h - hdrH - 2);
+      const n = QUANT_LEVELS.length;
+      const lblScale = (z.w / n) >= 40 ? Math.min(s, 2) : 1;
+      const lblH = 7 * lblScale + 3;
+      const rampH = Math.max(6, Math.floor((contentH - lblH - 3) * 0.36));
+      const patchH = Math.max(6, contentH - lblH - 3 - rampH);
+      const patchY = contentY + lblH;
+      for (let i = 0; i < n; i++) {
+        const px0 = z.x + Math.floor((i * z.w) / n);
+        const px1 = z.x + Math.floor(((i + 1) * z.w) / n);
+        const pw = px1 - px0;
+        const lv = QUANT_LEVELS[i];
+        const isLimit = lv === 16 || lv === 235;
+        fillRect(data, W, H, px0, contentY, pw, lblH, 12, 12, 16);
+        drawCenteredText(
+          data, W, H, px0, contentY + 1, pw, String(lv), lblScale,
+          isLimit ? 255 : 196, isLimit ? 200 : 204, isLimit ? 0 : 214
+        );
+        fillRect(data, W, H, px0, patchY, pw, patchH, lv, lv, lv);
+      }
+
+      // Smooth 0..255 horizontal ramp
+      const rampY = patchY + patchH + 3;
+      const rx0 = z.x;
+      const rw = z.w;
+      for (let y = rampY; y < rampY + rampH; y++) {
+        let idx = (y * W + rx0) * 4;
+        for (let x = 0; x < rw; x++) {
+          const v = Math.min(255, Math.floor((x * 256) / rw));
+          data[idx] = v;
+          data[idx + 1] = v;
+          data[idx + 2] = v;
+          data[idx + 3] = 255;
+          idx += 4;
+        }
+      }
+      // Subtle 16 and 235 reference ticks in the 3px divider above the ramp
+      const tick16 = rx0 + Math.floor((16 * rw) / 256);
+      const tick235 = rx0 + Math.floor((235 * rw) / 256);
+      fillRect(data, W, H, tick16, patchY + patchH, 2, 3, 255, 200, 0);
+      fillRect(data, W, H, tick235, patchY + patchH, 2, 3, 255, 200, 0);
+    }
+
+    // Zone 4: Color matrix verification patches
+    {
+      const z = L.matrix;
+      fillRect(data, W, H, z.x, z.y, z.w, hdrH, 28, 30, 36);
+      drawText(data, W, H, z.x + 3, z.y + 2, 'COLOR MATRIX PATCHES (BT.601 / BT.709 / BT.2020 CHECK)', s, 220, 226, 234, z.x + z.w - 2);
+
+      const contentY = z.y + hdrH + 2;
+      const contentH = Math.max(10, z.h - hdrH - 2);
+      const lblScale = (z.w / COLOR_PATCHES.length) >= 110 ? Math.min(s, 2) : 1;
+      const lblH = 7 * lblScale + 3;
+      const patchY = contentY + lblH;
+      const patchH = Math.max(4, contentH - lblH);
+      const n = COLOR_PATCHES.length;
+      for (let i = 0; i < n; i++) {
+        const p = COLOR_PATCHES[i];
+        const px0 = z.x + Math.floor((i * z.w) / n);
+        const px1 = z.x + Math.floor(((i + 1) * z.w) / n);
+        const pw = px1 - px0;
+        const fullLabel = p.name + ' ' + p.rgb;
+        const label = measureTextWidth(fullLabel, lblScale) <= pw - 4 ? fullLabel : p.name;
+        fillRect(data, W, H, px0, contentY, pw, lblH, 12, 12, 16);
+        drawCenteredText(data, W, H, px0, contentY + 1, pw, label, lblScale, 204, 210, 220);
+        fillRect(data, W, H, px0, patchY, pw, patchH, p.r, p.g, p.b);
+      }
+    }
+
+    // Zone 8: Deterministic bit-exact hsdaoh 24-bit PRNG strip
+    {
+      const hRect = L.prngHdr;
+      const dRect = L.prngData;
+      fillRect(data, W, H, hRect.x, hRect.y, hRect.w, hRect.h, 28, 30, 36);
+      const prngLabel = 'HSDAOH PRNG XORSHIFT32 SEED=0X21315344 ROI=[0.02..0.98, 0.67..0.78] PX='
+        + dRect.x + ',' + dRect.y + ' ' + dRect.w + 'X' + dRect.h;
+      const pScale = hRect.h >= 18 ? Math.min(s, 2) : 1;
+      const py = hRect.y + Math.max(1, Math.floor((hRect.h - 7 * pScale) / 2));
+      drawText(data, W, H, hRect.x + 3, py, prngLabel, pScale, 220, 226, 234, hRect.x + hRect.w - 2);
+      fillPrngRect(data, W, H, dRect.x, dRect.y, dRect.w, dRect.h, PRNG_SEED);
+    }
+
+    // Zone 1: 4-edge 1px white border + 1px inner black guard frame
+    drawEdgeFrames(data, W, H);
+
+    state.motionRect = L.motion;
+    state.uiScale = s;
+    state.motionImg = ctx.createImageData(L.motion.w, L.motion.h);
+  }
+
+  function renderMotionStrip() {
+    if (state.mode !== 'diagnostic' || !state.motionRect || !state.motionImg) {
+      return;
+    }
+    const mr = state.motionRect;
+    const mw = mr.w;
+    const mh = mr.h;
+    const data = state.motionImg.data;
+    const s = state.uiScale;
+
+    fillRect(data, mw, mh, 0, 0, mw, mh, 20, 20, 24);
+
+    // Top live telemetry header
+    const hdrH = Math.max(9, 7 * s + 4);
+    fillRect(data, mw, mh, 0, 0, mw, hdrH, 28, 30, 36);
+    const f16 = state.frameCount & 0xFFFF;
+    const fDec = String(state.frameCount).padStart(6, '0');
+    const fHex = f16.toString(16).toUpperCase().padStart(4, '0');
+    const fpsStr = state.fps > 0 ? state.fps.toFixed(1) : '--.-';
+    const runStr = state.paused ? 'PAUSED' : 'LIVE';
+    const dprBad = Math.abs(state.dpr - 1) > 0.001;
+    const avStr = state.audioEnabled ? '1KHZ' : 'OFF';
+    const leftText = 'FRAME:' + fDec + ' 0X' + fHex + '  FPS:' + fpsStr + '  ' + runStr + '  AV:' + avStr;
+    const rightText = state.w + 'X' + state.h + ' DPR=' + state.dpr.toFixed(2) + (dprBad ? ' ZOOM!=100%' : '');
+
+    drawText(data, mw, mh, 3, 2, leftText, s, 230, 236, 244, mw - 4);
+    const rtw = measureTextWidth(rightText, s);
+    if (mw - rtw - 4 > measureTextWidth(leftText, s) + 12) {
+      drawText(
+        data, mw, mh, mw - rtw - 3, 2, rightText, s,
+        dprBad ? 255 : 160, dprBad ? 210 : 220, dprBad ? 0 : 180, mw - 2
+      );
+    }
+
+    const bodyY = hdrH + 2;
+    const bodyH = Math.max(12, mh - bodyY);
+    const gap = Math.max(4, Math.round(mw * 0.01));
+    const barcodeW = Math.floor((mw - 2 * gap) * 0.40);
+    const sweepW = Math.floor((mw - 2 * gap) * 0.45);
+    const flashW = mw - 2 * gap - barcodeW - sweepW;
+
+    const subLblH = 7 + 3;
+    const subY = bodyY + subLblH;
+    const subH = Math.max(6, bodyH - subLblH);
+
+    // Sub-zone 7A: 16-bit binary frame-number barcode (MSB bit 15 on left, LSB bit 0 on right)
+    {
+      fillRect(data, mw, mh, 0, bodyY, barcodeW, subLblH, 12, 12, 16);
+      const bTitle = '16-BIT FRAME BARCODE (MSB 15..0 LSB)';
+      drawText(data, mw, mh, 2, bodyY + 1, bTitle, 1, 180, 196, 214, barcodeW - 2);
+
+      // 2px teal locator frame around pure black/white cells
+      strokeRect(data, mw, mh, 0, subY, barcodeW, subH, 2, 0, 140, 140);
+      const ix = 2;
+      const iy = subY + 2;
+      const iw = Math.max(16, barcodeW - 4);
+      const ih = Math.max(4, subH - 4);
+      const bitIdxH = ih >= 16 ? 9 : 0;
+      const cellY = iy + bitIdxH;
+      const cellH = ih - bitIdxH;
+
+      for (let bit = 15; bit >= 0; bit--) {
+        const col = 15 - bit;
+        const cx0 = ix + Math.floor((col * iw) / 16);
+        const cx1 = ix + Math.floor(((col + 1) * iw) / 16);
+        const cw = cx1 - cx0;
+        const isOne = ((f16 >>> bit) & 1) !== 0;
+        if (bitIdxH > 0) {
+          fillRect(data, mw, mh, cx0, iy, cw, bitIdxH, 16, 16, 20);
+          const hexBit = bit.toString(16).toUpperCase();
+          drawCenteredText(data, mw, mh, cx0, iy + 1, cw, hexBit, 1, 140, 152, 168);
+        }
+        const v = isOne ? 255 : 0;
+        fillRect(data, mw, mh, cx0, cellY, cw, cellH, v, v, v);
+      }
+    }
+
+    // Sub-zone 7B: High-contrast vertical moving sweep bar (tear, drop, dup detector)
+    {
+      const sx = barcodeW + gap;
+      fillRect(data, mw, mh, sx, bodyY, sweepW, subLblH, 12, 12, 16);
+      drawText(data, mw, mh, sx + 2, bodyY + 1, 'TEAR/DROP SWEEP BAR (60-STEP) + 16-FRAME CADENCE', 1, 180, 196, 214, sx + sweepW - 2);
+
+      const cadH = Math.max(4, Math.floor(subH * 0.18));
+      const trackH = Math.max(6, subH - cadH - 2);
+
+      // Pure black sweep field
+      fillRect(data, mw, mh, sx, subY, sweepW, trackH, 0, 0, 0);
+
+      // Distance ruler ticks at every 10th step along top and bottom 3px
+      for (let t = 0; t <= 60; t += 10) {
+        const tx = sx + Math.min(sweepW - 1, Math.floor((t * (sweepW - 1)) / 60));
+        fillRect(data, mw, mh, tx, subY, 1, 3, 90, 96, 108);
+        fillRect(data, mw, mh, tx, subY + trackH - 3, 1, 3, 90, 96, 108);
+      }
+
+      // Crisp full-height white vertical bar advancing every frame
+      const barW = Math.max(4, Math.round(sweepW / 60));
+      const travel = Math.max(1, sweepW - barW);
+      const step = state.frameCount % 60;
+      const barX = sx + Math.round((step * travel) / 59);
+      fillRect(data, mw, mh, barX, subY, barW, trackH, 255, 255, 255);
+
+      // 16-slot frame cadence strip underneath
+      const cadY = subY + trackH + 2;
+      const activeSlot = state.frameCount & 15;
+      for (let i = 0; i < 16; i++) {
+        const cx0 = sx + Math.floor((i * sweepW) / 16);
+        const cx1 = sx + Math.floor(((i + 1) * sweepW) / 16);
+        const cw = Math.max(1, cx1 - cx0 - 1);
+        const v = i === activeSlot ? 255 : 32;
+        fillRect(data, mw, mh, cx0, cadY, cw, cadH, v, v, v);
+      }
+    }
+
+    // Sub-zone 7C: 1-frame A/V sync flash box (white on frameCount % 60 == 0)
+    {
+      const fx = barcodeW + gap + sweepW + gap;
+      const mod60 = state.frameCount % 60;
+      const isFlash = mod60 === 0;
+      fillRect(data, mw, mh, fx, bodyY, flashW, subLblH, 12, 12, 16);
+      const fLbl = 'SYNC ' + String(mod60).padStart(2, '0') + '/60';
+      drawText(
+        data, mw, mh, fx + 2, bodyY + 1, fLbl, 1,
+        isFlash ? 255 : 180, isFlash ? 255 : 196, isFlash ? 255 : 214, fx + flashW - 2
+      );
+      strokeRect(data, mw, mh, fx, subY, flashW, subH, 2, 100, 108, 120);
+      const v = isFlash ? 255 : 0;
+      fillRect(data, mw, mh, fx + 2, subY + 2, Math.max(2, flashW - 4), Math.max(2, subH - 4), v, v, v);
+    }
+
+    ctx.putImageData(state.motionImg, mr.x, mr.y);
+  }
+
+  function renderFullMode() {
+    const W = state.w;
+    const H = state.h;
+    if (W <= 0 || H <= 0) {
+      return;
+    }
+
+    state.motionRect = null;
+    state.motionImg = null;
+
+    const img = ctx.createImageData(W, H);
+    const data = img.data;
+
+    if (state.mode === 'diagnostic') {
+      renderDiagnosticStatic(img, W, H);
+      ctx.putImageData(img, 0, 0);
+      renderMotionStrip();
+      return;
+    }
+
+    if (state.mode === 'nyquist-quad') {
+      const hw = W >> 1;
+      const hh = H >> 1;
+      fillNyquistH(data, W, H, 0, 0, hw, hh);
+      fillNyquistV(data, W, H, hw, 0, W - hw, hh);
+      fillNyquistChecker(data, W, H, 0, hh, hw, H - hh);
+      fillNyquist2pxRef(data, W, H, hw, hh, W - hw, H - hh);
+      drawEdgeFrames(data, W, H);
+    } else if (state.mode === 'nyquist-chk') {
+      fillNyquistChecker(data, W, H, 0, 0, W, H);
+    } else if (state.mode === 'nyquist-v') {
+      fillNyquistV(data, W, H, 0, 0, W, H);
+    } else if (state.mode === 'nyquist-h') {
+      fillNyquistH(data, W, H, 0, 0, W, H);
+    } else if (state.mode === 'prng') {
+      fillPrngRect(data, W, H, 0, 0, W, H, PRNG_SEED);
+    } else if (state.mode === 'solid-r') {
+      fillRect(data, W, H, 0, 0, W, H, 255, 0, 0);
+    } else if (state.mode === 'solid-g') {
+      fillRect(data, W, H, 0, 0, W, H, 0, 255, 0);
+    } else if (state.mode === 'solid-b') {
+      fillRect(data, W, H, 0, 0, W, H, 0, 0, 255);
+    } else if (state.mode === 'solid-k') {
+      fillRect(data, W, H, 0, 0, W, H, 0, 0, 0);
+    } else if (state.mode === 'solid-w') {
+      fillRect(data, W, H, 0, 0, W, H, 255, 255, 255);
+    }
+
+    ctx.putImageData(img, 0, 0);
+  }
+
+  // Optional 1 kHz 1-frame sync beep on frame N % 60 == 0
+  function triggerSyncBeep() {
+    if (!state.audioEnabled || !state.audioCtx) {
+      return;
+    }
+    const ac = state.audioCtx;
+    if (ac.state !== 'running') {
+      return;
+    }
+    const now = ac.currentTime;
+    const dur = 1 / 60;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1000, now);
+    gain.gain.setValueAtTime(0.25, now);
+    gain.gain.setValueAtTime(0.25, now + Math.max(0.002, dur - 0.001));
+    gain.gain.linearRampToValueAtTime(0.0, now + dur);
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.002);
+  }
+
+  function toggleAudio() {
+    state.audioEnabled = !state.audioEnabled;
+    if (state.audioEnabled) {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtor) {
+        if (!state.audioCtx) {
+          state.audioCtx = new AudioCtor();
+        }
+        if (state.audioCtx.state === 'suspended') {
+          state.audioCtx.resume();
+        }
+      } else {
+        state.audioEnabled = false;
+      }
+    }
+    btnAudio.textContent = state.audioEnabled ? 'Audio: 1kHz [A]' : 'Audio: Off [A]';
+    btnAudio.classList.toggle('active', state.audioEnabled);
+    renderMotionStrip();
+  }
+
+  function togglePause() {
+    state.paused = !state.paused;
+    btnPause.textContent = state.paused ? 'Resume [Space]' : 'Pause [Space]';
+    btnPause.classList.toggle('active', state.paused);
+    renderMotionStrip();
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      const el = document.documentElement;
+      if (el.requestFullscreen) {
+        el.requestFullscreen().catch(function () {});
+      }
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen().catch(function () {});
+    }
+  }
+
+  function setHudVisible(visible) {
+    hudEl.classList.toggle('hidden', !visible);
+    document.body.classList.toggle('cursor-hidden', !visible);
+  }
+
+  function scheduleHudAutoHide() {
+    if (state.hudTimer) {
+      clearTimeout(state.hudTimer);
+      state.hudTimer = null;
+    }
+    if (state.hudForceHidden || state.hudHovered) {
+      return;
+    }
+    state.hudTimer = setTimeout(function () {
+      if (!state.hudHovered && document.activeElement !== modeSelect) {
+        setHudVisible(false);
+      }
+    }, 3500);
+  }
+
+  function revealHudTemporarily() {
+    if (state.hudForceHidden) {
+      return;
+    }
+    setHudVisible(true);
+    scheduleHudAutoHide();
+  }
+
+  function toggleHudManual() {
+    const isHidden = hudEl.classList.contains('hidden');
+    if (isHidden) {
+      state.hudForceHidden = false;
+      setHudVisible(true);
+      scheduleHudAutoHide();
+    } else {
+      state.hudForceHidden = true;
+      if (state.hudTimer) {
+        clearTimeout(state.hudTimer);
+        state.hudTimer = null;
+      }
+      setHudVisible(false);
+    }
+  }
+
+  function setMode(mode) {
+    state.mode = mode;
+    modeSelect.value = mode;
+    renderFullMode();
+  }
+
+  function updateCanvasSize() {
+    const dpr = window.devicePixelRatio || 1;
+    const W = Math.max(320, Math.round(window.innerWidth * dpr));
+    const H = Math.max(180, Math.round(window.innerHeight * dpr));
+
+    state.dpr = dpr;
+    state.w = W;
+    state.h = H;
+
+    canvas.width = W;
+    canvas.height = H;
+    canvas.style.width = (W / dpr) + 'px';
+    canvas.style.height = (H / dpr) + 'px';
+
+    resInfo.textContent = W + 'x' + H + ' DPR ' + dpr.toFixed(2);
+    const dprBad = Math.abs(dpr - 1) > 0.001;
+    dprWarn.classList.toggle('hidden', !dprBad);
+    if (dprBad) {
+      dprWarn.textContent = 'DPR ' + dpr.toFixed(2) + ' != 1.00 (SET ZOOM 100%)';
+    }
+
+    renderFullMode();
+  }
+
+  function onAnimationFrame(ts) {
+    if (!state.fpsLastTs) {
+      state.fpsLastTs = ts;
+    }
+    state.fpsFrames += 1;
+    const dt = ts - state.fpsLastTs;
+    if (dt >= 500) {
+      state.fps = (state.fpsFrames * 1000) / dt;
+      state.fpsFrames = 0;
+      state.fpsLastTs = ts;
+    }
+
+    if (!state.paused) {
+      if (state.frameCount % 60 === 0) {
+        triggerSyncBeep();
+      }
+      if (state.mode === 'diagnostic') {
+        renderMotionStrip();
+      }
+      state.frameCount = (state.frameCount + 1) >>> 0;
+    }
+
+    window.requestAnimationFrame(onAnimationFrame);
+  }
+
+  // Controls and hotkeys
+  modeSelect.addEventListener('change', function () {
+    setMode(modeSelect.value);
+    modeSelect.blur();
+    scheduleHudAutoHide();
+  });
+  btnPause.addEventListener('click', function () {
+    togglePause();
+    btnPause.blur();
+  });
+  btnAudio.addEventListener('click', function () {
+    toggleAudio();
+    btnAudio.blur();
+  });
+  btnFullscreen.addEventListener('click', function () {
+    toggleFullscreen();
+    btnFullscreen.blur();
+  });
+  btnHide.addEventListener('click', function () {
+    toggleHudManual();
+    btnHide.blur();
+  });
+
+  hudEl.addEventListener('mouseenter', function () {
+    state.hudHovered = true;
+    if (state.hudTimer) {
+      clearTimeout(state.hudTimer);
+      state.hudTimer = null;
+    }
+  });
+  hudEl.addEventListener('mouseleave', function () {
+    state.hudHovered = false;
+    scheduleHudAutoHide();
+  });
+
+  window.addEventListener('mousemove', revealHudTemporarily, { passive: true });
+  window.addEventListener('resize', updateCanvasSize);
+  document.addEventListener('fullscreenchange', function () {
+    btnFullscreen.textContent = document.fullscreenElement ? 'Exit Full [F]' : 'Fullscreen [F]';
+    updateCanvasSize();
+  });
+
+  const KEY_MODES = {
+    '1': 'diagnostic',
+    '2': 'nyquist-quad',
+    '3': 'nyquist-chk',
+    '4': 'nyquist-v',
+    '5': 'nyquist-h',
+    '6': 'prng',
+    '7': 'solid-r',
+    '8': 'solid-g',
+    '9': 'solid-b',
+    '0': 'solid-k',
+    'w': 'solid-w'
+  };
+
+  window.addEventListener('keydown', function (ev) {
+    if (ev.ctrlKey || ev.altKey || ev.metaKey) {
+      return;
+    }
+    const key = ev.key.toLowerCase();
+    if (key === 'h') {
+      ev.preventDefault();
+      toggleHudManual();
+    } else if (key === 'f') {
+      ev.preventDefault();
+      toggleFullscreen();
+    } else if (key === ' ' || ev.code === 'Space') {
+      ev.preventDefault();
+      togglePause();
+    } else if (key === 'a') {
+      ev.preventDefault();
+      toggleAudio();
+    } else if (key === '.' && state.paused) {
+      ev.preventDefault();
+      state.frameCount = (state.frameCount + 1) >>> 0;
+      renderMotionStrip();
+    } else if (Object.prototype.hasOwnProperty.call(KEY_MODES, key)) {
+      ev.preventDefault();
+      setMode(KEY_MODES[key]);
+    }
+  });
+
+  // Initial render and animation loop start
+  updateCanvasSize();
+  scheduleHudAutoHide();
+  window.requestAnimationFrame(onAnimationFrame);
+})();
+</script>
+</body>
+</html>
