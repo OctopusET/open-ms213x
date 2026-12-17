@@ -1,11 +1,11 @@
 # libre213x Firmware
 
-Open-source 8051 firmware for MacroSilicon MS2130, MS2131, MS2130S, and MS2131S HDMI capture chips.
+8051 C firmware for MacroSilicon MS2130, MS2131, MS2130S, and MS2131S HDMI capture chips.
 
 ## Build
 
 Requires `sdcc` (>= 4.6.0 with `lib/huge`), `meson` (>= 1.1), `ninja`, and `python3`.
-Run commands from the repository root:
+Run from the repository root:
 
 ```sh
 meson setup build -Dhost=disabled && meson compile -C build && meson test -C build
@@ -18,15 +18,15 @@ meson setup build-custom -Dhost=disabled -Dchip=ms2131s -Dxu=true -Dsplash=splas
 meson compile -C build-custom && meson test -C build-custom
 ```
 
-## Outputs
+## Targets
 
-Default builds produce 6 images in `build/artifacts/`:
+Built into `build/artifacts/`:
 
-- `ms2130.bin`: MS2130 (`345f:2130`, V2 flat)
-- `ms2131.bin`: MS2131 (`345f:2131`, V2 flat, HDMI loop-out, SPDIF, CJC8988 codec)
-- `ms2130s.bin`: MS2130S (`345f:2132`, V3b banked, OSD splash)
-- `ms2131s.bin`: MS2131S (`345f:2133`, V3b banked, OSD splash, HDMI loop-out, CJC8988 codec, UAC OUT)
-- `ms2131s-6ch.bin`: MS2131S (`345f:2133`, V3b banked, OSD splash, 5.1 surround capture, 6ch EDID, HDMI loop-out, CJC8988 codec)
-- `ms2131s-hud.bin`: MS2131S (`345f:2133`, V3a banked, no-signal diagnostic HUD, HDMI loop-out, CJC8988 codec, UAC OUT)
-
-See [../README.md](../README.md) for flashing and [../docs/](../docs/) for hardware and register documentation.
+| Image | Chip | USB ID | Layout | Notes |
+|---|---|---|---|---|
+| `ms2130.bin` | MS2130 | 345f:2130 | V2 flat | YUY2/MJPEG up to 1440p30 |
+| `ms2131.bin` | MS2131 | 345f:2131 | V2 flat | MS2130 + HDMI loop-out, SPDIF, CJC8988 |
+| `ms2130s.bin` | MS2130S | 345f:2132 | V3b banked | YUY2/MJPEG/NV12/RGB24, OSD splash |
+| `ms2131s.bin` | MS2131S | 345f:2133 | V3b banked | MS2130S + HDMI loop-out, CJC8988, UAC OUT |
+| `ms2131s-6ch.bin` | MS2131S | 345f:2133 | V3b banked | 5.1 surround capture, 6ch EDID, loop-out, CJC8988 |
+| `ms2131s-hud.bin` | MS2131S | 345f:2133 | V3a banked | No-signal diagnostic HUD, loop-out, CJC8988, UAC OUT |
