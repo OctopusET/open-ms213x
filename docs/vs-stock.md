@@ -1,6 +1,6 @@
 # Stock Firmware Issues and Root Causes
 
-This document catalogs known hardware and firmware issues in MacroSilicon MS2130, MS2131, MS2130S, and MS2131S stock firmware, explains their root causes, and summarizes how `libre213x` fixes them.
+This document catalogs known hardware and firmware issues in MacroSilicon MS2130, MS2131, MS2130S, and MS2131S stock firmware, explains their root causes, and summarizes how `libre213x` fixes them (initial catalog in `v0.6.5` `389ed61`, `5f7351c`, `e47b1ae`).
 
 ## Quick Summary
 
@@ -49,8 +49,8 @@ Three stock pipeline choices degrade RGB24 and YUV capture quality:
 
 `libre213x` bypasses unnecessary color processing and disables default peaking:
 
-- **Zero-framebuffer RGB24 bypass**: On 1:1 progressive RGB inputs with neutral UVC Processing Unit controls (brightness/contrast/hue/saturation = 50), `libre213x` routes HDMI RX directly to UVC without SDRAM (`PATH_MODE = 0x20`, `0xF136 = 0x0C`, CSC/VEHC/sharpness disabled). This delivers bit-exact `1080p60` and `2560x1440p30` RGB24 (`dE76 = 0.00`, `0.0%` overshoot, `100.0%` 1px modulation).
-- **Neutral YUY2 / NV12 / MJPEG**: Sharpness is off by default (`0.0%` overshoot) and VEHC defaults are neutral (`dE76 = 0.34` on YUY2, limited only by 4:2:2 subsampling).
+- **Zero-framebuffer RGB24 bypass**: On 1:1 progressive RGB inputs with neutral UVC Processing Unit controls (brightness/contrast/hue/saturation = 50), `libre213x` routes HDMI RX directly to UVC without SDRAM (`PATH_MODE = 0x20`, `0xF136 = 0x0C`, CSC/VEHC/sharpness disabled). This delivers bit-exact `1080p60` and `2560x1440p30` RGB24 (`v0.6.5` `f8d7539`, `dE76 = 0.00`, `0.0%` overshoot, `100.0%` 1px modulation, verified with `tools/iq_verify.py` in `5e6edfb`).
+- **Neutral YUY2 / NV12 / MJPEG**: Sharpness is off by default (`v0.1.0` `154ea93`, `0.0%` overshoot) and VEHC defaults are neutral (`dE76 = 0.34` on YUY2, limited only by 4:2:2 subsampling).
 
 See [video-pipeline.md](video-pipeline.md) for full register and path details.
 
@@ -62,14 +62,14 @@ Stock builds vary color-matrix behavior across hardware batches and mishandle AV
 |---|---|---|
 | **Batch-to-batch YUV matrix drift** | Production batches of MS2130/MS2131 silently changed YUV matrix coefficients (for example, FCC/BT.601 vs BT.709), quantization range, and contrast curves under the same USB VID/PID (`345f:2130` / `345f:2131`). Breaks external calibration LUTs (such as HyperHDR) and causes inconsistent brightness, clipped highlights, or elevated black levels | Single documented color pipeline across all four chips (MS2130, MS2131, MS2130S, MS2131S) with working UVC brightness, contrast, hue, and saturation controls |
 | **DVI / BIOS stale color space** | Older stock V2 firmware reads stale YCbCr/RGB `Y` bits from the HDMI receiver (`0xE3A4[6:5]`) on AVI-less DVI signals instead of forcing RGB. If the prior source used YCbCr, DVI RGB is decoded as YCbCr (greenish capture, reddish/pink loop-out) | Forces RGB whenever the HDMI receiver is in DVI mode |
-| **Ignored AVI quantization (`Q` / `YQ`)** | Stock V2 capture ignores HDMI AVI InfoFrame quantization bits, producing washed-out or crushed levels on limited-range RGB sources (consoles, set-top boxes) with no override | Applies AVI RGB quantization range with a configurable `rgb_limit` override (`auto`, `full`, `limited`) |
+| **Ignored AVI quantization (`Q` / `YQ`)** | Stock V2 capture ignores HDMI AVI InfoFrame quantization bits, producing washed-out or crushed levels on limited-range RGB sources (consoles, set-top boxes) with no override | Applies AVI RGB quantization range with a configurable `rgb_limit` override (`auto`, `off`, `on`) on both V2 (`v0.6.0` `7c660e2`) and V3 (`6f014d2`, `55a214b`) |
 
 ## 3. Fake 1440p30 Upscaling on V2 (MS2130 / MS2131)
 
 V2 chips have 8 MiB of external SDRAM, which cannot hold two uncompressed `2560x1440` YUY2 frames (`7.03 MiB` each).
 
 - **Stock behavior**: V2 builds that advertise `2560x1440@30` downscale internally to 1080p and upscale back up, blurring 1-pixel detail to grey.
-- **`libre213x` fix**: Captures native 1:1 `2560x1440@30` YUY2 and MJPEG on V2 by switching to a single merged SDRAM frame buffer and running a USB-SOFFN (`7.8125 us`) software genlock loop (`video_genlock_poll()`) to keep output readout synchronized to HDMI input VSYNC.
+- **`libre213x` fix**: Captures native 1:1 `2560x1440@30` YUY2 (`v0.5.0` `264e286`) and MJPEG (`v0.5.2` `3caf18c`) on V2 by switching to a single merged SDRAM frame buffer and running a USB-SOFFN (`7.8125 us`) software genlock loop (`video_genlock_poll()`, `v0.5.3` `b2ab806`, opt-in `low_latency=genlock` on V2 and V3 in `6f014d2`) to keep output readout synchronized to HDMI input VSYNC.
 
 ## 4. SD / BIOS Input Black Screens, Aspect Stretching, and Forced Deinterlacing
 
@@ -77,9 +77,9 @@ Legacy resolutions, non-16:9 sources, and interlaced signals suffer from mode-sw
 
 | Issue | Stock Firmware Behavior | `libre213x` Fix |
 |---|---|---|
-| **SD and BIOS modes** (`240p`, `480p`, `576p`, `720x400@70`) | Several stock MS2130/MS2131 builds show a black screen on SD inputs (leaving video mute bit `0xF6E9[0]` set after a mode change or failing to reconfigure the scaler) and omit `720x400@70` VGA text timing from the fallback EDID for KVM/BIOS use | Includes `720x400@70` and `1440p30` in the fallback EDID and unmutes/rescales cleanly on every mode change |
-| **Aspect stretching** | Stretches non-16:9 sources unconditionally | Adds hardware aspect-ratio preservation (`aspect_mode`) on V2 |
-| **Forced deinterlacing** | No way to disable hardware deinterlacing for retro or broadcast interlaced inputs | Exposes a live/persistent `deinterlace` (`auto`/`bypass`) toggle on all targets |
+| **SD and BIOS modes** (`240p`, `480p`, `576p`, `720x400@70`) | Several stock MS2130/MS2131 builds show a black screen on SD inputs (leaving video mute bit `0xF6E9[0]` set after a mode change or failing to reconfigure the scaler) and omit `720x400@70` VGA text timing from the fallback EDID for KVM/BIOS use | Includes `720x400@70` and `1440p30` in the fallback EDID (`v0.6.2` `854a006`) and unmutes/rescales cleanly on every mode change (`fe0ff1c`) |
+| **Aspect stretching** | Stretches non-16:9 sources unconditionally | Adds hardware aspect-ratio preservation (`aspect_mode`) on V2 (`v0.3.0` `fdc1c7d`, UVC PU control `v0.5.3` `fcad0ac`) |
+| **Forced deinterlacing** | No way to disable hardware deinterlacing for retro or broadcast interlaced inputs | Exposes a live/persistent `deinterlace` (`auto`/`bypass`) toggle on all targets (`v0.3.0` `7385b37`) |
 
 ## 5. USB / UVC Descriptor Bugs (Windows 11 Code 10 and Impossible Modes)
 
@@ -87,9 +87,9 @@ Stock USB descriptors and stream state machines cause enumeration failures, unus
 
 | Issue | Stock Firmware Behavior | `libre213x` Fix |
 |---|---|---|
-| **Windows 11 24H2/25H2 Code 10** | Older stock MS2130/MS2131 firmware fails to start under newer Windows UVC drivers (`Code 10` / `0xC01F0000`) | Spec-compliant UVC 1.0 and UAC 1.0 descriptors |
-| **Impossible USB 2.0 modes** | Some stock V2 builds advertise `3840x2160@18` YUY2 even on USB 2.0 High-Speed ports (actual throughput drops to ~2.7 fps) | Separate SuperSpeed and High-Speed descriptors advertising only achievable modes |
-| **S-series UVC commit HPD wedge** | Stock MS2131S blocks the main loop after `VS_COMMIT` waiting for the first bulk video URB, starving the EDID/HPD task and holding HDMI RX HPD low until a host consumes video frames | Non-blocking main loop keeps HDMI RX, EDID/HPD, and HID responsive regardless of host streaming state |
+| **Windows 11 24H2/25H2 Code 10** | Older stock MS2130/MS2131 firmware fails to start under newer Windows UVC drivers (`Code 10` / `0xC01F0000`) | Spec-compliant UVC 1.0 (`bcdUVC = 0x0100`, RGB24 `bMatrixCoefficients = 0x00` in `fe0ff1c`) and UAC 1.0 descriptors (`v0.5.0` `6bd3424`) |
+| **Impossible USB 2.0 modes** | Some stock V2 builds advertise `3840x2160@18` YUY2 even on USB 2.0 High-Speed ports (actual throughput drops to ~2.7 fps) | Separate SuperSpeed and High-Speed descriptors advertising only achievable modes (including `640x360` on V3 in `6699c36`) |
+| **S-series UVC commit HPD wedge** | Stock MS2131S blocks the main loop after `VS_COMMIT` waiting for the first bulk video URB, starving the EDID/HPD task and holding HDMI RX HPD low until a host consumes video frames | Non-blocking main loop keeps HDMI RX, EDID/HPD, and HID responsive regardless of host streaming state (`v0.6.1` `ea3406d`) |
 
 On SuperSpeed S-series hardware, `libre213x` exposes high-rate capture modes across all four pixel formats:
 
@@ -106,8 +106,9 @@ When a TV or monitor is attached to HDMI loop-out on stock MS2131/MS2131S boards
 
 - **Targeted 340 MHz HDMI 1.4b filter**: Reads the downstream sink EDID via DDC and strips only what exceeds 340 MHz TMDS (clamping `Max_TMDS_Clock`, dropping HF-VSDB and unsupported VRR/FreeSync VSDBs, remapping `4K50`/`4K60` to `4:2:0`, and widening narrow `< 110 px` CTA DTD horizontal blanking for reliable RX lock).
 - **Preserved CTA-861 HDR and Deep Color**: Keeps extended data blocks verbatim, including Colorimetry (`0x05`, BT.2020), HDR Static Metadata (`0x06`, HDR10/HLG), HDR Dynamic Metadata (`0x07`), and HDMI 1.4b Deep Color bits.
-- **HDR10/HLG DRM InfoFrame forwarding**: Forwards validated DRM InfoFrames (`0x87`) to loop-out TX via its dedicated `0xFB0E[2]` packet slot.
-- **Live and offline overrides**: Both live RAM and offline flash EDID overrides are supported via `ms213xtool` and https://libre213x.org.
+- **HDR10/HLG DRM InfoFrame forwarding**: Forwards validated DRM InfoFrames (`0x87`) to loop-out TX via its dedicated `0xFB0E[2]` packet slot (`v0.6.5` `8cc117d`), with optional runtime stripping (`tx hdr strip`, `3de3c92`).
+- **Loop-out privacy, DVI/RGB force, and TX audio controls**: Solid-color loop-out blanking, built-in capture privacy patterns (`d07d19b`), GCP AVMUTE, DVI/RGB force, TX audio attenuation/mute/swap, and MS2131S TX audio replacement (`3de3c92`, `91b9ea9`, `cbdf704`).
+- **Live and offline overrides**: Both live RAM (`v0.3.0` `a74a3c5`) and offline flash EDID overrides are supported via `ms213xtool` and https://libre213x.org.
 
 See [edid-hdmi.md](edid-hdmi.md) for the exact filter rules.
 
@@ -117,9 +118,9 @@ Stock firmware hardcodes no-signal output, audio routing, and boot defaults with
 
 | Area | Stock Firmware Behavior | `libre213x` Fix |
 |---|---|---|
-| **No-signal output** | Forces color bars when HDMI input drops, breaking automated signal-loss detection wizards (such as HyperHDR on MS2130S) with no clean black or hold-frame option | Configurable no-signal modes (`colorbar`, `black`, `hold_stream`, custom flash OSD splash, or diagnostic HUD) |
-| **Audio routing and formats** | Stock MS2131S exposes fixed 2ch capture without live CJC8988 mixer control, UAC OUT playback, 48 kHz 24-bit stereo, or 5.1 surround capture | Live HDMI/mic/mix routing, UAC OUT playback on MS2131S, 4-alt capture (`96k/24b/2ch`, `48k/16b/2ch`, `48k/16b/6ch`, `48k/24b/2ch`), dedicated `ms2131s-6ch` 5.1 image, and SPDIF output control |
-| **Settings persistence** | Discards runtime changes on replug | Stores live settings in 2-sector ping-pong SPI flash NVS (`config save`) |
+| **No-signal output** | Forces color bars when HDMI input drops, breaking automated signal-loss detection wizards (such as HyperHDR on MS2130S) with no clean black or hold-frame option | Configurable no-signal modes (`colorbar`, `hold_stream`, custom flash OSD splash `v0.2.0` `036e274`, or diagnostic HUD `v0.5.0` `d06e362`) plus live capture/loop-out privacy blanking (`3de3c92`, `d07d19b`) |
+| **Audio routing and formats** | Stock MS2131S exposes fixed 2ch capture without live CJC8988 mixer control, UAC OUT playback, 48 kHz 24-bit stereo, or 5.1 surround capture | Live HDMI/mic/mix routing (`v0.5.0` `3719c3d`), UAC OUT playback on MS2131S, 4-alt capture (`96k/24b/2ch`, `48k/16b/2ch`, `48k/16b/6ch`, `48k/24b/2ch` `v0.6.5` `f8d7539`), dedicated `ms2131s-6ch` 5.1 image (`v0.4.1` `f401db5`), SPDIF output control (`v0.4.2` `2c9b3f8`), and non-PCM mute guard (`135b163`) |
+| **Settings persistence** | Discards runtime changes on replug | Stores live policy, mixer, and persistent TX/privacy defaults in 2-sector ping-pong SPI flash NVS (`config save`, `v0.5.4` `6ee272e`, `3de3c92`) |
 
 ## 8. Stock HID and Flashing Hazards
 
@@ -136,10 +137,10 @@ Stock firmware contains several protocol traps that can brick hardware, wipe fac
 
 1. Permanently bans chip-erase opcodes (`0xFE`/`0xFF`).
 2. Enforces silicon family and `MSCF` target ID matching before erasing (preventing cross-flashing between MS2131 and MS2131S boards with incompatible `P0.5`/`P0.6` GND straps).
-3. Verifies backups with two consecutive reads.
+3. Verifies backups with two consecutive reads (`v0.6.5` `e2713bb`).
 4. Erases only required 4 KiB sectors (`0xFB`), preserving per-unit V2 serials at `0x00FC40`.
-5. Writes sector 0 (`3C C3` header) last.
+5. Writes sector 0 (`3C C3` header) last (`v0.6.5` `e2713bb`).
 6. Performs full SHA-256 readback verification.
-7. Cold-reboots via Mask ROM without unplugging.
+7. Cold-reboots via Mask ROM without unplugging (`v0.5.0` `9f0d565`, `v0.5.2` `e63ad10`, `v0.6.4` `1e0984a`).
 
 See [usb-hid-flash.md](usb-hid-flash.md) for protocol and recovery details.

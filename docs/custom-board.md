@@ -41,13 +41,14 @@ Design system video/audio pipelines inside the hard silicon ceilings below rathe
 | USB 3.0 / 3.2 Gen 1 UVC | 5 Gbps PHY, ~3.0-3.3 Gbps effective UVC bulk ceiling | `1080p60` RGB24 (2.99 Gbps), `1440p50` YUY2 (2.95 Gbps), `1440p60` NV12 (2.65 Gbps), `1440p30` RGB24 (2.65 Gbps), `4K30` YUY2/NV12 | Uncompressed `1080p120` YUY2 (~3.98 Gbps), `4K30` RGB24 (~5.97 Gbps) - use NV12 or 8-slice MJPEG |
 | HDMI 1.4b TX loop-out | 340 MHz TMDS max ([edid-hdmi.md](edid-hdmi.md)) | `1080p60` 10/12-bit HDR10 (185.6/222.8 MHz), `4K30` 10-bit 4:2:2 HDR10 (297 MHz), `4K60` 8-bit 4:2:0 (297 MHz) | `4K60` 10-bit 4:4:4 HDR (~742.5 MHz TMDS) |
 
-Explicitly absent silicon features across the entire MS213x family:
+Explicitly absent silicon features across the entire MS213x family (full table in [hardware.md](hardware.md#hardware-absent-and-silicon-impossible-features)):
 
 - **No HDMI CEC**: No CEC MMIO block exists and HDMI pin 13 is NC on all packages. Use an external CEC MCU if CEC is required.
 - **No HDMI ARC or eARC**: Neither return channel is implemented in the HDMI RX or TX blocks.
-- **No native S/PDIF IN**: Only S/PDIF OUT (pin 73) exists. Ingest S/PDIF via an external receiver such as a TI DIR9001 into `I2SIN` (Section 3).
+- **No native S/PDIF IN**: Only S/PDIF OUT (pin 73) exists. Ingest S/PDIF via an external receiver such as a TI DIR9001 or SRC4392 into `I2SIN` (Section 3).
 - **No hardware audio delay line**: Lip-sync delay compensation cannot be performed inside the chip.
-- **No hardware H/V flip or rotation**: Image mirroring or rotation must happen upstream or on the host CPU/GPU.
+- **No hardware H/V flip, rotation, or loop-out alpha OSD**: Image mirroring/rotation and alpha overlays must happen upstream or on the host CPU/GPU (HDMI TX supports solid-color blanking only via `0xFB10..0xFB13`).
+- **No MJPEG 4:4:4 DCT or CJC8988 notch filter**: `0xFE12` alters SOF0 headers only (hardware DCT stays 4:2:2), and CJC8988 has no notch filter.
 
 ## 2. LQFP-100 Pinout Highlights and MS2131 to MS2131S Drop-In Hazards
 
@@ -110,7 +111,7 @@ Key `MS2131S` (LQFP-100) pins for custom board audio, status, and flash/codec in
 |---|---|---|---|
 | USB UAC IN (`EP5`) | `MUX4` (`0xD28E[1:0]`), `MIX1`/`MIX2` (`0xD284`/`0xD286`) | Additive mixing of HDMI RX + external I2S/analog in 2ch mode, or direct HDMI RX (`MUX4 = 2`) for 6ch 5.1 | `MIX2` is stereo-only. 6ch UAC must bypass `MIX2` (`MUX4 = 2`). Implemented in firmware |
 | 3.5 mm headphone / I2S OUT | `MUX5` (`0xD28E[3:2]`), `MIX3` (`0xD288`), `I2SOUT_SD0..2` | Direct HDMI RX monitor (`MUX5 = 0`) or mixed monitor (`MIX3`) + optional UAC OUT (`EP4`) | Implemented in firmware |
-| HDMI TX loop-out | `0xD28E[5:4]` (`0=ASRC1`, `1=ASRC2`, `2=HDMI RX`) paired with `0xF065[3]` | Full **replacement** of HDMI TX loop-out audio with `ASRC1` or `ASRC2` (works standalone with no USB host) | **No** additive mixing with HDMI RX on HDMI TX, and **no** direct USB UAC OUT (`EP4`) injection. **Status**: hardware path verified, runtime config key planned |
+| HDMI TX loop-out | `0xD28E[5:4]` (`0=ASRC1`, `1=ASRC2`, `2=HDMI RX`) + `0xD28D[2:1]` (`MUX1`) + `0xF065[3]` | Full **replacement** of HDMI TX loop-out audio with `mic` (`ASRC1` SD0), `line` (`ASRC2` SD1), or `i2s2` (`ASRC1` SD2) via `ms213xtool tx audio-src` or UVC XU CS `13` (works standalone at 5 V with no USB host, automatically powering CJC8988 `AIN/ADC` when `mic` is selected) | **No** additive mixing with HDMI RX on HDMI TX, and **no** direct USB UAC OUT (`EP4`) injection. **Implemented** in `3de3c92` / `91b9ea9` |
 | `I2SIN_SD0..2` clock bus | `I2SIN_WS` (pin 63), `I2SIN_SCLK` (pin 64) | Up to 3 stereo digital inputs into `ASRC1..3` | All 3 data lanes share one `I2SIN_WS`/`I2SIN_SCLK` clock pair |
 
 ### External Audio Wiring Patterns
@@ -190,5 +191,10 @@ Every hardware and host capability referenced in this guide maps to the verified
 | Read-only telemetry event monitoring (`status --changes`, `watch`) | Implemented | `v0.6.2` (`19bd586`), `main` (`3cd43bb`) |
 | 2-sector ping-pong SPI NVS persistence | Implemented | `v0.5.4` (`6ee272e`) |
 | Automatic JEDEC `0x4B` SPI UID USB `iSerial` | Implemented | `v0.5.4` (`fcad0ac`, `719df79`) |
-| HDMI TX loop-out audio replacement (`0xD28E[5:4]` + `0xF065[3]`) | Hardware-verified / Planned | Hardware path verified, runtime config key planned |
+| HDMI TX loop-out audio replacement (`0xD28E[5:4]`, `0xD28D[2:1]`, `0xF065[3]`, standalone 5 V CJC8988) | Implemented | `main` (`3de3c92`, `91b9ea9`, `cbdf704`) |
+| HDMI TX / capture privacy blanking, GCP AVMUTE, TX audio vol/swap, UVC XU CS 9..16, `freeze_frame` | Implemented | `main` (`3de3c92`, `91b9ea9`, `cbdf704`, `bd85cab`, `d07d19b`) |
+| Low-latency genlock (`low_latency`) and V3 `rgb_limit` (`0xF135[0]`) | Implemented | `main` (`6f014d2`, `55a214b`, `6821630`) |
+| `640x360` 16:9 UVC preset and RGB24 `VS_COLORFORMAT` matrix fix | Implemented | `main` (`6699c36`, `fe0ff1c`) |
+| Precompiled 6-target `ms213xtool` release binaries and IQ verifier (`iq_verify.py`) | Implemented | `main` (`27731aa`, `5e6edfb`) |
+| Custom board integration guide (`docs/custom-board.md`) | Implemented | `main` (`02db886`) |
 | `I2SIN` slave mode on pins 63/64 (DIR9001 / external I2S master) | Hardware-verified / Planned | Pin I/O direction verified, exact slave-mode register bit pending bench verification |

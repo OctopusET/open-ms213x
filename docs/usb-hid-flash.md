@@ -36,7 +36,7 @@ Isochronous audio streaming enforces stall rejection, ordered teardown, and fram
 
 Active UVC payload headers use `UVC_HDR_ACTIVE = 0x00008C0C` (`bHeaderLength=12`, `EOH | SCR | PTS`, `ERR=0`). Stock `0xCC` causes Linux `uvcvideo` to flag frame 0 with `V4L2_BUF_FLAG_ERROR`.
 
-`VC_HEADER.dwClockFrequency` matches the hardware `PTS`/`SCR.stc` PLL counter so Linux `uvcvideo.hwtimestamps=1` can recover pre-packet-0 SOE latency instead of stamping packet-0 USB arrival time:
+`VC_HEADER.dwClockFrequency` (`v0.5.0` `805018d`) matches the hardware `PTS`/`SCR.stc` PLL counter so Linux `uvcvideo.hwtimestamps=1` can recover pre-packet-0 SOE latency instead of stamping packet-0 USB arrival time:
 
 | Silicon | `VC_HEADER.dwClockFrequency` | Clock Source |
 |---|---|---|
@@ -53,12 +53,16 @@ Stopping EP7 must execute in strict order:
 Additional EP7 rules:
 
 - **Link TRB reload**: Unconditionally rewrite `DMA_EP7_LINK_TRB` on stream start.
-- **V3 clear-halt park**: On V3, EP7 clear-halt calls `HOME`-resident `uvc_s_video_park_isr()` before clearing halt.
+- **V3 clear-halt park**: On V3, EP7 clear-halt calls `HOME`-resident `uvc_s_video_park_isr()` before clearing halt (`v0.6.1` `ea3406d`, `accc605`).
 - **`CLEARSTALL` guard**: Never issue `CLEARSTALL` while `TRANSFER_STARTED == 1` or `ISO_CTL != 0x80`, and never on `hold_stream` resume (preserves USB 3.0 `tSeq` for clean `ERDY TP`).
 
 ## UVC and UAC Class Topology
 
-Normal mode exposes 5 composite interfaces under IAD `EF/02/01`, expanding to 6 when `MS_UAC_OUT=1` (`ms2131s`, `ms2131s-hud`, or `-Duac_out=true`).
+Normal mode exposes 5 composite interfaces under IAD `EF/02/01`, expanding to 6 when `MS_UAC_OUT=1` (`ms2131s`, `ms2131s-hud`, or `-Duac_out=true`, `v0.5.0` `3719c3d`).
+Descriptors are generated from `firmware/data/usb_descriptors.json` by `tools/gen_fw_data.py` (`v0.5.0` `6bd3424`).
+
+- **`bcdUVC = 0x0100` (UVC 1.0) rationale**: All targets advertise `bcdUVC = 0x0100` with the compact 26-byte `VS_PROBE` / `VS_COMMIT` structure (`UVC_PROBE_LEN = 26`). Staying on UVC 1.0 avoids 34/48-byte UVC 1.1/1.5 negotiation incompatibilities across Linux `uvcvideo`, Windows `usbvideo.sys` (including Win11 24H2/25H2 Code 10 issues on stock builds), and macOS while retaining full hardware `PTS`/`SCR` timestamps and XU support.
+- **`VS_COLORFORMAT` matrix coefficients (`fe0ff1c`)**: YUY2, MJPEG, and NV12 emit BT.709 (`bColorPrimaries = 0x01`, `bTransferCharacteristics = 0x01`, `bMatrixCoefficients = 0x01`), whereas RGB24 emits `bMatrixCoefficients = 0x00` (unspecified / no YCbCr matrix) so hosts never apply a spurious YUV matrix to RGB24 frames.
 
 | Interface(s) | Function / Endpoint | Topology / Notes |
 |---|---|---|
@@ -67,14 +71,14 @@ Normal mode exposes 5 composite interfaces under IAD `EF/02/01`, expanding to 6 
 | IF 4 (AS OUT, `MS_UAC_OUT=1`) | UAC Adaptive Iso OUT (`0x02`, `bmAttributes = 0x09`) | Headphone DAC playback via `FU(5, Master Mute)` |
 | IF 4 (or IF 5 with `MS_UAC_OUT=1`) | HID Intr IN (`0x84`) | Vendor command channel |
 
-UVC video formats (`bFormatIndex`) exposed on IF 1:
+UVC video formats (`bFormatIndex`) exposed on IF 1 (`640x360` added on V3 in `6699c36`, `1440p30` RGB24 in `v0.6.5` `f8d7539`, V2 `1440p30` YUY2/MJPEG in `v0.5.0` `264e286` / `v0.5.2` `3caf18c`):
 
 | `bFormatIndex` | Format | V2 Frame Caps | V3 (SS) Frame Caps |
 |---|---|---|---|
-| `1` | YUY2 | 6 frames, `<= 2560x1440@30` | 7 frames, `<= 4K30/25` |
-| `2` | MJPEG | 6 frames, `<= 2560x1440@30` | 8 frames, `<= 1080p240 / 1440p144 / DCI 4K60` |
-| `3` | NV12 | - | 7 frames, `<= 1080p120 / 1440p60 / 4K30` |
-| `4` | RGB24 | - | 6 frames, `<= 2560x1440@30 / 1080p60` |
+| `1` | YUY2 | 6 frames, `<= 2560x1440@30` | 8 frames (`+640x360`), `<= 4K25 / 1440p50` |
+| `2` | MJPEG | 6 frames, `<= 2560x1440@30` | 9 frames (`+640x360`), `<= 1080p240 / 1440p144 / DCI 4K60` |
+| `3` | NV12 | - | 8 frames (`+640x360`), `<= 1080p120 / 1440p60 / 4K30` |
+| `4` | RGB24 | - | 7 frames (`+640x360`), `<= 2560x1440@30 / 1080p60` |
 
 UVC Processing Unit (`PU(2)`) controls:
 
@@ -84,23 +88,33 @@ UVC Processing Unit (`PU(2)`) controls:
 | Contrast | `0x03` | `0..100` (default `50`) | All targets |
 | Hue | `0x06` | `0..100` (default `50`) | All targets |
 | Saturation | `0x07` | `0..100` (default `50`) | All targets |
-| Sharpness | `0x08` | `0..1` | All targets |
-| Backlight Compensation | `0x01` | `0..1` | V2 only (`bmControls = [0x1F, 0x01]`), mapped to `cfg_live.aspect_mode` |
+| Sharpness | `0x08` | `0..1` | All targets (`v0.1.0` `154ea93`) |
+| Backlight Compensation | `0x01` | `0..1` | V2 only (`bmControls = [0x1F, 0x01]`), mapped to `cfg_live.aspect_mode` (`v0.5.3` `fcad0ac`) |
 
 ### Optional UVC Extension Unit (`XU(4)`)
 
-Enabled with `-Dxu=true` (GUID ASCII `"MS213XCFGXU00001"`), `XU(4)` exposes 8 single-byte controls mapped 1:1 to `MSCF` policy keys:
+Enabled with `-Dxu=true` (on by default in all 6 release presets, GUID ASCII `"MS213XCFGXU00001"`), `XU(4)` uses `bControlSize = 2` (`bmControls = [0xFF, 0xFF]`) to expose 16 controls (`CS 1..8` original `MSCF` keys, expanded with `CS 9..16` and `UVC_ERR_NOT_READY = 0x01` in `3de3c92`):
 
-| XU `CS` | `MSCF` Key | Field | Range |
-|---|---|---|---|
-| `1` | `0` | `nosig_mode` | `0` colorbar, `1` `hold_stream` |
-| `2` | `1` | `raw_bypass_mode` | `0..3` |
-| `3` | `2` | `sharpness` | `0..1` |
-| `4` | `3` | `mjpeg_q_default` | `0` auto, `1..4` Q0..Q3 |
-| `5` | `5` | `spdif_out_mode` | `0..1` (`0` max if unsupported) |
-| `6` | `6` | `edid_mode` | `0` auto DDC, `1` fallback |
-| `7` | `19` | `aspect_mode` | `0` stretch, `1` aspect (V2 only) |
-| `8` | `20` | `deinterlace` | `0` auto, `1` bypass |
+| XU `CS` | `MSCF` Key / Kind | Field | Len / Access | Range / Encoding |
+|---|---|---|---|---|
+| `1` | Key `0` | `nosig_mode` | 1 B R/W | `0` colorbar, `1` `hold_stream` |
+| `2` | Key `1` | `raw_bypass_mode` | 1 B R/W | `0..3` |
+| `3` | Key `2` | `sharpness` | 1 B R/W | `0..1` |
+| `4` | Key `3` | `mjpeg_q_default` | 1 B R/W | `0` auto, `1..4` Q0..Q3 |
+| `5` | Key `5` | `spdif_out_mode` | 1 B R/W | `0..1` (`0` max if unsupported) |
+| `6` | Key `6` | `edid_mode` | 1 B R/W | `0` auto DDC, `1` fallback |
+| `7` | Key `19` | `aspect_mode` | 1 B R/W | `0` stretch, `1` aspect (V2 only, `0` max on V3) |
+| `8` | Key `20` | `deinterlace` | 1 B R/W | `0` auto, `1` bypass |
+| `9` | Key `4` | `mjpeg_vehc_mode` | 1 B R/W | `0` neutral desktop, `1` stock midpoint (`3de3c92`) |
+| `10` | Key `21` | `rgb_limit` | 1 B R/W | `0` auto, `1` off (full), `2` on (limited) (`3de3c92`) |
+| `11` | Key `22` | `low_latency` | 1 B R/W | `0` auto, `1` genlock (`3de3c92`) |
+| `12` | Live ctrl | `tx_privacy` | 1 B R/W | Bitmask: `b0` TX blank, `b1` TX audio mute, `b2` capture blank, `b3` GCP AVMUTE (`max = 0x0F` TX chips, `0x04` capture-only, `3de3c92`) |
+| `13` | Live ctrl | `tx_audio_src` | 1 B R/W | `0` hdmi, `1` mic, `2` line, `3` i2s2 (S-series TX only, `max = 0` elsewhere, `3de3c92`) |
+| `14` | Live ctrl | `freeze_frame` | 1 B R/W | `0` live, `1` freeze SDRAM capture writes (`0xF582[3]` + V3 NV12 `0xFE82[3]`, no-op in zero-SDRAM RGB24 `PATH_MODE = 0x20`, `3de3c92`) |
+| `15` | Telemetry | `rx_telemetry` | 8 B R/O | `GET_LEN = 8`, `GET_INFO = 0x01`, `GET_CUR` returns compact snapshot: `[0]` `0x1F24` flags, `[1]` `0x1F38` `hdr_eotf`, `[2]` `cs_cd[3:0] \| avi_q<<4 \| avi_yq<<2`, `[3]` `colorimetry[3:0] \| hdcp/avmute[7:6]`, `[4..5]` LE16 `hactive`, `[6..7]` LE16 `vactive` (`3de3c92`) |
+| `16` | NVS ctrl | `nvs_cmd` | 1 B R/W | `GET_CUR`: `[1:0]` `nvs_state`, `[2]` `flash_ok`, `[3]` `has_saved`, `[7:4]` `last_err`. `SET_CUR`: `1` save, `2` reset (stalls `UVC_ERR_NOT_READY = 0x01` while `nvs_pending_op != 0`, `UVC_ERR_INVALID_REQUEST` if `!nvs_flash_ok`, `3de3c92`) |
+
+UVC VC request error codes returned by `VC_REQUEST_ERROR_CODE_CONTROL` (`CS = 0x02`): `0x00` `NO_ERROR`, `0x01` `NOT_READY` (`3de3c92`), `0x04` `OUT_OF_RANGE`, `0x05` `INVALID_UNIT`, `0x06` `INVALID_CONTROL`, `0x07` `INVALID_REQUEST`.
 
 ## HID Vendor Transport and Opcodes
 
@@ -140,7 +154,7 @@ All vendor commands share an 8-byte `cmd_buf[0..7]` request and reply buffer. Fl
 | Op | Name | Request (`cmd_buf[0..7]`) | Behavior / Reply |
 |---|---|---|---|
 | `0x34` | `WRITE_FLASH_4` | `34 A2 A1 A0 D0..D3` | Program 4 B to 24-bit SPI addr (recovery only) |
-| `0xA0` | `OPEN_CFG` | `A0 sub arg0 arg1 ...` | Open config, caps, live EDID, mixer, pattern generator, live OSD, NVS (`0x00..0x0B`) |
+| `0xA0` | `OPEN_CFG` | `A0 sub arg0 arg1 ...` | Open config, caps, live EDID, mixer, pattern generator, live OSD, NVS, TX/privacy control (`0x00..0x0C`) |
 | `0xB5` | `READ_DATA` | `B5 aH aL 00 ...` | Read 4 B IDATA (`aH==0`) or XDATA (`aH!=0`) into `[3..6]`. Double-read windows (`0xF800..0xF83F`, `0xFE00..0xFE6F`, `0xF300..0xF4FF`) return 1 B in `[3]`. `0xE000..0xEFFF` pre-reads word base |
 | `0xB6` | `WRITE_ONE_BYTE` | `B6 aH aL val ...` | Write 1 B XDATA (`0xF202` -> `0xD002`). `B6 DD FF 5A` or non-zero to `XRAM_REENUM_FLAG` soft-reenumerates |
 | `0xC5` | `READ_SFR_DATA` | `C5 sfr 00 ...` | Read whitelisted SFR (23 V2 / 27 V3, never `0xFF`) into `[2]` |
@@ -193,13 +207,13 @@ Mutable `body` (`cfg_live`, 24 B at offset `0x16`):
 | `[11..18]` | 8 B | `serial_override[8]` | 8 ASCII digits or `0xFF` x 8 |
 | `[19]` | 1 B | `aspect_mode` | Policy key `19` (V2 only) |
 | `[20]` | 1 B | `deinterlace` | Policy key `20` |
-| `[21]` | 1 B | `rgb_limit` | Policy key `21` (`0` auto, `1` off, `2` on) |
-| `[22]` | 1 B | `low_latency` | Policy key `22` (`0` auto, `1` genlock) |
+| `[21]` | 1 B | `rgb_limit` | Policy key `21` (`0` auto, `1` off, `2` on, V2 `v0.6.0` `7c660e2`, V3 `6f014d2`) |
+| `[22]` | 1 B | `low_latency` | Policy key `22` (`0` auto, `1` genlock, `6f014d2`) |
 | `[23]` | 1 B | `reserved` | Reserved |
 
-### `0xA0` Subcommands (`0x00..0x0B`)
+### `0xA0` Subcommands (`0x00..0x0C`)
 
-Replies echo `0xA0` in `[0]` and `sub | 0x80` in `[1]`. Subcommands `0x00..0x0A` never touch SPI flash (`cfg_live`, `mixer_state`, and status stay in RAM), while `0x0B` (`NVS_CMD`) reads status (`act=0`) or arms deferred main-loop NVS save or reset (`act=1..2`).
+Replies echo `0xA0` in `[0]` and `sub | 0x80` in `[1]`. Subcommands `0x00..0x0A` and `0x0C` never touch SPI flash (`cfg_live`, `mixer_state`, `tx_ctrl`, and status stay in RAM), while `0x0B` (`NVS_CMD`) reads status (`act=0`) or arms deferred main-loop NVS save or reset (`act=1..2`).
 
 | Sub | Name | Request `[0..3]` | Reply `[2..7]` |
 |---|---|---|---|
@@ -208,42 +222,61 @@ Replies echo `0xA0` in `[0]` and `sub | 0x80` in `[1]`. Subcommands `0x00..0x0A`
 | `0x02` | `GET_DEFAULT` | `A0 02 ofs ...` | `ofs, default[ofs..ofs+3], err` |
 | `0x03` | `SET_KEY` | `A0 03 key val` | `key, val_or_0, 0, 0, 0, err` (`0` OK, `1` bad key, `2` range, `3` unsupported, `4` recovery) |
 | `0x04` | `RESET_RAM` | `A0 04 ...` | `0, 0, 0, 0, 0, err` (reloads `ms_cfg_default` and resets EDID override) |
-| `0x05` | `EDID_CMD` | `A0 05 act hold` | `act, hold, 0, 0, 0, err` (`0` restore, `1` apply `0x2100`, `2` HPD pulse, `hold` in 10 ms ticks) |
+| `0x05` | `EDID_CMD` | `A0 05 act hold` | `act, hold, 0, 0, 0, err` (`0` restore, `1` apply `0x2100`, `2` HPD pulse, `hold` in 10 ms ticks, `v0.3.0` `a74a3c5`) |
 | `0x06` | `GET_INFO2` | `A0 06 ...` | `cap2_flags, fw_patch, 0, 0, 0, err` (works in normal + recovery, see `cap2_flags` below) |
-| `0x07` | `MIXER_GET` | `A0 07 page ...` | `page=0`: `0, capture, monitor, balance, flags, err`. `page=1`: `1, mic_gain, adc_vol, hp_vol, 0, err` (MS2131S, `err=3` elsewhere, see flags below) |
+| `0x07` | `MIXER_GET` | `A0 07 page ...` | `page=0`: `0, capture, monitor, balance, flags, err`. `page=1`: `1, mic_gain, adc_vol, hp_vol, 0, err` (MS2131S, `err=3` elsewhere, `v0.5.0` `3719c3d`) |
 | `0x08` | `MIXER_SET` | `A0 08 param val` | `param, val_or_0, 0, 0, 0, err` (`param 0..7`, or `0xFF` reset with `val=0`, sets `mixer_dirty`) |
-| `0x09` | `TESTGEN` | `A0 09 act [mode flags]` | `act=0` status, `act=1` set (`mode 0..4`, `flags b0=force`), reply `mode, flags, active, cur_format, 0, err` (S-series V3, `err=3` on V2) |
-| `0x0A` | `OSD_CMD` | `A0 0A act [arg0 arg1]` | `act=0` status, `act=1` begin (`len` BE16 `1..10010`), `act=2` commit (`arg0 b0=force`), `act=3` clear, reply `state_flags, rem_hi, rem_lo, 0, 0, err` (S-series V3, `err=3` on V2) |
-| `0x0B` | `NVS_CMD` | `A0 0B act ...` | `act=0` status (read-only), `act=1` save, `act=2` reset, reply `state, last_err, flags, active_slot (0..127 or 0xFF), seq_lo, err` (see codes below) |
+| `0x09` | `TESTGEN` | `A0 09 act [mode flags]` | `act=0` status, `act=1` set (`mode 0..4`, `flags b0=force`), reply `mode, flags, active, cur_format, 0, err` (S-series V3, `err=3` on V2, `v0.5.0` `ff5a026`) |
+| `0x0A` | `OSD_CMD` | `A0 0A act [arg0 arg1]` | `act=0` status, `act=1` begin (`len` BE16 `1..10010`), `act=2` commit (`arg0 b0=force`), `act=3` clear, reply `state_flags, rem_hi, rem_lo, 0, 0, err` (S-series V3, `err=3` on V2, `v0.5.0` `ff5a026`) |
+| `0x0B` | `NVS_CMD` | `A0 0B act ...` | `act=0` status (read-only), `act=1` save, `act=2` reset, reply `state, last_err, flags, active_slot (0..127 or 0xFF), seq_lo, err` (`v0.5.4` `6ee272e`, `tx_saved` `3de3c92`) |
+| `0x0C` | `TX_CTRL` | `A0 0C act arg0 [arg1..]` | HDMI TX loop-out and capture privacy control (`MS_CAP2_TX_CTRL = 0x20`, `3de3c92`, see layout below) |
 
 Subcommand bitfields and status codes:
 
 | Field | Values / Bit Definitions |
 |---|---|
-| `GET_INFO2` `cap2_flags` | `b0` `COLD_RESET` (`0x01`), `b1` `AUDIO_MIXER` (`0x02`), `b2` `UAC_OUT` (`0x04`), `b3` `TESTGEN` (`0x08`), `b4` `LIVE_OSD` (`0x10`) |
+| `GET_INFO2` `cap2_flags` | `b0` `COLD_RESET` (`0x01`), `b1` `AUDIO_MIXER` (`0x02`), `b2` `UAC_OUT` (`0x04`), `b3` `TESTGEN` (`0x08`), `b4` `LIVE_OSD` (`0x10`), `b5` `TX_CTRL` (`0x20`, `3de3c92`) |
 | `MIXER_GET` `page=0` `flags` | `b0` `mic_mute`, `b1` `hp_mute`, `b2` `mic_plugged`, `b3` `codec_inited`, `b4` `uac_out_active` |
 | `NVS_CMD` `state` | `0` idle, `1` pending, `2` busy |
 | `NVS_CMD` `last_err` | `0` ok, `1` recovery, `2` flash_size, `3` codec_busy, `4` spi_fail, `5` bad_arg |
-| `NVS_CMD` `flags` | `b0` `has_saved`, `b1` `flash_ok`, `b2` `active_sec`, `b3` `mixer_saved` |
+| `NVS_CMD` `flags` | `b0` `has_saved` (`0x01`), `b1` `flash_ok` (`0x02`), `b2` `active_sec` (`0x04`), `b3` `mixer_saved` (`0x08`), `b4` `tx_saved` (`0x10`, `3de3c92`) |
+
+#### `CFG_SUB_TX_CTRL` (`0xA0 0x0C`, `3de3c92`)
+
+All non-demo firmware images advertise `MS_CAP2_TX_CTRL = 0x20`. Capture-only targets (`MS2130`, `MS2130S`) support capture blanking (`cap_blank`, `cap_pattern`, `blank_opts`) and return `CFG_ERR_UNSUPPORTED` (`3`) for TX-only parameters.
+
+| Action (`cmd_buf[2]`) | Request `[3..6]` | Reply `[2..7]` |
+|---|---|---|
+| `0x00` `TX_ACT_GET` | `page = 0` | `0, blank_st, blank_r, blank_g, blank_b, err` (`blank_st`: `b0` `tx_blank_en`, `b[3:1]` `blank_opts[2:0]`, `b4` `avmute_en`, `b5` `tx_active`, `b6` `tx_hpd`, `b7` `cap_blank_en`) |
+| `0x00` `TX_ACT_GET` | `page = 1` | `1, mode_st, aud_src, aud_vol, af_pat, err` (`mode_st`: `b[5:0]` `mode_flags`, `b6` `tx_is_dvi`, `b7` `capture_freeze_en`. `af_pat`: `b[1:0]` `aud_flags`, `b[7:3]` HW `cap_pattern` `0..17`) |
+| `0x01` `TX_ACT_SET_PARAM` | `param, val` | `param, val, 0, 0, 0, err` (`param 0..11`: `0` `blank_en`, `1` `blank_opts`, `2` `avmute`, `3` `out_mode 0..3`, `4` `hdr_mode 0..1`, `5` `vsif_mode 0..2`, `6` `aud_src 0..3`, `7` `aud_vol 0..255`, `8` `aud_flags 0..3`, `9` `auto_avmute 0..1`, `10` `cap_pattern 0..17`, `11` `cap_blank 0..1`. `param = 0xFF, val = 0` resets `tx_ctrl` defaults) |
+| `0x02` `TX_ACT_SET_BLANK` | `flags, [r, g, b]` | `0x02, blank_st & 0x8F, r, g, b, err` (`flags`: `b0` `tx_blank_en`, `b1` update RGB `[4..6]`, `b2` update `blank_opts[1:0]` from `flags[4:3]`, `b5` `cap_blank_en`, `b[7:6]` must be `0`) |
+
+Bit definitions inside `tx_ctrl`:
+
+- `blank_opts`: `b0` `TX_BLANK_OPT_MUTE_AUD` (`0x01`), `b1` `TX_BLANK_OPT_GCP_AVMUTE` (`0x02`), `b2` `TX_BLANK_OPT_P21_BTN` (`0x04`, S-series P2.1 button toggle).
+- `mode_flags`: `[1:0]` `out_mode` (`0` auto, `1` force RGB, `2` force DVI, `3` force HDMI RGB), `[2]` `hdr_strip`, `[4:3]` `vsif_mode` (`0` auto, `1` S-series passthrough, `2` strip), `[5]` `auto_avmute`.
+- `aud_flags`: `b0` `TX_AUD_F_MUTE` (`0x01`), `b1` `TX_AUD_F_LR_SWAP` (`0x02`).
+- `cap_pattern`: stored zero-default encoded in RAM/NVS via self-inverse bijection `tx_cap_pat_xlat()` (`0 <-> 0x11` solid black, `1..16` identity) so zero-initialized structs default to HW `0x11` (solid black).
 
 ### 2-Sector Ping-Pong SPI NVS (`MS_CAP_FLASH_SAVE = 0x10`)
 
-Runtime configuration and MS2131S mixer state persist across power cycles in a dedicated 2-sector ping-pong log in external SPI flash. Undersized flash (`0`, `< 128 KiB` on V2, or `< 256 KiB` on V3) skips NVS at boot (`nvs_flash_ok = 0`) and rejects `Save` and `Reset` with `last_err = 2` (`NVS_ERR_FLASH_SIZE`) and `CFG_ERR_UNSUPPORTED` (`3`), issuing zero SPI write or erase commands.
+Runtime configuration, MS2131S mixer state, and persistent TX/privacy defaults persist across power cycles in a dedicated 2-sector ping-pong log in external SPI flash (`v0.5.4` `6ee272e`, `low_latency` / V3 `rgb_limit` in `6f014d2`, companion `TX_CTRL` record in `3de3c92`). Undersized flash (`0`, `< 128 KiB` on V2, or `< 256 KiB` on V3) skips NVS at boot (`nvs_flash_ok = 0`) and rejects `Save` and `Reset` with `last_err = 2` (`NVS_ERR_FLASH_SIZE`) and `CFG_ERR_UNSUPPORTED` (`3`), issuing zero SPI write or erase commands.
 
 | Family | Sector 0 | Sector 1 | Min JEDEC Flash Size |
 |---|---|---|---|
 | V2 (`ms2130`, `ms2131`) | `0x10000..0x10FFF` | `0x11000..0x11FFF` | `>= 128 KiB` (`0x20000`) |
 | V3 (`ms2130s`, `ms2131s`) | `0x1D000..0x1DFFF` | `0x1E000..0x1EFFF` (between OSD slot 0 `0x1A000..0x1C7FF` and slot 1 `0x1F000..0x217FF`) | `>= 256 KiB` (`0x40000`) |
 
-Each 4 KiB sector holds 128 append-only 32-byte slots:
+Each 4 KiB sector holds 128 append-only 32-byte slots. Policy/mixer records (`flags[0] == 1`) and companion TX/privacy records (`flags == NVS_F_TX_CTRL = 0x04`, `flags[0] == 0`) share the same sequence stream and CRC-16:
 
 | Offset | Field | Format / Notes |
 |---|---|---|
 | `[0..1]` | `magic` | `"NV"` |
 | `[2]` | `version` | `1` |
-| `[3]` | `flags` | `b0` policy valid, `b1` mixer valid, `b2` `low_latency` (`0x04`), `b[4:3]` V3 `rgb_limit` (`0..2`, backward-compatible with v0.6.5 where `[4:2] == 0`) |
+| `[3]` | `flags` | Policy record (`b0 = 1`): `b0` `NVS_F_POLICY` (`0x01`), `b1` `NVS_F_MIXER` (`0x02`), `b2` `NVS_F_LOW_LATENCY` (`0x04`), `b[4:3]` V3 `rgb_limit` (`0..2`, backward-compatible with `v0.6.5` where `[4:2] == 0`). Companion TX record (`b0 = 0`): `flags == NVS_F_TX_CTRL` (`0x04`, sets `NVS_STAT_TX_SAVED = 0x10`, `3de3c92`) |
 | `[4..7]` | `seq` | LE32 sequence number (`1..0xFFFFFFFE`) |
-| `[8..29]` | `payload` | V3: 13 policy bytes `[8..20]` + 9 MS2131S mixer bytes `[21..29]` (`rgb_limit` in `flags[4:3]`). V2: 14 policy bytes `[8..21]` (including `rgb_limit`). Both store `low_latency` in `flags[2]`. `serial_override` is never stored in NVS. |
+| `[8..29]` | `payload` | Policy record: V3 stores 13 policy bytes `[8..20]` + 9 MS2131S mixer bytes `[21..29]` (`rgb_limit` in `flags[4:3]`), V2 stores 14 policy bytes `[8..21]` (including `rgb_limit`), `low_latency` in `flags[2]`, `serial_override` never stored. Companion TX record (`flags == 0x04`): 9 persistent `tx_ctrl` bytes `[8..16]` (`blank_opts`, `blank_r/g/b`, `mode_flags`, `aud_src`, `aud_vol`, `aud_flags`, `cap_pattern`). Transient `tx_blank_en`, `cap_blank_en`, and `avmute_en` always boot cleared (`0`) |
 | `[30..31]` | `crc16` | LE16 CRC-16/CCITT-FALSE over `[0..29]` |
 
 NVS writes and sector rollover are deferred from ISR context and power-fail safe:
@@ -307,12 +340,12 @@ USB `iSerial` (`str3`) resolves in strict priority order:
 
 1. **`MSCF` `serial_override`**: 8 ASCII digits from the config block.
 2. **Explicit flash serial**: `0x00FC40` (8 B on V2) or `0x018040` (16 ASCII digits on V3).
-3. **JEDEC `0x4B` 128-bit SPI UID fallback**: Sends `8x 0xFF` mode-bit reset, then `0x4B 00 00 00 FF` + 16 B to produce 32 uppercase hex chars. Rejects all-`0x00` and all-`0xFF`. Enabled on all 4 chips via `MS_ENABLE_SPI_UID=1`, with `MS_UAC_6CH` incrementing the last hex nibble `+1`/`+2` mod 16.
+3. **JEDEC `0x4B` 128-bit SPI UID fallback**: Sends `8x 0xFF` mode-bit reset, then `0x4B 00 00 00 FF` + 16 B to produce 32 uppercase hex chars (or 16 uppercase hex chars for 64-bit UIDs, `v0.5.4` `fcad0ac`, `719df79`). Rejects all-`0x00` and all-`0xFF`. Enabled on all 4 chips via `MS_ENABLE_SPI_UID=1`, with `MS_UAC_6CH` incrementing the last hex nibble `+1`/`+2` mod 16.
 4. **Fixed fallback**: `"20210623"` (`"32601202"` on HS).
 
 ### Safe Erase (`0xFE`) and Recovery Paths
 
-Flash updates protect board serials, NVS sectors, and OSD slots by bounding erases to the firmware region and offering both software and hardware recovery paths.
+Flash updates protect board serials, NVS sectors, and OSD slots by bounding erases to the firmware region, verifying backups with two independent reads, writing sector 0 last (`v0.6.5` `e2713bb`), and offering both software and hardware recovery paths.
 
 #### Sector-Only Erase and `0xFE` Trap
 
@@ -342,7 +375,7 @@ If bad flash prevents USB enumeration, recover the board with either method:
 
 #### S-Series Atomic Mask ROM Cold Reset (`0xFC 0x5A 0xA5 0x3C`)
 
-Advertised via `GET_INFO2` (`MS_CAP2_COLD_RESET = 0x01`), this sequence is accepted only in V3 recovery mode (`recovery_mode != 0`) and runs from `HOME` (`MS_NONBANKED`):
+Advertised via `GET_INFO2` (`MS_CAP2_COLD_RESET = 0x01`, `v0.5.0` `9f0d565`, `32f64d4`, hardened `v0.6.4` `1e0984a`), this sequence is accepted only in V3 recovery mode (`recovery_mode != 0`) and runs from `HOME` (`MS_NONBANKED`):
 
 1. **Mask interrupts and disconnect USB**: Wait for EP0 status plus `spin2(5)`, permanently mask interrupts (`EA = 0`, `IE = 0x00`), and disconnect DWC3.
 2. **Hold USB pull-off**: Wait 400 ms (`spin2(200)` twice) with `XBYTE[0xF21E] = 0x58` so host xHCI sees a clean SS disconnect without `error -71`.
@@ -355,7 +388,7 @@ Advertised via `GET_INFO2` (`MS_CAP2_COLD_RESET = 0x01`), this sequence is accep
 
 #### Non-S V2 Atomic Mask ROM Cold Reset (`0xFC 0x5A 0xA5 0x3C`)
 
-Also advertised via `MS_CAP2_COLD_RESET` in V2 recovery mode, this sequence reloads Mask ROM in ~1.2 s with no USB replug:
+Also advertised via `MS_CAP2_COLD_RESET` in V2 recovery mode (`v0.5.2` `e63ad10`, hardened `v0.6.4` `1e0984a`), this sequence reloads Mask ROM in ~1.2 s with no USB replug:
 
 1. **Disconnect DWC3 without `0xF21E` write**: Disconnect DWC3 without writing `0xF21E = 0x58` (which hangs V2 `0xFFFF = 0x01`). Hold `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) across `0xFFFF = 0x01`.
 2. **Clear PHY suspend**: Clear `GUSB3PIPECTL0` and `GUSB2PHYCFG0` `SUSPHY` before issuing `DCTL.CSFTRST`.

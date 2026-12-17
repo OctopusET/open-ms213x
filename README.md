@@ -43,9 +43,9 @@ See [docs/vs-stock.md](docs/vs-stock.md) for root causes and details.
 
 ### Host CLI
 
-Dependencies:
-- Rust >= 1.85
-- `libudev` development headers and `pkg-config` (Linux only)
+Prebuilt `ms213xtool` binaries for Linux, macOS, and Windows (`x86_64` and `aarch64`) are published on [GitHub Releases](https://github.com/libre213x/libre213x/releases).
+
+To build from source (Rust >= 1.85, plus `libudev` headers and `pkg-config` on Linux):
 
 ```sh
 cargo build --release
@@ -96,6 +96,7 @@ Live RAM controls on open firmware (persist to flash with `config save`):
 
 ```sh
 ms213xtool config set nosig_mode hold_stream
+ms213xtool tx blank
 ms213xtool mixer set capture mix
 ms213xtool config save
 ms213xtool pattern smpte
