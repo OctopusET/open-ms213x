@@ -248,7 +248,9 @@ static void tx_apply_blank_for(uint8_t active) MS_SAMEBANK
 
     if (en != 0U) {
         if (tx_cur_cs == HDMI_RGB) {
-            xcopy(&XBYTE[REG_TX_BLANK_R], &tx_if_buf[1], 3U);
+            XBYTE[REG_TX_BLANK_R] = tx_if_buf[1];
+            XBYTE[REG_TX_BLANK_G] = tx_if_buf[2];
+            XBYTE[REG_TX_BLANK_B] = tx_if_buf[3];
         } else {
             uint8_t r = tx_if_buf[1];
             uint8_t g = tx_if_buf[2];
@@ -279,12 +281,7 @@ static void tx_apply_blank_for(uint8_t active) MS_SAMEBANK
         XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x80U;
 }
 
-void hdmi_tx_apply_blank(void)
-{
-    tx_apply_blank_for(tx_active);
-}
-
-void hdmi_tx_apply_audio_vol(void)
+static void hdmi_tx_apply_audio_vol(void) MS_SAMEBANK
 {
     uint8_t vol;
     uint8_t aflags;
@@ -305,9 +302,9 @@ void hdmi_tx_apply_audio_vol(void)
     XBYTE[REG_TX_AUD_MAP0] = (aflags & TX_AUD_F_LR_SWAP) ? 0x01U : 0x10U;
 }
 
+#if MS_TX_AUD_SRC_CAPABLE
 void hdmi_tx_apply_audio_src(void)
 {
-#if MS_TX_AUD_SRC_CAPABLE
     static const __code uint8_t d28e_tbl[4] = { 0x20U, 0x00U, 0x10U, 0x00U };
     uint8_t src = tx_ctrl.aud_src & 0x03U;
 
@@ -333,8 +330,8 @@ void hdmi_tx_apply_audio_src(void)
             EA = 1;
     }
 #endif
-#endif
 }
+#endif
 
 void hdmi_tx_ctrl_sync(uint8_t dirty)
 {
@@ -352,7 +349,7 @@ void hdmi_tx_ctrl_sync(uint8_t dirty)
     if ((dirty & TX_DIRTY_AUD_VOL) != 0U && tx_active != 0U)
         hdmi_tx_apply_audio_vol();
     if ((dirty & TX_DIRTY_BLANK) != 0U)
-        hdmi_tx_apply_blank();
+        tx_apply_blank_for(tx_active);
 }
 #endif
 

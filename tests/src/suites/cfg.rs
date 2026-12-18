@@ -7604,7 +7604,13 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     // Verify default 0xA0 0x0C GET page 0 & 1
     let g0 = hid_cfg_reply(&res1, "tx_g0_def", numbered)?;
     let g1 = hid_cfg_reply(&res1, "tx_g1_def", numbered)?;
-    if g0[0] != 0xA0 || g0[1] != 0x8C || g0[2] != 0 || (g0[3] & 0x91) != 0 || g0[7] != 0 {
+    if g0[0] != 0xA0
+        || g0[1] != 0x8C
+        || g0[2] != 0
+        || (g0[3] & 0x91) != 0
+        || g0[4..7] != [0xAB, 0x1B, 0x93]
+        || g0[7] != 0
+    {
         return Err(EmuError::Assertion(format!(
             "{}: bad tx_g0_def {}",
             ctx.target,

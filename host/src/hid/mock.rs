@@ -13,8 +13,8 @@ use crate::proto::audio::{
 use crate::proto::cfg::{
     CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_FLASH_SAVE, CAP_HDMI_TX, CAP_S_SERIES, CAP_SPDIF_OUT,
     CAP2_AUDIO_MIXER, CAP2_LIVE_OSD, CAP2_TESTGEN, CAP2_TX_CTRL, CAP2_UAC_OUT, MSCF_BODY_LEN,
-    MSCF_SCHEMA_VER, MscfBody, NvsAction, OsdLiveAction, TX_CAP_PAT_BLACK_HW, TestgenMode, TxParam,
-    TxVsifMode, validate_cfg_key_value,
+    MSCF_SCHEMA_VER, MscfBody, NvsAction, OsdLiveAction, TX_BLANK_DEF_RGB, TX_CAP_PAT_BLACK_HW,
+    TestgenMode, TxParam, TxVsifMode, validate_cfg_key_value,
 };
 use crate::proto::chip::{
     ChipFamily, ChipModel, is_hid_only_pid, is_s_series_pid, lookup_known_device,
@@ -75,7 +75,7 @@ impl Default for MockTxCtrl {
             tx_blank_en: false,
             cap_blank_en: false,
             blank_opts: 0,
-            blank_rgb: [0, 0, 0],
+            blank_rgb: TX_BLANK_DEF_RGB,
             avmute_en: false,
             tx_active: false,
             tx_hpd: false,
@@ -115,7 +115,7 @@ impl MockTxCtrl {
 
     fn has_non_default_prefs(&self) -> bool {
         self.blank_opts != 0
-            || self.blank_rgb != [0, 0, 0]
+            || self.blank_rgb != TX_BLANK_DEF_RGB
             || self.mode_flags != 0
             || self.aud_src != 0
             || self.aud_vol != 0

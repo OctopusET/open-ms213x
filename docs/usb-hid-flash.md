@@ -247,7 +247,7 @@ All non-demo firmware images advertise `MS_CAP2_TX_CTRL = 0x20`. Capture-only ta
 
 | Action (`cmd_buf[2]`) | Request `[3..6]` | Reply `[2..7]` |
 |---|---|---|
-| `0x00` `TX_ACT_GET` | `page = 0` | `0, blank_st, blank_r, blank_g, blank_b, err` (`blank_st`: `b0` `tx_blank_en`, `b[3:1]` `blank_opts[2:0]`, `b4` `avmute_en`, `b5` `tx_active`, `b6` `tx_hpd`, `b7` `cap_blank_en`) |
+| `0x00` `TX_ACT_GET` | `page = 0` | `0, blank_st, blank_r, blank_g, blank_b, err` (`blank_st`: `b0` `tx_blank_en`, `b[3:1]` `blank_opts[2:0]`, `b4` `avmute_en`, `b5` `tx_active`, `b6` `tx_hpd`, `b7` `cap_blank_en`, default `blank_r/g/b = 0xAB, 0x1B, 0x93` FOSDEM purple) |
 | `0x00` `TX_ACT_GET` | `page = 1` | `1, mode_st, aud_src, aud_vol, af_pat, err` (`mode_st`: `b[5:0]` `mode_flags`, `b6` `tx_is_dvi`, `b7` `capture_freeze_en`. `af_pat`: `b[1:0]` `aud_flags`, `b[7:3]` HW `cap_pattern` `0..17`) |
 | `0x01` `TX_ACT_SET_PARAM` | `param, val` | `param, val, 0, 0, 0, err` (`param 0..11`: `0` `blank_en`, `1` `blank_opts`, `2` `avmute`, `3` `out_mode 0..3`, `4` `hdr_mode 0..1`, `5` `vsif_mode 0..2`, `6` `aud_src 0..3`, `7` `aud_vol 0..255`, `8` `aud_flags 0..3`, `9` `auto_avmute 0..1`, `10` `cap_pattern 0..17`, `11` `cap_blank 0..1`. `param = 0xFF, val = 0` resets `tx_ctrl` defaults) |
 | `0x02` `TX_ACT_SET_BLANK` | `flags, [r, g, b]` | `0x02, blank_st & 0x8F, r, g, b, err` (`flags`: `b0` `tx_blank_en`, `b1` update RGB `[4..6]`, `b2` update `blank_opts[1:0]` from `flags[4:3]`, `b5` `cap_blank_en`, `b[7:6]` must be `0`) |

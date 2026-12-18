@@ -1139,13 +1139,14 @@ mod tests {
 
     #[test]
     fn tx_ctrl_atomic_blank_nvs_persistence_and_transient_exclusion() {
-        use crate::proto::cfg::{CAP2_TX_CTRL, TX_CAP_PAT_BLACK_HW, TxAudSrc};
+        use crate::proto::cfg::{CAP2_TX_CTRL, TX_BLANK_DEF_RGB, TX_CAP_PAT_BLACK_HW, TxAudSrc};
         let caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES;
         let mut dev = make_nvs_dev(caps, CAP2_AUDIO_MIXER | CAP2_TX_CTRL);
 
         let st0 = dev.read_tx_ctrl().unwrap();
         assert!(!st0.tx_blank_en);
         assert!(!st0.cap_blank_en);
+        assert_eq!(st0.blank_rgb, TX_BLANK_DEF_RGB);
         assert_eq!(st0.cap_pattern, TX_CAP_PAT_BLACK_HW);
 
         dev.set_tx_param(TxParam::CapPattern, 0x06).unwrap();
@@ -1174,6 +1175,7 @@ mod tests {
         assert!(!rst.has_saved);
         assert!(!rst.tx_saved);
         let st_rst = dev.read_tx_ctrl().unwrap();
+        assert_eq!(st_rst.blank_rgb, TX_BLANK_DEF_RGB);
         assert_eq!(st_rst.cap_pattern, TX_CAP_PAT_BLACK_HW);
         assert_eq!(st_rst.aud_src, TxAudSrc::Hdmi);
         assert!(!st_rst.tx_blank_en);

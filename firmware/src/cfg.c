@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include "ms213x.h"
 #include "board.h"
+#include "reg_ops.h"
 #include "cfg.h"
 #include "uvc.h"
 #include "uac.h"
@@ -293,13 +294,17 @@ uint8_t tx_cap_pat_xlat(uint8_t v) MS_NONBANKED
     return v;
 }
 
+const __code uint8_t tx_ctrl_def[TX_CTRL_NVS_LEN] = {
+    0U, TX_BLANK_DEF_R, TX_BLANK_DEF_G, TX_BLANK_DEF_B,
+    0U, 0U, 0U, 0U, 0U,
+};
+
 void cfg_tx_ctrl_load_defaults(void) MS_NONBANKED
 {
-    __xdata uint8_t *dst = (__xdata uint8_t *)&tx_ctrl;
-    uint8_t i;
-
-    for (i = 0U; i < TX_CTRL_TOTAL_LEN; i++)
-        dst[i] = 0U;
+    xzero((__xdata uint8_t *)&tx_ctrl, TX_CTRL_TOTAL_LEN);
+    tx_ctrl.blank_r = TX_BLANK_DEF_R;
+    tx_ctrl.blank_g = TX_BLANK_DEF_G;
+    tx_ctrl.blank_b = TX_BLANK_DEF_B;
 }
 
 static uint8_t tx_build_blank_st(void) MS_NONBANKED
@@ -709,7 +714,6 @@ static uint8_t cfg_hid_exec(void) MS_NONBANKED
 void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
 {
     uint8_t sub = buf[1];
-    uint8_t i;
 
 #if MS_DEMO_HOOKS && MS_DEMO_HID_CMD
     if (demo_hid_cmd(buf) != 0U)
@@ -718,12 +722,10 @@ void cfg_hid_cmd(__xdata uint8_t *buf) MS_NONBANKED
 
     cfg_rep[0] = 0xA0U;
     cfg_rep[1] = (uint8_t)(sub | 0x80U);
-    for (i = 2U; i < 8U; i++)
-        cfg_rep[i] = 0U;
+    xzero(&cfg_rep[2], 6U);
 
     cfg_rep[7] = cfg_hid_exec();
-    for (i = 0U; i < 8U; i++)
-        *buf++ = cfg_rep[i];
+    xcopy(buf, cfg_rep, 8U);
 }
 
 /* Main-loop consumer: atomic EA=0 claim (<= 30 insns) in HOME, then BANK0 MMIO updates. */

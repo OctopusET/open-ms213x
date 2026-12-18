@@ -2921,6 +2921,8 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
 
 pub const TX_CAP_PAT_BLACK_HW: u8 = 0x11;
 pub const TX_CAP_PAT_MAX: u8 = 0x11;
+/// Official FOSDEM logo purple (`#AB1B93`) default HDMI loop-out privacy color.
+pub const TX_BLANK_DEF_RGB: [u8; 3] = [0xAB, 0x1B, 0x93];
 
 pub const TX_BLANK_OPT_MUTE_AUD: u8 = 0x01;
 pub const TX_BLANK_OPT_GCP_AVMUTE: u8 = 0x02;
@@ -3364,10 +3366,11 @@ pub fn parse_cap_pattern(raw: &str) -> Result<u8, String> {
     Ok(val)
 }
 
-/// Parse a solid RGB blanking color (`black`, `blue`, `red`, `green`, `white`, `gray`, `#RRGGBB`, `R,G,B`).
+/// Parse a solid RGB blanking color (`fosdem`, `black`, `blue`, `red`, `green`, `white`, `gray`, `#RRGGBB`, `R,G,B`).
 pub fn parse_rgb_color(raw: &str) -> Result<[u8; 3], String> {
     let s = raw.trim();
     match s.to_ascii_lowercase().as_str() {
+        "fosdem" => return Ok(TX_BLANK_DEF_RGB),
         "black" => return Ok([0, 0, 0]),
         "blue" => return Ok([0, 0, 255]),
         "green" => return Ok([0, 255, 0]),
@@ -3411,7 +3414,7 @@ pub fn parse_rgb_color(raw: &str) -> Result<[u8; 3], String> {
         return Ok([r, g, b]);
     }
     Err(format!(
-        "invalid color '{raw}' (expected: black, blue, red, green, white, gray, #RRGGBB, or R,G,B)"
+        "invalid color '{raw}' (expected: fosdem, black, blue, red, green, white, gray, #RRGGBB, or R,G,B)"
     ))
 }
 
@@ -4848,6 +4851,7 @@ mod tests {
         assert_eq!(cap_pattern_name(0x08), "colorbar");
         assert_eq!(cap_pattern_name(0x05), "grid");
 
+        assert_eq!(parse_rgb_color("fosdem").unwrap(), TX_BLANK_DEF_RGB);
         assert_eq!(parse_rgb_color("black").unwrap(), [0, 0, 0]);
         assert_eq!(parse_rgb_color("blue").unwrap(), [0, 0, 255]);
         assert_eq!(parse_rgb_color("#1234AB").unwrap(), [0x12, 0x34, 0xAB]);

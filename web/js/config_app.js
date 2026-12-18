@@ -666,7 +666,7 @@ async function handleTxBlank(enable) {
     const muteAud = Boolean($('tx-blank-mute-aud') && $('tx-blank-mute-aud').checked);
     const gcpAvmute = Boolean($('tx-blank-gcp-avmute') && $('tx-blank-gcp-avmute').checked);
     const p21Btn = Boolean($('tx-p21-btn') && $('tx-p21-btn').checked);
-    const rgb = $('tx-blank-color') ? hexToRgb($('tx-blank-color').value) : [0, 0, 0];
+    const rgb = $('tx-blank-color') ? hexToRgb($('tx-blank-color').value) : [0xAB, 0x1B, 0x93];
 
     await dev.setTxParam(TxParam.CAP_PATTERN, capPat);
     let bo = 0;
@@ -1044,6 +1044,9 @@ function init() {
 
   safeBind('btn-tx-blank', 'click', () => handleTxBlank(true));
   safeBind('btn-tx-unblank', 'click', () => handleTxBlank(false));
+  safeBind('btn-tx-color-fosdem', 'click', () => {
+    if ($('tx-blank-color')) $('tx-blank-color').value = '#ab1b93';
+  });
   safeBind('btn-tx-color-black', 'click', () => {
     if ($('tx-blank-color')) $('tx-blank-color').value = '#000000';
   });

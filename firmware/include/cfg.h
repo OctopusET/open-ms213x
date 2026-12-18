@@ -354,6 +354,10 @@ enum tx_rt_flag_bit {
 #define TX_CTRL_TOTAL_LEN       12U
 #define TX_CAP_PAT_MAX          0x11U
 #define TX_CAP_PAT_BLACK_HW     0x11U
+/* Official FOSDEM logo purple (#AB1B93) default HDMI loop-out privacy color. */
+#define TX_BLANK_DEF_R          0xABU
+#define TX_BLANK_DEF_G          0x1BU
+#define TX_BLANK_DEF_B          0x93U
 
 struct tx_ctrl_state {
     uint8_t blank_opts;         /* b0=mute_aud, b1=gcp_avmute, b2=p21_btn_en */
@@ -373,6 +377,7 @@ struct tx_ctrl_state {
 extern __xdata struct tx_ctrl_state tx_ctrl;
 extern volatile __xdata uint8_t tx_ctrl_dirty;
 extern volatile __xdata uint8_t tx_rt_flags;
+extern const __code uint8_t tx_ctrl_def[TX_CTRL_NVS_LEN];
 
 void cfg_tx_ctrl_load_defaults(void) MS_NONBANKED;
 uint8_t tx_cap_pat_xlat(uint8_t v) MS_NONBANKED;

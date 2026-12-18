@@ -486,7 +486,7 @@ static uint8_t nvs_tx_needs_slot(void) MS_SAMEBANK
     if (nvs_tx_saved != 0U)
         return 1U;
     for (i = 0U; i < TX_CTRL_NVS_LEN; i++) {
-        if (p[i] != 0U)
+        if (p[i] != tx_ctrl_def[i])
             return 1U;
     }
     return 0U;
