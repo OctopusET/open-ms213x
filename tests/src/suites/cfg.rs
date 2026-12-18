@@ -7701,15 +7701,13 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
                 ctx.target, sdvi[0xFB03]
             )));
         }
-    } else {
-        if hid_cfg_reply(&res1, "tx_lo_refuse", numbered)?[7] != 3
-            || hid_cfg_reply(&res1, "tx_hdr_refuse", numbered)?[7] != 3
-        {
-            return Err(EmuError::Assertion(format!(
-                "{}: non-TX device did not refuse TX-only commands with err=3",
-                ctx.target
-            )));
-        }
+    } else if hid_cfg_reply(&res1, "tx_lo_refuse", numbered)?[7] != 3
+        || hid_cfg_reply(&res1, "tx_hdr_refuse", numbered)?[7] != 3
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: non-TX device did not refuse TX-only commands with err=3",
+            ctx.target
+        )));
     }
 
     // Verify UVC XU CS 9..16

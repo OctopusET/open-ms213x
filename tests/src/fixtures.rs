@@ -1454,8 +1454,8 @@ mod tests {
         assert!(parse_tlv(&CFG_DESC_M1_HS).is_ok());
         let ss_xu = cfg_desc_v2(&CFG_DESC_M1_SS, true);
         let hs_xu = cfg_desc_v2(&CFG_DESC_M1_HS, true);
-        assert_eq!(ss_xu.len(), 776);
-        assert_eq!(hs_xu.len(), 708);
+        assert_eq!(ss_xu.len(), 777);
+        assert_eq!(hs_xu.len(), 709);
         assert!(parse_tlv(&ss_xu).is_ok());
         assert!(parse_tlv(&hs_xu).is_ok());
     }

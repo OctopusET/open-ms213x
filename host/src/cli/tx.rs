@@ -60,7 +60,7 @@ pub fn parse_tx_vol(raw: &str) -> Result<u8, CliError> {
                 "invalid TX volume '{raw}' (expected bypass, 0..=255, or -XdB such as -6dB / -12.5dB)"
             ))
         })?;
-        if !db.is_finite() || db > 0.0 || db < -127.5 {
+        if !db.is_finite() || !(-127.5..=0.0).contains(&db) {
             return Err(CliError::usage(format!(
                 "TX volume '{raw}' out of range (expected -127.5dB..=0dB)"
             )));
