@@ -341,3 +341,42 @@ jobs:
           fail_on_unmatched_files: true
           files: release-assets/*
           body_path: release-notes.md
+
+  publish-crates:
+    name: Publish ms213xtool to crates.io
+    needs: [ci, build-firmware, build-cli, publish]
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libudev-dev pkg-config
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Authenticate with crates.io (OIDC)
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Verify tag matches ms213xtool version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          pkg_ver="$(cargo metadata --no-deps --format-version 1 | python3 -c "import json, sys; print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name'] == 'ms213xtool'))")"
+          if [ "v${pkg_ver}" != "$TAG" ]; then
+            echo "tag ${TAG} does not match ms213xtool version v${pkg_ver}" >&2
+            exit 1
+          fi
+
+      - name: Publish ms213xtool crate
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish -p ms213xtool --locked
