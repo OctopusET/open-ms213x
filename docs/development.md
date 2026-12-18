@@ -41,18 +41,18 @@ libre213x/
     hw/                        Hardware verification runner (suite: tools)
     test_check_static.py       Unit tests for tools/check_static.py
   tools/
-    mkimage.py                 Build-time 3C C3 V2/V3a/V3b packer and MSCF stamper (v0.5.0, 73507bb)
-    check_static.py            Build-time binary, map, ISR, BSEG, and EDID auditor (v0.5.0, d73a181)
-    gen_fw_data.py             JSON-to-C header generator (v0.5.0, 6bd3424)
-    iq_verify.py               Zero-dependency image quality and A/V sync verifier (5e6edfb)
+    mkimage.py                 Build-time 3C C3 V2/V3a/V3b packer and MSCF stamper
+    check_static.py            Build-time binary, map, ISR, BSEG, and EDID auditor
+    gen_fw_data.py             JSON-to-C header generator
+    iq_verify.py               Zero-dependency image quality and A/V sync verifier
   web/                         Static browser flasher, config, patcher, and test-pattern.html (libre213x.org)
   docs/                        Hardware, register, pipeline, and developer docs
 ```
 
 ## Build and Test Workflow
 
-A default Meson build compiles `ms213xtool` (Rust 1.85 MSRV since `v0.6.3` `14decd3`), builds all 6 firmware presets into `build/artifacts/` (`v0.5.1` `ea9cb05`), runs static checks, and executes the 8051 emulator suite.
-GitHub Releases also attach prebuilt `ms213xtool` binaries for 6 OS/arch targets (`x86_64`/`aarch64` Linux, `aarch64`/`x86_64` macOS, `x86_64`/`aarch64` Windows, `27731aa`).
+A default Meson build compiles `ms213xtool` (Rust 1.85 MSRV), builds all 6 firmware presets into `build/artifacts/`, runs static checks, and executes the 8051 emulator suite.
+GitHub Releases also attach prebuilt `ms213xtool` binaries for 6 OS/arch targets (`x86_64`/`aarch64` Linux, `aarch64`/`x86_64` macOS, `x86_64`/`aarch64` Windows).
 
 ### Common Build Commands
 
@@ -145,12 +145,12 @@ The built-in 8051 test runner (`build/ms213x-test`) exposes nine verification mo
 | `m3` | V2 MJPEG, scaler, UAC/ACR/AUPLL, HDMI TX/DDC |
 | `m4` | Cross-target stress (lock, format switches, zlen bursts, hotplug, loop EDID, 4-vector IRQ HID) |
 | `m5` | V3 banked core, banking IRQ fault injection, negative Report-0 flash safety, 2-stage scaler, NV12/RGB24, 4-alt UAC, V3b OSD |
-| `cfg` | `MSCF` patching, `0xA0` config/NVS, raw bypass, UVC XU CS 1..16, TX/privacy E2E (`3de3c92`, `d12b98e`) |
-| `flash` | USB reflashing, `0xFC` recovery, `P2.1` cold-boot, NVS rollover and power-cut (`v0.5.4` `6ee272e`) |
-| `codec` | MS2131 (`--v2`, `P2.1`) and MS2131S (`P0.6`) CJC8988 bit-banged I2C and mic-jack debounce (`v0.6.0` `fea57ba`) |
+| `cfg` | `MSCF` patching, `0xA0` config/NVS, raw bypass, UVC XU CS 1..16, TX/privacy E2E |
+| `flash` | USB reflashing, `0xFC` recovery, `P2.1` cold-boot, NVS rollover and power-cut |
+| `codec` | MS2131 (`--v2`, `P2.1`) and MS2131S (`P0.6`) CJC8988 bit-banged I2C and mic-jack debounce |
 | `xcheck-banked` | Cross-checks the banked 8051 CPU core against `ucsim_51` (`s51`) |
 
-Layer 1 emulator regression tests (`3bc2879`) and Wave 2 TX/privacy E2E tests (`d12b98e`) run automatically under `cargo test -p libre213x-tests` and `meson test`.
+Emulator regression tests and TX/privacy end-to-end tests run automatically under `cargo test -p libre213x-tests` and `meson test`.
 
 ## Segment Placement and Static Audits
 
@@ -243,9 +243,9 @@ ms213xtool doctor
 # Device info + safe live telemetry (reads 64 B 0x1F20..0x1F5F mirror on open FW, static info on stock/recovery)
 ms213xtool status
 ms213xtool status -w 100 --json
-ms213xtool status --changes --json      # Emit only on initial sample + state change (v0.6.2, 19bd586)
+ms213xtool status --changes --json      # Emit only on initial sample + state change
 
-# Read-only telemetry event watcher with optional hook command (3cd43bb)
+# Read-only telemetry event watcher with optional hook command
 ms213xtool watch --interval 100 --json
 ms213xtool watch --exec 'echo "$MS213X_EVENT"' --count 5
 
@@ -277,14 +277,14 @@ ms213xtool reg write xdata 0xF01D 0x00 --mask 0x0F --apply  # commit + readback
 
 ### Runtime Config, TX/Privacy, Mixer, Pattern, OSD, and Live EDID
 
-Live settings take effect immediately in RAM and revert on replug unless persisted to SPI NVS with `config save` (open firmware only, `v0.5.4` `6ee272e`). Transient TX/capture blanking and AVMUTE flags always boot cleared (`3de3c92`).
+Live settings take effect immediately in RAM and revert on replug unless persisted to SPI NVS with `config save` (open firmware only). Transient TX/capture blanking and AVMUTE flags always boot cleared.
 
 ```sh
 # Runtime config and persistent SPI NVS
 ms213xtool config get
 ms213xtool config set nosig_mode hold_stream
 ms213xtool config set deinterlace bypass
-ms213xtool config set low_latency genlock       # Low-latency genlock (6f014d2, 55a214b)
+ms213xtool config set low_latency genlock       # Low-latency genlock
 ms213xtool config preset hsdaoh
 ms213xtool config save
 ms213xtool config reset-saved
@@ -293,7 +293,7 @@ ms213xtool config export profile.toml
 ms213xtool config import profile.toml
 ms213xtool config reset
 
-# HDMI TX loop-out and capture privacy controls (3de3c92, 91b9ea9, d07d19b)
+# HDMI TX loop-out and capture privacy controls
 ms213xtool tx                                    # Read-only live TX/privacy state
 ms213xtool tx blank                              # Blank both (matching solid white #FFFFFF / 0x04)
 ms213xtool tx blank blue                         # Blank both (matching solid blue #0000FF / 0x01)
@@ -396,11 +396,11 @@ ffmpeg -v error -f v4l2 -input_format mjpeg -video_size 1920x1080 -framerate 60 
 
 ### Precision Image Quality and A/V Sync Verification (`iq_verify.py`)
 
-Pair `web/test-pattern.html` (fullscreen on the HDMI source) with `tools/iq_verify.py` (`5e6edfb`, zero third-party Python dependencies) to measure quantization crush/clip, BT.601/BT.709 matrix drift, hidden downscaling, edge ringing, frame drops/tearing, bit-exact `hsdaoh` PRNG, and A/V sync offset:
+Pair `web/test-pattern.html` (fullscreen on the HDMI source) with `tools/iq_verify.py` (zero third-party Python dependencies) to measure quantization crush/clip, BT.601/BT.709 matrix drift, hidden downscaling, edge ringing, frame drops/tearing, bit-exact `hsdaoh` PRNG, and A/V sync offset:
 
 ```sh
 python3 tools/iq_verify.py --help
-python3 tools/iq_verify.py --self-test
+python3 tools/iq_verify.py self-test
 ```
 
 ### EDID and DDC Reliability Soak

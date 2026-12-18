@@ -151,7 +151,7 @@ Live idle defaults cited below were measured on `MS2131` (V2, `A7 13 0A`), `MS21
 
 ### Audio Serial Port, UAC Mute, and V2 SDRAM Win 2 (`0xD000..0xD0FF`)
 
-Shared digital audio serial output (`0xD090..0xD0AC`, SPDIF/I2S, `v0.4.1` `ff63db0`, `v0.4.2` `2c9b3f8`) and UAC Feature Unit mute mirror.
+Shared digital audio serial output (`0xD090..0xD0AC`, SPDIF/I2S) and UAC Feature Unit mute mirror.
 On V2, `0xD040..0xD063` also holds SDRAM Window 2 (relocated to `0xF860..0xF89F` on V3).
 
 | Address | Name | Bits / Access | Description |
@@ -227,7 +227,7 @@ Shared fractional divider layout across V2 slot 4 (`0xD140..0xD156`) and V3 inst
 
 ### Audio ASRC and Mixer (`0xF0A0..0xF0A6` / `0xD280..0xD2A7`)
 
-V3 relocates the three 2-byte audio mixers from `0xF0A0..0xF0A5` to `0xD284..0xD289` and adds ASRC controls, I2S routing muxes, and 6-channel enable registers (`v0.5.0` `b8338e7`, `3719c3d`, S-series TX audio source replacement in `3de3c92`).
+V3 relocates the three 2-byte audio mixers from `0xF0A0..0xF0A5` to `0xD284..0xD289` and adds ASRC controls, I2S routing muxes, and 6-channel enable registers (S-series TX audio source replacement).
 V2 reads bus-float `0xFF` across `0xD200..0xD2FF`.
 
 | V2 | V3 | Name | Bits / Access | Description |
@@ -238,7 +238,7 @@ V2 reads bus-float `0xFF` across `0xD200..0xD2FF`.
 | `0xF0A4..0xF0A5` | `0xD288..0xD289` | `REG_AUD_MIX3` / `REG_AUD_MIX_D288/D289` | 2 B R/W | Mixer 3 (`+0` mode, `+1` select) |
 | `0xF0A6` | `-` | `REG_AUD_MIX_SRC` | `[0]` R/W | V2 `[0]` selects `I2S1` source |
 | `-` | `0xD28D` | `REG_AUD_MIX_D28D` | 8b R/W | I2S input muxes: `[2:1]` `MUX1` (`0x00` SD0 mic / `0x04` SD2 I2S2 -> ASRC1), `[4:3]` `MUX2` (SD1 line -> ASRC2), `[6:5]` `MUX3` (SD2 -> ASRC3). Live idle `0x08` on MS2131S, `0x00` on MS2130S |
-| `-` | `0xD28E` | `REG_AUD_MIX_D28E` | 8b R/W | Output muxes: `[1:0]` `MUX4` (`1` MIX2, `2` HDMI RX direct), `[3:2]` `MUX5` (`0` HDMI RX, `1` MIX3, `2` USB OUT), `[5:4]` S-series HDMI TX audio source (`0x00` ASRC1 mic/I2S2, `0x10` ASRC2 line, `0x20` HDMI RX, `3de3c92`). Live idle `0x21` on MS2131S, `0x02` on MS2130S |
+| `-` | `0xD28E` | `REG_AUD_MIX_D28E` | 8b R/W | Output muxes: `[1:0]` `MUX4` (`1` MIX2, `2` HDMI RX direct), `[3:2]` `MUX5` (`0` HDMI RX, `1` MIX3, `2` USB OUT), `[5:4]` S-series HDMI TX audio source (`0x00` ASRC1 mic/I2S2, `0x10` ASRC2 line, `0x20` HDMI RX). Live idle `0x21` on MS2131S, `0x02` on MS2130S |
 | `-` | `0xD28F` | `(mixer click-free)` | 8b R/W | `[4]` click-free switch control (live idle `0x01`) |
 | `-` | `0xD290..0xD29A` | `REG_AUD_MIX_D292` et al. | 11 B R/W | Audio pad/mixer gain/init block: `0xD292` written `0xFF` on MS2131S (`0x80` on MS2130S), even bytes `0xD290`/`0xD294`/`0xD296`/`0xD298`/`0xD29A` reset to `0x80` |
 | `-` | `0xD2A1` | `REG_AUD_MCLK_D2A1` | `[2]` R/W | Clear `[2]` before CJC8988 external codec I2C init (idle `0x20` MS2131S, `0x24` MS2130S) |
@@ -264,10 +264,10 @@ Counters run from the 24 MHz XTAL / 384 MHz clock base regardless of CPU clock.
 | `0xE0B0` | `RX_MUTE_CH01` | 32b R/W | Video mute fill ch 0/1 (`[15] = 0x8000` mid-chroma for YCbCr) |
 | `0xE0B4` | `RX_MUTE_CH2` | 32b R/W | Video mute fill ch 2 (`[15] = 0x8000` mid-chroma for YCbCr) |
 | `0xE0BC` | `RX_LINK_STS` | 32b R | `[31:28]` color depth (`4` = 8b, `5` = 10b, `6` = 12b, `7` = 16b), `[9:8]` H/V sync polarity |
-| `0xE0C0` | `HDCP_CTRL` | `[0]` R/W | HDCP receiver enable (`[0]`, `v0.5.0` `d06e362`, AKSV fix `135b163`) |
+| `0xE0C0` | `HDCP_CTRL` | `[0]` R/W | HDCP receiver enable (`[0]`) |
 | `0xE0CC` / `0xE0D0` | `HDCP_BKSV1` / `HDCP_BKSV0` | 2 x 32b R/W | HDCP receiver BKSV words |
 | `0xE0D8` / `0xE0DC` | `HDCP_KEY1` / `HDCP_KEY0` | 2 x 32b W | Write-only HDCP key load ports (skip on sweeps) |
-| `0xE0FC` | `RX_HDCP_STS` | `[9]` R | HDCP active status (`v0.5.0` `cba79ea`, AKSV handling `135b163`) |
+| `0xE0FC` | `RX_HDCP_STS` | `[9]` R | HDCP active status |
 
 #### Video Timing and Mode Detect (`0xE144..0xE19C`)
 
@@ -322,8 +322,8 @@ Indirect PHY Gen3 registers accessed via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c
 | IREG Index | Name | Bits / Access | Description |
 |---|---|---|---|
 | `0x02` | `PHY_REG_CMU_CFG` | 16b R/W | Clock management unit config (init `0x2260`) |
-| `0x03` | `PHY_REG_SYS_CFG` | `[6:5]` R/W | Deep color depth (`0x0100 \| (cd << 5)`, `v0.3.0` `4d80b8e`) |
-| `0x08` | `PHY_REG_FSM_OVR2` | 16b R/W | Init `0x0020`, rewritten during non-disruptive high-rate audio FIFO wedge recovery (`v0.3.0` `fdc1c7d`) |
+| `0x03` | `PHY_REG_SYS_CFG` | `[6:5]` R/W | Deep color depth (`0x0100 \| (cd << 5)`) |
+| `0x08` | `PHY_REG_FSM_OVR2` | 16b R/W | Init `0x0020`, rewritten during non-disruptive high-rate audio FIFO wedge recovery |
 | `0x0D` | `PHY_REG_OVL_CTRL` | 16b R/W | Overload protection control (init `\|= 0x0002`) |
 | `0x27..0x2D` | `PHY_MPLL_PARAMETERS2..8` | 16b R/W | TMDS MPLL range parameters (81-entry init table) |
 | `0x31`, `0x51`, `0x71` | `PHY_EQ_CH0..2` | 16b R/W | Per-channel equalizer word (`0x111F`, `0x011F`, `0x211F`, modes 13/15) |
@@ -350,7 +350,7 @@ Indirect PHY Gen3 registers accessed via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c
 | `0xE3C8` | `RX_PKT_AIF0` | 32b R | Audio InfoFrame `PB0`: `[2:0]` `CC`, `[9:8]` `SS`, `[12:10]` `SF`, `[31:24]` `CA` |
 | `0xE400` | `RX_VID_OUT_CFG` | 32b R/W | `[31]` video FIFO reset, `[1]` mode control |
 | `0xE408..0xE414` | `CEAVID_H/VCONFIG_LO/HI` | 4 x 32b R/W | CEA video output H/V timing configuration |
-| `0xE4C0` | `RX_PKT_DRM_HDR` | 32b R | HDR10 Dynamic Range and Mastering InfoFrame (`0x87`) header (`v0.3.0` `7385b37`) |
+| `0xE4C0` | `RX_PKT_DRM_HDR` | 32b R | HDR10 Dynamic Range and Mastering InfoFrame (`0x87`) header |
 | `0xE4C4..0xE4DC` | `RX_PKT_DRM0..6` | 7 x 32b R | HDR10 DRM payload (`PAYLOAD0[15:8]` = EOTF: `0` SDR, `2` PQ/HDR10, `3` HLG) |
 
 #### HDMI 2.0, SCDC, Interrupts, and Soft Reset (`0xE800..0xEFF0`)
@@ -493,10 +493,10 @@ On V2, live sweeps show `0xF700..0xF7EF` is a second idle SVGA (`800x600`) scale
 | `0xF124` | `0xF724` | `REG_ISO_WINDOW` | LE16 R/W | EP7 double-buffer window bytes (`0x7800` V2 / `0x8000` V3) |
 | `0xF126` | `0xF726` | `REG_ISO_BYTES` | LE16 R/W | EP7 single-buffer transfer bytes (`0x3C00` V2 / `0x4000` V3) |
 | `0xF128` | `0xF728` | `REG_ISO_BUF_ADDR` | LE16 R/W | EP7 TRB DMA address (`0xF920`) |
-| `0xF12A` | `0xF72A` | `REG_ISO_PKT_SIZE16` | 8b R/W | Packet size in 16 B units. Write `0x80` before parking `ISO_CTL = 0x80` to flush FIFO (`v0.3.0` `fd86fc9`) |
+| `0xF12A` | `0xF72A` | `REG_ISO_PKT_SIZE16` | 8b R/W | Packet size in 16 B units. Write `0x80` before parking `ISO_CTL = 0x80` to flush FIFO |
 | `0xF12C..0xF12E` | `0xF72C..0xF72E` | `(UVC streamer framing)` | 3 B R/W | `+0x2C` UVC header len (`0` = 12 B, `2` = 2 B), `+0x2D` mode (`0` = bulk, `1` = isoc), `+0x2E` `ISO_PACKETS` |
 | `-` | `0xF73C..0xF73D` | `REG_SBLK_F73C/F73D` | V3, 2 B R/W | V3-only USB streamer init registers |
-| `0xF140..0xF14B` | `0xF740..0xF74B` | `REG_AUD_OUT_SBLK_*` | 12 B R/W | EP4 UAC OUT streamer (`0xF740..0xF74B` active on MS2131S `MS_UAC_OUT=1`, `v0.5.0` `3719c3d` / `7dc3654`, see offsets below) |
+| `0xF140..0xF14B` | `0xF740..0xF74B` | `REG_AUD_OUT_SBLK_*` | 12 B R/W | EP4 UAC OUT streamer (`0xF740..0xF74B` active on MS2131S `MS_UAC_OUT=1`, see offsets below) |
 
 `REG_AUD_OUT_SBLK_*` (`0xF740..0xF74B`, MS2131S with `MS_UAC_OUT=1`) layout:
 
@@ -515,11 +515,11 @@ Present on V3 only.
 |---|---|---|---|
 | `0xF110`, `0xF112` | `(V3 staging ctrl)` | 2 B R/W | `0xF110[4]` staging control, `0xF112` init constant (`0x27`) |
 | `0xF119..0xF11D` | `REG_S_CAP_F119/11B/OUT_W` | 8b / LE16 R/W | V3 capture staging control and output width mirror |
-| `0xF120` | `REG_SDRAM_FILL_CTRL` | 8b R/W | Write `0x03` to start, poll `[1]` busy (`<= 250` ms), write `0x00` (`v0.2.0` `036e274`) |
+| `0xF120` | `REG_SDRAM_FILL_CTRL` | 8b R/W | Write `0x03` to start, poll `[1]` busy (`<= 250` ms), write `0x00` |
 | `0xF121..0xF123` | `REG_SDRAM_FILL_CNT_0..2` | LE24 W | 32-bit word count |
 | `0xF124..0xF126` | `REG_SDRAM_FILL_ADDR_0..2` | LE24 W | Base 32-bit word address |
 | `0xF127..0xF12A` | `REG_SDRAM_FILL_DATA_0..3` | LE32 W | 32-bit constant fill pattern |
-| `0xF130..0xF136` | `REG_S_IN_FMT/WIN/CSC/OUT` | 7 B R/W | V3 input format, CSC (`0xF135[0]` `rgb_limit` in `6f014d2`), and output bypass staging (see below) |
+| `0xF130..0xF136` | `REG_S_IN_FMT/WIN/CSC/OUT` | 7 B R/W | V3 input format, CSC (`0xF135[0]` `rgb_limit`), and output bypass staging (see below) |
 | `0xF141..0xF151` | `REG_S_MJPEG_TICK_*` | LE32 / 8b R/W | Direct-MJPEG frame tick timer (150 MHz `PLL1` reference, `0xF14D..0xF14E` idle `80 04`) |
 | `0xF160..0xF16F` | `(V3 identity LUT)` | 16 B R/W | Live-verified reset default `00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF` on both `MS2131S` and `MS2130S` |
 
@@ -569,12 +569,12 @@ All SDRAM window blocks share the same internal offset layout:
 |---|---|---|---|
 | `0xF500` | `REG_RX_BLOCK` | `[0]` R/W | RX front-end block enable (`[0]` set in `video_v2.c`, `video_v3.c`, `testgen.c`) |
 | `0xF507..0xF514` | `REG_RX_F507..F514` | 14 B R/W | RX front-end setup (`0xF510[3] = 0` drops `PLL3` to 160 MHz during V3b OSD blit) |
-| `0xF581..0xF5BF` | `REG_RX_F581..F5BF` | 63 B R/W | SDRAM Window 0 (`0xF582[3]` capture freeze in `3de3c92`, see sub-register notes below) |
-| `0xF5C0` | `REG_SDRAM_TAP_TEST` | `[0]` R/W | SDRAM read-capture tap self-test trigger/status (`1` = pass, requires active VPLL, `v0.6.0` `fea57ba`) |
-| `0xF5C1` | `REG_SDRAM_TAP` | `[4:0]` R/W | SDRAM read-capture delay tap (`0..31`, `PLL2`-rate-dependent, loaded via `0xF5CF[7]`, `v0.6.0` `fea57ba`) |
+| `0xF581..0xF5BF` | `REG_RX_F581..F5BF` | 63 B R/W | SDRAM Window 0 (`0xF582[3]` capture freeze, see sub-register notes below) |
+| `0xF5C0` | `REG_SDRAM_TAP_TEST` | `[0]` R/W | SDRAM read-capture tap self-test trigger/status (`1` = pass, requires active VPLL) |
+| `0xF5C1` | `REG_SDRAM_TAP` | `[4:0]` R/W | SDRAM read-capture delay tap (`0..31`, `PLL2`-rate-dependent, loaded via `0xF5CF[7]`) |
 | `0xF5C2..0xF5ED` | `REG_RX_F5C2..F5ED` | 44 B R/W | SDRAM PHY bring-up and BIST (see sub-register notes below) |
 | `0xF860..0xF89F` | `REG_S_MJPEG_SDRAM_BASE` | V3, 64 B R/W | SDRAM Window 2 (direct MJPEG ring, same offset layout as `0xF580`) |
-| `0xFE80..0xFEBF` | `REG_S_NV12_UV_SDRAM` | V3, 64 B R/W | SDRAM Window 3 (NV12 UV plane, `0xFE82[6]` interlace, `[3]` freeze in `3de3c92`) |
+| `0xFE80..0xFEBF` | `REG_S_NV12_UV_SDRAM` | V3, 64 B R/W | SDRAM Window 3 (NV12 UV plane, `0xFE82[6]` interlace, `[3]` freeze) |
 
 Key SDRAM Window 0 and PHY sub-registers:
 
@@ -636,14 +636,14 @@ Present on V3 only. Addresses `0xF622..0xF628` collide with V2 OTG timing regist
 | `0xF63A` | `0xF648` | `REG_OTG_WIN2` / `REG_S_OTG_WIN2` | 12 B (V2) / 8 B (V3) R/W | Active picture window copy 2 (V2 outer UVC canvas for aspect mode) |
 | `0xF646` | `-` | `REG_OTG_WIN3` | V2, 12 B R/W | Active picture window copy 3 (matches `WIN1`) |
 | `0xF65B` / `0xF65D` | `0xF62E` / `0xF630` | `REG_HSCALE` / `REG_VSCALE` | LE16 R/W | Q12 upscale ratios (`0x1000` = 1:1) |
-| `0xF65A`, `0xF65F` | `0xF65A..0xF65D` | `REG_PIC_F65A/F65F` (V2) / `REG_S_OTG_VEND/VBLANK` (V3) | 8b (V2) / 2 x LE16 (V3) R/W | V2: `0xF65A[6:1] = 0`, `0xF65F[5:0] = 6`. V3: OTG vertical end and vertical blank count (`vtotal - vend`, `fe0ff1c`) |
-| `0xF660` / `0xF662` | `0xF660`, `0xF664..0xF665` | `REG_SCALE_WIN_W/H` (V2) / `REG_S_SC_F660/F664` (V3) | 2 x LE16 (V2) / 8b + LE16 (V3) R/W | V2 scaler display window (`sc_disp_w/h`). V3: `0xF660[0]` direct high-res flag, `0xF664..0xF665` LE16 line delay (`fe0ff1c`) |
-| `0xF668..0xF66B` | `-` | `REG_OTG_BORDER_Y/CB/CR/CTRL` | V2, 4 B R/W | V2 border fill (`0x10`, `0x80`, `0x80`, `0x02` limited black, `v0.3.0` `fdc1c7d`), RAZ/WI on V3 (relocated to `0xFCBF..0xFCC7`) |
+| `0xF65A`, `0xF65F` | `0xF65A..0xF65D` | `REG_PIC_F65A/F65F` (V2) / `REG_S_OTG_VEND/VBLANK` (V3) | 8b (V2) / 2 x LE16 (V3) R/W | V2: `0xF65A[6:1] = 0`, `0xF65F[5:0] = 6`. V3: OTG vertical end and vertical blank count (`vtotal - vend`) |
+| `0xF660` / `0xF662` | `0xF660`, `0xF664..0xF665` | `REG_SCALE_WIN_W/H` (V2) / `REG_S_SC_F660/F664` (V3) | 2 x LE16 (V2) / 8b + LE16 (V3) R/W | V2 scaler display window (`sc_disp_w/h`). V3: `0xF660[0]` direct high-res flag, `0xF664..0xF665` LE16 line delay |
+| `0xF668..0xF66B` | `-` | `REG_OTG_BORDER_Y/CB/CR/CTRL` | V2, 4 B R/W | V2 border fill (`0x10`, `0x80`, `0x80`, `0x02` limited black), RAZ/WI on V3 (relocated to `0xFCBF..0xFCC7`) |
 | `0xF6A0..0xF6A6` | `-` | `(V2 OTG R/O mirrors)` | V2, 7 B R | V2 OTG read-only mirrors (`0xF6A2` `OUT_HTOTAL`, `0xF6A4` `OUT_VTOTAL`) |
 
 ### VEHC Picture Controls, HW Test Patterns, and V3 Borders (`0xF6B0..0xF6EA` / `0xFC80..0xFCC7`)
 
-V3 shifts `REG_VEHC_BASE` by `+0x5D0` from `0xF6B0` to `0xFC80` (`v0.1.0` `154ea93`, capture privacy patterns in `3de3c92`).
+V3 shifts `REG_VEHC_BASE` by `+0x5D0` from `0xF6B0` to `0xFC80`.
 Live sweeps on `MS2131S` and `MS2130S` also confirm that V3 relocates the active raster and border-fill registers to `0xFCBF..0xFCC7`.
 
 | V2 | V3 | Name | Bits / Access | Description |
@@ -659,11 +659,11 @@ Live sweeps on `MS2131S` and `MS2130S` also confirm that V3 relocates the active
 | `0xF6C2` | `0xFC92` | `REG_SATURATION` | `u8` R/W | Unsigned saturation gain (`0x80` neutral) |
 | `0xF6C3` | `0xFC93` | `REG_HUE` | `i8` R/W | Signed hue rotation (`0x00` neutral) |
 | `0xF6E9` | `0xFCB9` | `REG_VIDEO_MUTE` | `[0]` R/W | Mutes live video output (`1` = display HW test pattern from `REG_TST_PAT_SEL`, `0` = live HDMI) |
-| `0xF6EA` | `0xFCBA` | `REG_TST_PAT_SEL` | `[4:0]` R/W | 32-slot hardware test pattern selector (`0x00..0x1F`, firmware exposes `0x00..0x11` in `3de3c92`, see table below) |
+| `0xF6EA` | `0xFCBA` | `REG_TST_PAT_SEL` | `[4:0]` R/W | 32-slot hardware test pattern selector (`0x00..0x1F`, firmware exposes `0x00..0x11`, see table below) |
 | `-` | `0xFCBF..0xFCC2` | `(V3 output raster)` | V3, 2 x LE16 R/W | Relocated active output raster `W x H` (observed `80 07 38 04` = `1920x1080` on `MS2130S` at idle) |
 | `-` | `0xFCC3..0xFCC7` | `(V3 aspect borders)` | V3, 5 B R/W | Relocated border enable + Y/Cb/Cr fill + ctrl (observed reset `01 10 80 80 02`: limited black `Y=0x10, Cb=0x80, Cr=0x80, ctrl=0x02`) |
 
-Hardware capture privacy / mute test patterns in `REG_TST_PAT_SEL` (`0xF6EA[4:0]` on V2, `0xFCBA[4:0]` on V3, enabled when `REG_VIDEO_MUTE[0] = 1`, exact silicon-verified V3 `0xFCBA` mapping in `d07d19b`):
+Hardware capture privacy / mute test patterns in `REG_TST_PAT_SEL` (`0xF6EA[4:0]` on V2, `0xFCBA[4:0]` on V3, enabled when `REG_VIDEO_MUTE[0] = 1`, exact silicon-verified V3 `0xFCBA` mapping):
 
 | HW Index (`[4:0]`) | Silicon-Verified Pattern Name | Description |
 |---|---|---|
@@ -714,7 +714,7 @@ See [Double-Read Windows and Unreadable Ranges](#double-read-windows-and-unreada
 
 ### HDMI TX Shell (`0xFB02..0xFB75`)
 
-Present on MS2131 and MS2131S with identical addresses across both generations (DRM forwarding `v0.6.5` `8cc117d`, blanking / GCP AVMUTE / audio vol & remap `3de3c92`, `bd85cab`).
+Present on MS2131 and MS2131S with identical addresses across both generations (DRM forwarding, blanking, GCP AVMUTE, and audio volume/remap).
 Note that TX-less `MS2130S` still decodes idle reset defaults in `0xFB00..0xFB75` matching inactive `MS2131` (`0xFB07 = 0x06`, `0xFB30..0xFB39 = 30 04 81 00 00 42 80 88 86 68`, `0xFB70 = 0x80`).
 
 | Address | Name | Bits / Access | Description |
@@ -727,17 +727,17 @@ Note that TX-less `MS2130S` still decodes idle reset defaults in `0xFB00..0xFB75
 | `0xFB08` | `REG_TX_VID_FMT` | 8b R/W | `[7:6]` color space, `[2:0]` color depth |
 | `0xFB09..0xFB0B` | `REG_TX_PKT_VER/TYPE/LEN` | 3 B R/W | InfoFrame version, type (`0x81` VSIF, `0x82` AVI, `0x84` Audio, `0x87` DRM), length |
 | `0xFB0D` | `REG_TX_PKT_DATA` | 8b W | InfoFrame checksum + payload FIFO write port (skip on sweeps) |
-| `0xFB0E` | `REG_TX_PKT_CTRL` | 8b R/W | `[7]` HDMI GCP `Set_AVMUTE` transmit enable (`3de3c92`, `bd85cab`), `[6]` AVI enable, `[5]` Audio InfoFrame enable, `[2]` DRM (`0x87`) periodic enable (`v0.6.5` `8cc117d`) |
+| `0xFB0E` | `REG_TX_PKT_CTRL` | 8b R/W | `[7]` HDMI GCP `Set_AVMUTE` transmit enable, `[6]` AVI enable, `[5]` Audio InfoFrame enable, `[2]` DRM (`0x87`) periodic enable |
 | `0xFB0F` | `REG_TX_PKT_CFG` | `[0]` R/W | VSIF send enable |
-| `0xFB10..0xFB12` | `REG_TX_BLANK_R/G/B` | 3 B R/W | Solid-color TX blanking triplet (`R/G/B` in RGB mode, shift-converted `Y/Cb/Cr` in YCbCr mode with `(0,0,0)` -> `0x10, 0x80, 0x80`, `3de3c92`) |
-| `0xFB13` | `REG_TX_BLANK_CTRL` | `[0]` R/W | `[0]` enables custom `0xFB10..0xFB12` solid-color blanking fill whenever `0xFB07[1] = 1` (`3de3c92`) |
+| `0xFB10..0xFB12` | `REG_TX_BLANK_R/G/B` | 3 B R/W | Solid-color TX blanking triplet (`R/G/B` in RGB mode, shift-converted `Y/Cb/Cr` in YCbCr mode with `(0,0,0)` -> `0x10, 0x80, 0x80`) |
+| `0xFB13` | `REG_TX_BLANK_CTRL` | `[0]` R/W | `[0]` enables custom `0xFB10..0xFB12` solid-color blanking fill whenever `0xFB07[1] = 1` |
 | `0xFB30` | `REG_TX_AUD_CFG` | `[0]` R/W | `1` = SPDIF, `0` = I2S (idle `0x30`) |
 | `0xFB31` | `REG_TX_AUD_RATE` | 8b R/W | `[7]` enable, `[6:0]` one-hot audio rate code (see below) |
 | `0xFB32` | `REG_TX_AUD_CH_MASK` | `[3:0]` R/W | I2S channel pair enable mask (`1`, `3`, `7`, `15`, idle `0x81`) |
 | `0xFB35` | `REG_TX_AUD_I2S` | `[5:4]` R/W | I2S sample word length (idle `0x42`) |
-| `0xFB37..0xFB3A` | `REG_TX_AUD_MAP0` et al. | 4 B R/W | TX audio channel remap bytes: `0xFB37` (`REG_TX_AUD_MAP0`) writes `0x10` for normal L/R or `0x01` for L/R swap (`3de3c92`). Reset `0xFB37..0xFB39 = 88 86 68` |
+| `0xFB37..0xFB3A` | `REG_TX_AUD_MAP0` et al. | 4 B R/W | TX audio channel remap bytes: `0xFB37` (`REG_TX_AUD_MAP0`) writes `0x10` for normal L/R or `0x01` for L/R swap. Reset `0xFB37..0xFB39 = 88 86 68` |
 | `0xFB70` | `REG_TX_VOL_CTRL` (`REG_TX_TMDS_CFG`) | `[0]` R/W | `[0]` `BYPASSVOL` (`1` = 0 dB passthrough, `0` = apply `0xFB71..0xFB75` attenuation, idle `0x80` / active `0x81`) |
-| `0xFB71..0xFB75` | `REG_TX_VOL_CH0..CH4` | 5 B R/W | Per-channel TX audio attenuation (`0x00`..`0xFF`, `0.5 dB/step` up to `-127.5 dB` when `0xFB70[0] = 0`, `3de3c92`) |
+| `0xFB71..0xFB75` | `REG_TX_VOL_CH0..CH4` | 5 B R/W | Per-channel TX audio attenuation (`0x00`..`0xFF`, `0.5 dB/step` up to `-127.5 dB` when `0xFB70[0] = 0`) |
 
 `REG_TX_AUD_RATE` (`0xFB31[6:0]`) one-hot rate codes:
 
@@ -824,7 +824,7 @@ Seven of the 64 indirect registers are programmed by firmware (`57` remaining un
 | `0xFF12` | `REG_V2_RST_CTL` | V2, 8b R/W | Reset control |
 | `0xFF13` | `REG_V2_CPU_CLK_SEL` | V2, `[0]` R/W | Selects integer PLL slot 0 (`0x00` = 24 MHz XTAL) |
 | `0xFFFE` | `(V2 status)` | V2, 8b R | State-dependent byte (`0x03` observed at idle on `MS2131`, undecoded `0xFF` on V3) |
-| `0xFFFF` | `REG_V2_MCU_RESET` | V2, 8b W | Write `0x01` to reset 8051 into `0xFF11` mapping (`v0.5.2` `e63ad10`, `v0.6.4` `1e0984a`) |
+| `0xFFFF` | `REG_V2_MCU_RESET` | V2, 8b W | Write `0x01` to reset 8051 into `0xFF11` mapping |
 
 ### XDATA 48-Page Coverage Summary (`0xD0..0xFF`)
 
@@ -853,7 +853,7 @@ Summary of live-silicon sweeps across `MS2131` (V2), `MS2131S` (V3), and `MS2130
 
 ## External CJC8988 Codec Registers (`I2C 0x34 R0..R67`)
 
-On `MS2131` ([codec_v2.c](../firmware/src/codec_v2.c), `v0.6.0` `fea57ba`) and `MS2131S` ([codec_cjc8988.c](../firmware/src/codec_cjc8988.c), `v0.5.0` `b8338e7`, `v0.5.1` `918ccc5`, `v0.6.0` `176fdc0`, standalone 5V TX mic activation `3de3c92`), firmware drives the external CJC8988 (WM8988-compatible) codec over bit-banged I2C (`P2.3`/`P3.3` SDA, `P2.4`/`P3.4` SCL, write byte `0x34`, arbitrated with SPI flash via `REG_PIN_MUX` `0xF01F`).
+On `MS2131` ([codec_v2.c](../firmware/src/codec_v2.c)) and `MS2131S` ([codec_cjc8988.c](../firmware/src/codec_cjc8988.c), standalone 5V TX mic activation), firmware drives the external CJC8988 (WM8988-compatible) codec over bit-banged I2C (`P2.3`/`P3.3` SDA, `P2.4`/`P3.4` SCL, write byte `0x34`, arbitrated with SPI flash via `REG_PIN_MUX` `0xF01F`).
 Each 9-bit register write encodes `byte0 = (R << 1) | d[8]` and `byte1 = d[7:0]`.
 Firmware programs 29 of the 68 register indices (`R4/6/9/14`, `R17..20` ALC/noise gate, `R28..30`, `R38..39`, `R42`, and `R43..66` remain unprogrammed):
 
@@ -871,11 +871,11 @@ Firmware programs 29 of the 68 register indices (`R4/6/9/14`, `R17..20` ALC/nois
 | `R21` / `R22` | `LADC` / `RADC` | `0x100` (muted until mic active) | Digital ADC volume (`0..255`, bit `8` `ADCVU`) |
 | `R23` / `R24` / `R27` | `ADD1` / `ADD2` / `ADD3` | `0x001` / `0x000` / `0x000` | `ADD1`: `TOEN = 1` (zero-cross timeout). `ADD2`: `ADCDAT` driven |
 | `R25` | `PWR1` | `0x0C0` idle / `0x0FC` mic active | `VMIDSEL = 01` (`2x50k`) + `VREF`, `AINL/R` + `ADCL/R` powered only when mic active (including `tx_ctrl.aud_src == mic`) |
-| `R26` | `PWR2` | `0x1F8` | Powers `DACL/R` + `LOUT1/ROUT1` + `LOUT2/ROUT2` (`v0.6.0` `176fdc0`) |
+| `R26` | `PWR2` | `0x1F8` | Powers `DACL/R` + `LOUT1/ROUT1` + `LOUT2/ROUT2` |
 | `R31` | `ADC_IN` | `0x000` | Stereo ADC input mode |
 | `R32` / `R33` | `ADCL_PATH` / `ADCR_PATH` | `0x050` / `0x050` | `LINPUT2`/`RINPUT2` +13 dB mic boost |
 | `R34..R37` | `LOUTM1..ROUTM2` | `0x152`, `0x050`, `0x052`, `0x150` | DAC-only output mixers (analog bypass off) |
-| `R40` / `R41` | `LOUT2V` / `ROUT2V` | Mirrored to `R2`/`R3` | Analog output 2 volume (`v0.6.0` `176fdc0`) |
+| `R40` / `R41` | `LOUT2V` / `ROUT2V` | Mirrored to `R2`/`R3` | Analog output 2 volume |
 | `R67` | `(extended ctrl)` | `0x000` (`0x86 0x00`) | CJC8988 extended control register |
 
 **V2 Mask ROM SPI flash reload**: Writing `0xFF11 = 0x00` followed by `0xFFFF = 0x01` reloads SPI flash via Mask ROM when all three conditions hold:
@@ -989,22 +989,22 @@ The DWC3 controller owns a private 64 KiB DMA RAM separate from 8051 XDATA ([dwc
 ## Open-Firmware Fixed XRAM Structures
 
 Open firmware publishes active path state, live HDMI/video/audio telemetry, EDID buffers, and warm-reset recovery guards in fixed XDATA addresses outside linker `XSEG` (`0x1F00..0x7F09`).
-This allows `ms213xtool status` and `ms213xtool watch` (`3cd43bb`) to poll telemetry safely during active capture without touching `0xE000..0xEFFF`.
+This allows `ms213xtool status` and `ms213xtool watch` to poll telemetry safely during active capture without touching `0xE000..0xEFFF`.
 
 ### Path Mode, EDID Buffers, and Warm-Reset Guards
 
 | Address | Symbol (`ms213x.h`) | Size | Description |
 |---|---|---|---|
 | `0x1F00` | `XRAM_PATH_MODE` | 1 B | V3 active video SDRAM path bitmask (`0x01`, `0x02`, `0x10`, `0x20`, `0x24`/`0x44`, `0x28`/`0x48`) |
-| `0x2000..0x20FF` | `XRAM_EDID_SHADOW` | 256 B | Readable mirror of active upstream EDID (`v0.3.0` `a74a3c5`) |
-| `0x2100..0x21FF` | `XRAM_EDID_STAGE` | 256 B | Host staging buffer for live EDID upload (`HID 0xA0 0x05`, `v0.3.0` `a74a3c5`) |
+| `0x2000..0x20FF` | `XRAM_EDID_SHADOW` | 256 B | Readable mirror of active upstream EDID |
+| `0x2100..0x21FF` | `XRAM_EDID_STAGE` | 256 B | Host staging buffer for live EDID upload (`HID 0xA0 0x05`) |
 | `0x7F02` (V2) / `0x3F02` (V3) | `XRAM_REENUM_FLAG` | 1 B | Soft USB re-enumeration flag preserved across warm reset |
-| `0x7F04..0x7F09` (V2) / `0x3F04..0x3F09` (V3) | `XRAM_BOOT_GUARD` | 6 B | Warm-reset boot-loop guard (`"BGRD"`, strike count, `strikes ^ 0xA5`, `v0.5.0` `7816a56`) |
+| `0x7F04..0x7F09` (V2) / `0x3F04..0x3F09` (V3) | `XRAM_BOOT_GUARD` | 6 B | Warm-reset boot-loop guard (`"BGRD"`, strike count, `strikes ^ 0xA5`) |
 
 ### Live Telemetry Mirror (`0x1F20..0x1F3F`)
 
-Updated every 10 ms by `hdmi_rx_poll()` (`+0x00..+0x1A`, `v0.3.0` `a74a3c5`, HDCP/AVMUTE `v0.5.0` `cba79ea`), `fps_lock_irq()` (`+0x1B`), and `int1_isr()` (`+0x1C..+0x1F`).
-Also mirrored in compact 8-byte form via UVC XU CS `15` (`rx_telemetry`, `3de3c92`).
+Updated every 10 ms by `hdmi_rx_poll()` (`+0x00..+0x1A`, HDCP/AVMUTE), `fps_lock_irq()` (`+0x1B`), and `int1_isr()` (`+0x1C..+0x1F`).
+Also mirrored in compact 8-byte form via UVC XU CS `15` (`rx_telemetry`).
 Decoded by `decode_telemetry_mirror()` in [regs.rs](../host/src/proto/regs.rs).
 
 | Address | Offset | Field | Type | Description |
@@ -1035,7 +1035,7 @@ Decoded by `decode_telemetry_mirror()` in [regs.rs](../host/src/proto/regs.rs).
 
 ### Extended Live Telemetry Mirror (`0x1F40..0x1F5F`)
 
-Updated alongside `0x1F20..0x1F3F` every 10 ms by `hdmi_rx_poll()` (`v0.5.0` `6544281`) and decoded by `decode_telemetry_ext()` in [regs.rs](../host/src/proto/regs.rs).
+Updated alongside `0x1F20..0x1F3F` every 10 ms by `hdmi_rx_poll()` and decoded by `decode_telemetry_ext()` in [regs.rs](../host/src/proto/regs.rs).
 
 | Address | Offset | Field | Type | Description |
 |---|---|---|---|---|

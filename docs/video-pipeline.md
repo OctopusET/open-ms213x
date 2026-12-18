@@ -65,7 +65,7 @@ V2 lacks SDRAM bandwidth for raw 4K capture, so UHD and YCbCr 4:2:0 streams pass
 
 #### RGB Quantization (`0xF039` / `0xF135`) and Output Color Contract
 
-Open firmware controls full-to-limited RGB quantization via `rgb_limit` (`MSCF` key `21`) on both V2 (`0xF039[4]`, `v0.6.0` `7c660e2`, vs stock V2 writing `0xA4` unconditionally) and V3 (`0xF135[0]`, `6f014d2`, `55a214b`, `6821630`, scaling `0..255` to `16..234` BT.709 Limited on YUV/RGB paths except YUY2 raw bypass `0x0A`):
+Open firmware controls full-to-limited RGB quantization via `rgb_limit` (`MSCF` key `21`) on both V2 (`0xF039[4]`, vs stock V2 writing `0xA4` unconditionally) and V3 (`0xF135[0]`, scaling `0..255` to `16..234` BT.709 Limited on YUV/RGB paths except YUY2 raw bypass `0x0A`):
 
 | `rgb_limit` | Key `21` | V2 `0xF039` / V3 `0xF135` Behavior on RGB Input |
 |---|---|---|
@@ -107,10 +107,10 @@ The Video Enhancement and Color (VEHC) block sits downstream of OTG at `REG_VEHC
 | `+0x0F` | `REG_CHROMA_PROC` | `0x11` bypass, `0x00` hue/saturation active |
 | `+0x10..+0x13` | `BRIGHTNESS` / `CONTRAST` / `SATURATION` / `HUE` | `i8` `B` (`0`), `u8` `C` (`128`), `u8` `S` (`128`), `i8` `H` (`0`) |
 | `+0x39` | `REG_VIDEO_MUTE` | `[0]` mutes live video (displays hardware test pattern selected by `REG_TST_PAT_SEL`) |
-| `+0x3A` | `REG_TST_PAT_SEL` | `[4:0]` 32-slot hardware test pattern selector (`0x00=black0`, `0x01=blue`, `0x02=green`, `0x03=red`, `0x04=white`, `0x05=grid`, `0x06=hgrad`, `0x07=vgrad`, `0x08=colorbar`, `0x09=hramp`, `0x0A=vramp`, `0x0B=graybars`, `0x0C=rgbw`, `0x0D=stripes`, `0x0E=redramp`, `0x0F=greenramp`, `0x10=blueramp`, `0x11=black` default, `3de3c92`, `d07d19b`) |
+| `+0x3A` | `REG_TST_PAT_SEL` | `[4:0]` 32-slot hardware test pattern selector (`0x00=black0`, `0x01=blue`, `0x02=green`, `0x03=red`, `0x04=white` default, `0x05=grid`, `0x06=hgrad`, `0x07=vgrad`, `0x08=colorbar`, `0x09=hramp`, `0x0A=vramp`, `0x0B=graybars`, `0x0C=rgbw`, `0x0D=stripes`, `0x0E=redramp`, `0x0F=greenramp`, `0x10=blueramp`, `0x11=black`) |
 
-- **Neutral VEHC bypass (`0x11`)**: Active VEHC (`0x00`) attenuates peak chroma by `-1` LSB even at neutral (`B = 0`, `C = 128`, `H = 0`, `S = 128`). Firmware holds `0x11` when all four UVC PU sliders equal `50` and `mjpeg_vehc_mode == 0` (`v0.1.0` `154ea93`), engaging `0x00` as soon as any slider moves off `50`.
-- **Capture privacy blanking (`3de3c92`, `91b9ea9`, `d07d19b`)**: `ms213xtool tx blank` (default `--scope both`) sets `REG_VIDEO_MUTE[0] = 1` and programs `REG_TST_PAT_SEL[4:0]` to the selected hardware pattern (`0x04` solid white by default matching `#FFFFFF` loop-out, auto-synced for `white`/`black`/`blue`/`green`/`red`, or any silicon-verified pattern `0x00..0x11` via `--cap-pattern`), replacing USB capture with zero CPU overhead.
+- **Neutral VEHC bypass (`0x11`)**: Active VEHC (`0x00`) attenuates peak chroma by `-1` LSB even at neutral (`B = 0`, `C = 128`, `H = 0`, `S = 128`). Firmware holds `0x11` when all four UVC PU sliders equal `50` and `mjpeg_vehc_mode == 0`, engaging `0x00` as soon as any slider moves off `50`.
+- **Capture privacy blanking**: `ms213xtool tx blank` (default `--scope both`) sets `REG_VIDEO_MUTE[0] = 1` and programs `REG_TST_PAT_SEL[4:0]` to the selected hardware pattern (`0x04` solid white by default matching `#FFFFFF` loop-out, auto-synced for `white`/`black`/`blue`/`green`/`red`, or any silicon-verified pattern `0x00..0x11` via `--cap-pattern`), replacing USB capture with zero CPU overhead.
 - **Legacy MJPEG boost**: Setting `mjpeg_vehc_mode = 1` (`MSCF` key `4`, UVC XU CS `9`) restores `B = -11`, `C = 148`, `H = 0`, `S = 180`.
 - **Sharpness lockout**: `REG_SHARPNESS[0]` is forced off in MJPEG, raw bypass, and V3 transparent RGB24 bypass.
 
@@ -152,7 +152,7 @@ Stage A (`0xF601..0xF60F`) downscales `sc_src` to the SDRAM window `sc_win` (`<=
 
 ### Hardware Pillarbox and Letterbox (`aspect_mode`, V2 Only)
 
-Aspect-preserving borders activate when `cfg_live.aspect_mode == 1` (`MSCF` key `19`, `MS_CAP_ASPECT_MODE = 0x80`, `v0.3.0` `fdc1c7d`). This toggle is also exposed via UVC PU `PU_BACKLIGHT_COMPENSATION_CONTROL` (`CS = 0x01`, `0..1`, V2 only, `v0.5.3` `fcad0ac`).
+Aspect-preserving borders activate when `cfg_live.aspect_mode == 1` (`MSCF` key `19`, `MS_CAP_ASPECT_MODE = 0x80`). This toggle is also exposed via UVC PU `PU_BACKLIGHT_COMPENSATION_CONTROL` (`CS = 0x01`, `0..1`, V2 only).
 
 | Register | Address | Configuration |
 |---|---|---|
@@ -270,9 +270,9 @@ Live register probes of `0xF580..0xF5BF`, `0xF860..0xF89F`, and `0xFE80..0xFEBF`
 
 Five runtime mechanisms keep capture synchronized, freeze SDRAM frames on demand, detect OTG stalls, track output FPS, and cleanly tear down streams:
 
-- **V2 single-buffer genlock (`frc_single_buf == 1`)**: Engages automatically on `>1080p` modes (`video_is_hi_res()`, `v0.5.0` `264e286`, `v0.5.2` `3caf18c`, `v0.5.3` `b2ab806`) or when `low_latency == 1` (`genlock`, `6f014d2`, `55a214b`) on progressive locked sources within `1.50` Hz (`|in_vf - out_vf| <= 150`). `video_frc_win_apply()` precomputes `gl_to_lines_q8 = (10 * pixel_clk_rate) / htotal` and `gl_out_rd = ((vactive * htotal * 32) / (125 * (pixel_clk_rate / 10)))` (guarded by `single_buf != 0 && htotal != 0 && pixel_clk_rate != 0`). Polling tracks input VSYNC via `RX_IRQ_PKT_STS[18]` (AVI InfoFrame arrival, acked via `RX_IRQ_PKT_CLR[18]`, with `RX_TIM_VCNT` `0xE160` fallback) and `DWC3_DSTS.SOFFN`, modulating `REG_OTG_VTOTAL` (`0xF624`) via `REG_OTG_STROBE` (`0xF620[0]`) while zeroing `frame_count`. Note that merging `W0` and `W1` saves ~1 frame (~16.7 ms at 60 Hz) at the cost of double-buffered tearing protection if USB EP7 or HID stalls delay `REG_OTG_STROBE`.
-- **V3 low-latency genlock (`low_latency == 1`, `6f014d2`, `6821630`)**: On progressive locked sources within `1.50` Hz (`|in_vf - out_vf| <= 150`): `RGB24` relaxes its `1:1` zero-SDRAM `PATH_MODE = 0x20` gate from `0.30` Hz to `1.50` Hz, `YUY2` and scaled `MJPEG` pick single-buffer line-chase `PATH_MODE = 0x02` (`in_vf + 150 >= out_vf`), and `NV12` forces single-buffer mode (`nv12_dual = 0`, `0xF5BF = 0x00`). Because `REG_OTG_STROBE` (`0xF620[0]`) self-clears immediately on V3, `video_housekeeping_poll()` detects output VSYNC via `INT1` (`vsync_cnt` at `0x1F3C`) and modulates `REG_S_OTG_VTOTAL` (`0xF63A`) directly without needing to rewrite `REG_S_OTG_VBLANK` (`0xF65C`).
-- **Hardware capture freeze (`freeze_frame`, UVC XU CS `14`, `3de3c92`)**: Freezes live SDRAM capture writes (`0xF582[3] = 1` on V2/V3, plus `0xFE82[3] = 1` on V3 NV12 UV plane) so UVC continuously outputs the last captured frame without stalling the stream. Because zero-SDRAM RGB24 (`PATH_MODE = 0x20`) bypasses SDRAM completely, `freeze_frame` has no framebuffer to hold in that mode.
+- **V2 single-buffer genlock (`frc_single_buf == 1`)**: Engages automatically on `>1080p` modes (`video_is_hi_res()`) or when `low_latency == 1` (`genlock`) on progressive locked sources within `1.50` Hz (`|in_vf - out_vf| <= 150`). `video_frc_win_apply()` precomputes `gl_to_lines_q8 = (10 * pixel_clk_rate) / htotal` and `gl_out_rd = ((vactive * htotal * 32) / (125 * (pixel_clk_rate / 10)))` (guarded by `single_buf != 0 && htotal != 0 && pixel_clk_rate != 0`). Polling tracks input VSYNC via `RX_IRQ_PKT_STS[18]` (AVI InfoFrame arrival, acked via `RX_IRQ_PKT_CLR[18]`, with `RX_TIM_VCNT` `0xE160` fallback) and `DWC3_DSTS.SOFFN`, modulating `REG_OTG_VTOTAL` (`0xF624`) via `REG_OTG_STROBE` (`0xF620[0]`) while zeroing `frame_count`. Note that merging `W0` and `W1` saves ~1 frame (~16.7 ms at 60 Hz) at the cost of double-buffered tearing protection if USB EP7 or HID stalls delay `REG_OTG_STROBE`.
+- **V3 low-latency genlock (`low_latency == 1`)**: On progressive locked sources within `1.50` Hz (`|in_vf - out_vf| <= 150`): `RGB24` relaxes its `1:1` zero-SDRAM `PATH_MODE = 0x20` gate from `0.30` Hz to `1.50` Hz, `YUY2` and scaled `MJPEG` pick single-buffer line-chase `PATH_MODE = 0x02` (`in_vf + 150 >= out_vf`), and `NV12` forces single-buffer mode (`nv12_dual = 0`, `0xF5BF = 0x00`). Because `REG_OTG_STROBE` (`0xF620[0]`) self-clears immediately on V3, `video_housekeeping_poll()` detects output VSYNC via `INT1` (`vsync_cnt` at `0x1F3C`) and modulates `REG_S_OTG_VTOTAL` (`0xF63A`) directly without needing to rewrite `REG_S_OTG_VBLANK` (`0xF65C`).
+- **Hardware capture freeze (`freeze_frame`, UVC XU CS `14`)**: Freezes live SDRAM capture writes (`0xF582[3] = 1` on V2/V3, plus `0xFE82[3] = 1` on V3 NV12 UV plane) so UVC continuously outputs the last captured frame without stalling the stream. Because zero-SDRAM RGB24 (`PATH_MODE = 0x20`) bypasses SDRAM completely, `freeze_frame` has no framebuffer to hold in that mode.
 - **OTG stall watchdog**: Outside active genlock (`frc_single_buf == 0` / V2), if `REG_OTG_STROBE[0]` stays `1` and `REG_CAP_ACT_F041 == 0` for `1,428` polls (`5` ms `frame_count`), capture restarts the video path.
 - **VSYNC telemetry**: `INT1` increments LE32 `0x1F3C..0x1F3F` and `int1_tick_count`. Every 1 s, Timer 1 (`T1_BC..BF`) latches `int1_tick_count` to `0x1F3B` and clears it.
 - **Stream stop teardown**: Disables MJPEG and sets `0xF050[0]`. Clears stream enable bits (`0xF04C[1:0]` on V2, `0xF04C[2:0]` on V3) while preserving USB reset bits (`0xF00B[1:0]` on V2, `0xF00B[2:0]` on V3).
@@ -299,25 +299,25 @@ Run the following steps with interrupts disabled (`EA = 0`):
 1. **Reset Q-table RAM**: Pulse `+0x20` through `0x02` -> 8 NOPs -> `0x00` -> `0x01`.
 2. **Disarm head**: Clear `+0x00..+0x03 = 0x00`.
 3. **Program geometry and constants**: Write slice geometry, `CFG_B`, `BLK0 = 21 10 00 00`, `BLK1/2 = 11 07 00 00`, and `CFG_C = 00 01`.
-4. **Reload Q-tables unconditionally**: Set `+0x26 = 0` and stream all 128 Q-table bytes to `+0x27` (optimized fast loop without prolonged `EA = 0` lockout in `2da8935`).
+4. **Reload Q-tables unconditionally**: Set `+0x26 = 0` and stream all 128 Q-table bytes to `+0x27` (optimized fast loop without prolonged `EA = 0` lockout).
 5. **Set dimensions and arm**: Write LE16 `ENC_WIDTH` and `ENC_HEIGHT` (`+0x21..+0x24`), then arm head (`00 00 00 01`).
 
 Four ITU-T T.81 Annex K quality rows are compiled into `mjpeg_qtab`: zigzag `Q75 / Q55 / Q35 / Q25`, and MS2130S raster `Q90 / Q80 / Q65 / Q50` (chroma `Q80 / Q80 / Q65 / Q50`). `mjpeg_q_default` (`MSCF` key `3`) selects `0` (auto) or `1..4` to pin a fixed row.
 
 > Note (MJPEG 4:2:2 silicon limit): Changing `REG_MJPEG_BLK0` (`0xF812` / `0xFE12`) alters SOF0 header bytes only. The hardware DCT engine remains fixed 4:2:2 and cannot encode 4:4:4 JPEG.
 
-> Note (16:9 UVC frame alignment): V3 descriptors include `640x360` (`640 % 16 == 0`, `360 % 8 == 0`, added in `6699c36`, OTG fix in `fe0ff1c`). `960x540` is intentionally omitted because `540 % 8 == 4` violates 8-row MJPEG MCU alignment and exceeds V3 `HOME` descriptor headroom without banking.
+> Note (16:9 UVC frame alignment): V3 descriptors include `640x360` (`640 % 16 == 0`, `360 % 8 == 0`). `960x540` is intentionally omitted because `540 % 8 == 4` violates 8-row MJPEG MCU alignment and exceeds V3 `HOME` descriptor headroom without banking.
 
 ## Precision Image-Quality Verification (`web/test-pattern.html` and `tools/iq_verify.py`)
 
-`libre213x` includes a zero-dependency image-quality and runtime verification pair (`5e6edfb`) to catch hidden downscaling, edge cropping, full/limited black crush or white clip, BT.601/BT.709 matrix drift, edge-ringing halos, chroma subsampling loss, frame drops/tearing, bit-exact `hsdaoh` PRNG errors, and A/V sync offset:
+`libre213x` includes a zero-dependency image-quality and runtime verification pair to catch hidden downscaling, edge cropping, full/limited black crush or white clip, BT.601/BT.709 matrix drift, edge-ringing halos, chroma subsampling loss, frame drops/tearing, bit-exact `hsdaoh` PRNG errors, and A/V sync offset:
 
 - **`web/test-pattern.html`**: Fullscreen browser pattern generator emitting 19 quantization steps, 10 color patches, 1 px H/V resolution and R/G chroma gratings, a 16-bit frame barcode + 60-step sweep bar, optional 24-bit xorshift32 PRNG (`0x21315344`), and a 1-frame flash + 1 kHz audio burst for A/V sync.
 - **`tools/iq_verify.py`**: Pure Python 3 stdlib analyzer that captures or inspects frames/WAVs and optionally cross-checks live chip registers via `ms213xtool`.
 
 ## S-Series No-Signal OSD, HUD, and SDRAM Fill DMA
 
-On S-series chips, `-Dosd=true` (V3b, `v0.2.0` `036e274`, `8c57df9`) draws SMPTE RP 219-1:2002 colorbars and a centered `260x77` 4 bpp grayscale splash loaded from SPI NOR slot `0` (`0x01A000..0x01C719`, `10,010` B, unchecksummed) after `4` no-signal ticks when `nosig_mode == 0`. `-Dnosig=hud` (`v0.5.0` `d06e362`, mutually exclusive with `-Dosd`, S-series only) renders a diagnostic status HUD over the same SDRAM fill and paged-window engine. Live SDRAM test patterns and custom OSD uploads (`0xA0 0x09`/`0x0A`, `v0.5.0` `ff5a026`) share this engine.
+On S-series chips, `-Dosd=true` (V3b) draws SMPTE RP 219-1:2002 colorbars and a centered `260x77` 4 bpp grayscale splash loaded from SPI NOR slot `0` (`0x01A000..0x01C719`, `10,010` B, unchecksummed) after `4` no-signal ticks when `nosig_mode == 0`. `-Dnosig=hud` (mutually exclusive with `-Dosd`, S-series only) renders a diagnostic status HUD over the same SDRAM fill and paged-window engine. Live SDRAM test patterns and custom OSD uploads (`0xA0 0x09`/`0x0A`) share this engine.
 
 ### SDRAM Solid-Fill DMA (`0xF120..0xF12A`)
 

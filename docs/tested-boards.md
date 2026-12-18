@@ -1,6 +1,6 @@
 # Tested Boards and Hardware Identification
 
-Hardware identification, compatibility, and board submission guide for MacroSilicon MS2130, MS2131, MS2130S, and MS2131S HDMI capture devices supported by `libre213x` (catalog introduced in `19ac6b1`, prebuilt 6-target `ms213xtool` release binaries in `27731aa`).
+Hardware identification, compatibility, and board submission guide for MacroSilicon MS2130, MS2131, MS2130S, and MS2131S HDMI capture devices supported by `libre213x`.
 
 > [!WARNING]
 > Always back up SPI flash with `ms213xtool flash dump backup.bin --recovery` (or via https://libre213x.org) before writing firmware.
@@ -85,10 +85,10 @@ Because generic enclosures and brand stickers change frequently without notice, 
 
 | Chip | Default USB ID | Package / Form Factor | Connectors | Min SPI Flash (NVS) | Firmware Target | Verified Status and Notes |
 |---|---|---|---|---|---|---|
-| `MS2130` | `345f:2130` | QFN-64 dongle / stick | HDMI IN, USB 3.0 (Type-A or Type-C) | `>= 128 KiB` (`0x20000`) | `ms2130` (V2 flat, `<= 63 KiB`) | Verified. 24 MHz CPU, YUY2 and MJPEG up to `2560x1440@30` (single-buffer genlock `v0.5.3` `b2ab806`, `low_latency` `6f014d2`), V2 HW aspect (`v0.3.0` `fdc1c7d`), SPI UID serial (`v0.5.4` `fcad0ac`), 2-sector NVS (`v0.5.4` `6ee272e`), capture privacy blanking (`3de3c92`). |
-| `MS2131` | `345f:2131` | LQFP-100 box / dongle | HDMI IN, HDMI OUT loop-through, USB 3.0, 3.5 mm mic/line and headphone (CJC8988), optional SPDIF pin 73 | `>= 128 KiB` (`0x20000`) | `ms2131` (V2 flat, `<= 63 KiB`) | Verified. 24 MHz CPU, adds HDMI TX loop-out with 340 MHz dynamic EDID filter, HDR10/HLG DRM forwarding (`v0.6.5` `8cc117d`), TX privacy/blanking/vol (`3de3c92`), HW DDC, CJC8988 (`P2.1` mic detect, `v0.6.0` `fea57ba`), SPDIF/I2S out (`v0.4.1` `ff63db0`). Pins 56/99 are GND. |
-| `MS2130S` | `345f:2132` | QFN-64 dongle / stick | HDMI IN, USB 3.0 (Type-A or Type-C) | `>= 256 KiB` (`0x40000`) | `ms2130s` (V3b banked, `116,736` B) | Verified. 24 MHz CPU, adds NV12, bit-exact RGB24 bypass (up to `1440p30`, `v0.6.5` `f8d7539`), `640x360` (`6699c36`), 6ch UAC, raster MJPEG Q-table, V3b OSD splash, AV pattern gen (`v0.5.0` `ff5a026`), capture privacy (`3de3c92`). Stock boots with `SPIM_CFG=0x10` (use `--recovery`). |
-| `MS2131S` | `345f:2133` | LQFP-100 box | HDMI IN, HDMI OUT loop-through, USB 3.0, 3.5 mm mic/headphone/line (CJC8988 + ES7240), optional SPDIF pin 73 | `>= 256 KiB` (`0x40000`) | `ms2131s`, `ms2131s-6ch`, `ms2131s-hud` (V3a `98,356` B / V3b `116,736` B) | Verified. 48 MHz CPU, adds HDMI TX loop-out (HDR10/HLG DRM `v0.6.5` `8cc117d`, TX privacy/audio-src/vol `3de3c92`), CJC8988 (`P0.6` mic detect, `v0.5.0` `b8338e7`), 3-way HW audio mixer (`v0.5.0` `3719c3d`), UAC OUT playback, 4-alt/6ch UAC IN (`v0.6.5` `f8d7539`), `640x360` (`6699c36`), zigzag Q-table. |
+| `MS2130` | `345f:2130` | QFN-64 dongle / stick | HDMI IN, USB 3.0 (Type-A or Type-C) | `>= 128 KiB` (`0x20000`) | `ms2130` (V2 flat, `<= 63 KiB`) | Verified. 24 MHz CPU, YUY2 and MJPEG up to `2560x1440@30` (single-buffer genlock, `low_latency`), V2 HW aspect, SPI UID serial, 2-sector NVS, capture privacy blanking. |
+| `MS2131` | `345f:2131` | LQFP-100 box / dongle | HDMI IN, HDMI OUT loop-through, USB 3.0, 3.5 mm mic/line and headphone (CJC8988), optional SPDIF pin 73 | `>= 128 KiB` (`0x20000`) | `ms2131` (V2 flat, `<= 63 KiB`) | Verified. 24 MHz CPU, adds HDMI TX loop-out with 340 MHz dynamic EDID filter, HDR10/HLG DRM forwarding, TX privacy/blanking/vol, HW DDC, CJC8988 (`P2.1` mic detect), SPDIF/I2S out. Pins 56/99 are GND. |
+| `MS2130S` | `345f:2132` | QFN-64 dongle / stick | HDMI IN, USB 3.0 (Type-A or Type-C) | `>= 256 KiB` (`0x40000`) | `ms2130s` (V3b banked, `116,736` B) | Verified. 24 MHz CPU, adds NV12, bit-exact RGB24 bypass (up to `1440p30`), `640x360`, 6ch UAC, raster MJPEG Q-table, V3b OSD splash, AV pattern gen, capture privacy. Stock boots with `SPIM_CFG=0x10` (use `--recovery`). |
+| `MS2131S` | `345f:2133` | LQFP-100 box | HDMI IN, HDMI OUT loop-through, USB 3.0, 3.5 mm mic/headphone/line (CJC8988 + ES7240), optional SPDIF pin 73 | `>= 256 KiB` (`0x40000`) | `ms2131s`, `ms2131s-6ch`, `ms2131s-hud` (V3a `98,356` B / V3b `116,736` B) | Verified. 48 MHz CPU, adds HDMI TX loop-out (HDR10/HLG DRM, TX privacy/audio-src/vol), CJC8988 (`P0.6` mic detect), 3-way HW audio mixer, UAC OUT playback, 4-alt/6ch UAC IN, `640x360`, zigzag Q-table. |
 
 Notes on SPI NOR flash capacity:
 
@@ -165,5 +165,4 @@ Copy and fill out this template when reporting a newly tested board or hardware 
 - **HDMI loop-out / dynamic EDID (MS2131 / MS2131S)**: (pass / fail / N/A)
 - **Audio (HDMI UAC / 3.5 mm codec / SPDIF)**: (pass / fail / N/A)
 - **Notes / quirks**: (GPIO differences, thermal behavior, USB-C orientation, etc.)
-```
 ````

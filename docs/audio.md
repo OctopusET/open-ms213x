@@ -48,12 +48,12 @@ MUX4 (0xD28E[1:0]) -> AUD_CTRL (0xF0B0) -> USB Audio Streamer (0xF700..0xF70D)
 
 ### S-Series Routing Constraints and HDMI TX Audio Control
 
-The V3 mixer matrix enforces fixed datapath rules alongside runtime HDMI TX audio controls (`v0.5.0` `3719c3d`, `3de3c92`, `91b9ea9`):
+The V3 mixer matrix enforces fixed datapath rules alongside runtime HDMI TX audio controls:
 
 - **`MIX1` inputs**: Accepts only `ASRC2` and `ASRC3` (`ASRC1` feeds channel conversion and HDMI TX input `0`).
-- **HDMI TX audio replacement (`MS2131S`, `3de3c92`)**: `MIX2` feeds only `MUX4` (USB capture and `MIX3`), so external inputs cannot be additively mixed with HDMI RX on HDMI TX. Instead, `ms213xtool tx audio-src hdmi|mic|line|i2s2` (or UVC XU CS `13`) replaces loop-out audio via `0xD28E[5:4]` (`0x20` HDMI RX, `0x00` `ASRC1` with `0xD28D[2:1]` selecting `0x00` `SD0` mic or `0x04` `SD2` `i2s2`, `0x10` `ASRC2` `SD1` line) and `0xF065[3] = 1`. When replaced, firmware forces `0xFB31` to 48 kHz (`0x04`) and emits a 2ch LPCM Audio InfoFrame.
-- **Standalone 5 V CJC8988 activation (`3de3c92`)**: Selecting `tx audio-src mic` powers on CJC8988 `AINL/R` and `ADCL/R` (`R25 = 0x0FC`) and unmutes the mic PGA/ADC even when no USB host is attached or `P0.6` mic-jack detect is high, enabling standalone 5 V HDMI audio injection after `ms213xtool config save`.
-- **TX audio attenuation, mute, and L/R swap (`MS2131` / `MS2131S`, `3de3c92`, `91b9ea9`)**: `ms213xtool tx audio-vol [bypass|0..255|-XdB] [--mute on|off] [--swap-lr on|off]` controls `0xFB70[0]` (`BYPASSVOL`), `0xFB71..0xFB75` (`0.5 dB/step` attenuation up to `-127.5 dB`), `0xFB07[2]` (TX audio mute), and `0xFB37` (`REG_TX_AUD_MAP0`: `0x10` normal, `0x01` L/R swap).
+- **HDMI TX audio replacement (`MS2131S`)**: `MIX2` feeds only `MUX4` (USB capture and `MIX3`), so external inputs cannot be additively mixed with HDMI RX on HDMI TX. Instead, `ms213xtool tx audio-src hdmi|mic|line|i2s2` (or UVC XU CS `13`) replaces loop-out audio via `0xD28E[5:4]` (`0x20` HDMI RX, `0x00` `ASRC1` with `0xD28D[2:1]` selecting `0x00` `SD0` mic or `0x04` `SD2` `i2s2`, `0x10` `ASRC2` `SD1` line) and `0xF065[3] = 1`. When replaced, firmware forces `0xFB31` to 48 kHz (`0x04`) and emits a 2ch LPCM Audio InfoFrame.
+- **Standalone 5 V CJC8988 activation**: Selecting `tx audio-src mic` powers on CJC8988 `AINL/R` and `ADCL/R` (`R25 = 0x0FC`) and unmutes the mic PGA/ADC even when no USB host is attached or `P0.6` mic-jack detect is high, enabling standalone 5 V HDMI audio injection after `ms213xtool config save`.
+- **TX audio attenuation, mute, and L/R swap (`MS2131` / `MS2131S`)**: `ms213xtool tx audio-vol [bypass|0..255|-XdB] [--mute on|off] [--swap-lr on|off]` controls `0xFB70[0]` (`BYPASSVOL`), `0xFB71..0xFB75` (`0.5 dB/step` attenuation up to `-127.5 dB`), `0xFB07[2]` (TX audio mute), and `0xFB37` (`REG_TX_AUD_MAP0`: `0x10` normal, `0x01` L/R swap).
 - **Stereo-only `MIX2`**: 6-channel (5.1) UAC must bypass `MIX2` by setting `MUX4 = 2` (`0xD28E[1:0] = 2`). Clear channel packing (`0xD2A2 = 0`, `0xD2A4 = 0`, `0xD2A6 = 0x00`).
 - **Absent audio silicon features**: No native S/PDIF IN (only pin 73 `SPDIFOUT`), no hardware audio delay line, no CJC8988 notch filter, and all three `I2SIN_SD0..2` inputs share a single `I2SIN_WS`/`I2SIN_SCLK` clock pair (see [hardware.md](hardware.md#hardware-absent-and-silicon-impossible-features)).
 
@@ -141,9 +141,9 @@ V2 routes HDMI RX audio (and optional CJC8988 mic input on MS2131) through a fix
 | `0xF0A4` / `0xF0A6` | `0xF0A6 \|= 0x01` | Default codec-less routing. MS2131 with ACKed CJC8988 clears `0xF0A4 = 0x00` and `0xF0A6[0] = 0`. |
 | `0xF084..0xF086` | `0x40, 0x71, 0x02` | Nominal 48 kHz N/M rate triplet (`64/625`) |
 
-While `alt_aud != 0`, the rate servo (`v0.5.3` `b2ab806`) compares Timer 0 ticks against `DWC3_DSTS.SOFFN` and steps `0xF084..0xF086` across a 10-entry exact `N <= 94` / `M <= 1023` LUT (`-186..+178 ppm`) to absorb crystal-vs-host SOF drift. It resets to `64/625` when `alt_aud == 0`. Active rate and the 192 kHz reference are mirrored to `0xF841..0xF847`.
+While `alt_aud != 0`, the rate servo compares Timer 0 ticks against `DWC3_DSTS.SOFFN` and steps `0xF084..0xF086` across a 10-entry exact `N <= 94` / `M <= 1023` LUT (`-186..+178 ppm`) to absorb crystal-vs-host SOF drift. It resets to `64/625` when `alt_aud == 0`. Active rate and the 192 kHz reference are mirrored to `0xF841..0xF847`.
 
-Non-PCM compressed HDMI streams (IEC 60958 channel-status bit 1 set) are automatically muted on UAC capture to avoid white-noise blasts (`135b163`).
+Non-PCM compressed HDMI streams (IEC 60958 channel-status bit 1 set) are automatically muted on UAC capture to avoid white-noise blasts.
 
 ### S-Series (V3: `0xD280..0xD2A7`, `0xF0B0..0xF0BB`)
 
@@ -165,9 +165,9 @@ V3 supports 48 kHz, 96 kHz, and 192 kHz N/M rate triplets, 24-bit samples, and 6
 | `b4` | `0x10` | 24-bit PCM |
 | `b6` | `0x40` | 6-channel PCM |
 
-Bits 6 and 4 combine cleanly (`0x59`, `MPS = 864 B` = `0x0360`, `S24_3LE` 48 kHz 24-bit 6ch under `-Duac_6ch_24bit=true`, `v0.5.0` `d06e362`). Channel packing uses `0xD2A2`, `0xD2A4`, and `0xD2A6`. Write `0x09` for 2ch and `0x00` for 6ch passthrough. On MS2130S, audio init writes only `0xD28E[1:0] = 2` (HDMI RX direct) and leaves `0xD090..0xD0AC` and the ASRC/mixer untouched.
+Bits 6 and 4 combine cleanly (`0x59`, `MPS = 864 B` = `0x0360`, `S24_3LE` 48 kHz 24-bit 6ch under `-Duac_6ch_24bit=true`). Channel packing uses `0xD2A2`, `0xD2A4`, and `0xD2A6`. Write `0x09` for 2ch and `0x00` for 6ch passthrough. On MS2130S, audio init writes only `0xD28E[1:0] = 2` (HDMI RX direct) and leaves `0xD090..0xD0AC` and the ASRC/mixer untouched.
 
-The 6-channel hardware crossbar (`0xF0B9..0xF0BB`, `v0.5.0` `c6274e2`) maps two UAC output slots per byte from HDMI RX channels `0..5` (low nibble = even slot, high nibble = odd slot). Firmware remaps `0xF0BA` at init from CEA-861 to native SMPTE 5.1 matching `wChannelConfig = 0x003F`, while 2ch uses only slots `0..1` via `0xF0B9 = 0x10`:
+The 6-channel hardware crossbar (`0xF0B9..0xF0BB`) maps two UAC output slots per byte from HDMI RX channels `0..5` (low nibble = even slot, high nibble = odd slot). Firmware remaps `0xF0BA` at init from CEA-861 to native SMPTE 5.1 matching `wChannelConfig = 0x003F`, while 2ch uses only slots `0..1` via `0xF0B9 = 0x10`:
 
 | Register | UAC Slots (Hi / Lo) | Silicon Reset (CEA-861) | Firmware Init (SMPTE 5.1) |
 |---|---|---|---|
@@ -181,8 +181,8 @@ All four targets expose a unity-gain (0 dB bypass) UAC 1.0 capture interface wit
 
 | Direction | Interfaces / Endpoint | Transfer Type | Topology / Controls |
 |---|---|---|---|
-| Capture (all targets) | IF 2 (AC) + IF 3 (AS), EP5 (`0x82`) | Sync Iso IN (`bmAttributes = 0x0D`, `v0.5.0` `805018d`), USB SOF-locked fixed nominal packets | `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)` |
-| Playback (`ms2131s`, `ms2131s-hud`, or `-Duac_out=true`) | IF 4 / EP4 (`0x02`) | Adaptive Iso OUT (`bmAttributes = 0x09`), 48 kHz 16-bit 2ch (192 B) (`v0.5.0` `3719c3d`, `v0.5.1` `3d91444`, mute fix `135b163`) | `FU(5, Master Mute)` only |
+| Capture (all targets) | IF 2 (AC) + IF 3 (AS), EP5 (`0x82`) | Sync Iso IN (`bmAttributes = 0x0D`), USB SOF-locked fixed nominal packets | `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)` |
+| Playback (`ms2131s`, `ms2131s-hud`, or `-Duac_out=true`) | IF 4 / EP4 (`0x02`) | Adaptive Iso OUT (`bmAttributes = 0x09`), 48 kHz 16-bit 2ch (192 B) | `FU(5, Master Mute)` only |
 
 IF 3 alternate settings map directly to `0xF0B0`, channel packing, and `MUX4`:
 
@@ -192,9 +192,9 @@ IF 3 alternate settings map directly to `0xF0B0`, channel packing, and `MUX4`:
 | S-series (default) | Alt 1: 96 kHz, 24-bit, 2ch | 576 B | `0x19` | `0x09` | `1` (31S) / `2` (30S) |
 | S-series (default) | Alt 2: 48 kHz, 16-bit, 2ch | 192 B | `0x09` | `0x09` | `1` (31S) / `2` (30S) |
 | S-series (default) | Alt 3: 48 kHz, 16-bit, 6ch (5.1) | 576 B | `0x49` | `0x00` | `2` (HDMI RX direct) |
-| S-series (default) | Alt 4: 48 kHz, 24-bit, 2ch (`v0.6.5` `f8d7539`) | 288 B | `0x19` | `0x09` | `1` (31S) / `2` (30S) |
-| S-series `-Duac_6ch=true` (`v0.4.1` `f401db5`) | Alt 1 only: 48 kHz, 16-bit, 6ch (5.1) | 576 B | `0x49` | `0x00` | `2` (HDMI RX direct) |
-| S-series `-Duac_6ch_24bit=true` (`v0.5.0` `d06e362`) | Alt 1 only: 48 kHz, 24-bit, 6ch (5.1) | 864 B | `0x59` | `0x00` | `2` (HDMI RX direct) |
+| S-series (default) | Alt 4: 48 kHz, 24-bit, 2ch | 288 B | `0x19` | `0x09` | `1` (31S) / `2` (30S) |
+| S-series `-Duac_6ch=true` | Alt 1 only: 48 kHz, 16-bit, 6ch (5.1) | 576 B | `0x49` | `0x00` | `2` (HDMI RX direct) |
+| S-series `-Duac_6ch_24bit=true` | Alt 1 only: 48 kHz, 24-bit, 6ch (5.1) | 864 B | `0x59` | `0x00` | `2` (HDMI RX direct) |
 
 ### 6-Channel Host and Channel-Order Notes
 
@@ -217,7 +217,7 @@ arecord -D hw:CARD=MS213x,DEV=0 -f S16_LE -r 48000 -c 6 out.wav
 
 ## Audio Serial Port and Pin 73 S/PDIF
 
-The Audio Serial Port (`0xD090..0xD0AC`) generates I2S clocks for the external CJC8988 codec and drives optional S/PDIF output on MS2131 pin 73 (`v0.4.1` `ff63db0`, `c80b253`, runtime enable `v0.4.2` `2c9b3f8`). S/PDIF output is enabled at build time with `-Dspdif=true` (`MS_ENABLE_SPDIF_I2S_OUT=1`, `MS_CAP_SPDIF_OUT = 0x02`) or at runtime via `MSCF` key `5` (`spdif_out_mode`).
+The Audio Serial Port (`0xD090..0xD0AC`) generates I2S clocks for the external CJC8988 codec and drives optional S/PDIF output on MS2131 pin 73. S/PDIF output is enabled at build time with `-Dspdif=true` (`MS_ENABLE_SPDIF_I2S_OUT=1`, `MS_CAP_SPDIF_OUT = 0x02`) or at runtime via `MSCF` key `5` (`spdif_out_mode`).
 
 ### 7-Rate ASP Clock Table
 
@@ -280,7 +280,7 @@ Codec bus arbitration and cold-boot probing follow this sequence:
 
 ### Non-S MS2131 Bring-Up and Mic Routing
 
-V2 lacks the V3 mixer matrix (`0xD280..0xD2A7`, codec support added in `v0.6.0` `fea57ba`). Because HID `0xA0 0x07`/`0x08` mixer commands are absent, `MS_AUDIO_MIXER_CAPABLE` and `MS_CAP2_AUDIO_MIXER` stay `0`. At boot, `REG_UNIT_OFF[4] = 0` and `0xF0A6[0] = 1` keep codec-less V2 boards running unchanged until `0x34` ACKs `R15`.
+V2 lacks the V3 mixer matrix (`0xD280..0xD2A7`). Because HID `0xA0 0x07`/`0x08` mixer commands are absent, `MS_AUDIO_MIXER_CAPABLE` and `MS_CAP2_AUDIO_MIXER` stay `0`. At boot, `REG_UNIT_OFF[4] = 0` and `0xF0A6[0] = 1` keep codec-less V2 boards running unchanged until `0x34` ACKs `R15`.
 
 On ACK, firmware sends a fixed-level bring-up sequence in 9-bit `(reg << 1) | b8` format:
 
@@ -301,17 +301,17 @@ Once `codec_inited != 0`, `P2.1` drives dynamic mic routing after 20 debounced p
 
 ### MS2131S Bring-Up, Volume Staging, and Mixer Persistence
 
-With `MS_AUDIO_MIXER_CAPABLE=1` (`v0.5.0` `b8338e7`, `3719c3d`, `v0.5.1` `918ccc5`, `v0.6.0` `176fdc0`), hardware init enables ASP (`0xD090 = 0x02`, `0xD096 = 0x21`). It also sets `0xD28E = 0x21` (`MUX4 = 1` `MIX2 -> USB`, `MUX5 = 0` `HDMI RX -> DAC`) and clears `0xD2A1[2]`.
+With `MS_AUDIO_MIXER_CAPABLE=1`, hardware init enables ASP (`0xD090 = 0x02`, `0xD096 = 0x21`). It also sets `0xD28E = 0x21` (`MUX4 = 1` `MIX2 -> USB`, `MUX5 = 0` `HDMI RX -> DAC`) and clears `0xD2A1[2]`.
 
 The 30-pair `cjc8988_init_table` (`byte0[7:1]` = reg, `byte0[0]` = bit 8, see [registers.md](registers.md#external-cjc8988-codec-registers-i2c-0x34-r0r67)) runs the following sequence:
 
 1. **Software reset**: Issue `R15` (abort on NACK, otherwise wait `delay_units(250)`).
 2. **Mute paths and enable zero-cross timeout**: Mute PGA, `LOUT1`, DAC, ADC, and `LOUT2` (`R0..R3`, `R10..R11`, `R21..R22`, `R40..R41`) and set `R23 = 0x01`.
 3. **Configure I2S and DAC mixers**: Set 24-bit I2S slave (`R7 = 0x0A`), 256fs (`R8 = 0x00`), and `R34..R37` DAC mixers.
-4. **Power up VMID and headphone path**: Write `R25 = 0x0C0` (`2x50k VMID + VREF`, AIN/ADC off while mic idle) and `R26 = 0x1F8` (DAC + `LOUT1`/`ROUT1` + `LOUT2`/`ROUT2` on, `v0.6.0` `176fdc0`), then wait for VMID settle.
+4. **Power up VMID and headphone path**: Write `R25 = 0x0C0` (`2x50k VMID + VREF`, AIN/ADC off while mic idle) and `R26 = 0x1F8` (DAC + `LOUT1`/`ROUT1` + `LOUT2`/`ROUT2` on), then wait for VMID settle.
 5. **Ramp headphone output**: Set digital DAC near 0 dB (`R10/R11 = 0xFE`) and ramp analog `LOUT1V`/`ROUT1V` (`R2/R3`) and `LOUT2V`/`ROUT2V` (`R40/R41`, `ZC=1`) from `-73 dB` (`0x30`) to `-11 dB` (`0x6E`).
 
-At runtime, `hp_vol` (`1..255`) applies attenuation to analog `R2/R3` and `R40/R41` (`0..-73 dB`, capped at `0 dB`) first and keeps digital `R10/R11` at `0.0/-0.5 dB` for `hp_vol >= 108`. Mic `AINL/R` and `ADCL/R` (`R25 = 0x0FC`) power on when `mic_plugged != 0`, `capture` is `mic`/`mix`, or `tx_ctrl.aud_src == mic` (`3de3c92`) and unmuted.
+At runtime, `hp_vol` (`1..255`) applies attenuation to analog `R2/R3` and `R40/R41` (`0..-73 dB`, capped at `0 dB`) first and keeps digital `R10/R11` at `0.0/-0.5 dB` for `hp_vol >= 108`. Mic `AINL/R` and `ADCL/R` (`R25 = 0x0FC`) power on when `mic_plugged != 0`, `capture` is `mic`/`mix`, or `tx_ctrl.aud_src == mic` and unmuted.
 
 In 2ch UAC mode, `P0.6` (20-poll debounce) switches dynamic mic routing, while 6ch UAC always bypasses the mixer:
 

@@ -88,9 +88,9 @@ A 10 ms state machine tracks TMDS clock lock, tunes Gen3 PHY equalization agains
 |---|---|---|
 | `RX_ST_NO_SIGNAL` | `0` | Idle while `0xF024[0] == 0`. Enters `CLK_SETTLE` on `RX_IRQ_LINK_TMDS_CHG` or TMDS `>= 5` MHz (`500`) |
 | `RX_ST_CLK_SETTLE` | `1` | Waits 4 ticks (40 ms) without `RX_IRQ_LINK_TMDS_CHG` and with TMDS drift `<= +/-2%`, then latches `locked_tmds` |
-| `RX_ST_PHY_BRINGUP` | `2` | Sets `PHY_EQCTRL1_CH0..2` (`0x4445` if TMDS `> 200` MHz, else `0x4444`), tests EQ `0x111F` / `0x011F` / `0x211F` via SCDC error counters (`0xE824` / `0xE828`, CED lock fix `135b163`), and enables `RX_SYNC_CTRL` |
-| `RX_ST_MDT_DEBOUNCE` | `3` | Steps EQ on errors (PHY reinit after 2 steps, max 3 retries), applies the deep-color divider (`v0.3.0` `4d80b8e`), and requires 5 identical valid timing reads |
-| `RX_ST_LOCKED` | `4` | Monitors `0xF024`, `RX_IRQ_LINK_TMDS_CHG`, `MD_ISTS`, AVI/VSI/DRM/ACR `PDEC_ISTS`, color depth, `AFIFO_ISTS`, AUPLL watchdog, audio FIFO wedge, HDCP AKSV (`135b163`), and GCP `AVMUTE` (5-tick unmute debounce) |
+| `RX_ST_PHY_BRINGUP` | `2` | Sets `PHY_EQCTRL1_CH0..2` (`0x4445` if TMDS `> 200` MHz, else `0x4444`), tests EQ `0x111F` / `0x011F` / `0x211F` via SCDC error counters (`0xE824` / `0xE828`), and enables `RX_SYNC_CTRL` |
+| `RX_ST_MDT_DEBOUNCE` | `3` | Steps EQ on errors (PHY reinit after 2 steps, max 3 retries), applies the deep-color divider, and requires 5 identical valid timing reads |
+| `RX_ST_LOCKED` | `4` | Monitors `0xF024`, `RX_IRQ_LINK_TMDS_CHG`, `MD_ISTS`, AVI/VSI/DRM/ACR `PDEC_ISTS`, color depth, `AFIFO_ISTS`, AUPLL watchdog, audio FIFO wedge, HDCP AKSV, and GCP `AVMUTE` (5-tick unmute debounce) |
 
 Clock measurements read `RX_CLKMON_VAL` (`0xE09C`, valid when bit `17` is `1`) and `RX_TIM_HPER`:
 
@@ -135,7 +135,7 @@ Host telemetry cross-checks allow `+/-2` px tolerance when comparing `0xE184` ag
 
 ## HDR10 DRM InfoFrame
 
-Under default `PDEC_CTRL` (`0xE300 = 0x00009000`), the DWC packet decoder automatically captures CTA-861 Dynamic Range and Mastering (DRM) InfoFrames (`0x87`, `v0.3.0` `7385b37`) into dedicated shadow registers.
+Under default `PDEC_CTRL` (`0xE300 = 0x00009000`), the DWC packet decoder automatically captures CTA-861 Dynamic Range and Mastering (DRM) InfoFrames (`0x87`) into dedicated shadow registers.
 
 | Register | Address | Contents |
 |---|---|---|
@@ -148,17 +148,17 @@ Under default `PDEC_CTRL` (`0xE300 = 0x00009000`), the DWC packet decoder automa
 
 ### Loop-Out DRM TX Forwarding
 
-On MS2131 / MS2131S, HDMI TX (`0xFB09..0xFB0F`) provides a dedicated per-frame DRM InfoFrame (`0x87`) slot independent of the other packet slots (`v0.6.5` `8cc117d`).
+On MS2131 / MS2131S, HDMI TX (`0xFB09..0xFB0F`) provides a dedicated per-frame DRM InfoFrame (`0x87`) slot independent of the other packet slots.
 
 | Packet Type | Enable Bit |
 |---|---|
-| GCP `Set_AVMUTE` | `REG_TX_PKT_CTRL` `0xFB0E[7]` (`0x80`, `3de3c92`, `bd85cab`) |
+| GCP `Set_AVMUTE` | `REG_TX_PKT_CTRL` `0xFB0E[7]` (`0x80`) |
 | AVI (`0x82`) | `0xFB0E[6]` |
 | Audio (`0x84`) | `0xFB0E[5]` |
 | DRM (`0x87`, version `1`, 26 bytes) | `0xFB0E[2]` (`0x04`) |
 | VSIF (`0x81`) | `0xFB0F[0]` |
 
-`hdmi_tx.c` forwards validated DRM InfoFrames to the loop-out sink on mode apply and live HDR/SDR transitions, clears `0xFB0E[2]` when HDR expires, and supports stripping DRM packets via `ms213xtool tx hdr strip` (`3de3c92`, `91b9ea9`). Downstream CTA-861 colorimetry (`0x05`), HDR static metadata (`0x06`) EDID blocks, and AVI BT.2020 colorimetry pass through intact when `edid_mode` is `auto`.
+`hdmi_tx.c` forwards validated DRM InfoFrames to the loop-out sink on mode apply and live HDR/SDR transitions, clears `0xFB0E[2]` when HDR expires, and supports stripping DRM packets via `ms213xtool tx hdr strip`. Downstream CTA-861 colorimetry (`0x05`), HDR static metadata (`0x06`) EDID blocks, and AVI BT.2020 colorimetry pass through intact when `edid_mode` is `auto`.
 
 ### Controlling HDR and EDID Modes
 
@@ -217,7 +217,7 @@ The TX PHY is programmed over an internal serial-master bus (`0xFDE0..0xFDEE`) w
 
 ### TX Shell (`0xFB02..0xFB75`)
 
-The TX shell formats DVI/HDMI framing, pixel format, solid-color blanking, audio clock ratio, volume/channel remap, and InfoFrames (`135b163`, `3de3c92`, `2da8935`, `bd85cab`). Firmware always reconfigures mode registers while the shell is held in reset.
+The TX shell formats DVI/HDMI framing, pixel format, solid-color blanking, audio clock ratio, volume/channel remap, and InfoFrames. Firmware always reconfigures mode registers while the shell is held in reset.
 
 **TX shell bring-up and unmute sequence:**
 
@@ -225,7 +225,7 @@ The TX shell formats DVI/HDMI framing, pixel format, solid-color blanking, audio
 2. **Configure mode and audio**: Program DVI/HDMI mode (`0xFB03[0]`), color space and depth (`0xFB08`), one-hot audio rate (`0xFB31[6:0]`), channel mask (`0xFB32[3:0]`), and TX audio attenuation/remap (`0xFB70..0xFB75`, `0xFB37`).
 3. **Release reset**: Release `0xFD01[1:0]`.
 4. **Load InfoFrames**: Write AVI, Audio, VSIF (4K/3D or S-series raw passthrough), and HDR10/HLG DRM packets through `0xFB09..0xFB0D`, enabling DRM via `0xFB0E[2]`.
-5. **Apply blanking before unmute (anti-leak)**: Program `0xFB10..0xFB13` and `0xFB0E[7]` before releasing `0xFB07[2:1]` so active privacy blanking never leaks a live frame on mode change (`3de3c92`).
+5. **Apply blanking before unmute (anti-leak)**: Program `0xFB10..0xFB13` and `0xFB0E[7]` before releasing `0xFB07[2:1]` so active privacy blanking never leaks a live frame on mode change.
 
 **TX shell registers:**
 
@@ -237,10 +237,10 @@ The TX shell formats DVI/HDMI framing, pixel format, solid-color blanking, audio
 | `0xFB08` | `[7:0]` | Color space and color depth |
 | `0xFB09..0xFB0D` | `[7:0]` | InfoFrame packet write window (AVI `0x82`, Audio `0x84`, VSIF `0x81`, DRM `0x87`) |
 | `0xFB0E` | `[7]`, `[6]`, `[5]`, `[2]` | `[7]` GCP `Set_AVMUTE`, `[6]` AVI, `[5]` Audio, `[2]` DRM (`0x87`) transmit enables |
-| `0xFB10..0xFB13` | `3 B + [0]` | Arbitrary 24-bit RGB/YCbCr solid-color blanking fill (`0xFB10..0xFB12`) + enable (`0xFB13[0]`, `3de3c92`) |
+| `0xFB10..0xFB13` | `3 B + [0]` | Arbitrary 24-bit RGB/YCbCr solid-color blanking fill (`0xFB10..0xFB12`) + enable (`0xFB13[0]`) |
 | `0xFB31` | `[6:0]` | One-hot audio sample rate selector (see table below) |
-| `0xFB37` | `[7:0]` | `REG_TX_AUD_MAP0` L/R channel remap (`0x10` normal, `0x01` L/R swap, `3de3c92`) |
-| `0xFB70..0xFB75` | `[0]` + 5 B | `0xFB70[0]` `BYPASSVOL` (`1` = 0 dB), `0xFB71..0xFB75` `0.5 dB/step` attenuation (`3de3c92`) |
+| `0xFB37` | `[7:0]` | `REG_TX_AUD_MAP0` L/R channel remap (`0x10` normal, `0x01` L/R swap) |
+| `0xFB70..0xFB75` | `[0]` + 5 B | `0xFB70[0]` `BYPASSVOL` (`1` = 0 dB), `0xFB71..0xFB75` `0.5 dB/step` attenuation |
 
 **One-hot audio sample rate mask (`0xFB31[6:0]`):**
 
@@ -255,12 +255,12 @@ The TX shell formats DVI/HDMI framing, pixel format, solid-color blanking, audio
 
 ### TX Loop-Out Privacy, Blanking, and Output Control (`ms213xtool tx`)
 
-Firmware (`3de3c92`, `bd85cab`), `ms213xtool tx` (`91b9ea9`, `d07d19b`), and the Web UI (`cbdf704`) expose zero-CPU hardware controls for loop-out privacy, capture privacy, InfoFrame overrides, and TX audio over HID `0xA0 0x0C` (`MS_CAP2_TX_CTRL = 0x20`) and UVC XU CS `12`/`13`:
+Firmware, `ms213xtool tx`, and the Web UI expose zero-CPU hardware controls for loop-out privacy, capture privacy, InfoFrame overrides, and TX audio over HID `0xA0 0x0C` (`MS_CAP2_TX_CTRL = 0x20`) and UVC XU CS `12`/`13`:
 
 - **Safe `--scope both` default**: `ms213xtool tx blank` defaults to `--scope both`, atomically blanking **both** HDMI loop-out (`0xFB10..0xFB13` + `0xFB07[1]`) and USB capture (`REG_VIDEO_MUTE` + `REG_TST_PAT_SEL`) in one command.
-- **Persistent partial-privacy warnings**: Selecting `--scope loopout` (USB capture remains LIVE) or `--scope capture` (HDMI loop-out remains LIVE) prints an unmistakable warning banner in `ms213xtool tx`, `ms213xtool status`, `status -w`, and the Web UI (`91b9ea9`, `cbdf704`) for as long as the partial state persists.
+- **Persistent partial-privacy warnings**: Selecting `--scope loopout` (USB capture remains LIVE) or `--scope capture` (HDMI loop-out remains LIVE) prints an unmistakable warning banner in `ms213xtool tx`, `ms213xtool status`, `status -w`, and the Web UI for as long as the partial state persists.
 - **Matched solid-color default (`white`) and arbitrary 24-bit RGB loop-out fill**: Both HDMI loop-out (`#FFFFFF`) and USB capture (`0x04` solid white) default to solid white so both outputs show the exact same blank frame. Passing any of the 5 shared hardware solid colors (`white`, `black`, `blue`, `green`, `red`) to `ms213xtool tx blank <color>` without `--cap-pattern` automatically syncs USB capture to the same color. Arbitrary 24-bit RGB (`#RRGGBB`, `R,G,B`, or `fosdem` `#AB1B93`) programs `0xFB10..0xFB12` directly in RGB mode and uses a shift-only RGB-to-YCbCr conversion in YCbCr mode where `(0, 0, 0)` maps to `0x10, 0x80, 0x80` studio black and `(255, 255, 255)` maps to neutral studio white.
-- **Built-in hardware capture privacy patterns (`--cap-pattern`)**: Selects the 5-bit `REG_TST_PAT_SEL` (`0xFCBA[4:0]` on V3, `0xF6EA[4:0]` on V2) pattern displayed on USB capture when blanked (`d07d19b`): `0x00=black0`, `0x01=blue`, `0x02=green`, `0x03=red`, `0x04=white`, `0x05=grid`, `0x06=hgrad`, `0x07=vgrad`, `0x08=colorbar` (8-color SMPTE), `0x09=hramp`, `0x0A=vramp`, `0x0B=graybars`, `0x0C=rgbw` (4-band RGBW ramps), `0x0D=stripes`, `0x0E=redramp`, `0x0F=greenramp`, `0x10=blueramp`, and `0x11=black` (default).
+- **Built-in hardware capture privacy patterns (`--cap-pattern`)**: Selects the 5-bit `REG_TST_PAT_SEL` (`0xFCBA[4:0]` on V3, `0xF6EA[4:0]` on V2) pattern displayed on USB capture when blanked: `0x00=black0`, `0x01=blue`, `0x02=green`, `0x03=red`, `0x04=white` (default), `0x05=grid`, `0x06=hgrad`, `0x07=vgrad`, `0x08=colorbar` (8-color SMPTE), `0x09=hramp`, `0x0A=vramp`, `0x0B=graybars`, `0x0C=rgbw` (4-band RGBW ramps), `0x0D=stripes`, `0x0E=redramp`, `0x0F=greenramp`, `0x10=blueramp`, and `0x11=black`.
 - **Audio mute, GCP AVMUTE, and P2.1 button**: Pass `--mute-audio` (`0xFB07[2]` + UAC mute), `--gcp-avmute` (`0xFB0E[7]`), or `--button on` (S-series active-low `P2.1` physical toggle button with 50 ms debounce, toggling both outputs together). Manual `ms213xtool tx avmute on|off` and `--auto on|off` (transition AVMUTE during mode changes) control `0xFB0E[7]` independently.
 - **Signaling and InfoFrame overrides**: `ms213xtool tx dvi auto|force|rgb|hdmi-rgb` overrides DVI/HDMI signaling and RGB clamp. `ms213xtool tx hdr auto|strip` strips HDR10/HLG DRM (`0x87`) packets. `ms213xtool tx vsif auto|passthrough|strip` controls Vendor-Specific InfoFrames (`passthrough` forwards raw received VSIF on S-series).
 - **TX audio volume, mute, swap, and S-series source replacement**: `ms213xtool tx audio-vol [bypass|0..255|-XdB] [--mute on|off] [--swap-lr on|off]` controls `0xFB70..0xFB75`, `0xFB07[2]`, and `0xFB37`. On MS2131S, `ms213xtool tx audio-src hdmi|mic|line|i2s2` replaces loop-out audio via `0xD28E[5:4]` and `0xD28D[2:1]` (see [audio.md](audio.md)).
@@ -280,7 +280,7 @@ ms213xtool tx audio-src mic                      # MS2131S: replace TX audio wit
 
 ### V2 Idle Workaround
 
-> Note (non-S V2 MS2131): Stopping UVC powers off FracPLL (`0xD140`), which stalls the TX shell clock. After TX unmute, if `0xD140[2:0]` is off and `0xF00E[0] == 0`, firmware pulses FracPLL on for 10 ms (`spin2(10)`) and restores idle state so TX latches cleanly (`2da8935` orders TX FracPLL bring-up cleanly).
+> Note (non-S V2 MS2131): Stopping UVC powers off FracPLL (`0xD140`), which stalls the TX shell clock. After TX unmute, if `0xD140[2:0]` is off and `0xF00E[0] == 0`, firmware pulses FracPLL on for 10 ms (`spin2(10)`) and restores idle state so TX latches cleanly.
 
 ## Upstream EDID RAM and Live Upload
 
@@ -294,12 +294,12 @@ The upstream DDC slave exposes a 256-byte on-chip EDID RAM to the HDMI source on
 
 ### Fallback EDID (`fallback_edid[256]`)
 
-When downstream DDC cloning is disabled or unavailable, firmware serves a compiled SDR-only EDID 1.3 + CTA-861 Rev 3 block (`edid-decode --check` clean, including `720x400@70` VGA text and `1440p30` since `v0.6.2` `854a006`).
+When downstream DDC cloning is disabled or unavailable, firmware serves a compiled SDR-only EDID 1.3 + CTA-861 Rev 3 block (`edid-decode --check` clean, including `720x400@70` VGA text and `1440p30`).
 
 | Build Option | LPCM Audio | Speaker Mask | Block 1 Checksum |
 |---|---|---|---|
 | Default | 2ch LPCM (`0x09`) | `0x01` | `0x44` |
-| `-Duac_6ch=true` (`v0.4.1` `f401db5`) | 6ch LPCM (`0x0D`) | 5.1 (`0x0F`) | `0x32` |
+| `-Duac_6ch=true` | 6ch LPCM (`0x0D`) | 5.1 (`0x0F`) | `0x32` |
 
 ### HPD and SCDC Reset
 
@@ -311,7 +311,7 @@ Whenever firmware replaces the upstream EDID, it drops Hot Plug Detect and reset
 
 ### Live Runtime Upload (`HID 0xA0 0x05`)
 
-To push a custom EDID at runtime (`v0.3.0` `a74a3c5`, host race fixes `c19a6f4`), stage 128 or 256 bytes into `XRAM_EDID_STAGE` (`0x2100..0x21FF`) via `0xB6`, then send `A0 05 <action> <hold_ticks>` (`hold_ticks` in 10 ms units, default `30`, clamped `10..100`).
+To push a custom EDID at runtime, stage 128 or 256 bytes into `XRAM_EDID_STAGE` (`0x2100..0x21FF`) via `0xB6`, then send `A0 05 <action> <hold_ticks>` (`hold_ticks` in 10 ms units, default `30`, clamped `10..100`).
 
 | Action | Behavior |
 |---|---|
@@ -341,7 +341,7 @@ The downstream DDC master reads each 128-byte EDID block as sixteen 8-byte burst
 
 ### CTA-861 and 340 MHz Filter Rules
 
-The filter rewrites downstream sink EDIDs to fit the bridge's 340 MHz TMDS ceiling and UAC audio capabilities while preserving HDR metadata (`v0.6.0` `9f87b66`, `ae9d194`).
+The filter rewrites downstream sink EDIDs to fit the bridge's 340 MHz TMDS ceiling and UAC audio capabilities while preserving HDR metadata.
 
 | Block / Field | Filter Behavior |
 |---|---|
@@ -354,7 +354,7 @@ The filter rewrites downstream sink EDIDs to fit the bridge's 340 MHz TMDS ceili
 
 ## HDMI CEC, ARC, and eARC (Not Supported)
 
-Hardware HDMI CEC, ARC, and eARC are absent across MS2130, MS2131, MS2130S, and MS2131S (`v0.5.0` `6544281`, see also [hardware.md](hardware.md#hardware-absent-and-silicon-impossible-features)).
+Hardware HDMI CEC, ARC, and eARC are absent across MS2130, MS2131, MS2130S, and MS2131S (see also [hardware.md](hardware.md#hardware-absent-and-silicon-impossible-features)).
 
 **No CEC MMIO aperture (live probe verified on `MS2131` and `MS2131S`):**
 
