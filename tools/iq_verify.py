@@ -2437,8 +2437,8 @@ def compute_avsync_offsets(
     ffmpeg_s = round(med / 1000.0, 6)
     obs_ms_exact = round(med, 2)
     obs_ms_int = int(round(med))
-    teensy_applicable = med > 0.0
-    teensy_ms = round(med, 2) if teensy_applicable else 0.0
+    hw_delay_applicable = med > 0.0
+    hw_delay_ms = round(med, 2) if hw_delay_applicable else 0.0
 
     return {
         "passed": True,
@@ -2457,8 +2457,8 @@ def compute_avsync_offsets(
             "ffmpeg_itsoffset_s": ffmpeg_s,
             "obs_sync_offset_ms": obs_ms_int,
             "obs_sync_offset_ms_exact": obs_ms_exact,
-            "teensy_audio_effect_delay_ms": teensy_ms,
-            "teensy_applicable": teensy_applicable,
+            "hardware_audio_delay_ms": hw_delay_ms,
+            "hardware_audio_delay_applicable": hw_delay_applicable,
         },
         "pairs": pairs,
         "diagnostic": "ok",
@@ -2483,13 +2483,13 @@ def format_avsync_text(report: dict) -> str:
         f"    FFmpeg (before -i audio) : -itsoffset {off['ffmpeg_itsoffset_s']:+.6f}",
         f"    OBS Sync Offset          : {off['obs_sync_offset_ms']:+d} ms ({off['obs_sync_offset_ms_exact']:+.2f} ms)",
     ]
-    if off["teensy_applicable"]:
+    if off["hardware_audio_delay_applicable"]:
         lines.append(
-            f"    Teensy AudioEffectDelay  : delay.delay(0, {off['teensy_audio_effect_delay_ms']:.2f});"
+            f"    Hardware audio delay     : {off['hardware_audio_delay_ms']:.2f} ms"
         )
     else:
         lines.append(
-            "    Teensy AudioEffectDelay  : N/A (video leads audio, hardware audio delay must be >= 0 ms)"
+            "    Hardware audio delay     : N/A (video leads audio, hardware audio delay must be >= 0 ms)"
         )
     return "\n".join(lines)
 
@@ -3055,8 +3055,8 @@ class TestIQVerify(unittest.TestCase):
         self.assertAlmostEqual(rep["offsets"]["gstreamer_ts_offset_ns"] / 1e6, 29.0, delta=1.0)
         self.assertAlmostEqual(rep["offsets"]["ffmpeg_itsoffset_s"], 0.029, delta=0.001)
         self.assertIn(rep["offsets"]["obs_sync_offset_ms"], (28, 29, 30))
-        self.assertTrue(rep["offsets"]["teensy_applicable"])
-        self.assertAlmostEqual(rep["offsets"]["teensy_audio_effect_delay_ms"], 29.0, delta=1.0)
+        self.assertTrue(rep["offsets"]["hardware_audio_delay_applicable"])
+        self.assertAlmostEqual(rep["offsets"]["hardware_audio_delay_ms"], 29.0, delta=1.0)
 
     def test_14_avsync_video_leads_minus_16_7ms(self) -> None:
         frames, wav_bytes, w, h = self._make_synth_avsync(offset_ms=-16.7, small_web_box=False)
@@ -3071,8 +3071,8 @@ class TestIQVerify(unittest.TestCase):
         self.assertAlmostEqual(rep["offsets"]["gstreamer_ts_offset_ns"] / 1e6, -16.7, delta=1.0)
         self.assertAlmostEqual(rep["offsets"]["ffmpeg_itsoffset_s"], -0.0167, delta=0.001)
         self.assertIn(rep["offsets"]["obs_sync_offset_ms"], (-18, -17, -16))
-        self.assertFalse(rep["offsets"]["teensy_applicable"])
-        self.assertEqual(rep["offsets"]["teensy_audio_effect_delay_ms"], 0.0)
+        self.assertFalse(rep["offsets"]["hardware_audio_delay_applicable"])
+        self.assertEqual(rep["offsets"]["hardware_audio_delay_ms"], 0.0)
 
     def test_15_avsync_web_pattern_small_box_auto_roi(self) -> None:
         frames, wav_bytes, w, h = self._make_synth_avsync(offset_ms=29.0, small_web_box=True)
