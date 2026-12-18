@@ -13,7 +13,7 @@ use crate::proto::audio::{
 use crate::proto::cfg::{
     CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_FLASH_SAVE, CAP_HDMI_TX, CAP_S_SERIES, CAP_SPDIF_OUT,
     CAP2_AUDIO_MIXER, CAP2_LIVE_OSD, CAP2_TESTGEN, CAP2_TX_CTRL, CAP2_UAC_OUT, MSCF_BODY_LEN,
-    MSCF_SCHEMA_VER, MscfBody, NvsAction, OsdLiveAction, TX_BLANK_DEF_RGB, TX_CAP_PAT_BLACK_HW,
+    MSCF_SCHEMA_VER, MscfBody, NvsAction, OsdLiveAction, TX_BLANK_DEF_RGB, TX_CAP_PAT_DEF_HW,
     TestgenMode, TxParam, TxVsifMode, validate_cfg_key_value,
 };
 use crate::proto::chip::{
@@ -85,7 +85,7 @@ impl Default for MockTxCtrl {
             aud_src: 0,
             aud_vol: 0,
             aud_flags: 0,
-            cap_pattern: TX_CAP_PAT_BLACK_HW,
+            cap_pattern: TX_CAP_PAT_DEF_HW,
         }
     }
 }
@@ -120,7 +120,7 @@ impl MockTxCtrl {
             || self.aud_src != 0
             || self.aud_vol != 0
             || self.aud_flags != 0
-            || self.cap_pattern != TX_CAP_PAT_BLACK_HW
+            || self.cap_pattern != TX_CAP_PAT_DEF_HW
     }
 }
 

@@ -662,11 +662,11 @@ async function handleTxBlank(enable) {
   await withBusy(async () => {
     const hasHdmiTx = Boolean(dev.info.openCfg.caps.hdmiTx);
     const scope = $('tx-scope') ? $('tx-scope').value : 'both';
-    const capPat = $('tx-cap-pattern') ? parseInt($('tx-cap-pattern').value, 10) : 0x11;
+    const capPat = $('tx-cap-pattern') ? parseInt($('tx-cap-pattern').value, 10) : 0x04;
     const muteAud = Boolean($('tx-blank-mute-aud') && $('tx-blank-mute-aud').checked);
     const gcpAvmute = Boolean($('tx-blank-gcp-avmute') && $('tx-blank-gcp-avmute').checked);
     const p21Btn = Boolean($('tx-p21-btn') && $('tx-p21-btn').checked);
-    const rgb = $('tx-blank-color') ? hexToRgb($('tx-blank-color').value) : [0xAB, 0x1B, 0x93];
+    const rgb = $('tx-blank-color') ? hexToRgb($('tx-blank-color').value) : [0xFF, 0xFF, 0xFF];
 
     await dev.setTxParam(TxParam.CAP_PATTERN, capPat);
     let bo = 0;
@@ -1044,14 +1044,20 @@ function init() {
 
   safeBind('btn-tx-blank', 'click', () => handleTxBlank(true));
   safeBind('btn-tx-unblank', 'click', () => handleTxBlank(false));
-  safeBind('btn-tx-color-fosdem', 'click', () => {
-    if ($('tx-blank-color')) $('tx-blank-color').value = '#ab1b93';
+  safeBind('btn-tx-color-white', 'click', () => {
+    if ($('tx-blank-color')) $('tx-blank-color').value = '#ffffff';
+    if ($('tx-cap-pattern')) $('tx-cap-pattern').value = '4';
   });
   safeBind('btn-tx-color-black', 'click', () => {
     if ($('tx-blank-color')) $('tx-blank-color').value = '#000000';
+    if ($('tx-cap-pattern')) $('tx-cap-pattern').value = '17';
   });
   safeBind('btn-tx-color-blue', 'click', () => {
     if ($('tx-blank-color')) $('tx-blank-color').value = '#0000ff';
+    if ($('tx-cap-pattern')) $('tx-cap-pattern').value = '1';
+  });
+  safeBind('btn-tx-color-fosdem', 'click', () => {
+    if ($('tx-blank-color')) $('tx-blank-color').value = '#ab1b93';
   });
   safeBind('tx-aud-vol', 'input', (ev) => {
     const el = $('tx-aud-vol-db');

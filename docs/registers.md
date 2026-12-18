@@ -669,7 +669,7 @@ Hardware capture privacy / mute test patterns in `REG_TST_PAT_SEL` (`0xF6EA[4:0]
 |---|---|---|
 | `0x00` | `black0` | Solid black (index 0) |
 | `0x01` / `0x02` / `0x03` | `blue` / `green` / `red` | Solid primary color |
-| `0x04` | `white` | Solid white |
+| `0x04` | `white` | Solid white (default privacy pattern, matching `#FFFFFF` loop-out) |
 | `0x05` | `grid` | Grid / crosshatch |
 | `0x06` / `0x07` | `hgrad` / `vgrad` | Horizontal / vertical gradient |
 | `0x08` | `colorbar` | 8-color SMPTE color bars |
@@ -678,7 +678,7 @@ Hardware capture privacy / mute test patterns in `REG_TST_PAT_SEL` (`0xF6EA[4:0]
 | `0x0C` | `rgbw` | 4-band RGBW ramps |
 | `0x0D` | `stripes` | Alternating stripes |
 | `0x0E` / `0x0F` / `0x10` | `redramp` / `greenramp` / `blueramp` | Per-channel R / G / B ramps |
-| `0x11` | `black` | Solid black (default privacy pattern, `3de3c92`, `91b9ea9`) |
+| `0x11` | `black` | Solid black |
 | `0x12..0x1F` | `(unassigned slots)` | Remaining 5-bit selector slots (not exposed by CLI) |
 
 ### MJPEG Encoder and V2 Audio Rate Shadow (`0xF800..0xF847` / `0xFE00..0xFE67`)

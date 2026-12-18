@@ -259,7 +259,7 @@ Firmware (`3de3c92`, `bd85cab`), `ms213xtool tx` (`91b9ea9`, `d07d19b`), and the
 
 - **Safe `--scope both` default**: `ms213xtool tx blank` defaults to `--scope both`, atomically blanking **both** HDMI loop-out (`0xFB10..0xFB13` + `0xFB07[1]`) and USB capture (`REG_VIDEO_MUTE` + `REG_TST_PAT_SEL`) in one command.
 - **Persistent partial-privacy warnings**: Selecting `--scope loopout` (USB capture remains LIVE) or `--scope capture` (HDMI loop-out remains LIVE) prints an unmistakable warning banner in `ms213xtool tx`, `ms213xtool status`, `status -w`, and the Web UI (`91b9ea9`, `cbdf704`) for as long as the partial state persists.
-- **Arbitrary 24-bit RGB loop-out fill**: Defaults to official FOSDEM logo purple (`#AB1B93`, named `fosdem`). `ms213xtool tx blank #RRGGBB` (or named `fosdem`, `black`, `blue`, `red`, `green`, `white`, `gray`, `R,G,B`) programs `0xFB10..0xFB12` directly in RGB mode and uses a shift-only RGB-to-YCbCr conversion in YCbCr mode where `(0, 0, 0)` maps to exact `0x10, 0x80, 0x80` studio black.
+- **Matched solid-color default (`white`) and arbitrary 24-bit RGB loop-out fill**: Both HDMI loop-out (`#FFFFFF`) and USB capture (`0x04` solid white) default to solid white so both outputs show the exact same blank frame. Passing any of the 5 shared hardware solid colors (`white`, `black`, `blue`, `green`, `red`) to `ms213xtool tx blank <color>` without `--cap-pattern` automatically syncs USB capture to the same color. Arbitrary 24-bit RGB (`#RRGGBB`, `R,G,B`, or `fosdem` `#AB1B93`) programs `0xFB10..0xFB12` directly in RGB mode and uses a shift-only RGB-to-YCbCr conversion in YCbCr mode where `(0, 0, 0)` maps to `0x10, 0x80, 0x80` studio black and `(255, 255, 255)` maps to neutral studio white.
 - **Built-in hardware capture privacy patterns (`--cap-pattern`)**: Selects the 5-bit `REG_TST_PAT_SEL` (`0xFCBA[4:0]` on V3, `0xF6EA[4:0]` on V2) pattern displayed on USB capture when blanked (`d07d19b`): `0x00=black0`, `0x01=blue`, `0x02=green`, `0x03=red`, `0x04=white`, `0x05=grid`, `0x06=hgrad`, `0x07=vgrad`, `0x08=colorbar` (8-color SMPTE), `0x09=hramp`, `0x0A=vramp`, `0x0B=graybars`, `0x0C=rgbw` (4-band RGBW ramps), `0x0D=stripes`, `0x0E=redramp`, `0x0F=greenramp`, `0x10=blueramp`, and `0x11=black` (default).
 - **Audio mute, GCP AVMUTE, and P2.1 button**: Pass `--mute-audio` (`0xFB07[2]` + UAC mute), `--gcp-avmute` (`0xFB0E[7]`), or `--button on` (S-series active-low `P2.1` physical toggle button with 50 ms debounce, toggling both outputs together). Manual `ms213xtool tx avmute on|off` and `--auto on|off` (transition AVMUTE during mode changes) control `0xFB0E[7]` independently.
 - **Signaling and InfoFrame overrides**: `ms213xtool tx dvi auto|force|rgb|hdmi-rgb` overrides DVI/HDMI signaling and RGB clamp. `ms213xtool tx hdr auto|strip` strips HDR10/HLG DRM (`0x87`) packets. `ms213xtool tx vsif auto|passthrough|strip` controls Vendor-Specific InfoFrames (`passthrough` forwards raw received VSIF on S-series).
@@ -268,7 +268,8 @@ Firmware (`3de3c92`, `bd85cab`), `ms213xtool tx` (`91b9ea9`, `d07d19b`), and the
 
 ```sh
 ms213xtool tx                                    # Show live TX and privacy state
-ms213xtool tx blank                              # Blank both (FOSDEM #AB1B93 loop-out + black capture)
+ms213xtool tx blank                              # Blank both (matching solid white #FFFFFF / 0x04)
+ms213xtool tx blank blue                         # Blank both (matching solid blue #0000FF / 0x01)
 ms213xtool tx blank #000040 --mute-audio         # Custom loop-out RGB + mute audio
 ms213xtool tx blank --cap-pattern colorbar       # 8-color SMPTE (0x08) on USB capture
 ms213xtool tx blank off                          # Unblank both outputs

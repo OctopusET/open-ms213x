@@ -257,10 +257,10 @@ static void tx_apply_blank_for(uint8_t active) MS_SAMEBANK
             uint8_t r = tx_if_buf[1];
             uint8_t g = tx_if_buf[2];
             uint8_t b = tx_if_buf[3];
-            /* Shift-only RGB->YCbCr ((0,0,0) -> exact 0x10,0x80,0x80 studio black). */
+            /* Shift-only RGB->YCbCr ((0,0,0) -> 0x10,0x80,0x80; (255,255,255) -> neutral white). */
             XBYTE[REG_TX_BLANK_R] = (uint8_t)(16U + (r >> 2) + (g >> 1) + (b >> 3));
-            XBYTE[REG_TX_BLANK_G] = (uint8_t)(128U + (b >> 1) - (r >> 3) - (g >> 2));
-            XBYTE[REG_TX_BLANK_B] = (uint8_t)(128U + (r >> 1) - (g >> 2) - (b >> 3));
+            XBYTE[REG_TX_BLANK_G] = (uint8_t)(128U + (b >> 1) - (r >> 2) - (g >> 2));
+            XBYTE[REG_TX_BLANK_B] = (uint8_t)(128U + (r >> 1) - (g >> 2) - (b >> 2));
         }
         XBYTE[REG_TX_BLANK_CTRL] |= 0x01U;
     } else {

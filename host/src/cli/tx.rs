@@ -7,7 +7,8 @@ use ms213xtool::hid::{DeviceSelector, HidTransport, Transport};
 use ms213xtool::proto::cfg::{
     TX_AUD_F_LR_SWAP, TX_AUD_F_MUTE, TX_BLANK_OPT_GCP_AVMUTE, TX_BLANK_OPT_MUTE_AUD,
     TX_BLANK_OPT_P21_BTN, TxAudSrc, TxBlankRequest, TxBlankScope, TxCtrlState, TxHdrMode,
-    TxOutMode, TxParam, TxVsifMode, parse_bool_str, parse_cap_pattern, parse_rgb_color,
+    TxOutMode, TxParam, TxVsifMode, matching_cap_pattern_for_rgb, parse_bool_str,
+    parse_cap_pattern, parse_rgb_color,
 };
 
 use crate::{CliError, TxCommand, TxScopeArg, output};
@@ -352,8 +353,13 @@ pub fn run_with_device<T: Transport>(
             };
 
             // Apply capture pattern BEFORE atomic SET_BLANK to avoid flashing a stale pattern.
+            // If no explicit --cap-pattern is passed and the requested RGB matches one of the 5
+            // shared HW solid colors (white/black/blue/green/red), sync USB capture automatically
+            // so loop-out and capture display the exact same solid screen.
             if let Some(ref pat_str) = cap_pattern {
                 let pat = parse_cap_pattern(pat_str).map_err(CliError::usage)?;
+                let _ = dev.set_tx_param(TxParam::CapPattern, pat)?;
+            } else if let Some(pat) = rgb.and_then(matching_cap_pattern_for_rgb) {
                 let _ = dev.set_tx_param(TxParam::CapPattern, pat)?;
             }
 
@@ -547,7 +553,7 @@ mod tests {
     use ms213xtool::proto::cfg::{
         CAP_EXT_CODEC, CAP_FLASH_SAVE, CAP_HDMI_TX, CAP_S_SERIES, CAP_SPDIF_OUT, CAP2_AUDIO_MIXER,
         CAP2_COLD_RESET, CAP2_TX_CTRL, MscfBody, TARGET_MS2130S, TARGET_MS2131, TARGET_MS2131S,
-        TX_CAP_PAT_BLACK_HW,
+        TX_CAP_PAT_BLACK_HW, TX_CAP_PAT_DEF_HW,
     };
     use ms213xtool::proto::chip::ChipModel;
 
@@ -641,6 +647,7 @@ mod tests {
         assert!(st_lo.tx_blank_en);
         assert!(!st_lo.cap_blank_en);
         assert_eq!(st_lo.blank_rgb, [0, 0, 255]);
+        assert_eq!(st_lo.cap_pattern, 0x01); // auto-synced to solid blue
         let warn_lo = st_lo.partial_privacy_warning(true).unwrap();
         assert!(warn_lo.contains("USB CAPTURE IS STILL LIVE"));
         let txt_lo = format_tx_state(&st_lo, true, true);
@@ -767,7 +774,7 @@ mod tests {
         assert_eq!(rst.hdr_mode, TxHdrMode::Auto);
         assert_eq!(rst.vsif_mode, TxVsifMode::Auto);
         assert_eq!(rst.out_mode, TxOutMode::Auto);
-        assert_eq!(rst.cap_pattern, TX_CAP_PAT_BLACK_HW);
+        assert_eq!(rst.cap_pattern, TX_CAP_PAT_DEF_HW);
     }
 
     #[test]

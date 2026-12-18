@@ -130,21 +130,22 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
     <button id="btn-tx-unblank" type="button">Unblank All</button>
     <span id="tx-blank-color-wrap">
       <label for="tx-blank-color">TX RGB:</label>
-      <input id="tx-blank-color" type="color" value="#ab1b93">
-      <button id="btn-tx-color-fosdem" type="button">FOSDEM</button>
+      <input id="tx-blank-color" type="color" value="#ffffff">
+      <button id="btn-tx-color-white" type="button">White</button>
       <button id="btn-tx-color-black" type="button">Black</button>
       <button id="btn-tx-color-blue" type="button">Blue</button>
+      <button id="btn-tx-color-fosdem" type="button">FOSDEM</button>
     </span>
   </p>
   <p>
     <label for="tx-cap-pattern">USB capture blank pattern:</label>
     <select id="tx-cap-pattern">
-      <option value="17" selected>Solid Black (0x11 - Default)</option>
+      <option value="4" selected>Solid White (0x04 - Default)</option>
+      <option value="17">Solid Black (0x11)</option>
       <option value="8">Color Bars 8-Color (0x08)</option>
       <option value="1">Solid Blue (0x01)</option>
       <option value="2">Solid Green (0x02)</option>
       <option value="3">Solid Red (0x03)</option>
-      <option value="4">Solid White (0x04)</option>
       <option value="5">Grid (0x05)</option>
       <option value="6">H-Gradient (0x06)</option>
       <option value="7">V-Gradient (0x07)</option>

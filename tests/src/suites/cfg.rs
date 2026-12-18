@@ -7608,7 +7608,7 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         || g0[1] != 0x8C
         || g0[2] != 0
         || (g0[3] & 0x91) != 0
-        || g0[4..7] != [0xAB, 0x1B, 0x93]
+        || g0[4..7] != [0xFF, 0xFF, 0xFF]
         || g0[7] != 0
     {
         return Err(EmuError::Assertion(format!(
@@ -7617,7 +7617,7 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
             hex_str(g0)
         )));
     }
-    if g1[0] != 0xA0 || g1[1] != 0x8C || g1[2] != 1 || (g1[6] >> 3) != 0x11 || g1[7] != 0 {
+    if g1[0] != 0xA0 || g1[1] != 0x8C || g1[2] != 1 || (g1[6] >> 3) != 0x04 || g1[7] != 0 {
         return Err(EmuError::Assertion(format!(
             "{}: bad tx_g1_def {}",
             ctx.target,
@@ -7627,7 +7627,7 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
 
     // Verify atomic blank + capture pattern HW registers
     let sb = &res1.snapshot("snap_blank_both")?.x;
-    if (sb[reg_vmute] & 0x01) == 0 || (sb[reg_tpat] & 0x1F) != 0x11 {
+    if (sb[reg_vmute] & 0x01) == 0 || (sb[reg_tpat] & 0x1F) != 0x04 {
         return Err(EmuError::Assertion(format!(
             "{}: cap blank HW mismatch vmute=0x{:02X} tpat=0x{:02X}",
             ctx.target, sb[reg_vmute], sb[reg_tpat]

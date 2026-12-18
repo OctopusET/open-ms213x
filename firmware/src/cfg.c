@@ -283,12 +283,12 @@ static const __code uint8_t tx_param_dirty[12] = {
     TX_DIRTY_CAP,
 };
 
-/* Self-inverse bijection: NVS/RAM 0 <-> HW 0x11 (solid black default). */
+/* Self-inverse bijection: NVS/RAM 0 <-> HW 0x04 (solid white default). */
 uint8_t tx_cap_pat_xlat(uint8_t v) MS_NONBANKED
 {
     if (v == 0U)
-        return TX_CAP_PAT_BLACK_HW;
-    if (v == TX_CAP_PAT_BLACK_HW)
+        return TX_CAP_PAT_DEF_HW;
+    if (v == TX_CAP_PAT_DEF_HW)
         return 0U;
     return v;
 }

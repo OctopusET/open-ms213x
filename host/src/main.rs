@@ -277,14 +277,16 @@ Examples:
 
 const TX_BLANK_AFTER_HELP: &str = "\
 Safety default: --scope both blanks BOTH HDMI loop-out and USB capture atomically.
-Colors: fosdem (default #AB1B93), black, blue, red, green, white, gray, #RRGGBB, or R,G,B ('off' unblanks).
-Capture patterns (--cap-pattern): black (default, 0x11), blue (0x01), green (0x02), red (0x03),
-white (0x04), grid (0x05), hgrad (0x06), vgrad (0x07), colorbar (0x08), hramp (0x09), vramp (0x0A),
+Colors: white (default #FFFFFF), black, blue, green, red, gray, fosdem (#AB1B93), #RRGGBB, or R,G,B ('off' unblanks).
+Passing white, black, blue, green, or red without --cap-pattern automatically syncs USB capture to the same color.
+Capture patterns (--cap-pattern): white (default, 0x04), black (0x11), blue (0x01), green (0x02), red (0x03),
+grid (0x05), hgrad (0x06), vgrad (0x07), colorbar (0x08), hramp (0x09), vramp (0x0A),
 graybars (0x0B), rgbw (0x0C), stripes (0x0D), redramp (0x0E), greenramp (0x0F), blueramp (0x10), or 0..=17.
 
 Examples:
-  ms213xtool tx blank                                Blank both outputs (default FOSDEM #AB1B93 loop-out + black capture)
-  ms213xtool tx blank blue --cap-pattern colorbar    Blue loop-out + 8-color SMPTE USB capture
+  ms213xtool tx blank                                Blank both outputs with matching solid white (#FFFFFF / 0x04)
+  ms213xtool tx blank blue                           Blank both outputs with matching solid blue (#0000FF / 0x01)
+  ms213xtool tx blank black --cap-pattern colorbar   Black loop-out + 8-color SMPTE USB capture
   ms213xtool tx blank --scope capture                Blank USB capture only (HDMI loop-out stays LIVE!)
   ms213xtool tx blank off                            Unblank both outputs";
 

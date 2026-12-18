@@ -87,6 +87,7 @@ import {
   TARGET_MS2131,
   TARGET_MS2131S,
   TX_CAP_PAT_BLACK_HW,
+  TX_CAP_PAT_DEF_HW,
   TestgenMode,
   TxAct,
   TxParam,
@@ -480,13 +481,13 @@ class MockHidDevice {
       txBlankEn: false,
       capBlankEn: false,
       blankOpts: 0,
-      blankRgb: [0xAB, 0x1B, 0x93],
+      blankRgb: [0xFF, 0xFF, 0xFF],
       avmuteEn: false,
       modeFlags: 0,
       audSrc: 0,
       audVol: 0,
       audFlags: 0,
-      capPattern: TX_CAP_PAT_BLACK_HW,
+      capPattern: TX_CAP_PAT_DEF_HW,
       txActive: true,
       txHpd: true,
       txIsDvi: false,
@@ -1001,13 +1002,13 @@ class MockHidDevice {
               txBlankEn: false,
               capBlankEn: false,
               blankOpts: 0,
-              blankRgb: [0xAB, 0x1B, 0x93],
+              blankRgb: [0xFF, 0xFF, 0xFF],
               avmuteEn: false,
               modeFlags: 0,
               audSrc: 0,
               audVol: 0,
               audFlags: 0,
-              capPattern: TX_CAP_PAT_BLACK_HW,
+              capPattern: TX_CAP_PAT_DEF_HW,
               txActive: true,
               txHpd: true,
               txIsDvi: false,
@@ -3309,8 +3310,9 @@ test('txCtrl (0xA0 0x0C): atomic blank scopes, cap_pattern, NVS txSaved, guards,
   const st0 = await devS.readTxCtrl();
   assert.equal(st0.txBlankEn, false);
   assert.equal(st0.capBlankEn, false);
-  assert.equal(st0.capPattern, TX_CAP_PAT_BLACK_HW);
-  assert.equal(st0.capPatternName, 'black');
+  assert.equal(st0.capPattern, TX_CAP_PAT_DEF_HW);
+  assert.equal(st0.capPatternName, 'white');
+  assert.deepEqual(st0.blankRgb, [0xFF, 0xFF, 0xFF]);
   assert.equal(getPrivacyScope(st0, true), 'off');
   assert.equal(getPartialPrivacyWarning(st0, true), null);
 
@@ -3349,11 +3351,12 @@ test('txCtrl (0xA0 0x0C): atomic blank scopes, cap_pattern, NVS txSaved, guards,
   assert.equal(getPrivacyScope(cap, true), 'capture');
   assert.match(getPartialPrivacyWarning(cap, true), /HDMI LOOP-OUT IS STILL LIVE/);
 
-  // Reset restores capPattern=0x11 black and unblanks both
+  // Reset restores capPattern=0x04 white + #FFFFFF and unblanks both
   const rst = await devS.resetTxCtrl();
   assert.equal(rst.txBlankEn, false);
   assert.equal(rst.capBlankEn, false);
-  assert.equal(rst.capPattern, TX_CAP_PAT_BLACK_HW);
+  assert.equal(rst.capPattern, TX_CAP_PAT_DEF_HW);
+  assert.deepEqual(rst.blankRgb, [0xFF, 0xFF, 0xFF]);
   await devS.close();
 
   // V2 non-S MS2131 refuses aud_src and raw VSIF passthrough

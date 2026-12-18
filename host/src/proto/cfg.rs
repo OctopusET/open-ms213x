@@ -2919,10 +2919,25 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
     })
 }
 
+pub const TX_CAP_PAT_DEF_HW: u8 = 0x04;
 pub const TX_CAP_PAT_BLACK_HW: u8 = 0x11;
 pub const TX_CAP_PAT_MAX: u8 = 0x11;
-/// Official FOSDEM logo purple (`#AB1B93`) default HDMI loop-out privacy color.
-pub const TX_BLANK_DEF_RGB: [u8; 3] = [0xAB, 0x1B, 0x93];
+/// Solid white (`#FFFFFF`) default HDMI loop-out privacy color (matches USB capture HW `0x04`).
+pub const TX_BLANK_DEF_RGB: [u8; 3] = [0xFF, 0xFF, 0xFF];
+/// Official FOSDEM logo purple (`#AB1B93`) named color for loop-out privacy blanking.
+pub const TX_BLANK_FOSDEM_RGB: [u8; 3] = [0xAB, 0x1B, 0x93];
+
+/// Map a solid RGB triplet to the matching hardware USB capture pattern (`0xFCBA`), if one exists.
+pub const fn matching_cap_pattern_for_rgb(rgb: [u8; 3]) -> Option<u8> {
+    match rgb {
+        [0xFF, 0xFF, 0xFF] => Some(0x04), // white
+        [0x00, 0x00, 0x00] => Some(0x11), // black
+        [0x00, 0x00, 0xFF] => Some(0x01), // blue
+        [0x00, 0xFF, 0x00] => Some(0x02), // green
+        [0xFF, 0x00, 0x00] => Some(0x03), // red
+        _ => None,
+    }
+}
 
 pub const TX_BLANK_OPT_MUTE_AUD: u8 = 0x01;
 pub const TX_BLANK_OPT_GCP_AVMUTE: u8 = 0x02;
@@ -3370,7 +3385,7 @@ pub fn parse_cap_pattern(raw: &str) -> Result<u8, String> {
 pub fn parse_rgb_color(raw: &str) -> Result<[u8; 3], String> {
     let s = raw.trim();
     match s.to_ascii_lowercase().as_str() {
-        "fosdem" => return Ok(TX_BLANK_DEF_RGB),
+        "fosdem" => return Ok(TX_BLANK_FOSDEM_RGB),
         "black" => return Ok([0, 0, 0]),
         "blue" => return Ok([0, 0, 255]),
         "green" => return Ok([0, 255, 0]),
@@ -4851,8 +4866,15 @@ mod tests {
         assert_eq!(cap_pattern_name(0x08), "colorbar");
         assert_eq!(cap_pattern_name(0x05), "grid");
 
-        assert_eq!(parse_rgb_color("fosdem").unwrap(), TX_BLANK_DEF_RGB);
+        assert_eq!(parse_rgb_color("fosdem").unwrap(), TX_BLANK_FOSDEM_RGB);
+        assert_eq!(parse_rgb_color("white").unwrap(), TX_BLANK_DEF_RGB);
         assert_eq!(parse_rgb_color("black").unwrap(), [0, 0, 0]);
+        assert_eq!(matching_cap_pattern_for_rgb([0xFF, 0xFF, 0xFF]), Some(0x04));
+        assert_eq!(matching_cap_pattern_for_rgb([0x00, 0x00, 0x00]), Some(0x11));
+        assert_eq!(matching_cap_pattern_for_rgb([0x00, 0x00, 0xFF]), Some(0x01));
+        assert_eq!(matching_cap_pattern_for_rgb([0x00, 0xFF, 0x00]), Some(0x02));
+        assert_eq!(matching_cap_pattern_for_rgb([0xFF, 0x00, 0x00]), Some(0x03));
+        assert_eq!(matching_cap_pattern_for_rgb(TX_BLANK_FOSDEM_RGB), None);
         assert_eq!(parse_rgb_color("blue").unwrap(), [0, 0, 255]);
         assert_eq!(parse_rgb_color("#1234AB").unwrap(), [0x12, 0x34, 0xAB]);
         assert_eq!(parse_rgb_color("10, 20, 30").unwrap(), [10, 20, 30]);

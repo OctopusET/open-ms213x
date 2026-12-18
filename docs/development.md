@@ -295,7 +295,8 @@ ms213xtool config reset
 
 # HDMI TX loop-out and capture privacy controls (3de3c92, 91b9ea9, d07d19b)
 ms213xtool tx                                    # Read-only live TX/privacy state
-ms213xtool tx blank                              # Blank both (FOSDEM #AB1B93 loop-out + black capture)
+ms213xtool tx blank                              # Blank both (matching solid white #FFFFFF / 0x04)
+ms213xtool tx blank blue                         # Blank both (matching solid blue #0000FF / 0x01)
 ms213xtool tx blank #000040 --mute-audio         # Custom loop-out RGB + audio mute
 ms213xtool tx blank --cap-pattern colorbar       # 8-color SMPTE (0x08) on USB capture
 ms213xtool tx blank off                          # Unblank both outputs

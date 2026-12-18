@@ -178,6 +178,7 @@ export const TxParam = Object.freeze({
   RESET: 0xFF,
 });
 
+export const TX_CAP_PAT_DEF_HW = 0x04;
 export const TX_CAP_PAT_BLACK_HW = 0x11;
 export const TX_CAP_PAT_MAX = 0x11;
 export const TX_BLANK_OPT_MUTE_AUD = 0x01;

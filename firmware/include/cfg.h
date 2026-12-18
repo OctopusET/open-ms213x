@@ -353,11 +353,12 @@ enum tx_rt_flag_bit {
 #define TX_CTRL_NVS_LEN         9U
 #define TX_CTRL_TOTAL_LEN       12U
 #define TX_CAP_PAT_MAX          0x11U
+#define TX_CAP_PAT_DEF_HW       0x04U   /* solid white (matches TX_BLANK_DEF_R/G/B) */
 #define TX_CAP_PAT_BLACK_HW     0x11U
-/* Official FOSDEM logo purple (#AB1B93) default HDMI loop-out privacy color. */
-#define TX_BLANK_DEF_R          0xABU
-#define TX_BLANK_DEF_G          0x1BU
-#define TX_BLANK_DEF_B          0x93U
+/* Solid white (#FFFFFF) default HDMI loop-out privacy color (matches USB capture HW 0x04). */
+#define TX_BLANK_DEF_R          0xFFU
+#define TX_BLANK_DEF_G          0xFFU
+#define TX_BLANK_DEF_B          0xFFU
 
 struct tx_ctrl_state {
     uint8_t blank_opts;         /* b0=mute_aud, b1=gcp_avmute, b2=p21_btn_en */
@@ -368,7 +369,7 @@ struct tx_ctrl_state {
     uint8_t aud_src;            /* 0=hdmi, 1=mic, 2=line, 3=i2s2 (S-series TX only) */
     uint8_t aud_vol;            /* 0=bypass 0 dB, 1..255=atten */
     uint8_t aud_flags;          /* b0=tx_aud_mute, b1=lr_swap */
-    uint8_t cap_pattern;        /* 0..17 zero-default encoded: 0->HW 0x11 black, 17->HW 0x00 */
+    uint8_t cap_pattern;        /* 0..17 zero-default encoded: 0->HW 0x04 white, 4->HW 0x00 */
     uint8_t tx_blank_en;        /* volatile: HDMI loop-out blank */
     uint8_t cap_blank_en;       /* volatile: USB capture privacy blank */
     uint8_t avmute_en;          /* volatile: manual GCP AVMUTE */
