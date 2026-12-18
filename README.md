@@ -44,13 +44,14 @@ See [docs/vs-stock.md](docs/vs-stock.md) for root causes and details.
 
 ### Host CLI
 
-Prebuilt `ms213xtool` binaries for Linux, macOS, and Windows (`x86_64` and `aarch64`) are published on [GitHub Releases](https://github.com/libre213x/libre213x/releases), or install from [crates.io](https://crates.io/crates/ms213xtool) (Rust >= 1.85, plus `libudev` headers and `pkg-config` on Linux):
+- Prebuilt binaries (Linux/macOS/Windows, `x86_64` and `aarch64`): [GitHub Releases](https://github.com/libre213x/libre213x/releases)
+- From [crates.io](https://crates.io/crates/ms213xtool) (requires Rust >= 1.85, plus `libudev` headers and `pkg-config` on Linux):
 
 ```sh
 cargo install ms213xtool
 ```
 
-To build from source:
+- From source:
 
 ```sh
 cargo build --release
