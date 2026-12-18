@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Local version-bump and tagging helper for `cargo release patch|minor|major --execute`.
+# Publishing and pushing stay explicit so CI gates run before any release goes public.
+
+allow-branch = ["main"]
+consolidate-commits = false
+pre-release-commit-message = "Bump version to {{version}}"
+tag = true
+tag-name = "v{{version}}"
+tag-message = "v{{version}}"
+publish = false
+push = false
+pre-release-hook = [
+  "python3",
+  "-c",
+  "import os, pathlib, re, sys; sys.exit(0) if os.environ.get('DRY_RUN') == 'true' else None; maj, min_, pat = os.environ['NEW_VERSION'].split('.'); p = pathlib.Path(os.environ['WORKSPACE_ROOT']) / 'firmware/include/config.h'; t = p.read_text(); t = re.sub(r'(#define MS_FW_VER_MAJOR\\s+)\\d+U', rf'\\g<1>{maj}U', t); t = re.sub(r'(#define MS_FW_VER_MINOR\\s+)\\d+U', rf'\\g<1>{min_}U', t); t = re.sub(r'(#define MS_FW_VER_PATCH\\s+)\\d+U', rf'\\g<1>{pat}U', t); p.write_text(t)",
+]
+
+[[pre-release-replacements]]
+file = "../meson.build"
+search = "version: '[0-9]+\\.[0-9]+\\.[0-9]+'"
+replace = "version: '{{version}}'"
+exactly = 1
+
+[[pre-release-replacements]]
+file = "../tests/Cargo.toml"
+search = "name = \"libre213x-tests\"\nversion = \"[0-9]+\\.[0-9]+\\.[0-9]+\""
+replace = "name = \"libre213x-tests\"\nversion = \"{{version}}\""
+exactly = 1
