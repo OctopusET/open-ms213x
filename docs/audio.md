@@ -55,7 +55,7 @@ The V3 mixer matrix enforces fixed datapath rules alongside runtime HDMI TX audi
 - **Standalone 5 V CJC8988 activation (`3de3c92`)**: Selecting `tx audio-src mic` powers on CJC8988 `AINL/R` and `ADCL/R` (`R25 = 0x0FC`) and unmutes the mic PGA/ADC even when no USB host is attached or `P0.6` mic-jack detect is high, enabling standalone 5 V HDMI audio injection after `ms213xtool config save`.
 - **TX audio attenuation, mute, and L/R swap (`MS2131` / `MS2131S`, `3de3c92`, `91b9ea9`)**: `ms213xtool tx audio-vol [bypass|0..255|-XdB] [--mute on|off] [--swap-lr on|off]` controls `0xFB70[0]` (`BYPASSVOL`), `0xFB71..0xFB75` (`0.5 dB/step` attenuation up to `-127.5 dB`), `0xFB07[2]` (TX audio mute), and `0xFB37` (`REG_TX_AUD_MAP0`: `0x10` normal, `0x01` L/R swap).
 - **Stereo-only `MIX2`**: 6-channel (5.1) UAC must bypass `MIX2` by setting `MUX4 = 2` (`0xD28E[1:0] = 2`). Clear channel packing (`0xD2A2 = 0`, `0xD2A4 = 0`, `0xD2A6 = 0x00`).
-- **Absent audio silicon features**: No native S/PDIF IN (only pin 73 `SPDIFOUT`), no hardware audio delay line, no CJC8988 notch filter, and all three `I2SIN_SD0..2` inputs share a single `I2SIN_WS`/`I2SIN_SCLK` clock pair (see [hardware.md](hardware.md#hardware-absent-and-silicon-impossible-features) and [custom-board.md](custom-board.md)).
+- **Absent audio silicon features**: No native S/PDIF IN (only pin 73 `SPDIFOUT`), no hardware audio delay line, no CJC8988 notch filter, and all three `I2SIN_SD0..2` inputs share a single `I2SIN_WS`/`I2SIN_SCLK` clock pair (see [hardware.md](hardware.md#hardware-absent-and-silicon-impossible-features)).
 
 ## HDMI RX ACR Recovery
 

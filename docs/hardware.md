@@ -102,12 +102,12 @@ The following capabilities are physically absent from MS2130, MS2131, MS2130S, a
 | **HDMI CEC, ARC, and eARC** | No CEC MMIO block (`0xEC00..0xEC5F` RO0, `v0.5.0` `6544281`), HDMI pin 13 is NC on all packages, and neither ARC nor eARC exists in RX or TX | External CEC bridge MCU or 5 V-tolerant open-drain level shifter on spare GPIO (`GPIO6`/`GPIO7`) |
 | **> 340 MHz HDMI TX (HDMI 2.0 600 MHz)** | HDMI TX loop-out PHY and shell cap at HDMI 1.4b 340 MHz TMDS (`v0.4.2` `e46855a`, `v0.6.5` `8cc117d`) | Filter downstream EDIDs to `<= 340` MHz and remap 4K60 to 297 MHz YCbCr 4:2:0 ([edid-hdmi.md](edid-hdmi.md)) |
 | **> 3.3 Gbps USB 3.0 Gen 1 UVC** | 5 Gbps USB 3.0 Gen 1 PHY caps effective UVC bulk throughput at ~3.0-3.3 Gbps | Use NV12 or 8-slice MJPEG for `1080p120/240`, `1440p144`, or `4K60` ([video-pipeline.md](video-pipeline.md)) |
-| **Native S/PDIF IN** | Only `SPDIFOUT` exists (LQFP-100 pin 73, `v0.4.1` `ff63db0`). No S/PDIF receiver block exists on-die | Feed an external S/PDIF-to-I2S receiver (such as TI `DIR9001` or `SRC4392`) into `I2SIN` ([custom-board.md](custom-board.md)) |
+| **Native S/PDIF IN** | Only `SPDIFOUT` exists (LQFP-100 pin 73, `v0.4.1` `ff63db0`). No S/PDIF receiver block exists on-die | Feed an external S/PDIF-to-I2S receiver into `I2SIN` |
 | **Hardware audio delay line** | HDMI TX video loop-out is wire-speed (~0.1 ms) and no programmable audio delay buffer exists on-die | Apply A/V lip-sync delay upstream in an audio mixer/DSP or on the host |
 | **Hardware H/V flip/mirror and loop-out alpha OSD** | Scaler/OTG lack mirror/flip addressing, and HDMI TX loop-out has no alpha-blended OSD overlay plane (only full-frame solid-color blanking via `0xFB10..0xFB13`, `3de3c92`) | Perform rotation/mirroring or overlay compositing upstream or on the host GPU |
 | **MJPEG 4:4:4 hardware DCT** | Changing `0xFE12` (`REG_MJPEG_BLK0`) alters SOF0 header bytes only. The hardware DCT engine remains fixed 4:2:2 | Capture uncompressed RGB24 (`PATH_MODE = 0x20`) on S-series for 4:4:4 chroma |
 | **CJC8988 hardware notch filter** | The external CJC8988 (WM8988-compatible) analog codec lacks a programmable notch filter | Filter hum/narrowband tones upstream or on the host |
-| **Independent `I2SIN` clock domains (`MS2131S`)** | All three `I2SIN_SD0..2` lanes share a single `I2SIN_WS` (pin 63) and `I2SIN_SCLK` (pin 64) clock pair ([custom-board.md](custom-board.md)) | Keep all active `I2SIN` sources synchronous to one shared clock pair |
+| **Independent `I2SIN` clock domains (`MS2131S`)** | All three `I2SIN_SD0..2` lanes share a single `I2SIN_WS` (pin 63) and `I2SIN_SCLK` (pin 64) clock pair | Keep all active `I2SIN` sources synchronous to one shared clock pair |
 
 ### LQFP-100 Pinout Delta (MS2131 to MS2131S)
 
