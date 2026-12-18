@@ -13,7 +13,7 @@ push = false
 pre-release-hook = [
   "python3",
   "-c",
-  "import os, pathlib, re, sys; sys.exit(0) if os.environ.get('DRY_RUN') == 'true' else None; maj, min_, pat = os.environ['NEW_VERSION'].split('.'); p = pathlib.Path(os.environ['WORKSPACE_ROOT']) / 'firmware/include/config.h'; t = p.read_text(); t = re.sub(r'(#define MS_FW_VER_MAJOR\\s+)\\d+U', rf'\\g<1>{maj}U', t); t = re.sub(r'(#define MS_FW_VER_MINOR\\s+)\\d+U', rf'\\g<1>{min_}U', t); t = re.sub(r'(#define MS_FW_VER_PATCH\\s+)\\d+U', rf'\\g<1>{pat}U', t); p.write_text(t)",
+  "import os, pathlib, re, subprocess, sys; sys.exit(0) if os.environ.get('DRY_RUN') == 'true' else None; root = pathlib.Path(os.environ['WORKSPACE_ROOT']); maj, min_, pat = os.environ['NEW_VERSION'].split('.'); p = root / 'firmware/include/config.h'; t = p.read_text(); t = re.sub(r'(#define MS_FW_VER_MAJOR\\s+)\\d+U', rf'\\g<1>{maj}U', t); t = re.sub(r'(#define MS_FW_VER_MINOR\\s+)\\d+U', rf'\\g<1>{min_}U', t); t = re.sub(r'(#define MS_FW_VER_PATCH\\s+)\\d+U', rf'\\g<1>{pat}U', t); p.write_text(t); subprocess.run(['cargo', 'update', '--workspace', '--offline'], cwd=root, check=True)",
 ]
 
 [[pre-release-replacements]]
