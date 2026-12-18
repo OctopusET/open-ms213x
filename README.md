@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/libre213x/libre213x/actions/workflows/ci.yml/badge.svg)](https://github.com/libre213x/libre213x/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/libre213x/libre213x)](https://github.com/libre213x/libre213x/releases)
+[![crates.io](https://img.shields.io/crates/v/ms213xtool)](https://crates.io/crates/ms213xtool)
 
 Free and Open Source firmware and CLI (`ms213xtool`) for MacroSilicon MS213x HDMI capture cards (MS2130, MS2131, MS2130S, MS2131S).
 
@@ -43,9 +44,13 @@ See [docs/vs-stock.md](docs/vs-stock.md) for root causes and details.
 
 ### Host CLI
 
-Prebuilt `ms213xtool` binaries for Linux, macOS, and Windows (`x86_64` and `aarch64`) are published on [GitHub Releases](https://github.com/libre213x/libre213x/releases).
+Prebuilt `ms213xtool` binaries for Linux, macOS, and Windows (`x86_64` and `aarch64`) are published on [GitHub Releases](https://github.com/libre213x/libre213x/releases), or install from [crates.io](https://crates.io/crates/ms213xtool) (Rust >= 1.85, plus `libudev` headers and `pkg-config` on Linux):
 
-To build from source (Rust >= 1.85, plus `libudev` headers and `pkg-config` on Linux):
+```sh
+cargo install ms213xtool
+```
+
+To build from source:
 
 ```sh
 cargo build --release

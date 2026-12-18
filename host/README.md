@@ -2,13 +2,15 @@
 
 Rust CLI and library for MacroSilicon MS2130, MS2131, MS2130S, and MS2131S HDMI capture devices.
 
-## Build
+## Install & Build
 
-Dependencies:
-- Rust >= 1.85
-- `libudev` development headers and `pkg-config` (Linux only)
+Prebuilt binaries for Linux, macOS, and Windows (`x86_64` and `aarch64`) are available on [GitHub Releases](https://github.com/libre213x/libre213x/releases).
+
+From [crates.io](https://crates.io/crates/ms213xtool) or source (Rust >= 1.85, plus `libudev` development headers and `pkg-config` on Linux):
 
 ```sh
+cargo install ms213xtool
+# or from a git checkout:
 cargo install --path host
 cargo test
 ```
@@ -29,6 +31,7 @@ ms213xtool flash dump backup.bin --recovery
 ms213xtool image patch firmware.bin custom.bin -s nosig_mode=hold_stream
 ms213xtool flash write --backup backup.bin --reboot custom.bin
 ms213xtool config set nosig_mode hold_stream && ms213xtool config save
+ms213xtool tx blank
 ```
 
 ## Watch Mode (`ms213xtool watch`)
