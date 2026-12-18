@@ -10,6 +10,10 @@ permissions:
   contents: read
 
 jobs:
+  ci:
+    name: Full CI gate
+    uses: ./.github/workflows/ci.yml
+
   build-firmware:
     name: Build firmware artifacts
     runs-on: ubuntu-latest
@@ -230,7 +234,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [build-firmware, build-cli]
+    needs: [ci, build-firmware, build-cli]
     runs-on: ubuntu-latest
     permissions:
       contents: write
