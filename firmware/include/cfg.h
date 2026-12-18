@@ -377,7 +377,7 @@ struct tx_ctrl_state {
 extern __xdata struct tx_ctrl_state tx_ctrl;
 extern volatile __xdata uint8_t tx_ctrl_dirty;
 extern volatile __xdata uint8_t tx_rt_flags;
-extern const __code uint8_t tx_ctrl_def[TX_CTRL_NVS_LEN];
+extern const __code uint8_t tx_ctrl_def[TX_CTRL_TOTAL_LEN];
 
 void cfg_tx_ctrl_load_defaults(void) MS_NONBANKED;
 uint8_t tx_cap_pat_xlat(uint8_t v) MS_NONBANKED;

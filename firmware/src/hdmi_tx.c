@@ -64,17 +64,16 @@ static void serm_mode_set(uint8_t mode) MS_SAMEBANK
 /* Silicon-verified TX PHY serial master write (0xFDE1..0xFDE6, poll 0xFD1C, ack 0xFD20). */
 void serm_write16(uint8_t reg, uint16_t val)
 {
-    uint8_t st = 0U;
-    uint16_t i = 0U;
+    uint16_t i = SERM_BUS_POLLS;
 
     XBYTE[REG_SERM_REG]      = reg;
     XBYTE[REG_SERM_ARG]      = (uint8_t)(val >> 8);
     XBYTE[REG_SERM_ARG + 1U] = (uint8_t)val;
     XBYTE[REG_SERM_GO]       = SERM_GO_WRITE;
-    while (st == 0U && i < SERM_BUS_POLLS) {
+    while (i-- != 0U) {
         delay_units(1U);
-        i++;
-        st = XBYTE[REG_SERM_STATUS] & 0x03U;
+        if ((XBYTE[REG_SERM_STATUS] & 0x03U) != 0U)
+            break;
     }
     XBYTE[REG_SERIAL_STATUS_ACK] = SERM_ACK_MASK;
 }
@@ -181,15 +180,15 @@ static void tx_send_audio(void) MS_SAMEBANK
 
 static void tx_send_vsif(void) MS_SAMEBANK
 {
-#if MS_TX_CTRL_CAPABLE
+#if MS_TX_CTRL_CAPABLE && MS_IS_S_SERIES
     uint8_t vmode = (uint8_t)((tx_ctrl.mode_flags & TX_MODE_VSIF_MASK) >> TX_MODE_VSIF_SHIFT);
 #endif
 
     XBYTE[REG_TX_PKT_CFG] &= (uint8_t)~0x01U;
 #if MS_TX_CTRL_CAPABLE
+#if MS_IS_S_SERIES
     if (vmode == TX_VSIF_STRIP)
         return;
-#if MS_IS_S_SERIES
     if (vmode == TX_VSIF_PASSTHROUGH) {
         if (rx_vsi_valid == 0U || rx_vsi_len < 3U)
             return;
@@ -198,6 +197,9 @@ static void tx_send_vsif(void) MS_SAMEBANK
         XBYTE[REG_TX_PKT_CFG] |= 0x01U;
         return;
     }
+#else
+    if ((tx_ctrl.mode_flags & TX_MODE_VSIF_MASK) == (TX_VSIF_STRIP << TX_MODE_VSIF_SHIFT))
+        return;
 #endif
 #endif
     if (rx_info.video_format == 0U)
