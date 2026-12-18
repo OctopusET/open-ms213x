@@ -200,8 +200,8 @@ jobs:
           cp "target/${TARGET}/release/${BIN}" "staging/${pkg}/${BIN}"
           chmod +x "staging/${pkg}/${BIN}"
           cp COPYING README.md "staging/${pkg}/"
-          if [ -f udev/99-ms213x.rules ] && [[ "$LABEL" == linux-* ]]; then
-            cp udev/99-ms213x.rules "staging/${pkg}/"
+          if [ -f host/udev/71-libre213x.rules ] && [[ "$LABEL" == linux-* ]]; then
+            cp host/udev/71-libre213x.rules "staging/${pkg}/"
           fi
           tar -cJf "release-cli/${pkg}.tar.xz" -C staging "${pkg}"
 
@@ -310,8 +310,8 @@ jobs:
 
           Prebuilt binaries for Linux, macOS, and Windows (x86_64 and ARM64):
 
-          - `ms213xtool-*-linux-x86_64.tar.xz` (includes `99-ms213x.rules`)
-          - `ms213xtool-*-linux-aarch64.tar.xz` (Raspberry Pi / ARM64 Linux, includes `99-ms213x.rules`)
+          - `ms213xtool-*-linux-x86_64.tar.xz` (includes `71-libre213x.rules`)
+          - `ms213xtool-*-linux-aarch64.tar.xz` (Raspberry Pi / ARM64 Linux, includes `71-libre213x.rules`)
           - `ms213xtool-*-macos-arm64.tar.xz` (Apple Silicon)
           - `ms213xtool-*-macos-x86_64.tar.xz` (Intel Mac)
           - `ms213xtool-*-windows-x86_64.zip`
